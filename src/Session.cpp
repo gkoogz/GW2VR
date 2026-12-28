@@ -20,6 +20,9 @@
 #include "HudProbe.h"
 #endif
 #include "../tests/RigCost.h"
+#ifdef GW2VR_FRAME_AUDIT
+#include "../tests/PanelEyes.h"
+#endif
 #endif
 #define XR_USE_PLATFORM_WIN32
 #define XR_USE_GRAPHICS_API_D3D11
@@ -42,6 +45,11 @@
 // Never in a build that writes pictures to disk.
 #define GW2VR_PANES
 #include "panes/PaneRoom.h"
+#endif
+#if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
+// The pointer has no desktop access. Audit builds use the very same
+// emitter and sheet intersection, with the Windows compositor absent.
+#define GW2VR_SHEET_HAND
 #include <future>
 #endif
 #include <algorithm>
@@ -317,13 +325,21 @@ struct Runtime {
     uint64_t shownPose{}; // of the player, in the last pair that was displayed
     float periodMs{};
 #endif
+#ifdef GW2VR_SHEET_HAND
+    struct PaneTools {
+        LitStereo pointer;
 #ifdef GW2VR_PANES
-    // Windows of the desktop. Without the setting nothing here ever runs.
-    struct PaneTools {pane::PanePainter painter;LitStereo pointer;};
+        pane::PanePainter painter;
+        bool windowsReady{};
+#endif
+    };
     std::future<std::unique_ptr<PaneTools>> paneToolsSoon;
     std::unique_ptr<PaneTools> paneTools;
+#ifdef GW2VR_PANES
     pane::PaneRoom paneRoom;
     LUID adapter{};
+#endif
+    bool pointerFailed{};
     HudPlacement paneHud{};
     HudPlacement::Point paneEmitter{};
     float panePhase{},gameAspect=16.f/9;
@@ -358,40 +374,87 @@ struct Runtime {
             i?at.halfIpd:-at.halfIpd,at.scale,at.sight,at.range,at.phase,0,at.emitter);
     }
     void preparePanes(const Settings& s) {
-        if((!s.panes && !s.worldCursor) || !s.immersive || s.demo || paneTools || paneRoom.report().failed)return;
+        if((!s.panes && !s.worldCursor) || s.demo || paneTools || pointerFailed)return;
         if(!paneToolsSoon.valid()) {
             // Compiling takes a while. Never do it on this thread.
             paneToolsSoon=std::async(std::launch::async,[device=ComPtr<ID3D11Device>(device)] {
                 auto tools=std::make_unique<PaneTools>();
                 tools->pointer.initPointer(device.Get());
-                if(!tools->painter.init(device.Get()))tools.reset();
+#ifdef GW2VR_PANES
+                tools->windowsReady=tools->painter.init(device.Get());
+#endif
                 return tools;
             });
         } else if(paneToolsSoon.wait_for(0s)==std::future_status::ready) {
             try {paneTools=paneToolsSoon.get();} catch(...) {}
-            if(!paneTools)paneRoom.fail("Its graphics programs could not be prepared.");
+            pointerFailed=!paneTools;
+#ifdef GW2VR_PANES
+            if(!paneTools || !paneTools->windowsReady)paneRoom.fail("Its graphics programs could not be prepared.");
+#endif
+        }
+    }
+    // Sample the client's physical hand while a painting is held. Its
+    // pixels need not change for the pointer to move. In particular GW2
+    // deliberately hides the Windows pointer while loading.
+    void clientHand(HWND window) noexcept {
+        if(!window || GetForegroundWindow()!=window)return;
+        RECT rc{};
+        CURSORINFO ci{sizeof(ci)};
+        if(GetClientRect(window,&rc) && rc.right>0 && rc.bottom>0 && GetCursorInfo(&ci) &&
+           ScreenToClient(window,&ci.ptScreenPos) && PtInRect(&rc,ci.ptScreenPos)) {
+            paneX=(ci.ptScreenPos.x+.5f)/rc.right;
+            paneY=(ci.ptScreenPos.y+.5f)/rc.bottom;
         }
     }
     // Once per pair, after both eyes are known and before the first is drawn.
     // live: the game's frame while its world is on display, with the pointer
     // where the hand is now.
-    void stepRoom(const Eye& left,const Eye& right,const Settings& s,XrTime when,VrStage::View stage,const FrameInfo* live) {
+    void stepRoom(const Eye& left,const Eye& right,const Settings& s,XrTime when,VrStage::View stage,
+                  const FrameInfo* live,const HudPlacement* theater=nullptr) {
         menuRay={};
         if(!paneTools)return;
-        paneHud=s.hudPlacement(gameAspect);
+        // Keep a hand even on the short interval where the map has
+        // faded, but the live terrain picker has not taken over yet.
+        const bool painting=pane && (!live || stage.pane>=.5f);
+        const float aspect=painting?float(pane.width())/pane.height():gameAspect;
+        paneHud=theater?*theater:s.hudPlacement(aspect);
         panePhase=float((when%6400000000LL)*(6.283185307179586/6400000000.));
+        float u=-1,v=-1;
+        const bool menu=!painting && windows.pointer(u,v);
+        if(painting) {
+            u=paneX;v=paneY;
+            float mu,mv;
+            bool onMenu=windows.pointer(mu,mv);
+#ifdef GW2VR_PANES
+            // Map screen packets already contain the desktop UI, so the
+            // separate menu image is normally absent. Test the current
+            // client pixel against the same boxes as window input.
+            if(s.panes && paneImages.layers()==PanelLayers::Map) {
+                pane::Menus boxes;
+                onMenu=pane::hub.menus.load(boxes) && pane::Lease::fresh(boxes.time,GetTickCount64(),500) &&
+                    boxes.holds(u,v);
+            }
+#endif
+            paneHud=PanelSurface::hand(panelPlacement(s,aspect),paneImages.layers(),onMenu);
+        }
+        const bool screenHand=painting || menu;
+        if(s.worldCursor && !theater && screenHand)
+            menuRay=sheetPointer(paneHud,left,right,s.worldScale,u,v,panePhase);
+#ifdef GW2VR_PANES
+        if(!s.panes || !paneTools->windowsReady)return;
         pane::PaneRoom::Pair p;
         p.left=&left;p.right=&right;p.settings=&s;p.hud=paneHud;p.eyeWidth=projected[0].width;
         p.display=when;p.now=GetTickCount64();
-        p.pointer=live && s.worldCursor && !stage.covered();
-        p.menus=live && !stage.covered();
-        if(p.pointer && windows.pointer(p.u,p.v)){
+        p.pointer=(live || painting) && s.worldCursor;
+        p.menus=live || painting;
+        if(p.pointer && screenHand && u>=0 && u<1 && v>=0 && v<1) {
             p.gold=p.menuHand=true;
-            menuRay=sheetPointer(paneHud,left,right,s.worldScale,p.u,p.v,panePhase);
-        } else if(p.pointer && live->mapped && live->grid) {
+            p.u=u;p.v=v;
+        } else if(p.pointer && theater && live && live->cursorX>=0 && live->cursorY>=0) {
+            p.gold=true;p.u=live->cursorX;p.v=live->cursorY;
+        } else if(p.pointer && live && live->mapped && live->grid) {
             p.gold=true;p.u=live->grid.x;p.v=live->grid.y;
         }
-        if(!s.panes)return;
         p.notice=notice.visible() && !notice.picture().hung; // the quiet line is no reason to refuse the cards
         p.ease=world?headPace.ease():0;p.adapter=adapter;
         p.device=device.Get();p.ctx=ctx.Get();
@@ -399,7 +462,10 @@ struct Runtime {
         if(const auto& at=paneRoom.pointer();at.on)
             paneEmitter=LitStereo::surfaceEmitter(paneHud,pane::View::from(left,right,s.worldScale,p.eyeWidth),at.sight,at.range);
         if(paneRoom.drawn())StereoGpuTime::mark(GpuParts::windows);
+#endif
     }
+#endif
+#ifdef GW2VR_PANES
     // Everything after the world and the HUD while there are windows, for one
     // eye. They stay whole above the opening for the keyboard, and in front of
     // the add-on sheet with the VR menus, the icon and the performance display.
@@ -433,9 +499,34 @@ struct Runtime {
     // it survives while the game's own image changes underneath.
     CurvedScreen screen;
     ScreenImage pane;
+    PanelImages paneImages;
+    HudPlacement seatedSheet{};
+    HudPlacement panelPlacement(const Settings& s,float aspect) const noexcept {
+        return seatedSheet.halfWidth>0?seatedSheet:s.hudPlacement(aspect);
+    }
+#ifdef GW2VR_FRAME_AUDIT
+    audit::PanelEyes panelEyes;
+#endif
     MenuFeed::Reader windows;
-    uint64_t paneSequence=0;
+    uint64_t paneSequence=0,paneGeneration=0;
     float paneX=-1,paneY=-1;
+    void clearPane() noexcept {
+        paneImages.reset();pane.reset();
+        paneSequence=paneGeneration=0;
+        paneX=paneY=-1;
+    }
+    bool storePane(const Sample& frame) noexcept {
+        const auto& f=frame.info;
+        if(pane && paneSequence==f.sequence && paneGeneration==f.generation)return false;
+        if(!pane.store(device.Get(),ctx.Get(),frame.color.Get())) {
+            clearPane();return false;
+        }
+        paneSequence=f.sequence;paneGeneration=f.generation;
+        // A missing or rejected snapshot invalidates the *whole* stack.
+        // Never borrow the previous frame's icons, backdrop or actor.
+        paneImages.store(device.Get(),ctx.Get(),frame.panelAtlas.Get(),f.layers,f.width,f.height);
+        return true;
+    }
     EyeLimits eyeLimits{};
     EyeSizePair submitted{}, rejected{};
     Target eyes[2];
@@ -647,7 +738,7 @@ struct Runtime {
         if (s.demo && !sceneReady) { scene.init(device.Get()); sceneReady = true; }
         // Before anything is shown. Building it later would be a stutter.
         if (s.focusNotice && s.immersive && !s.demo) noticePainter.init(device.Get(),homeKey());
-#ifdef GW2VR_PANES
+#ifdef GW2VR_SHEET_HAND
         preparePanes(s);
 #endif
         if (s.immersive && !s.demo && !projectReady) { project.init(device.Get()); projectReady = true; }
@@ -686,21 +777,25 @@ struct Runtime {
         if(menus && stage.pane<1 && windows.sheet(sheet)) {
             place();
             sheet.opacity=1-stage.pane;
-#ifdef GW2VR_PANES
-            if(paneRoom.pointer().on || menuRay.ready())sheet.cursorX=sheet.cursorY=-1;
-#endif
+            // Only an explicit opt-out of the laser can request the
+            // legacy marker over an add-on menu.
+            if(settings.worldCursor)sheet.cursorX=sheet.cursorY=-1;
             screen.sheet(ctx.Get(),rt,w,h,seat,sheet);
         }
-        screen.room(ctx.Get(),rt,w,h,seat,settings.worldScale,stage.room);
         if(stage.pane>0 && pane) {
             // These pictures already include the game's UI and Nexus.
             sheet={};
             sheet.image=pane.view();sheet.width=pane.width();sheet.height=pane.height();
-            place();
+            sheet.panel=panelPlacement(settings,float(sheet.width)/sheet.height);
+            sheet.scale=settings.worldScale;
             sheet.opacity=stage.pane;
-            sheet.cursorX=paneX;sheet.cursorY=paneY;
+            if(!settings.worldCursor && settings.cursor) {
+                sheet.cursorX=paneX;sheet.cursorY=paneY;
+            }
+            sheet.images=&paneImages;
+            screen.room(ctx.Get(),rt,w,h,seat,settings.worldScale,stage.room,&sheet);
             screen.sheet(ctx.Get(),rt,w,h,seat,sheet);
-        }
+        } else screen.room(ctx.Get(),rt,w,h,seat,settings.worldScale,stage.room);
     }
     static void submitEye(XrCompositionLayerProjectionView& out,const XrView& view,const Target& target) {
         out.type = XR_TYPE_COMPOSITION_LAYER_PROJECTION_VIEW;
@@ -872,9 +967,9 @@ struct Runtime {
 #endif
     // A head-tracked pair with no live world. The last scene is drawn again
     // at the new pose when it is still valid, otherwise only the room is.
-    // This never feeds the camera, the pointer or the geometry handshake.
+    // The sheet hand stays live, independent of the terrain picker.
     Views renderStage(XrTime when,const Anchor& anchor,const Settings& settings,VrStage::View stage,
-                      XrCompositionLayerProjectionView (&views)[2]) {
+                      XrCompositionLayerProjectionView (&views)[2],bool theaterScreen) {
         prepareProjection(settings);
         XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
         locate.viewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -887,6 +982,14 @@ struct Runtime {
         constexpr auto valid=XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
         if(count!=2 || (flags.viewStateFlags & valid)!=valid) return Views::LostTracking;
         const Eye seats[]{anchor.relative(poses[0],settings),anchor.relative(poses[1],settings)};
+        if(theaterScreen && pane) {
+            const float aspect=float(pane.width())/pane.height();
+            Theater t;
+            if(!settings.immersive)
+                seatedSheet=PanelSurface::flat(aspect,settings.width,settings.distance,settings.height);
+            else if(t.fit(seats[0],seats[1],settings.worldScale,aspect,settings.depthLayout))
+                seatedSheet=t.panel;
+        }
         placeNotice(seats[0],seats[1],settings,when,GetTickCount64());
 #ifdef GW2VR_HEAD_THREAD
         Eye warped[2];
@@ -915,9 +1018,11 @@ struct Runtime {
         if(!kept)
 #endif
         if(!scene) stage.room=1;
-#ifdef GW2VR_PANES
+#ifdef GW2VR_SHEET_HAND
         // The windows stay while the game shows a map or nothing at all.
         stepRoom(seats[0],seats[1],settings,when,stage,nullptr);
+#endif
+#ifdef GW2VR_PANES
         const auto &l=poses[0].pose.position,&r=poses[1].pose.position;
         const float halfIpd=.5f*std::hypot(r.x-l.x,r.y-l.y,r.z-l.z)/settings.worldScale;
 #endif
@@ -957,8 +1062,14 @@ struct Runtime {
                 {
                     foreground(rt,w,h,seats[i],settings,stage,false);
                     openDesk(rt,w,h,seats[i],settings);
+#ifdef GW2VR_SHEET_HAND
+                    drawPointer(rt,w,h,seats[i],i,menuRay);
+#endif
                 }
                 drawNotice(rt,w,h,seats[i],settings);
+#ifdef GW2VR_FRAME_AUDIT
+                panelEyes.eye(ctx.Get(),rt,i);
+#endif
             });
             submitEye(views[i],poses[i],target);
         }
@@ -1141,9 +1252,15 @@ struct Runtime {
         if(inspecting && geometrySelected)
             gpuTime.start(ctx.Get(),frame.info.generation,budget.revision(),adaptive?GetTickCount64():0);
 #endif
-#ifdef GW2VR_PANES
+#ifdef GW2VR_SHEET_HAND
         if(inspecting && geometrySelected)
             stepRoom(anchor.relative(poses[0],settings),anchor.relative(poses[1],settings),settings,when,stage,&pointer.info);
+        else if(seated && !geometrySelected) {
+            stepRoom(anchor.relative(poses[0],settings),anchor.relative(poses[1],settings),settings,when,stage,&frame.info,&theater.panel);
+#ifdef GW2VR_PANES
+            golden=golden || paneRoom.pointer().on;
+#endif
+        }
 #endif
 #endif
         float early=0;(void)early;
@@ -1203,7 +1320,7 @@ struct Runtime {
                     }
 #endif
                     bool aim=settings.worldCursor;
-#ifdef GW2VR_PANES
+#ifdef GW2VR_SHEET_HAND
                     aim=aim && !menuRay.ready();
 #endif
                     materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,aim ? &pointer : nullptr,
@@ -1212,7 +1329,7 @@ struct Runtime {
                     if(taken)rt=taken();
                     foreground(rt,w,h,recordedEye,settings,stage,true);
                     openDesk(rt,w,h,recordedEye,settings);
-#ifdef GW2VR_PANES
+#ifdef GW2VR_SHEET_HAND
                     drawPointer(rt,w,h,recordedEye,i,menuRay);
 #endif
                     drawNotice(rt,w,h,recordedEye,settings);
@@ -1245,7 +1362,16 @@ struct Runtime {
 #endif
                     bool needMark=separate;
 #ifdef GW2VR_PANES
-                    if(golden)needMark=!project.drawRay(ctx.Get(),rt,w,h,eye,frame,theater,settings.worldScale,theaterRay,desktop);
+                    const auto depthPoint=[&] {
+                        if(paneRoom.pointer().on)needMark=false;
+                        else if(golden)needMark=!project.drawRay(ctx.Get(),rt,w,h,eye,frame,theater,settings.worldScale,theaterRay,desktop);
+                    };
+                    if(seated && !geometrySelected && paneRoom.drawn()) {
+                        const auto seat=anchor.relative(poses[i],settings);
+                        const auto &a=poses[0].pose.position,&b=poses[1].pose.position;
+                        const float side=(i?.5f:-.5f)*std::hypot(b.x-a.x,b.y-a.y,b.z-a.z)/settings.worldScale;
+                        drawRoom(rt,w,h,seat,settings,{},false,side,depthPoint);
+                    } else depthPoint();
 #endif
                     if(needMark && settings.cursor && frame.info.cursorX>=0)
                         project.draw(ctx.Get(),rt,w,h,eye,frame,false,true,false,theater.aperture,
@@ -1559,7 +1685,7 @@ void Session::run(LUID adapter) {
             if(focus.lost)focusLostAt=focusNow;
 #ifdef GW2VR_PANES
             r.paneRoom.beat({&s,s.panes && !s.demo && !closing && !stop_,
-                         geometrySelected && s.worldCursor && presenting && time.shouldRender && !closing,
+                         s.worldCursor && presenting && time.shouldRender && !closing,
                          gameWindow,focus.lost,focusNow});
             // Another program may own the key. That is known shortly after the
             // loss, and the words must not change while they are read.
@@ -1614,7 +1740,7 @@ void Session::run(LUID adapter) {
                 lab::stage(2);
 #endif
                 const Sample& frame = reader.frame;
-#ifdef GW2VR_PANES
+#ifdef GW2VR_SHEET_HAND
                 if(frame.info.width && frame.info.height)r.gameAspect=float(frame.info.width)/frame.info.height;
 #endif
                 const bool camera=geometrySelected && frame.info.cameraOnly;
@@ -1637,7 +1763,22 @@ void Session::run(LUID adapter) {
                 if(anchor.valid && (geometrySelected || (s.immersive && !s.demo)))
                     r.windows.update(menus,r.device.Get(),r.ctx.Get());
 #endif
-                if(geometrySelected && anchor.valid) {
+                // Both immersive modes have a real pair of eyes over menus.
+                // Only True VR keeps the loading artwork during calibration.
+                r.seatedSheet={};
+                bool theaterScreen=!geometrySelected && s.immersive && !s.demo &&
+                    !(source && frame.info.lens.valid() && frame.info.zFar>0);
+#ifdef GW2VR_SHEET_HAND
+                // Ctrl+Alt+B keeps its flat shape, physical placement and
+                // controls, but let the player reach the surrounding windows.
+                // Leave the legacy two-quad diagnostic viewer alone.
+                if(gameWindow && !s.immersive && !s.demo && (s.worldCursor || s.panes) &&
+                   !(s.stereo && s.strength>0 && frame.info.zFar>0))theaterScreen=true;
+#endif
+                const bool onStage=geometrySelected || theaterScreen;
+                if(!geometrySelected)travel.reset();
+                const auto panel=travel.classify(frame.info.panel,frame.info.layers);
+                if(onStage && anchor.valid) {
                     const auto now=GetTickCount64();
                     bool scene=false;
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
@@ -1646,8 +1787,10 @@ void Session::run(LUID adapter) {
                     if(r.world)scene=r.worldState.canHold && r.current();
 #endif
 #endif
-                    look=stage.step({frame.info.panel,!!frame.color,frame.info.panelOpen,travel.sequence!=0,
-                                     wasLive,scene,now,focus.lost,focus.minimised});
+                    look=stage.step({panel,!!frame.color,frame.info.panelOpen,travel.sequence!=0,
+                                     geometrySelected && wasLive,geometrySelected && scene,now,focus.lost,focus.minimised,
+                                     frame.info.layers,r.paneImages.layers(),theaterScreen});
+                    if(theaterScreen)look={1,1};
                     FocusNotice::Input words{s.focusNotice,entered,focus.lost,focus.minimised,now};
                     words.click=front.pointed;
 #ifdef GW2VR_PANES
@@ -1656,21 +1799,27 @@ void Session::run(LUID adapter) {
                     r.notice.step(words);
                     r.coneFade.step(focus.lost && entered,now);
                     if(stage.takesImage()) {
-                        if(r.paneSequence!=frame.info.sequence && r.pane.store(r.device.Get(),r.ctx.Get(),frame.color.Get())) {
-                            r.paneSequence=frame.info.sequence;
-                            if(frame.info.panel==GamePanel::Loading)
-                                travel.presented(frame.info.width,frame.info.height,frame.info.sequence,now);
-                        }
-                        r.paneX=frame.info.cursorX;r.paneY=frame.info.cursorY;
-                    } else r.paneX=r.paneY=-1;
+                        if(r.storePane(frame) && geometrySelected && panel==GamePanel::Loading)
+                            travel.presented(frame.info.width,frame.info.height,frame.info.sequence,now,
+                                             frame.info.layers==PanelLayers::Loading);
+                        if(frame.info.cursorX>=0 && frame.info.cursorY>=0) {
+                            r.paneX=frame.info.cursorX;r.paneY=frame.info.cursorY;
+                        } else if(!s.worldCursor)r.paneX=r.paneY=-1;
+                    } else if(!look.covered() && !travel.sequence && wasLive && r.pane)r.clearPane();
+#ifdef GW2VR_SHEET_HAND
+                    if(r.pane && s.worldCursor)r.clientHand(gameWindow);
+#endif
                 } else {
                     stage.reset();
                     r.notice.reset();
                     r.coneFade.reset();
-                    r.pane.reset();
-                    r.paneSequence=0;
+                    r.clearPane();
+                    travel.reset();
                     entered=false;
                 }
+#ifdef GW2VR_FRAME_AUDIT
+                r.panelEyes.begin(r.paneImages.layers(),look.pane);
+#endif
                 if (anchor.valid && (s.demo || (s.immersive && frame.info.lens.valid() &&
                     frame.info.zFar > 0 && source))) {
 #ifdef GW2VR_HEAD_THREAD
@@ -1707,15 +1856,15 @@ void Session::run(LUID adapter) {
                 }
 #endif
                 const bool hold=travel.hold(geometrySelected,ready,!!frame.color,
-                                            frame.info.panel,GetTickCount64(),materialsReady);
+                                            panel,GetTickCount64(),materialsReady);
                 // The live pair is complete but still covered by the loading
                 // picture. Nothing may treat it as visible.
                 if (hold && projected) {projected=false;staged=true;}
                 // Once there was something to see, never leave the headset
                 // empty while the game stalls or changes worlds.
-                entered=geometrySelected && (entered || projected || staged || r.pane);
+                entered=onStage && (entered || projected || staged || r.pane);
                 if (entered && !projected && !staged && !trackingLost && anchor.valid) {
-                    const auto result=r.renderStage(end.displayTime,anchor,s,look,views);
+                    const auto result=r.renderStage(end.displayTime,anchor,s,look,views,theaterScreen);
                     trackingLost=result==Runtime::Views::LostTracking;
                     staged=result==Runtime::Views::Projected;
                 }
@@ -1784,6 +1933,11 @@ void Session::run(LUID adapter) {
                         wasStereo = stereo;
                     }
                 }
+#ifdef GW2VR_FRAME_AUDIT
+                r.panelEyes.end(frame.info.sequence,frame.info.panel,frame.info.layers,r.paneImages.layers(),r.paneSequence,
+                    look.pane,look.room,r.menuRay.ready(),hold,projected,staged,ready,geometrySelected,
+                    end.layerCount?unsigned(layers[0]->type):0,r.paneX,r.paneY);
+#endif
             }
 #ifdef GW2VR_EYE_AUDIT
             lab::stage(16);
@@ -1967,9 +2121,12 @@ void Session::run(LUID adapter) {
                 const Lens lens = reader.frame.info.lens;
                 state_.horizontalFov = 114.59156f * std::atan(lens.tanX);
                 state_.verticalFov = 114.59156f * std::atan(lens.tanY);
-                state_.message = projected ? (s.demo ? "Courtyard active" : "Immersive view active") :
-                    (s.immersive ? "Screen fallback - waiting for world, camera and depth" :
-                        (state_.stereo ? "Depth stereo active" : "Virtual screen active"));
+                if(projected)state_.message=s.demo?"Courtyard active":"Immersive view active";
+                else if(staged && r.paneImages.layers()==PanelLayers::Map)state_.message="World map";
+                else if(staged && r.paneImages.layers()==PanelLayers::Portrait)state_.message="Character select";
+                else if(staged && r.paneImages.layers()==PanelLayers::Loading)state_.message="Loading the world";
+                else state_.message=s.immersive?"Waiting for the world":
+                    (state_.stereo?"Depth stereo active":"Virtual screen active");
 #ifdef GW2VR_LAB
                 if(report) {
                     state_.pacing=window;
@@ -1992,9 +2149,9 @@ void Session::run(LUID adapter) {
 #endif
                 }
                 if(!geometrySelected || !projected) state_.pacing={};
-                if(geometrySelected && !projected) {
+                if(geometrySelected && !projected && (!staged || r.paneImages.layers()==PanelLayers::None)) {
                     state_.message=worldReady ? "True VR Mode | Preparing both eyes" : "True VR Mode | Waiting for the world";
-                } else if(lab::shown) {
+                } else if(projected && lab::shown) {
                     state_.message=lab::continuous ? "Material Lab active" : "Material Lab capture active";
                     state_.headingActive=state_.headingActive && lab::avatarActive;
                 }

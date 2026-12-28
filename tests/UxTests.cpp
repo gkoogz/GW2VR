@@ -641,6 +641,11 @@ void menu() {
     require(d.seen("GW2 VR",altTab) && !d.seen("GW2 VR",show),"The button needs a running session");
     d.v.busy=true;d.v.running=1;d.frame();
     require(d.click("GW2 VR",show).windows,"The button must open the row");
+    d.v.running=0;d.frame();
+    require(d.click("GW2 VR",show).windows,"The window row must work in Depth Mode");
+    d.v.running=-1;d.v.state.stage=true;d.frame();
+    require(d.click("GW2 VR",show).windows,"A held game screen must not disable Windows");
+    d.v.running=1;d.v.state.stage=false;
     d.v.state.panes.failed=true;d.v.state.panes.reason="Test.";d.frame();
     require(!d.seen("GW2 VR",show),"No button after a failure");
     d.v.state.panes={};d.s.worldCursor=false;d.frame();

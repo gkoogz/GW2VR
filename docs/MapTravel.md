@@ -1,6 +1,32 @@
 # True VR Mode after map travel
 
-## What you see in 0.9.49.20
+## Character select, maps and travel in 0.9.51.18
+
+Keep **3D pointer with golden beam** enabled to use the same pointer from character select to the world. The beam can reach [other windows](Windows.md) even while the game is loading. The game still owns the buttons and decides when they accept input.
+
+* **Character select** places the controls and row of portraits about 9 cm in front of the character's plane. Three bands of scenery recede about 5, 10 and 15 cm behind it. The edge fades into a soft surround made from the current painting. The surround leaves the character, menu and account information out of the background. Random follows the painting the game chooses.
+* **Loading** brings the lettering, icons and spinner about 7 cm forward. GW2 supplies the animation, so the spinner may pause when the game stops sending updates.
+* **World map** keeps location marks and labels close to the terrain, about 2.4 cm above it. The controls painted after the map sit about 7.8 cm above the terrain. Drag and zoom the map as usual.
+
+These are center distances at typical viewing distances. The depth decreases on very near screens. The layers share the same sightline from the center of your seat. If you lean, the layers move slightly against each other. Recenter with **Ctrl+Alt+C** if you change seats.
+
+### Arriving in True VR Mode
+
+When the renderer recognizes the loading painting, it keeps the latest copy in the headset while the first playable stereo view warms up. The flat view of the destination on the monitor stays off the panel. The game keeps running during this interval. The panel fades away over about 220 ms once both eyes are ready. Closing the map now waits for a fresh stereo view before starting one fade. A cached view can disappear during the map animation, which used to make the map flash back into view. If you switched into True VR Mode while the map was open, preparing the world can take a few seconds.
+
+If the headset stays on the painting while the game is playable on the monitor, switching to **Depth Mode** or stopping VR releases it. A confirmed painting can wait longer than 20 seconds on a slow load. When only the game's loading flag is available, the hold still has a 20-second limit after arrival. A missed painting, an unsupported render path or entering VR after the load can leave a plain game panel. The add-on cannot reconstruct a loading image it never received.
+
+### How the layers work
+
+[PanelCapture](../src/PanelCapture.h) takes GPU copies between the game's drawing passes. It recognizes the order of the painting, character, map and UI draws on full-size targets. It checks which texture feeds the next pass. It does not need a list of waypoint icons or a copy of each backdrop. The character menu uses groups of painted cards, so particles in a group move together. The character occupies a separate depth plane. Its mesh remains part of GW2's character preview.
+
+The game sends complete layers together with the final image from the same frame. [PanelSurface](../src/PanelSurface.h) places them. [CurvedScreen](../src/CurvedScreen.cpp) finds the point on each layer seen by each eye and uses the image underneath to fill the area a raised label reveals. The panel still works if a layer is missing. Unsupported draw orders, multisampled targets and layers that exceed the allocation limits use one surface. Normal play keeps these copies on the GPU. The shipping build does not save screen images.
+
+[TravelScreen](../src/TravelScreen.h) distinguishes a confirmed painting from a brief loss of the world signal. It waits for the first refresh and two consecutive usable stereo frames. Requested lighting gets up to another 500 ms after the first pair. [VrStage](../src/VrStage.h) controls the fade and keeps closing map frames from overwriting the last complete map with the arriving flat scene.
+
+For the developer workflow, see [checking map travel](RecordingStorage.md#checking-character-select-loading-and-map-travel).
+
+## Earlier behavior in 0.9.49.20
 
 While travelling, the headset shows GW2’s own loading image against black. When the desktop enters the game, the panel holds its last loading image. The character may already be in the world during this interval. The add-on neither pauses the game nor moves the character. The full world map remains interactive.
 

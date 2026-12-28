@@ -1045,6 +1045,19 @@ void exerciseTravelScreen() {
     t.presented(1280,720,11,40000);
     expect(stereo(40500,false) && !t.hold(true,false,true,P::WorldMap,40512) && !hold(40524),
            "The optional lighting wait hid the world map");
+    using L=PanelLayers;
+    t.presented(2560,1440,12,42000,true);
+    expect(t.artwork && t.confirmed && t.classify(P::Loading,L::None)==P::Ordinary &&
+           t.classify(P::WorldMap,L::None)==P::Ordinary &&
+           t.classify(P::WorldMap,L::Map)==P::WorldMap &&
+           t.classify(P::Loading,L::Loading)==P::Loading,"An arrival hint overrode the actual passes");
+    expect(hold(42001) && hold(85000) && t.sequence==12 && stereo(85012,true) && !stereo(85032,true),
+           "A single verified painting did not last until two ready pairs");
+    t.presented(2560,1440,13,90000,true);
+    expect(hold(90001) && !hold(90200,P::CharacterSelect) && !t.artwork && !t.sequence,
+           "Logout did not replace loading art");
+    t.presented(2560,1440,14,91000,true);
+    expect(hold(91001) && !hold(91002,P::WorldMap),"A real map did not supersede the loading art");
 }
 
 void exerciseWorldTransitions(ID3D11Device* gpu) {

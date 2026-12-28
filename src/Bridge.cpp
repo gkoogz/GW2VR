@@ -120,6 +120,7 @@ struct Surface {
 
 // Theater: final, pre-HUD, linear depth, optional split HUD.
 // True VR: just the pointer depth tile and the split HUD.
+// Game panels: final colour and optionally the matching stacked snapshots.
 using Surfaces = std::array<Surface, 4>;
 struct Locks {
     Surfaces& planes;
@@ -345,6 +346,14 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         stereo = device.Get() == owner.Get();
     }
     const bool camera=motion.nativePair && stereo && panel==GamePanel::Ordinary;
+    auto layers=PanelLayers::None;
+    D3D11_TEXTURE2D_DESC atlas{};
+    if(!stereo && motion.panelAtlas && validLayers(motion.layers,panel,d.Width,d.Height)) {
+        atlas=descriptor(motion.panelAtlas);
+        if(simple(atlas) && atlas.Width==d.Width && atlas.Height==d.Height*unsigned(motion.layers) &&
+           atlas.Format==DXGI_FORMAT_B8G8R8A8_UNORM && matches(motion.panelAtlas,device.Get(),atlas))
+            layers=motion.layers;
+    }
     const bool pointing=camera && x>=0 && x<1 && y>=0 && y<1;
     auto transfer=d;
     PointerRect tile{};
@@ -382,7 +391,9 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     auto& out=pending?standby_:slot_;
     const bool trim=flatFrames_==90 && !stereo;
     if(trim) { world_.Reset(); depth_.Reset(); pendingCamera_={}; }
-    if (!out || (trim && out->planes[1].tex) || !matches(out->planes[0].tex.Get(), device.Get(), transfer) ||
+    if (!out || (trim && layers==PanelLayers::None && out->planes[1].tex) ||
+        (layers!=PanelLayers::None && !matches(out->planes[1].tex.Get(),device.Get(),atlas)) ||
+        !matches(out->planes[0].tex.Get(), device.Get(), transfer) ||
         (hud && !matches(out->planes[uiPlane].tex.Get(),device.Get(),ui)) ||
         (stereo && !camera && (!matches(out->planes[1].tex.Get(), device.Get(), descriptor(world_.Get())) ||
                     !matches(out->planes[2].tex.Get(), device.Get(), descriptor(depth_.Get()))))) {
@@ -390,6 +401,12 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         try {
             auto next = std::make_shared<SharedFrames>();
             next->planes[0].create(device.Get(), transfer);
+            if(layers!=PanelLayers::None) {
+                // A failed optional allocation must not take the primary
+                // picture, or the rest of the headset session, with it.
+                try {next->planes[1].create(device.Get(),atlas);}
+                catch(const std::exception&) {next->planes[1]={};layers=PanelLayers::None;}
+            }
             if (stereo && !camera) {
                 next->planes[1].create(device.Get(), descriptor(world_.Get()));
                 next->planes[2].create(device.Get(), descriptor(depth_.Get()));
@@ -405,7 +422,8 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         }
     }
     const bool uploadHud=hud && out->hud!=overlay.layout;
-    const auto copies=detail::transferPlanes(camera,stereo,pointing,uploadHud);
+    const auto copies=layers!=PanelLayers::None ? detail::TransferPlanes{0,2} :
+                      detail::transferPlanes(camera,stereo,pointing,uploadHud);
     Locks locks{out->planes};
     if (!locks.take(copies)) { ++skipped; return false; }
     ComPtr<ID3D11DeviceContext> ctx;
@@ -415,6 +433,7 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
                                UINT(tile.left+tile.cols),UINT(tile.top+tile.rows),1};
         ctx->CopySubresourceRegion(out->planes[0].tex.Get(),0,0,0,0,depth_.Get(),0,&region);
     } else if(!camera) ctx->CopyResource(out->planes[0].tex.Get(), game);
+    if(layers!=PanelLayers::None)ctx->CopyResource(out->planes[1].tex.Get(),motion.panelAtlas);
     if (stereo && !camera) {
         ctx->CopyResource(out->planes[1].tex.Get(), world_.Get());
         ctx->CopyResource(out->planes[2].tex.Get(), depth_.Get());
@@ -431,6 +450,7 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     out->info.edge=pointer_.at(now);
     out->info.mapped=mapped;
     out->info.panel=stereo?GamePanel::Ordinary:panel;
+    out->info.layers=layers;
     out->info.panelOpen=std::isfinite(motion.panelOpen)?std::clamp(motion.panelOpen,0.f,1.f):1.f;
     out->info.cameraOnly=camera;
     if(pointing) out->info.pointerTile=tile;
@@ -520,7 +540,9 @@ bool Bridge::Reader::transfer(const std::shared_ptr<SharedFrames>& packet,
     // A hidden mouse must not disable HUD updates or touch old pointer data.
     const bool pointer=camera && packet->info.pointerTile.cols>0;
     const bool downloadHud=hud && source_->copiedHud.lock()!=packet->hud;
-    const auto copies=detail::transferPlanes(camera,stereo,pointer,downloadHud);
+    const bool panels=packet->info.layers!=PanelLayers::None;
+    const auto copies=panels ? detail::TransferPlanes{0,2} :
+                      detail::transferPlanes(camera,stereo,pointer,downloadHud);
     Locks locks{source_->input};
     if (!locks.take(copies)) return false;
     for (size_t i=copies.first;i<copies.last;++i) {
@@ -538,6 +560,7 @@ bool Bridge::Reader::transfer(const std::shared_ptr<SharedFrames>& packet,
     frame.depth = pointer ? source_->views[0].Get() : stereo ? source_->views[2].Get() : nullptr;
     frame.hud=hud?packet->hud:nullptr;
     frame.hudColor=hud?source_->views[uiPlane].Get():nullptr;
+    frame.panelAtlas=panels?source_->views[1].Get():nullptr;
     return true;
 }
 

@@ -4,6 +4,7 @@
 #include "FlatNotice.h"
 #include "MenuCapture.h"
 #include "MenuFeed.h"
+#include "PanelCapture.h"
 #include "VrStage.h"
 #include "imgui.h"
 #include <algorithm>
@@ -144,6 +145,70 @@ void testLogic() {
     // A long gap between headset frames is one small step, not a jump.
     in.color=true;in.panel=P::WorldMap;now+=60000;in.now=now;v=s.step(in);
     expect(v.pane<.2f,"A suspended headset jumped");
+    // When a mode change has retired the last world on an open map,
+    // closing the map must not show a flat city during the next calibration.
+    s.reset();in={};in.color=true;in.panel=P::WorldMap;in.incoming=PanelLayers::Map;
+    v=run(300);
+    expect(v.pane==1 && s.takesImage(),"Did not accept the map after a mode change");
+    in.stored=in.incoming;in.incoming={};in.open=.2f;
+    v=run(500);
+    expect(v.pane==1 && !s.takesImage(),"Town replaced the map on the way out");
+    in.panel=P::Ordinary;
+    v=run(6000);
+    expect(v.pane==1 && !s.takesImage(),"Flat city during a cold return");
+    in.scene=in.live=true;
+    v=run(300);
+    expect(!v.covered() && !s.takesImage(),"Complete pair did not replace map");
+    // Observed on a warm map close. GW2's swoop finishes over the
+    // cached city, which is retired before the next pair is available.
+    // The map used to vanish, fade back to 86%, then vanish again.
+    s.reset();in={};in.color=in.scene=true;in.panel=P::WorldMap;
+    in.incoming=PanelLayers::Map;v=run(500);
+    in.stored=in.incoming;in.incoming={};
+    for(unsigned i=0;i<55;++i) {
+        in.open=1.f-float(i)/54;
+        v=run(11);
+        expect(v.pane==1 && !s.takesImage(),"Held scene began a premature map fade");
+    }
+    expect(v.room==1,"The old scene was visible when the game retired it");
+    in.panel=P::Ordinary;in.scene=false;
+    v=run(168);
+    expect(v.pane==1 && v.room==1 && !s.takesImage(),"Map blinked on loss of the city");
+    in.scene=true;
+    for(unsigned i=0;i<26;++i) {
+        in.live=i!=4 && i!=5;
+        const auto before=v.pane;
+        v=run(11);
+        expect(v.pane<=before && !s.takesImage(),"Map reappeared during the fade into stereo");
+    }
+    expect(!v.covered(),"Warm return did not finish");
+    // Unknown layers on a still-open map must follow the game again
+    // after a bounded gap, without affecting the cold return above.
+    in={};in.color=true;in.panel=P::WorldMap;in.stored=PanelLayers::Map;
+    v=run(710);
+    expect(!s.takesImage(),"Accepted the outgoing city while the map flag was stale");
+    v=run(260);
+    expect(s.takesImage(),"An unsupported map zoom stayed frozen");
+    for(bool theater:{false,true}) {
+        s.reset();in={};in.color=true;in.theater=theater;in.panel=P::CharacterSelect;
+        in.incoming=PanelLayers::Portrait;v=run(310);
+        expect(s.takesImage(),"The carousel was not accepted");
+        in.stored=in.incoming;in.incoming={};in.panel=theater?P::Ordinary:P::Loading;
+        v=run(340);
+        expect(v.pane==1 && !s.takesImage(),"A short painting switch went black");
+        in.incoming=PanelLayers::Loading;in.panel=P::Loading;v=run(11);
+        expect(s.takesImage(),"Delayed a real loading card");
+        in.incoming={};v=run(550);
+        expect(s.takesImage(),"A change of painting held the old screen forever");
+    }
+    in={};in.color=true;in.stored=PanelLayers::Map;
+    in.live=in.scene=false;
+    in.panel=P::Loading;in.incoming=PanelLayers::Loading;
+    v=run(300);
+    expect(v.pane==1 && s.takesImage(),"Travel painting did not replace map");
+    in.panel=P::CharacterSelect;in.incoming=PanelLayers::Portrait;
+    v=run(300);
+    expect(v.pane==1 && s.takesImage(),"Character select was blocked by held art");
     std::puts("PASS: startup, map, travel, arrival, stall and failed return without a flat screen.");
 }
 
@@ -153,6 +218,216 @@ std::vector<uint32_t> chart(unsigned w,unsigned h) {
     for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)
         p[size_t(y)*w+x]=0xff000000u|(40+x*180/w)|((40+y*180/h)<<8)|((60+(x+y)*140/(w+h))<<16);
     return p;
+}
+// Exercise the same DrawIndexed observer as the game. Each native paint
+// leaves a different colour. Read every row back to catch incorrect draw
+// boundaries, cross-target copies, missing strips and cross-frame reuse.
+void testCapture(Gpu& game,Gpu& other) {
+    using L=PanelLayers;
+    constexpr unsigned w=320,h=180;
+    const auto format=DXGI_FORMAT_B8G8R8A8_UNORM;
+    const auto make=[&](unsigned width,unsigned height) {
+        return game.texture(width,height,format,D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE);
+    };
+    const auto surface=make(w,h),final=make(w,h),swatch=make(4,4),art=make(1024,512),
+        edge=make(1024,32),icon=make(16,32),offscreen=make(64,64);
+    auto* ctx=game.ctx.Get();
+    ComPtr<ID3D11Buffer> vb;
+    D3D11_BUFFER_DESC d{};
+    d.ByteWidth=512;d.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+    expect(SUCCEEDED(game.device->CreateBuffer(&d,nullptr,&vb)),"Panel input");
+    PanelCapture collector;
+    auto start=[&](bool map=false){collector.begin(game.device.Get(),w,h,map);};
+    auto draw=[&](const ComPtr<ID3D11Texture2D>& dest,unsigned stride,const ComPtr<ID3D11Texture2D>& source,
+                  unsigned fill,unsigned count=6) {
+        ComPtr<ID3D11RenderTargetView> out;
+        ComPtr<ID3D11ShaderResourceView> in;
+        expect(SUCCEEDED(game.device->CreateRenderTargetView(dest.Get(),nullptr,&out)),"Panel output");
+        expect(SUCCEEDED(game.device->CreateShaderResourceView(source.Get(),nullptr,&in)),"Panel source");
+        ctx->OMSetRenderTargets(1,out.GetAddressOf(),nullptr);
+        ctx->PSSetShaderResources(0,1,in.GetAddressOf());
+        const UINT offset=0;
+        ctx->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&offset);
+        PanelCapture::observe(other.ctx.Get(),count);
+        PanelCapture::observe(ctx,count);
+        ComPtr<ID3D11RenderTargetView> bound;
+        ctx->OMGetRenderTargets(1,&bound,nullptr);
+        expect(bound==out,"The collector changed game state");
+        const float colour[]{fill/255.f,0,0,1};
+        ctx->ClearRenderTargetView(out.Get(),colour);
+    };
+    auto check=[&](L layers,std::initializer_list<unsigned> values){
+        collector.finish();
+        expect(collector.layers()==layers && values.size()==unsigned(layers),"Wrong screen pass");
+        if(!values.size()){expect(!collector.pixels(),"Stale panel");return;}
+        const auto pixels=game.read(collector.pixels());
+        unsigned i=0;
+        for(auto value:values) {
+            const size_t from=size_t(i++)*w*h;
+            expect(channel(pixels.at(from),2)==value && channel(pixels.at(from+w*h-1),2)==value,
+                   "Wrong pixels in a panel row");
+        }
+    };
+    for(bool map:{false,true}) {
+        start(map);
+        draw(surface,56,swatch,1);
+        draw(surface,56,art,2);
+        draw(surface,56,edge,3);
+        draw(surface,56,edge,4);
+        draw(surface,map?80:32,icon,5);
+        check(L::Loading,{4});
+    }
+    start(true);
+    draw(surface,72,art,7);
+    draw(surface,64,art,8);
+    draw(offscreen,32,art,9);
+    draw(surface,32,icon,10);
+    draw(final,32,icon,11);
+    draw(final,32,surface,12);
+    draw(final,32,icon,13);
+    check(L::Map,{8,12});
+    for(unsigned cards:{14,10}) {
+        start();
+        for(unsigned i=1;i<=cards;++i)draw(surface,72,art,i);
+        draw(offscreen,56,icon,19,150);
+        draw(surface,40,icon,20,48);
+        draw(surface,56,icon,21,24);
+        draw(final,12,surface,22);
+        draw(final,12,art,23);
+        draw(final,32,icon,24);
+        check(L::Portrait,{2,cards==14?10u:7u,cards,21,23});
+    }
+    // A new theme starts with a longer run of masks. Don't invert
+    // the first two banks when the last theme had a shorter prelude.
+    start();
+    for(unsigned i=1;i<=12;++i)draw(surface,72,i<8?icon:art,i);
+    draw(surface,56,icon,20,48);
+    draw(final,12,surface,21);
+    draw(final,32,icon,22);
+    check(L::Portrait,{8,8,12,20,21});
+    start(true);
+    draw(surface,72,art,1);draw(surface,32,icon,2);
+    check(L::None,{});
+    start(true);
+    draw(final,32,surface,3);draw(final,32,icon,4);
+    check(L::None,{});
+    start();
+    draw(surface,56,swatch,1);draw(final,56,art,2);draw(final,32,icon,3);
+    check(L::None,{});
+    collector.reset();
+    ctx->ClearState();
+    std::puts("PASS: Loading matte, map tiles, markers, three landscape depths and actor passes stay in one frame.");
+}
+void testRelief(Gpu& gpu) {
+    using L=PanelLayers;
+    const auto desk=PanelSurface::flat(1.6f,2.8f,2.f,-.1f);
+    const auto corner=desk.placed(1,0);
+    expect(std::abs(corner.x-1.4f)<1.e-5f && std::abs(corner.y-.775f)<1.e-5f &&
+           corner.z==2,"Manual flat screen changed its dimensions");
+    expect(!validLayers(L::Map,GamePanel::CharacterSelect,2560,1440) &&
+           !validLayers(L::Portrait,GamePanel::CharacterSelect,7680,4320) &&
+           validLayers(L::Portrait,GamePanel::CharacterSelect,3840,2160) &&
+           !validLayers(L::Loading,GamePanel::Loading,0,100),"Invalid transfer size");
+    CurvedScreen compositor;
+    expect(compositor.init(gpu.device.Get()),"Sheet shader compilation failed");
+    constexpr unsigned w=640,h=360;
+    Target out(gpu,900,600);
+    PanelImages book;
+    unsigned checked=0;
+    float worst=0,largest=0;
+    for(auto layers:{L::Portrait,L::Loading,L::Map}) {
+        const unsigned count=PanelSurface::passes(layers);
+        std::vector<uint32_t> paper(size_t(w)*h,0xff141414u),strip;
+        const unsigned x0=312;
+        unsigned row[5]{};
+        for(unsigned pass=0;pass<count;++pass) {
+            const auto y0=row[pass]=h/2+26*pass-13*(count-1);
+            for(unsigned y=y0-6;y<y0+6;++y)for(unsigned x=x0-6;x<x0+6;++x)paper[size_t(y)*w+x]=0xffeeeeeeu;
+            // Row 3 has the actor. Row 4 is the same image after grading.
+            if(pass+1<count)strip.insert(strip.end(),paper.begin(),paper.end());
+            if(layers==L::Portrait && pass==3)strip.insert(strip.end(),paper.begin(),paper.end());
+        }
+        auto atlas=gpu.texture(w,h*unsigned(layers),DXGI_FORMAT_B8G8R8A8_UNORM,D3D11_BIND_SHADER_RESOURCE,strip.data());
+        ComPtr<ID3D11ShaderResourceView> view;
+        expect(SUCCEEDED(gpu.device->CreateShaderResourceView(atlas.Get(),nullptr,&view)),"Strip view");
+        auto back=gpu.texture(w,h,DXGI_FORMAT_B8G8R8A8_UNORM,D3D11_BIND_SHADER_RESOURCE,paper.data());
+        ScreenImage surface;
+        expect(surface.store(gpu.device.Get(),gpu.ctx.Get(),back.Get()),"Final picture");
+        expect(book.store(gpu.device.Get(),gpu.ctx.Get(),view.Get(),layers,w,h),"Layer store");
+        CurvedScreen::Sheet sheet;
+        sheet.image=surface.view();sheet.width=w;sheet.height=h;sheet.images=&book;sheet.scale=1.37f;
+        for(float curve:{0.f,40.f,100.f})for(float lean:{-.24f,0.f,.24f}) {
+            sheet.panel=HudPlacement::fit(float(w)/h,95,49,curve,.2f,.11f,26);
+            const auto e=eye(.055f,-.15f,lean/sheet.scale);
+            out.clear();
+            expect(compositor.sheet(gpu.ctx.Get(),out.view.Get(),out.w,out.h,e,sheet),"Lifted sheet");
+            const auto pixels=out.read();
+            const auto xy=[&](float u,float v,unsigned layer) {
+                const auto plane=PanelSurface::plane(sheet.panel,layers,layer);
+                float m[16];expect(plane.matrix(e,sheet.scale,m),"Layer transform");
+                const auto p=plane.point(u,v);
+                float clip[4];
+                for(int i=0;i<4;++i)clip[i]=p.x*m[i]+p.y*m[4+i]+m[8+i]+p.z*m[12+i];
+                return std::pair{(clip[0]/clip[3]*.5f+.5f)*out.w,(.5f-clip[1]/clip[3]*.5f)*out.h};
+            };
+            for(unsigned i=0;i<count;++i) {
+                const auto [px,py]=xy(float(x0)/w,float(row[i])/h,i);
+                const auto [fx,fy]=xy(float(x0)/w,float(row[i])/h,0);
+                const float shift=std::hypot(px-fx,py-fy);
+                if(!lean)expect(shift<.001f,"A button moved off its registered UV");
+                largest=std::max(largest,shift);
+                float xsum=0,ysum=0,sum=0;
+                for(int y=int(py)-9;y<=int(py)+9;++y)for(int x=int(px)-9;x<=int(px)+9;++x) {
+                    const float weight=std::max(0.f,float(channel(pixels.at(size_t(y)*out.w+x),0))-22);
+                    xsum+=(x+.5f)*weight;ysum+=(y+.5f)*weight;sum+=weight;
+                }
+                expect(sum>500,"Missing layer marker");
+                worst=std::max(worst,std::hypot(xsum/sum-px,ysum/sum-py));
+                ++checked;
+            }
+        }
+        expect(!book.store(gpu.device.Get(),gpu.ctx.Get(),view.Get(),layers,w-1,h) && !book.view() &&
+               book.layers()==L::None,"Bad dimensions reused a stale depth stack");
+    }
+    std::printf("Relief: %u samples. Peak measured error %.3f px across %.3f px of relative motion.\n",checked,worst,largest);
+    expect(checked==90 && worst<.6f && largest>2.f,"Depth mismatch or flat stack");
+}
+void testUnpaintedSky(Gpu& gpu) {
+    // A complete middle coat replaces a sky painted only in the upper
+    // half. The finished image is uniform, even at sub-pixel positions
+    // along the horizon. Lean through that edge in both directions.
+    constexpr unsigned w=640,h=360;
+    constexpr auto colour=0xffb381efu;
+    auto layers=PanelLayers::Portrait;
+    std::vector<uint32_t> stack(w*h*5,colour);
+    std::fill(stack.begin()+w*h/2,stack.begin()+w*h,0xff000000u);
+    const auto format=DXGI_FORMAT_B8G8R8A8_UNORM;
+    const auto atlas=gpu.texture(w,5*h,format,D3D11_BIND_SHADER_RESOURCE,stack.data());
+    const auto final=gpu.texture(w,h,format,D3D11_BIND_SHADER_RESOURCE,stack.data()+w*h);
+    ComPtr<ID3D11ShaderResourceView> view;
+    expect(SUCCEEDED(gpu.device->CreateShaderResourceView(atlas.Get(),nullptr,&view)),"Partial sky");
+    PanelImages book;ScreenImage image;
+    expect(book.store(gpu.device.Get(),gpu.ctx.Get(),view.Get(),layers,w,h),"Partial sky book");
+    expect(image.store(gpu.device.Get(),gpu.ctx.Get(),final.Get()),"Partial sky final");
+    CurvedScreen screen;expect(screen.init(gpu.device.Get()),"Partial sky shader");
+    Target target(gpu,820,640);
+    CurvedScreen::Sheet sheet;
+    sheet.panel=HudPlacement::fit(float(w)/h,97,41,40,.12f,.02f,15);
+    sheet.image=image.view();sheet.width=w;sheet.height=h;sheet.images=&book;
+    int worst=0;
+    for(float y:{-.24f,-.12f,-.032f,0.f,.032f,.12f,.24f}) {
+        auto e=eye(.05f,-.11f,.03f);
+        e.position[1]=y;
+        target.clear();
+        expect(screen.sheet(gpu.ctx.Get(),target.view.Get(),target.w,target.h,e,sheet),"Missing partial sky");
+        const auto pixels=target.read();
+        const auto middle=pixels[size_t(target.h/3)*target.w+target.w/2];
+        expect(channel(middle,2)>215,"Missing sky");
+        for(unsigned j=target.h/3;j<target.h*2/3;++j)for(unsigned i=target.w/3;i<target.w*2/3;++i)
+            worst=std::max(worst,difference(middle,pixels[size_t(j)*target.w+i]));
+    }
+    std::printf("Partial sky, seven heights, peak seam %d / 255.\n",worst);
+    expect(worst<4,"A lean opened the unpainted horizon");
 }
 void testPlacement(Gpu& gpu) {
     constexpr unsigned w=1280,h=720;
@@ -432,6 +707,9 @@ int main(int argc,char** argv) try {
     if(argc==3 && !std::strcmp(argv[1],"--card")) {testCard(game,argv[2]);return 0;}
     testCard(game,nullptr);
     testLogic();
+    testCapture(game,headset);
+    testRelief(headset);
+    testUnpaintedSky(headset);
     testPlacement(headset);
     testRoom(headset);
     testMenus(game,headset);

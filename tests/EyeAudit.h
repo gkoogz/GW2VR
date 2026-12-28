@@ -717,6 +717,12 @@ public:
         return {(river?-1.23f:0.f)+yaw[stepIndex],(river?-.12f:0.f)+pitch[stepIndex]};
     }
     void begin(bool valid,unsigned index,Eye& eye,const good_render::Camera& cam,bool fresh=true) {
+#ifdef GW2VR_FRAME_AUDIT
+        // A panel run only observes the menus and transition, with a
+        // stationary world. It must not begin a second scripted sweep.
+        static const bool panels=GetFileAttributesA(GW2VR_AUDIT_DIR "panel-eyes")!=INVALID_FILE_ATTRIBUTES;
+        if(panels) {record=false;return;}
+#endif
         if(!index) {
             record=false;
             const auto now=GetTickCount64();

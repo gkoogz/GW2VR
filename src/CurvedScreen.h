@@ -1,5 +1,5 @@
 #pragma once
-#include "HudPlacement.h"
+#include "PanelSurface.h"
 #include <d3d11.h>
 #include <wrl/client.h>
 
@@ -23,6 +23,23 @@ private:
     DXGI_FORMAT format_{};
 };
 
+// The game transfers a full-height strip using one keyed texture. On the
+// headset GPU split it into independent array slices *before* filtering.
+// Even the coarsest mip used for the sky cannot bleed into the next row.
+class PanelImages {
+public:
+    bool store(ID3D11Device*,ID3D11DeviceContext*,ID3D11ShaderResourceView*,
+               PanelLayers,unsigned width,unsigned height) noexcept;
+    void reset() noexcept {*this={};}
+    PanelLayers layers() const noexcept {return layers_;}
+    ID3D11ShaderResourceView* view() const noexcept {return view_.Get();}
+private:
+    Microsoft::WRL::ComPtr<ID3D11Texture2D> texture_;
+    Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> view_;
+    unsigned width_{},height_{},mips_{};
+    PanelLayers layers_{};
+};
+
 // Draws whole images on exactly the sheet used by the game HUD, for the
 // world map, loading pictures and Nexus windows. Also draws the plain
 // room that surrounds them when there is no world to stand in.
@@ -37,10 +54,12 @@ public:
         bool transparent{};              // premultiplied display RGB with coverage
         float bounds[4]{0,0,1,1};        // used part of the image, in UV
         float cursorX=-1,cursorY=-1;     // normalized client position
+        const PanelImages* images{};     // optional same-Present intermediate pictures
     };
     bool init(ID3D11Device*) noexcept;
     bool sheet(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,const Eye&,const Sheet&) noexcept;
-    bool room(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,const Eye&,float scale,float opacity) noexcept;
+    bool room(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,const Eye&,float scale,float opacity,
+              const Sheet* backdrop=nullptr) noexcept;
 private:
     struct Params;
     void begin(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,const Params&) noexcept;

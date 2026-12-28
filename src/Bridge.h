@@ -36,6 +36,8 @@ struct ViewMotion {
     bool mousePan{};
     float confirmed{};
     float panelOpen=1; // the game's own map animation, 0 closed to 1 open
+    PanelLayers layers{};
+    ID3D11Texture2D* panelAtlas{}; // borrowed only through publish()
 };
 
 struct FrameInfo {
@@ -59,6 +61,7 @@ struct FrameInfo {
     PointerGrid grid{};
     PointerRect pointerTile{};
     uint32_t map{}; // GW2 map number, 0 if this path does not know it
+    PanelLayers layers{};
 };
 
 struct SharedFrames;
@@ -87,6 +90,7 @@ struct Sample {
     bool observerLight{}; // world contains the paired directional correction
     std::shared_ptr<const HudFrame> hud;
     ComPtr<ID3D11ShaderResourceView> hudColor;
+    ComPtr<ID3D11ShaderResourceView> panelAtlas;
 };
 
 // Single producer (GW2), single consumer (OpenXR). The CPU lock only protects

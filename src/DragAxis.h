@@ -248,6 +248,10 @@ inline std::atomic<bool> worldPointer{};
 // Menu clicks are physical client coordinates. They may hit a Windows
 // pane, but must never arm a world pick, camera turn or skill correction.
 inline std::atomic<bool> menuPointer{};
+// The client cursor is the hand throughout a game screen. Keep only
+// desktop-window routing active. No steering, wheel capture, free look,
+// or targeting is permitted to rewrite map/character selection input.
+inline std::atomic<bool> sheetInput{};
 inline std::atomic<PointerInput> pointerField{};
 // Immutable 4x4 hit coverage only. No D3D resources on the message queue.
 // Re-test each actual mouse position, including the one just before a tap.
@@ -1535,11 +1539,13 @@ inline bool deliverRightTap(HWND w,const MSG& down,bool panel,MSG& msg) noexcept
 struct KeptRight {
     MSG down{};
     int travel{};
-    bool go{};
-    void set(const MSG& m) noexcept {down=m;travel=0;go=false;grip.kept=true;surface.keepRight(true);}
+    bool go{},outsideSheet{};
+    void set(const MSG& m,bool onSheet=false) noexcept {
+        down=m;travel=0;go=false;outsideSheet=onSheet;grip.kept=true;surface.keepRight(true);
+    }
     void clear(bool given=false) noexcept {
         if(down.hwnd) {grip.kept=false;surface.keepRight(false);}
-        down={};travel=0;go=given;
+        down={};travel=0;go=given;outsideSheet=false;
     }
 };
 inline thread_local KeptRight keptRight{};
@@ -2084,7 +2090,7 @@ inline pane::SurfaceHand::Around around(HWND w,bool steering,const MSG* msg=null
     const bool game=worldPointer.load();
     a.pointer=(game || menuPointer) && active(w);
     a.relative=game && hand.relative();
-    a.menu=!game && menuPointer && pane::hub.menuOpen;
+    a.menu=!game && menuPointer && (sheetInput || pane::hub.menuOpen);
     a.gameButton=physicalButtons || gameLeft;
     a.grip=steering || grip.owns(w);
     // Without a registered hand the Windows cursor is the hand.
@@ -2183,12 +2189,19 @@ inline bool surfaceMessage(HWND w,MSG& msg) noexcept {
     const bool taken=surface.message(code,msg.wParam,surfaceScene,a);
     settleHand(w,away,a);
     if(taken)return eat();
+    // On a game screen the steering hook is deliberately bypassed. Keep
+    // ownership of an outside press through release here, even if travel
+    // finishes mid-drag. The resting client pixel is never a map target.
+    if(sheetInput && (code==WM_RBUTTONDOWN || code==WM_RBUTTONDBLCLK) && surface.aside()) {
+        keptRight.set(msg,true);
+        return eat();
+    }
     if(!keptRight.down.hwnd)return false;
     if(code==WM_RBUTTONUP || (code==WM_MOUSEMOVE && !right)) {
         keptRight.clear();
         return code==WM_RBUTTONUP && eat();
     }
-    if(code==WM_MOUSEMOVE && keptRight.travel>3) {
+    if(code==WM_MOUSEMOVE && keptRight.travel>3 && !keptRight.outsideSheet && !sheetInput) {
         msg.message=keptRight.down.message;msg.lParam=keptRight.down.lParam;
         msg.wParam|=MK_RBUTTON;
         keptRight.clear(true);
@@ -2344,6 +2357,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             if(!resumed && surfacesOpen() && !owed && surfaceMessage(window,msg))return forward();
             if(!resumed && (msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONDBLCLK))gameLeft|=2;
             if(!resumed && msg.message==WM_LBUTTONUP)gameLeft&=~2u;
+            if(sheetInput && !resumed && !owed)return forward();
             if(!resumed && queueBehindCast(window,msg))return forward();
             // Observe before a split hold masks MK_RBUTTON. Leave wheel
             // delivery, direction and magnitude entirely under GW2 control.
@@ -2564,12 +2578,17 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
         // A floating window takes its part before anybody else looks.
         const bool surfaces=foreground && !fromHead && surfacesOpen();
         if(surfaces) {
-            if(surfacePacket(window,m,steers()))
+            if(surfacePacket(window,m,!sheetInput && steers()))
                 std::memcpy(static_cast<BYTE*>(data)+offsetof(RAWINPUT,data),&m,sizeof(m));
             left=held(VK_LBUTTON);
         }
         if(foreground && !fromHead && (m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN))gameLeft|=1;
         if(foreground && !fromHead && (m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_UP))gameLeft&=~1u;
+        if(sheetInput && !fromHead) {
+            if(surfaces && !surface.away())surfaceMoved(window,around(window,false),false,m);
+            SetLastError(error);
+            return bytes;
+        }
         // Some clients read the wheel here. The paired window packet can
         // refresh the timestamp but cannot double a measured zoom.
         if(foreground && (m.usButtonFlags&RI_MOUSE_WHEEL) && m.usButtonData)
@@ -2683,8 +2702,10 @@ inline void choose(bool guard,bool wait) noexcept {
     menuGuard=guard;aimSettle=wait;
     if(!guard)popup.clear();
 }
-inline void enableFor(HWND window) noexcept {
-    if(window!=gameWindow.load()) {
+inline void enableFor(HWND window,bool sheet=false) noexcept {
+    const bool changed=window!=gameWindow.load();
+    const bool routeChanged=sheetInput.exchange(window && sheet)!=(window && sheet);
+    if(changed || routeChanged) {
         tap.abandon();popup.clear();
         if(settle.due)startCast(settle.window());
         actions.gameplay=false;
@@ -2698,7 +2719,10 @@ inline void enableFor(HWND window) noexcept {
         manualDrag=false;
         movedWhileHidden=false;
         lastDragMotion=0;
-        surface.lost();gameLeft=0;gw2vr::hostlink::mouseAway=false;
+        // A window drag can span a loading screen. Reset only the
+        // in-game controls when the app and window are unchanged.
+        if(changed) {surface.lost();gameLeft=0;gw2vr::hostlink::mouseAway=false;}
+        if(routeChanged)physicalButtons=pressKeys=0;
     }
     if(window && window!=gameWindow.load()) {
         if(!gazeMessage) gazeMessage=RegisterWindowMessageW(L"GW2VR.Geometry.CameraMotion.1");

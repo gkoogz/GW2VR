@@ -2,6 +2,10 @@
 
 The game HUD and 3D labels start enabled in both **Fixed Mode** and **Orbit mode**. Face your keyboard and press **Ctrl+Alt+C** to center the interface. Glance down for health and skills. The corners of the HUD stay in the same place relative to your seat when you turn the game camera. You can look away from them.
 
+## Before you enter the world
+
+[Character select, loading screens and the map](MapTravel.md) use the same golden beam as the game. With desktop windows enabled, move beyond the game edge to reach one. The layered pictures work automatically. There is no separate setup for each background.
+
 ## Adjust the view
 
 Open **Ctrl+Alt+V → Interface**. The section heading names the view you are adjusting. **True VR HUD** is shared by Fixed and Orbit. **Depth Mode theater** has its own saved settings. Switching modes restores that mode's size, height, distance, curvature, HUD visibility, label depth and name size. With VR stopped, the controls follow the last selected mode.
@@ -13,15 +17,17 @@ Open **Ctrl+Alt+V → Interface**. The section heading names the view you are ad
 | **Show the game HUD** | Shows the game controls, including the skill bar. Turn this off to see just the world and any enabled 3D labels. |
 | **Size** | Scales the whole interface from 70% to 130% around its lower edge. At the 16:9 defaults the upper center sits 20° above seated eye level. Camera distance and eye resolution stay the same. |
 | **HUD curvature** | The default 40% gives the HUD a gentle curve in both directions. The outer columns keep the same physical height as the middle. At 100% the surface faces your seat everywhere. Use 0% for a flat HUD. |
-| **Height** | Moves the whole HUD with the bar. The lower center ranges from 32° to 67° below level. Decrease it to raise the controls. Increase it to leave more room for the character. The default lower edge is 51.5° below level. Skill centers sit about 48° below level. |
+| **Tilt** | Rotates the whole HUD. The lower center ranges from 0° to 88° below level before any height or distance adjustment. The default lower edge is 51.5° below level. Skill centers sit about 48° below level. |
+| **Height** | Raises or lowers the whole interface by up to 1.25 m without rotating it. |
+| **Bulge** | At 0% the outer columns and center have the same height. Raising it bows the middle of the top up and the middle of the bottom down. |
 | **Forward / back** | Slides the whole HUD along the floor, from 0.6 m closer to 2 m further away. It keeps its real size and height, so it looks smaller from further away. Beyond about 0.7 m the lower edge rises so far that the mouse can no longer aim at the ground right at your character's feet. |
-| **Reset HUD position** | Restores size, height, distance and curvature. Use **Ctrl+Alt+C** to change where the desk faces. |
+| **Reset HUD position** | Restores size, tilt, height, distance, bulge and curvature. Use **Ctrl+Alt+C** to change where the desk faces. |
 | **Names and damage numbers in 3D** | Uses GW2's distance when available and estimates depth for other supported text. Turn it off to hide those labels. Unrecognized text can still appear on the HUD. |
 | **Name size** | Adjusts native names and their attached details together from 75% to 200%. The default is 100%. Damage numbers keep their own animation scale. |
 
 ### Depth Mode theater
 
-At 100% size and 0% curvature, the screen fits the overlapping view of both eyes at a distance of 2 m. **Size** scales the picture from 70% to 130%. **Height** angles the center up or down by up to 30°. Positive values lower it. **Forward / back** moves the screen from 0.6 m closer to 2 m farther away. **HUD curvature** bends the game picture, HUD and pointer surface together. You can adjust the screen even with the game HUD hidden. **Reset HUD position** resets only the current view's four placement controls.
+At 100% size and 0% curvature, the screen fits the overlapping view of both eyes at a distance of 2 m. **Size** scales the picture from 70% to 130%. **Tilt** angles the center up or down by up to 60°. Positive values lower it. **Height** moves the screen vertically. **Forward / back** moves it from 0.6 m closer to 2 m farther away. **HUD curvature** bends the game picture, HUD and pointer surface together. **Bulge** makes the middle taller. You can adjust the screen even with the game HUD hidden. **Reset HUD position** resets only the current view's placement controls.
 
 **Names and damage numbers in 3D** uses the same label recognition as True VR. When a label has a depth estimate, the two eyes place it at the corresponding point in the stereo picture. Turning the option off leaves text in the original game HUD. If a frame lacks a usable separate HUD, Depth Mode can show the original HUD for that frame. **Name size** affects the separated names and their attached details.
 

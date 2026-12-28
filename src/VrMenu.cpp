@@ -487,12 +487,13 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
         "A card in the middle of the monitor with a button to exit VR. The headset never shows it.");
     section("Desktop windows");
     out.changed|=check("Windows in VR",s.panes,
-        "Shows the open windows of your PC beside the game, in both True VR modes. You can place, resize and close them.");
+        "Place and use desktop windows beside the game, even on the map, at character select and during loading.");
     if(s.panes) {
         const auto& key=s.keys[size_t(KeyAction::Windows)];
+        const bool available=v.busy && !v.stopping && !s.demo;
         if(v.state.panes.failed) note((std::string("Off until VR starts again. ")+(v.state.panes.reason?v.state.panes.reason:"")).c_str(),amber);
         else if(!s.worldCursor) note("This needs the 3D pointer, see Mouse.",amber);
-        else if(!(v.busy && v.running>0)) note(key?("In True VR, press "+Hotkeys::name(key)+" to see them.").c_str():"Set a key for them under Keys.");
+        else if(!available) note(key?("In VR, press "+Hotkeys::name(key)+" to see them.").c_str():"Set a key for them under Keys.");
         else {
             if(ImGui::Button("Show my windows"))out.windows=true;
             tip("Closes this menu and shows them in a row in front of you.");
@@ -504,7 +505,7 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
         out.changed|=check("Click and type in my windows",s.paneInput,
             "Click inside a window to use it. Then your keyboard and mouse belong to it, and the game does not hear them. "
             "Click outside the windows or press Alt+Tab to go back to the game.");
-        if(s.paneAltTab && v.busy && v.running>0 && !v.state.panes.failed) {
+        if(s.paneAltTab && available && !v.state.panes.failed) {
             if(v.altTab==pane::AltTab::GameReads)
                 note(("Guild Wars 2 reads the keyboard itself, so Alt+Tab stays with Windows."+
                       (key?" Use "+Hotkeys::name(key)+".":std::string{})).c_str(),amber);

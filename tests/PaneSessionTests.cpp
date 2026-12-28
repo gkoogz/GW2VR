@@ -4,6 +4,7 @@
 // window is looked at, no hook is set, no key is registered, and the mouse
 // is never touched.
 #include "Session.h"
+#include "PanelSurface.h"
 #include "ReferenceFrame.h"
 #include "TestDevice.h"
 #include "FakeXR.h"
@@ -226,7 +227,19 @@ struct Rig{
     LUID id{};
     Way way;
     ReferenceFrame frame;
-    ComPtr<ID3D11Texture2D> picture;
+    ComPtr<ID3D11Texture2D> picture,painting;
+    ViewMotion sheetMotion{};
+    float pointerX=-1,pointerY=-1;
+    void paint(PanelLayers stack) {
+        D3D11_TEXTURE2D_DESC d{};picture->GetDesc(&d);
+        d.Height*=unsigned(stack);
+        d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        const std::vector<uint32_t> blue(size_t(d.Width)*d.Height,0xff102040u);
+        const D3D11_SUBRESOURCE_DATA data{blue.data(),d.Width*4,0};
+        check(device->CreateTexture2D(&d,&data,painting.ReleaseAndGetAddressOf()),"Test painting");
+        sheetMotion.layers=stack;
+        sheetMotion.panelAtlas=painting.Get();
+    }
     Settings s;
     Session xr;
     bool playing=true;                     // the game delivers frames
@@ -294,7 +307,11 @@ struct Rig{
     void play() {
         if(playing) {
             hub.lease.game=GetTickCount64();
-            if(way==Way::Stage && xr.capturing()) {xr.bridge.publish(picture.Get(),-1,-1);ctx->Flush();}
+            if(way==Way::Stage && xr.capturing()) {
+                xr.bridge.publish(picture.Get(),pointerX,pointerY,DeskDrag::Disabled,false,{},sheetMotion,
+                    panelFor(sheetMotion.layers,GamePanel::Ordinary));
+                ctx->Flush();
+            }
         }
         Sleep(4);
     }
@@ -541,6 +558,57 @@ void places(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
     expect(r.xr.status().panes.opened==1 && !r.xr.status().panes.failed,"The counts are wrong");
 }
 
+// Real session and hand-off between all three game pictures. Exercise
+// window hit testing without ever opening or reading a Windows desktop.
+void paintings(ID3D11Device* device,ID3D11DeviceContext* ctx) {
+    Rig r(device,ctx,Way::Stage,true);
+    r.s.hudLift=.1f;
+    r.xr.configure(r.s);
+    r.pointerX=.43f;r.pointerY=.41f;
+    const auto painted=[&](PanelLayers layers) {
+        r.paint(layers);
+        const auto hud=PanelSurface::hand(r.s.hudPlacement(640.f/360),layers,false);
+        const auto target=hud.placed(r.pointerX,r.pointerY);
+        r.until([&] {
+            const auto s=r.scene();
+            const auto p=s.sheet.point(r.pointerX,r.pointerY);
+            return s.pointer && s.gold.valid && std::abs(s.gold.u-r.pointerX)<.0001f &&
+                std::abs(s.gold.v-r.pointerY)<.0001f &&
+                std::hypot(p.x-target.x,p.y-target.y,p.z-target.z)<.0002f;
+        },"The game screen and the window hit test disagree");
+        const auto eyes=r.settled(5);
+        expect(r.xr.status().stage && eyes.w,"The panel went back to a quad");
+        for(int e=0;e<2;++e) {
+            float x,y;
+            project(eyes,e,r.scene().sheet.point(r.pointerX,r.pointerY),0,x,y);
+            unsigned warm=0;
+            for(int j=int(y)-12;j<=int(y)+12;++j)for(int i=int(x)-12;i<=int(x)+12;++i)
+                if(i>=0 && j>=0 && i<int(eyes.w) && j<int(eyes.h)) {
+                    const auto* px=eyes.at(e,i,j);
+                    warm+=px[0]>px[2]+30 && px[0]>px[1]+8;
+                }
+            expect(warm>=3,"The game screen did not get the gold tip in both eyes");
+        }
+    };
+    for(auto l:{PanelLayers::Portrait,PanelLayers::Loading,PanelLayers::Map})painted(l);
+    r.openFirst();
+    const auto s=r.scene();
+    const auto* w=r.window(s);
+    expect(w!=nullptr,"No window in front of the map");
+    Sight ray;
+    direction(w->place.point(.5f,.5f),ray.yaw,ray.pitch);
+    expect(onSheet(s,ray,r.pointerX,r.pointerY),"The window is outside the map");
+    for(auto l:{PanelLayers::Map,PanelLayers::Loading,PanelLayers::Portrait}) {
+        r.paint(l);
+        r.settled(6);
+        r.until([&] {
+            const auto sc=r.scene();
+            return sc.pointer && sc.gold.valid && std::abs(sc.gold.u-r.pointerX)<.0001f && hub.under &&
+                hit(sc,sc.gold.sight).part==Part::Content;
+        },"A game screen trapped the laser behind the window");
+    }
+    std::puts("PASS: The gold ray is on the map, loading screen and character select, and reaches a window over each.");
+}
 // An add-on window lies behind a window, in the picture and for a click.
 void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
     Rig r(device,ctx,way,true);
@@ -1080,6 +1148,7 @@ int main(int argc,char** argv) try {
         if(wanted("places")) {step(names[int(way)]);places(device.Get(),ctx.Get(),way);}
     }
     for(const auto way:{Way::Direct,Way::Thread})if(wanted("menus")) {step("Add-on windows");menus(device.Get(),ctx.Get(),way);}
+    if(wanted("paintings")) {step("Gold ray over game screens");paintings(device.Get(),ctx.Get());}
     if(wanted("depth")) {step("Depth theater and separated labels");theater(device.Get(),ctx.Get());}
     for(const auto way:{Way::Stage,Way::Direct,Way::Thread})if(wanted("typing")) {step("A window has the keyboard");typing(device.Get(),ctx.Get(),way);}
     for(const auto way:{Way::Stage,Way::Direct,Way::Thread})if(wanted("behind")) {step("Another program before an open window");behind(device.Get(),ctx.Get(),way);}

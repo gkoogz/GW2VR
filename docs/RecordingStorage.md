@@ -39,6 +39,23 @@ The last command checks whether another 5 GB would fit. It exits without creatin
 
 Use the selected directory for the audit request and its inputs. Do not arm the recorder unless a capture is intended. Empty or stale requests leave the recorder off. For a new take, rename the previous output **within the data root** and create an empty recording folder. Preserve the run manifest with the take. For replay, the input can be external. Choose an output under the same working root. Older in-place export commands require a working copy under that root. Never run them in an archive.
 
+## Checking character select, loading and map travel
+
+Use the developer **GW2VRFrameHost** only for a planned, local test. Pictures can contain the account name, roster, chat and other game UI. Keep the raw directory private. The headset installer contains no panel recorder. The test host omits desktop-window capture and control, so use the `PanePointer` and `PaneSession` tests for the window handoff.
+
+1. With GW2 closed, preserve the headset DLL and preferences, check storage as above and use an empty `frame-audit` directory. Allow at least 2.12 GB of working space for this run in addition to the common reserve. The panel audit caps its allocations at 1.5 GB and the simulated eye recorder at 460 MB. There are also logs and support files.
+2. Place empty files named `panels`, `panel-eyes` and `scale-60` in that directory. Just before launch, write the current decimal UTC Unix time in seconds as plain ASCII to `run.once`. The recorder must claim the request within three minutes. A stereo panel run has a 390-second limit and disables the separate scripted world sweep.
+3. Keep the game in focus. The host simulates the headset, enables the golden pointer, writes `panel-phases.tsv` on the game thread and `panel-vr.tsv` on the headset thread. It samples both eyes on the first recognized screens. The simulated gameplay HUD is normally disabled. For native controls such as the compass, open the VR settings panel to keep the mouse in the game interface. Close settings before checking the unobstructed image.
+4. For additional samples, use sequential, two-digit files starting at 01. Write each request atomically. In `eye-01.txt`, use two space-separated numbers for the requested layer count (5 character select, 1 loading, 2 map) and pose (0 center, 1 and 2 opposite leans, 3 down, 4 side, 5 behind). Automatic samples and requests share a 30-pair limit. Match the sample and request columns in the trace. For a game-side inspection, `panel-01.txt` containing `12 2 18` selects the map (10 plus the layer count), requests full-size layers and skips 18 matching frames before collecting the next draw list. These readbacks can hitch.
+5. Exit the game, restore the headset DLL, confirm preferences and recheck the budget. Analyze the closed trace before moving the take. For a run with two True VR loads and one map return, run the following commands from the source directory.
+
+```powershell
+python -B tools/TestCheckPanelTravel.py
+python -B tools/CheckPanelTravel.py "$root\frame-audit\panel-vr.tsv" --loads 2 --maps 1
+```
+
+A projection layer alone cannot prove a successful return. The checker follows the stored picture and its frame number until a live stereo pair takes over. It rejects flat arrivals, stale layers, empty submissions after startup, lost pointer positions and a second fade-in of a departing map. The ray check covers submitted frames with a panel at least halfway visible. It measures whether the renderer prepared the beam, not physical headset comfort or click accuracy. Compare actual left and right images as well.
+
 ## Accounting and failure behavior
 
 The working limit is 100,000,000,000 bytes across all retained files in the configured tree. The recorder and bulk replay executable take an exclusive lease, inventory that tree once at startup and reserve output bytes before exporting images or streams. Hardlinked names count separately. Renaming an earlier take does not create new capacity.

@@ -25,8 +25,14 @@ public:
         uint64_t now{};
         bool background{}; // the game lost the Windows foreground
         bool minimised{};
+        PanelLayers incoming{},stored{}; // verified same-frame passes, not a phase hint
+        bool theater{}; // no stereo calibration to wait for in Depth or on the desk
     };
     static constexpr uint64_t fadeMs=220;
+    // Changing paintings may black out the client's background for a
+    // fraction of a second. A genuine new layer always takes priority.
+    static constexpr uint64_t paintGraceMs=425;
+    static constexpr uint64_t mapGraceMs=850;
     // A closed map normally resumes within a few captures. If the world
     // does not return, show the game itself instead of a still scene.
     static constexpr uint64_t patienceMs=1500;
@@ -38,7 +44,30 @@ public:
     void reset() noexcept {*this={};}
 
     View step(const Input& in) noexcept {
-        const bool waiting=!in.live && !in.travel && in.panel==GamePanel::Ordinary && in.scene;
+        const bool betweenPaintings=in.stored==PanelLayers::Portrait && in.incoming==PanelLayers::None &&
+            !in.live && !in.travel && (in.panel==GamePanel::Loading ||
+                                      (in.theater && in.panel==GamePanel::Ordinary));
+        const bool uncertainMap=in.stored==PanelLayers::Map && in.incoming==PanelLayers::None &&
+            in.panel==GamePanel::WorldMap && in.open>=.95f;
+        const auto grace=[&](bool gap,uint64_t& start,uint64_t limit) {
+            if(!gap) {start=0;return false;}
+            if(!start || in.now<start)start=in.now;
+            return in.now-start<limit;
+        };
+        const bool changing=grace(betweenPaintings,paintingSince_,paintGraceMs);
+        // A still-open, interactive map must never be stuck on a missing
+        // pass (new map renderer, zoom level or UI scale).
+        const bool closing=grace(uncertainMap,mapSince_,mapGraceMs);
+        // The map closes via frames which already contain a flat picture
+        // of the city. Keep the last complete cartography instead of
+        // copying those into the sheet. A retained scene can be retired
+        // partway through the swoop. Only a live pair authorizes a fade.
+        // Once started, don't reverse it on a repeated stereo frame.
+        const bool returning=!in.theater && in.stored==PanelLayers::Map && in.incoming==PanelLayers::None &&
+            !in.travel &&
+            (in.panel==GamePanel::Ordinary || (in.panel==GamePanel::WorldMap && (closing || !uncertainMap)));
+        releasedMap_=returning && (releasedMap_ || in.live);
+        const bool waiting=!in.live && !in.travel && in.panel==GamePanel::Ordinary && in.scene && !returning;
         if(!waiting)waitingSince_=0;
         else if(!waitingSince_ || in.now<waitingSince_)waitingSince_=in.now;
         // Back in front, the next scene gets the ordinary wait of its own.
@@ -49,17 +78,21 @@ public:
             in.now-waitingSince_>=(in.background?backgroundPatienceMs:patienceMs);
         const bool ordinary=in.color && in.panel==GamePanel::Ordinary && !in.travel && !in.live &&
                             (!in.scene || overdue);
-        takes_=in.color && (in.panel!=GamePanel::Ordinary || ordinary);
+        takes_=in.color && !changing && !returning && (in.theater || in.panel!=GamePanel::Ordinary || ordinary);
 
         View goal{};
-        if(in.panel==GamePanel::WorldMap && in.color) {
+        if(changing)goal={1,1};
+        else if(returning) {
+            if(!releasedMap_ || (!in.scene && !in.live))goal={1,uncertainMap?mapRoom:1.f};
+        } else if(in.panel==GamePanel::WorldMap && in.color) {
             // GW2 swoops from the character up to the map. Let the pane
             // arrive during the second half, once the map is in place,
             // and leave as soon as the way back begins.
             const float t=std::clamp((in.open-.45f)/.5f,0.f,1.f);
             goal.pane=t*t*(3-2*t);
             goal.room=mapRoom*goal.pane;
-        } else if((in.panel==GamePanel::Loading && in.color) || in.travel) goal={1,1};
+        } else if(((in.panel==GamePanel::Loading || in.panel==GamePanel::CharacterSelect) && in.color) ||
+                  in.travel) goal={1,1};
         else if(!in.live && !in.scene) goal={1,1};
         else if(overdue) goal={1,mapRoom};
 
@@ -82,7 +115,7 @@ public:
     bool takesImage() const noexcept {return takes_;}
 private:
     float pane_{},room_{};
-    uint64_t last_{},waitingSince_{};
-    bool takes_{},background_{};
+    uint64_t last_{},waitingSince_{},paintingSince_{},mapSince_{};
+    bool takes_{},background_{},releasedMap_{};
 };
 } // namespace vr

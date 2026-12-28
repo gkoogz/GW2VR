@@ -512,6 +512,38 @@ int main(int argc,char** argv) try {
     auto world = game.texture(320, 180, DXGI_FORMAT_B8G8R8A8_UNORM, 0xFF665544);
     auto depth = game.texture(320, 180, DXGI_FORMAT_R32_FLOAT, 0x3F000000);
     auto resized = game.texture(512, 256, DXGI_FORMAT_B8G8R8A8_UNORM, 0xFF666666);
+    {
+        Bridge feed;
+        Bridge::Reader panels;
+        using L=PanelLayers;
+        using P=GamePanel;
+        auto send=[&](L layers,P panel,ID3D11Texture2D* atlas) {
+            ViewMotion motion{};
+            motion.layers=layers;
+            motion.panelAtlas=atlas;
+            expect(feed.publish(color.Get(),.4f,.6f,DeskDrag::Disabled,false,{},motion,panel),"Screen submit");
+            waitFor([&]{return panels.update(feed,other.gpu.Get(),other.ctx.Get());},"Screen receive");
+            expect(panels.frame.info.panel==panel && !panels.frame.world && !panels.frame.depth &&
+                   other.read(panels.frame.color.Get())==0xFF445566,"Screen packet mixed with world");
+        };
+        for(auto k:{L::Portrait,L::Loading,L::Map,L::Portrait}) {
+            const auto count=unsigned(k);
+            auto strip=game.texture(640,360*count,DXGI_FORMAT_B8G8R8A8_UNORM,0xFF670000+count);
+            const unsigned mark=0xFF459900+count;
+            const D3D11_BOX box{11,360*count-1,0,12,360*count,1};
+            game.ctx->UpdateSubresource(strip.Get(),0,&box,&mark,4,0);
+            const auto kind=panelFor(k,P::Ordinary);
+            send(k,kind,strip.Get());
+            expect(panels.frame.info.layers==k && panels.frame.panelAtlas &&
+                   other.read(panels.frame.panelAtlas.Get())==0xFF670000+count &&
+                   other.read(panels.frame.panelAtlas.Get(),11,360*count-1)==mark,"Wrong screen layer");
+            send(k,kind,resized.Get());
+            expect(!panels.frame.panelAtlas && panels.frame.info.layers==L::None,"Partial strip reused");
+            send(k,P::Ordinary,strip.Get());
+            expect(!panels.frame.panelAtlas && panels.frame.info.layers==L::None,"Atlas crossed into the world");
+        }
+        std::puts("PASS: same-frame portrait, loading and map layers with stale and malformed transfers.");
+    }
     ComPtr<ID3D11RenderTargetView> target;
     ComPtr<ID3D11ShaderResourceView> depthView;
     check(game.gpu->CreateRenderTargetView(world.Get(), nullptr, &target), "World test RTV");

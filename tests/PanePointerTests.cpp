@@ -320,7 +320,7 @@ struct Room {
         game={};look(0,-.2f);frame();
     }
     ~Room() {
-        menuPointer=false;pane::hub.menuOpen=false;
+        sheetInput=false;menuPointer=false;pane::hub.menuOpen=false;
         physicalLeft=physicalRight=hide=false;focus=w;worldPointer=true;
         pane::hub.live=pane::hub.under=pane::hub.panel=false;
         clockMs+=2000;
@@ -353,7 +353,7 @@ struct Room {
     }
     void frame(int ms=12) {
         clockMs+=ms;
-        enableFor(w);grip.allow(steer);
+        enableFor(w,sheetMode);grip.allow(steer);
         pointerRigNow();
         pane::hub.lease.game=clockMs;
         pane::Hand now;
@@ -381,7 +381,7 @@ struct Room {
         run();
     }
     void pointerRigNow() {publish(pixel(),panelPicture);}
-    bool steer{true};
+    bool steer{true},sheetMode{};
     POINT lastOS{};
     WPARAM keys() const {return (physicalLeft?MK_LBUTTON:0)|(physicalRight?MK_RBUTTON:0);}
     void receive(const MSG& m) {
@@ -839,9 +839,9 @@ void menuHand() {
 void menuEdges() {
     // Settings uses the actual client pixel. It must work before the first
     // world pickup, as well as with a registered game hand already parked.
-    for(int sign:{-1,1})for(bool registered:{false,true}) {
+    for(int sign:{-1,1})for(bool registered:{false,true})for(bool painted:{false,true}) {
         Room r;
-        during="Through Settings edge to a Windows pane";
+        during=painted?"Through the map or loading picture to a Windows pane":"Through Settings edge to a Windows pane";
         r.hud=HudPlacement::fit(float(width)/height,100,32,81,1.33f,.38f,55);
         r.sheet=pane::Pane::hud(r.hud);
         const POINT edge{sign>0?width-1:0,height/2};
@@ -851,7 +851,8 @@ void menuEdges() {
         r.look(yaw,pitch);
         const auto id=r.window(yaw+sign*.55f,pitch,26);
         r.steer=false;
-        worldPointer=false;menuPointer=true;pane::hub.menuOpen=true;
+        worldPointer=false;menuPointer=true;pane::hub.menuOpen=!painted;r.sheetMode=painted;
+        hide=painted;
         if(!registered)clearField();
         cursorPos=r.lastOS=screen(edge);
         r.frame();
@@ -866,6 +867,13 @@ void menuEdges() {
         r.left(true,registered);r.left(false,registered);r.frame();
         expectIn(r.game.nothing() && r.count(Event::Kind::Press)==1 && r.count(Event::Kind::Release)==1,
                  "The click outside Settings did not go just to the window");
+        if(painted) {
+            // A right press out here must never open a GW2 context menu or
+            // turn into a map drag at the parked client cursor.
+            r.right(true,registered);r.raw(10,0);r.message(WM_MOUSEMOVE);
+            r.right(false,!registered);r.frame();
+            expectIn(r.game.nothingRight() && !grip.owns(w),"Right click on a window leaked through to the game");
+        }
         r.look(yaw,pitch);r.frame();
         for(int n=0;n<180 && surface.away();++n){r.move(-sign*10,0);r.frame();}
         expectIn(!surface.away() && !gw2vr::hostlink::mouseAway,"The pointer did not reenter Settings");
@@ -876,7 +884,31 @@ void menuEdges() {
         r.frame();r.frame();
         expectIn(same(home,cursorPos) && !worldPointer && !r.steer,"Return moved the menu hand a second time");
     }
-    std::puts("PASS: Settings pointer reached Windows panes on both sides and returned at the hit pixel.");
+    std::puts("PASS: Settings and hidden game cursors reached Windows panes on both sides and returned at the hit pixel.");
+}
+void mapControls() {
+    for(bool panel:{false,true})for(bool rawFirst:{false,true}) {
+        Room r;
+        during="Native map controls inside the sheet";
+        r.sheetMode=true;r.steer=false;
+        worldPointer=false;menuPointer=true;
+        if(panel)r.window(1.5f,.1f,25);
+        cursorPos=r.lastOS=screen({560,420});
+        r.frame();r.game={};r.events.clear();
+        r.wheel(-120);
+        r.left(true,rawFirst);r.move(14,-25);r.left(false,!rawFirst);
+        r.frame();
+        r.right(true,rawFirst);r.move(-9,24);r.right(false,!rawFirst);
+        r.frame();
+        expectIn(r.game.down==1 && r.game.up==1 && r.game.rawDown==1 && r.game.rawUp==1 &&
+                 r.game.right==1 && r.game.rightUp==1 && r.game.rawRight==1 && r.game.rawRightUp==1,
+                 "Menu click was lost, delayed or sent twice");
+        expectIn(r.game.wheel==1 && r.game.wheelRaw==1 && !wheelAt && r.game.travel==72 &&
+                 r.game.rightAt==MAKELPARAM(574,395) && same(client(cursorPos),{565,419}),
+                 "Map movement or zoom passed through camera steering");
+        expectIn(!surface.away() && !grip.owns(w) && !gameLeft && !r.count(Event::Kind::Press),
+                 "Native drag armed a second owner");
+    }
 }
 void clearSpot() {
     for(int holding=0;holding<2;++holding) {
@@ -1243,7 +1275,7 @@ void unloading() {
 }
 void floating() {
     const auto position=previousPosition;
-    nothingOpen();edges();buttons();rightButton();steering();owedRelease();stillHand();menuHand();menuEdges();clearSpot();waysHome();parking();turns();carrying();shelves();tablet();
+    nothingOpen();edges();buttons();rightButton();steering();owedRelease();stillHand();menuHand();menuEdges();mapControls();clearSpot();waysHome();parking();turns();carrying();shelves();tablet();
     unloading();
     previousPosition=position;
     REQUIRE(messages && hookThread==GetCurrentThreadId());

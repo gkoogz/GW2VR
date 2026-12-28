@@ -65,8 +65,8 @@ void stop(Session& session) {
            fake::monoFrames() + fake::stereoFrames(), "inconsistent layer counts");
     const auto totals=session.status();
     expect(totals.presented==uint64_t(fake::frames()-fake::emptyFrames()) &&
-           totals.projectionPairs==uint64_t(fake::projectionFrames()) &&
-           totals.projectionPixels==fake::projectionPixels(), "XR totals disagree with submitted images");
+           totals.projectionPairs+totals.stagePairs==uint64_t(fake::projectionFrames()) &&
+           totals.projectionPixels+totals.stagePixels==fake::projectionPixels(), "XR totals disagree with submitted images");
 }
 
 struct Source {
@@ -151,12 +151,19 @@ void game(LUID id, Source& source) {
     const auto centered = observe(session, side, fake::Layer::Projection);
     expect(centered.lit > .35f, "recenter did not restore the world");
     source.publish(session, false);
-    observe(session, side, fake::Layer::Mono);
+    // Missing depth used to switch to a mono quad. The client picture
+    // now lives on a head-tracked sheet. It must still drop the world.
+    const auto covered=observe(session, side, fake::Layer::Projection);
     waitFor(session, [&] {
         const auto s = session.status();
-        return !s.projected && !s.stereo;
+        return !s.projected && s.stereo && s.stage && !s.worldReady && s.stagePairs>0;
     }, "missing depth reused an old stereo frame");
+    const auto sheet=observe(session,side,fake::Layer::Projection);
+    expect(sheet.lit>.1f && sheet.left!=sheet.right && !fake::monoFrames() && covered.token!=sheet.token,
+           "Missing depth did not give each eye its own screen view");
     source.publish(session, true);
+    waitFor(session,[&]{const auto s=session.status();return s.projected && !s.stage && s.worldReady;},
+            "The client sheet did not release to the new world");
     observe(session, side, fake::Layer::Projection);
     stop(session);
     std::printf("Visible game samples (front, 90 deg, recentered): %.2f, %.2f, %.2f\n",
@@ -208,8 +215,12 @@ void stabilized(LUID id,Source& source) {
         return st.projected && st.headingActive && st.remembered==1 && st.coverage>.4f;
     },"fresh game frame did not restore heading");
     source.publish(session,false);
-    observe(session,{},fake::Layer::Mono);
-    waitFor(session,[&]{return !session.status().headingActive;},"stale heading after map");
+    waitFor(session,[&]{
+        const auto st=session.status();
+        return st.stage && !st.headingActive && !st.remembered && !st.projected;
+    },"stale heading after map");
+    observe(session,{},fake::Layer::Projection);
+    expect(!fake::monoFrames(),"The map returned to a mono quad");
     stop(session);
     std::printf("Locked 90-degree change, lit fraction with and without prior view %.3f / %.3f\n",
                 cached.lit,live.lit);
@@ -344,7 +355,7 @@ int main(int argc,char** argv) try {
     stabilized(id,source);
     demo(id);
     compareModes(id,device.Get(),ctx.Get());
-    std::puts("PASS: projection views, coverage, recenter, flat fallback, demo tracking and shutdown.");
+    std::puts("PASS: projection views, coverage, recenter, stereo screens, explicit quads, demo tracking and shutdown.");
     return 0;
 } catch (const std::exception& e) {
     std::fprintf(stderr, "FAIL: %s\n", e.what());

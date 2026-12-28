@@ -344,6 +344,10 @@ void reset(LUID adapter) {
 #endif
 #ifdef GW2VR_EYE_AUDIT
     auditRun.begin(vr::audit::Run::Clock::now());
+#ifdef GW2VR_FRAME_AUDIT
+    if(GetFileAttributesA(GW2VR_AUDIT_DIR "panel-eyes")!=INVALID_FILE_ATTRIBUTES)
+        auditRun.deadline=vr::audit::Run::Clock::now()+std::chrono::seconds(390);
+#endif
     if(GetFileAttributesA(GW2VR_AUDIT_DIR "motion-check")!=INVALID_FILE_ATTRIBUTES)
         auditRun.deadline=vr::audit::Run::Clock::now()+std::chrono::seconds(vr::audit::MotionCheck::deadline);
 #endif

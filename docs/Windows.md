@@ -1,6 +1,6 @@
 # Windows in VR
 
-Your open Windows programs can hang beside the game in the headset, in both True VR modes. You can place them, resize them, close them, and click and type in them.
+Your open Windows programs can hang beside the game in the headset in True VR Mode and Depth Mode. You can place them, resize them, close them, and click and type in them.
 
 ## Open them
 
@@ -38,7 +38,7 @@ An outside click makes one direct request to bring GW2 forward. If Windows decli
 * A browser or Discord may stop refreshing its own picture while Guild Wars 2 covers it on the monitor. Its window in VR then stands still too. Leave part of such a window visible on the monitor to keep it moving.
 * A minimized window has no moving picture. Choosing it brings it back behind the game.
 * Some programs forbid pictures of their windows. Their card says so.
-* While a map or a loading screen fills the view, your windows stay. The mouse belongs to the map then, so only the keys work.
+* On character select, the world map and loading screens, you can reach a window with the same 3D pointer. A click inside the game still belongs to GW2 when no window covers it. During a game stall the headset can keep drawing the pointer even if GW2 cannot respond.
 * If Guild Wars 2 stops responding, the open windows keep moving. How Alt+Tab behaves during such a hang has not been measured yet.
 * If the game reads the keyboard itself, Alt+Tab stays with Windows and the menu says so. Use **Ctrl+Alt+W** then.
 * The windows are part of the picture in the headset. The SteamVR mirror and every recording or stream of it show them too, with whatever is in them.
@@ -53,4 +53,4 @@ An outside click makes one direct request to bring GW2 forward. If Windows decli
 
 ## Checks
 
-`PaneSessionTests` runs the real headset session with a synthetic headset and synthetic windows, for the map view, the world on the headset thread and the world on its own thread. It takes part names as an argument: `sums`, `places`, `menus`, `notice`, `trouble` or `stops`.
+`PaneSessionTests` runs the headset session with a synthetic headset and synthetic windows. It covers character select, loading, the map and the world on either rendering thread. Its individual checks include `sums`, `places`, `menus`, `notice`, `trouble` and `stops`.

@@ -162,7 +162,7 @@ struct Addon {
                                          settings.depthLayout.worldLabels || !settings.hud);
         const bool theater=shown && !labControl.wantsGeometry();
         pane::Menus boxes;
-        if(shown && (settings.panes || theater))VrMenu::boxes(boxes);
+        if((settings.panes && !settings.demo) || theater)VrMenu::boxes(boxes);
         if(settings.panes) {
             // Exposed menu pixels own their clicks. A desktop window over
             // the menu takes precedence in both the picture and hit test.
@@ -575,6 +575,7 @@ struct Addon {
     bool tested{},recorderStarted{};
 #ifdef GW2VR_FRAME_AUDIT
     unsigned nextTake=2;
+    audit::PanelAudit panelAudit;
     ULONGLONG nextRoutePoll{};
 #endif
     ULONGLONG loadedAt{},nextTheater{};
@@ -589,6 +590,16 @@ struct Addon {
     }
 #endif
     void capture() {
+#ifdef GW2VR_FRAME_AUDIT
+        if(audit::PanelAudit::requested() && !tested) {
+            tested=true;
+            if(GetFileAttributesA(GW2VR_AUDIT_DIR "panel-eyes")!=INVALID_FILE_ATTRIBUTES) {
+                settings.cursor=settings.worldCursor=true;
+                labControl.selectGeometry();
+                start=true;
+            }
+        }
+#endif
 #ifdef GW2VR_EYE_AUDIT
         // A manual start while the recorder winds down must not reset its
         // clock or reuse the consumed request, even in the same process.
@@ -1166,16 +1177,26 @@ struct Addon {
             DXGI_SWAP_CHAIN_DESC desc{};
             if(SUCCEEDED(static_cast<IDXGISwapChain*>(api->SwapChain)->GetDesc(&desc))) axisWindow=desc.OutputWindow;
         }
+        // A map, character screen, loading card and the Depth theater have
+        // normal client coordinates. Let the desktop hand cross the rim
+        // without arming the game's steering or its terrain targeting.
+        bool sheet=false;
+#ifndef GW2VR_EYE_AUDIT
+        sheet=gameWindow && xr.capturing() && !settings.demo && settings.panes && settings.worldCursor &&
+            (display.stage || (!labControl.wantsGeometry() && projected) || phase.phase()==Phase::Map ||
+             panelCapture.layers()!=PanelLayers::None);
+        if(sheet)axisWindow=gameWindow;
+#endif
         const bool arming=axisWindow && !axis::gameWindow.load();
-        axis::menuPointer=axisWindow && overMenu;
-        axis::worldPointer=axisWindow && projected && labControl.currentPair() &&
+        axis::menuPointer=axisWindow && (overMenu || sheet);
+        axis::worldPointer=!sheet && axisWindow && projected && labControl.currentPair() &&
             head.autoAim() && settings.worldCursor && !menuMouse;
-        axis::level=settings.horizontal;
-        axis::enableFor(axisWindow);
+        axis::level=!sheet && settings.horizontal;
+        axis::enableFor(axisWindow,sheet);
         const bool canAim=axis::worldPointer && labControl.worldId.gameInput;
         if(axis::actions.gameplay.exchange(canAim) && !canAim)axis::actions.clear();
         axis::pickFrame(axisWindow,GetTickCount64());
-        const bool zoomInput=projected && !ImGui::GetIO().WantCaptureMouse &&
+        const bool zoomInput=!sheet && projected && !ImGui::GetIO().WantCaptureMouse &&
             !ImGui::GetIO().WantTextInput && axis::active(axisWindow);
         const auto wheel=axis::wheelAt.exchange(0);
         const auto orbit=labControl.currentOrbit;
@@ -1468,7 +1489,11 @@ struct Addon {
         auto* info=api->DataLink_Get ?
             static_cast<NexusLinkData_t*>(api->DataLink_Get(DL_NEXUS_LINK)) : nullptr;
 #ifdef GW2VR_LAB
-        const bool hideWorld=labControl.withholdWorld(!info || info->IsGameplay);
+        const auto stack=panelCapture.layers();
+        const auto hinted=labControl.gamePanel(!info || info->IsGameplay);
+        const auto screen=panelFor(stack,phase.phase()==Phase::Map && !labControl.worldThisPost ?
+                                    GamePanel::WorldMap : hinted);
+        const bool hideWorld=screen!=GamePanel::Ordinary || labControl.withholdWorld(!info || info->IsGameplay);
 #ifdef GW2VR_FRAME_AUDIT
         static const bool reduceQueue=GetFileAttributesA(GW2VR_AUDIT_DIR "queue-one")!=INVALID_FILE_ATTRIBUTES;
         const auto was=presentBudget.limit();
@@ -1500,7 +1525,9 @@ struct Addon {
         ViewMotion motion{};
         GamePanel panel=GamePanel::Ordinary;
 #ifdef GW2VR_LAB
-        const bool worldPointer=labControl.walking() && labControl.currentPair() && projected;
+        const bool onScreen=!settings.demo && (hideWorld || !settings.immersive);
+        const bool worldPointer=!onScreen && labControl.walking() && labControl.currentPair() && projected;
+        if(onScreen)pointer=settings.worldCursor || settings.cursor;
         if(worldPointer) pointer=settings.worldCursor && !visible &&
             !ImGui::GetIO().WantCaptureMouse &&
             !ImGui::GetIO().WantTextInput;
@@ -1529,6 +1556,7 @@ struct Addon {
                 pt=cursor.ptScreenPos;
                 hasPoint=(cursor.flags & CURSOR_SHOWING)!=0;
 #ifdef GW2VR_LAB
+                if(onScreen && settings.worldCursor)hasPoint=true; // Loading hides the hardware pointer, not the hand.
                 if (worldPointer) hasPoint=axis::pointing(desc.OutputWindow,cursor,pt);
 #endif
             }
@@ -1612,7 +1640,9 @@ struct Addon {
             if(head.patch(clear)) labControl.steer(api,projected,settings.lockHeading && settings.desk,visible);
         }
         drag=steering();
-        panel=labControl.gamePanel(!info || info->IsGameplay);
+        panel=screen;
+        motion.layers=stack;
+        motion.panelAtlas=panelCapture.pixels();
         // No callback arrives while the map covers the whole window.
         motion.panelOpen=std::exchange(mapOpen,1.f);
         // A missing gameplay heartbeat can be shorter than one capture.
@@ -1725,7 +1755,8 @@ struct Addon {
         else {
             const bool wanted=labControl.wantsGeometry();
             const char* mode=modeName(Mode(settings.mode));
-            if(wanted && labControl.mapPaused && !labControl.feedGap) say(Tone::Good,"World map");
+            if(phase.phase()==Phase::Map || (wanted && labControl.mapPaused && !labControl.feedGap))
+                say(Tone::Good,"World map");
             else if(!v.served) say(Tone::Warn,"World data is missing",gw2vr::hostlink::worldHelp());
             else if(wanted && !state.worldReady) say(Tone::Good,"Waiting for the world","Your view comes back by itself.");
             else if(!state.worldReady) say(Tone::Plain,"Waiting for the headset and the game",state.message);
@@ -1775,7 +1806,8 @@ struct Addon {
         return v;
     }
 #ifdef GW2VR_LAB
-    // Nobody can point at a window while our own menu has the mouse.
+    // Dismiss Settings when explicitly opening the row of cards. Already
+    // open windows can be used with Settings left on the screen.
     void toggleWindows() {
         if(!settings.panes || !xr.capturing()) return;
         visible=false;
@@ -1834,7 +1866,12 @@ struct Addon {
             auto at=placeIcon(in);
             if(settings.showIcon) menu.icon(at,in.scale,visible,settings,v,wish);
             else at.w=0;
-            if(v.countdown>0 || (settings.quickMenu && where==Phase::CharacterSelect && !visible)) menu.quick(at,settings,v,wish);
+            bool quick=settings.quickMenu && where==Phase::CharacterSelect && !visible;
+#ifdef GW2VR_LAB
+            // The gameplay flag can lag the first loading art by several seconds.
+            if(panelCapture.layers()==PanelLayers::Loading)quick=false;
+#endif
+            if(v.countdown>0 || quick) menu.quick(at,settings,v,wish);
             if(settings.performance && xr.capturing() && where!=Phase::CharacterSelect) menu.monitor(at,v.perf,settings,wish);
         }
         if(visible) menu.window(visible,settings,v,hotkeys,wish);
@@ -1850,6 +1887,26 @@ struct Addon {
 
     VrMenu menu;
     GamePhase phase;
+#ifdef GW2VR_LAB
+    PanelCapture panelCapture;
+    void nextPanel() noexcept {
+        // The expensive work is confined to screens that lack a live
+        // world. The phase and the map callback can lead one another.
+        const bool map=phase.phase()==Phase::Map || labControl.overlayThisPost || labControl.mapInterface;
+        auto* swap=static_cast<IDXGISwapChain*>(api->SwapChain);
+        if(!settings.demo && xr.capturing() && swap &&
+           (map || !phase.playing() || !labControl.worldThisPost)) {
+            ComPtr<ID3D11Texture2D> back;
+            if(SUCCEEDED(swap->GetBuffer(0,IID_PPV_ARGS(&back)))) {
+                D3D11_TEXTURE2D_DESC desc{};back->GetDesc(&desc);
+                ComPtr<ID3D11Device> owner;back->GetDevice(&owner);
+                panelCapture.begin(owner.Get(),desc.Width,desc.Height,map);
+                return;
+            }
+        }
+        panelCapture.reset();
+    }
+#endif
     PerfMonitor perf;
     AutoStart autoStart;
     HeadsetWatch headset;
@@ -1905,6 +1962,10 @@ struct Addon {
         const bool served=slot && good_render::served(*link.block);
         const bool world=sawWorld.exchange(false),ui=sawUi.exchange(false);
         const auto before=phase.phase(),where=phase.update(now,game,GetCurrentProcessId(),world,ui,served);
+#ifdef GW2VR_FRAME_AUDIT
+        panelAudit.present(static_cast<IDXGISwapChain*>(api->SwapChain),unsigned(where),world,ui,phase.playing(),game.map,
+                           panelCapture.pixels(),unsigned(panelCapture.layers()));
+#endif
         if(where!=before) {
             if(phase.playing()) menu.newWorld();
             if(api->Log) {
@@ -1984,6 +2045,9 @@ gw2vr::Instance instance; // our own host claims it for the whole process
 void world(const good_render::Moment* moment) {
     auto& a = *addon;
     if (!moment) return;
+#ifdef GW2VR_FRAME_AUDIT
+    audit::PanelAudit::moment(unsigned(moment->moment),moment->map!=nullptr);
+#endif
     // Seen before any check of the world, for the game phase only.
     if(moment->moment==good_render::MOMENT_WORLD_FINISHED) a.sawWorld=true;
     else if(moment->moment==good_render::MOMENT_UI_FINISHED) a.sawUi=true;
@@ -2046,6 +2110,7 @@ void world(const good_render::Moment* moment) {
 void post() {
 #ifdef GW2VR_LAB
     if(drawsurvey::inDraw) return;
+    addon->panelCapture.finish();
     addon->hud.finish();
 #endif
     // Runs even while the host hides all add-on windows.
@@ -2053,6 +2118,7 @@ void post() {
     try { addon->capture(); }
     catch (const std::exception& e) { addon->fail(e.what()); }
 #ifdef GW2VR_LAB
+    addon->nextPanel();
     try { addon->showCard(); } catch(...) {}
 #ifdef GW2VR_RIG
     addon->nextPicture();

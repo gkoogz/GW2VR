@@ -14,17 +14,49 @@ struct CurvedScreen::Params {
     float cursor[4]; // position and source size
     float right[4],up[4],back[4]; // eye axes, lens edges in w: left, right, up
     float place[4];  // eye position in metres, lower lens edge
+    float stack[4];  // texture count, source height, aspect, top scale
+    float sheet[4];  // lift, forward, distance, reserved
+    float sizes[4];  // ratios of the four surfaces behind the controls
 };
 namespace {
 constexpr unsigned columns=96,rows=48;
 constexpr char shader[]=R"hlsl(
 cbuffer Params:register(b0) {
     row_major float4x4 view;
-    float4 flatSheet,arc,bounds,look,cursor,right,up,back,place;
+    float4 flatSheet,arc,bounds,look,cursor,right,up,back,place,stack,sheet,sizes;
 };
 Texture2D<float4> image:register(t0);
+Texture2DArray<float4> book:register(t1);
 SamplerState smooth:register(s0);
-struct Point {float4 p:SV_Position;float2 uv:TEXCOORD0;};
+struct Point {
+    float4 p:SV_Position;float2 uv:TEXCOORD0;
+    float4 lower:TEXCOORD1;float4 upper:TEXCOORD2;
+};
+float3 untilt(float3 v) {
+    return float3(v.x,v.y*flatSheet.w+v.z*flatSheet.z,v.z*flatSheet.w-v.y*flatSheet.z);
+}
+// Intersect a physical sightline with a scaled copy of HudPlacement.
+// This is also the coordinate system for the colour outside the frame.
+// The eye is in physical, seat-relative metres and +Z is forward here.
+float2 sheetUV(float3 eye,float3 ray,float k) {
+    float3 o=untilt(eye/k-float3(0,sheet.xy))/sheet.z;
+    float3 d=untilt(ray);
+    float2 xy;
+    if(arc.z>0) {
+        o.z+=arc.z-1;
+        float b=dot(o,d);
+        float t=sqrt(max(0,b*b+arc.z*arc.z-dot(o,o)))-b;
+        float3 h=o+max(0,t)*d;
+        float longitude=atan2(h.x,abs(h.z)<1.e-6?1.e-6:h.z);
+        float y=clamp(h.y/arc.z,-.99999,.99999);
+        xy=float2(longitude,.5*log((1+y)/(1-y)))/arc.xy;
+    } else {
+        float t=(1-o.z)/max(d.z,.0001);
+        xy=(o.xy+d.xy*t)/flatSheet.xy;
+    }
+    xy.y/=1+arc.w*saturate(1-xy.x*xy.x);
+    return .5+xy*float2(.5,-.5);
+}
 
 Point sheetVertex(uint id:SV_VertexID) {
     static const float2 corners[6]={float2(0,0),float2(1,0),float2(0,1),float2(0,1),float2(1,0),float2(1,1)};
@@ -43,15 +75,91 @@ Point sheetVertex(uint id:SV_VertexID) {
     }
     p=look.z*float3(p.x,p.y*flatSheet.w-p.z*flatSheet.z,p.z*flatSheet.w+p.y*flatSheet.z);
     o.p=mul(float4(p.xy,1,p.z),view);
+    o.lower=o.upper=o.uv.xyxy;
+    if(stack.x>0) {
+        float3 eye=place.xyz*float3(1,1,-1);
+        float3 ray=normalize(p+float3(0,stack.w*sheet.xy)-eye);
+        o.lower.xy=sheetUV(eye,ray,sizes.x);
+        if(stack.x>=2)o.lower.zw=sheetUV(eye,ray,sizes.y);
+        if(stack.x==5) {
+            o.upper.xy=sheetUV(eye,ray,sizes.z);
+            o.upper.zw=sheetUV(eye,ray,sizes.w);
+        }
+    }
     return o;
 }
 float3 decode(float3 c) {
     return lerp(c/12.92,pow(max(0,(c+.055)/1.055),2.4),step(.04045,c));
 }
+float peak(float3 c) {return max(max(c.r,c.g),c.b);}
+float3 snapshot(float2 uv,float i) {
+    return book.Sample(smooth,float3(uv,i)).rgb;
+}
+// Above and below are *cumulative* snapshots. Keep opaque glyph cores
+// opaque. Fit a premultiplied edge that reproduces the native pixel over
+// the underlying colour, rather than drawing that colour a second time.
+float4 change(float3 above,float3 below) {
+    float delta=peak(abs(above-below));
+    if(delta<.0009)return 0;
+    float3 a=decode(above),b=decode(below);
+    float coverage=max(smoothstep(0,.065,delta),peak(saturate((b-a)/max(b,.0001))));
+    return float4(max(0,a-b*(1-coverage)),coverage);
+}
+float4 over(float4 bg,float4 fg) {return fg+bg*(1-fg.a);}
+float3 correction(float2 uv) {
+    // Compare before tone mapping on both sides of the character pass.
+    // Never lift a full frame of colour correction along with the actor.
+    float3 raw=snapshot(uv,3);
+    float mask=smoothstep(.0009,.046,peak(abs(raw-snapshot(uv,2))));
+    return (snapshot(uv,4)-raw)*(1-mask);
+}
+// Resolve in a single draw. Each vertex carries four independent
+// intersections behind the top sheet, so the outer edge and the opacity
+// of the entire stack stay continuous during a fade.
+float4 relief(Point v,float2 edges) {
+    float2 a=v.lower.xy,b=v.lower.zw,c=v.upper.xy,d=v.upper.zw;
+    float3 top=image.Sample(smooth,v.uv).rgb;
+    if(stack.x==5) {
+        float3 sky=snapshot(a,0),beneath=snapshot(b,0);
+        float3 mid=correction(b),nearby=correction(c);
+        float3 hills=saturate(snapshot(b,1)+mid);
+        // A sky may end halfway down the painting. Test the foreground
+        // coverage at the *shifted* sky sample too. If the next bank
+        // replaces that sample, the artist never exposed this texel.
+        // Use the complete bank at its own intersection. This works at
+        // filtered edges and on coloured mattes without a black key.
+        float changed=max(peak(abs(sky-snapshot(a,1))),peak(abs(beneath-snapshot(b,1))));
+        float support=1-smoothstep(.0009,.010,changed);
+        float3 shift=decode(saturate(sky+correction(a)))-decode(saturate(beneath+mid));
+        float4 wall=float4(saturate(decode(hills)+support*shift),1);
+        wall=over(wall,change(saturate(snapshot(c,2)+nearby),saturate(snapshot(c,1)+nearby)));
+        wall=over(wall,change(snapshot(d,4),saturate(snapshot(d,2)+correction(d))));
+        // Feather the scenery into its own extension. Keep pale letters,
+        // controls and portrait frames clear even at the four corners.
+        float2 rim=smoothstep(0,float2(.047,.081),edges);
+        wall*=rim.x*rim.y;
+        float4 ui=change(top,snapshot(v.uv,4));
+        float ink=smoothstep(.09,.38,peak(top));
+        // The native bottom strip is a black brush stroke behind small
+        // commands. Dissolve its backing into the low light of the room.
+        // Keep the actual button shapes and lettering at full contrast.
+        float2 fringe=smoothstep(0,float2(.016,.055),edges);
+        ink=max(ink,smoothstep(.055,.18,peak(fwidth(top))));
+        return over(wall,ui*max(ink,fringe.x*fringe.y));
+    }
+    float4 paper=float4(decode(snapshot(a,0)),1);
+    if(stack.x==2)paper=over(paper,change(snapshot(b,1),snapshot(b,0)));
+    return over(paper,change(top,snapshot(v.uv,stack.x-1)));
+}
 float4 sheetPixel(Point v):SV_Target {
-    float4 c=image.Sample(smooth,v.uv);
     float4 result;
-    if(look.y>0) {
+    if(stack.x>0) {
+        float2 edges=min(v.uv,1-v.uv);
+        result=relief(v,edges);
+        float2 rim=saturate(edges/max(fwidth(v.uv),1.e-5));
+        result*=rim.x*rim.y;
+    } else if(look.y>0) {
+        float4 c=image.Sample(smooth,v.uv);
         // Windows were blended in display RGB. Fit the same result over
         // black and white for this linear target, as the game HUD does.
         float3 black=decode(c.rgb),white=decode(saturate(c.rgb+1-c.a));
@@ -59,7 +167,7 @@ float4 sheetPixel(Point v):SV_Target {
     } else {
         // Soften the outer rim by about one eye pixel.
         float2 rim=saturate(min(v.uv,1-v.uv)/max(fwidth(v.uv),1.e-5));
-        result=float4(decode(c.rgb),1)*(rim.x*rim.y);
+        result=float4(decode(image.Sample(smooth,v.uv).rgb),1)*(rim.x*rim.y);
     }
     if(cursor.x>=0) {
         // Fallback only. The sheet leaves this disabled when the golden
@@ -95,6 +203,35 @@ float4 roomPixel(float4 pos:SV_Position):SV_Target {
         float pool=exp(-dot(floorAt,floorAt)*.10);
         colour=lerp(float3(.020,.027,.041),float3(.006,.008,.012)+pool*float3(.016,.019,.024),
                     smoothstep(0,.16,-ray.y));
+    }
+    if(stack.x==5) {
+        // Match the *local edge* of the painting, including seat height,
+        // tilt, curve and bulge. Increase blur and decrease contrast into
+        // the distance, meeting a common gradient behind the viewer. No
+        // changes to the selected actor or the menus enter this palette.
+        float3 mirror=float3(1,1,-1);
+        float2 panel=sheetUV(place.xyz*mirror,ray*mirror,sizes.z);
+        float2 outside=max(abs(panel-.5)-.5,0)*float2(stack.z,1);
+        float reach=length(outside);
+        float facing=untilt(ray*mirror).z;
+        float blend=(1-smoothstep(.02,.90,reach))*smoothstep(-.08,.25,facing);
+        // Pull the footprint slightly inwards as the cone grows. Sampling
+        // the last texel all the way out draws long vertical streaks.
+        float soft=.032+min(reach,1.)*.65+.074*smoothstep(0,.15,reach);
+        float2 edgePad=min(.16,.32*soft)/float2(stack.z,1);
+        float2 pointAt=clamp(panel,edgePad,1-edgePad);
+        float level=log2(max(stack.y*soft,1.));
+        float3 edge=book.SampleLevel(smooth,float3(pointAt,2),level).rgb;
+        float2 side=clamp(.50+ray.xy*float2(.40,-.42),0,1);
+        float3 band=book.SampleLevel(smooth,float3(side,2),log2(max(stack.y*.42,1.))).rgb;
+        float3 mean=book.SampleLevel(smooth,float3(.5,.5,2),16).rgb;
+        float3 ambient=lerp(mean,band,.50);
+        float dim=(.30+.27*smoothstep(-.85,.55,facing))*(.82+.18*ray.y);
+        float3 surround=ambient*dim;
+        float light=.96-.44*smoothstep(0,.43,reach);
+        float skirt=smoothstep(.88,.992,panel.y)*(1-smoothstep(.0,.35,reach));
+        float3 glow=lerp(surround,edge*light,blend)*(1-.67*skirt);
+        colour=lerp(colour,decode(glow),.98);
     }
     // One display step of ordered noise. Dark ramps band badly otherwise.
     float noise=frac(52.9829189*frac(dot(floor(pos.xy),float2(.06711056,.00583715))))-.5;
@@ -150,6 +287,40 @@ bool ScreenImage::store(ID3D11Device* device,ID3D11DeviceContext* ctx,ID3D11Text
     return true;
 }
 
+bool PanelImages::store(ID3D11Device* device,ID3D11DeviceContext* ctx,ID3D11ShaderResourceView* strip,
+                        PanelLayers layers,unsigned w,unsigned h) noexcept {
+    const auto fail=[this]{reset();return false;};
+    if(!device || !ctx || !strip || !validLayers(layers,panelFor(layers,GamePanel::Ordinary),w,h))return fail();
+    ComPtr<ID3D11Resource> source;strip->GetResource(&source);
+    ComPtr<ID3D11Texture2D> src;
+    if(!source || FAILED(source.As(&src)))return fail();
+    D3D11_TEXTURE2D_DESC d{};src->GetDesc(&d);
+    if(d.SampleDesc.Count!=1 || d.ArraySize!=1 || d.Width!=w || d.Height!=h*unsigned(layers) ||
+       d.Format!=DXGI_FORMAT_B8G8R8A8_UNORM)return fail();
+    if(!view_ || width_!=w || height_!=h || layers_!=layers) {
+        reset();
+        D3D11_TEXTURE2D_DESC own{};
+        own.Width=w;own.Height=h;own.Format=d.Format;
+        own.ArraySize=unsigned(layers);own.SampleDesc.Count=1;
+        own.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
+        own.MiscFlags=D3D11_RESOURCE_MISC_GENERATE_MIPS;
+        if(FAILED(device->CreateTexture2D(&own,nullptr,&texture_)))return fail();
+        texture_->GetDesc(&own);
+        // Force an array view for a one-slice loading picture as well.
+        D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+        sv.Format=d.Format;sv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2DARRAY;
+        sv.Texture2DArray.MipLevels=own.MipLevels;sv.Texture2DArray.ArraySize=own.ArraySize;
+        if(FAILED(device->CreateShaderResourceView(texture_.Get(),&sv,&view_)))return fail();
+        width_=w;height_=h;mips_=own.MipLevels;layers_=layers;
+    }
+    for(UINT i=0;i<unsigned(layers);++i) {
+        const D3D11_BOX row{0,h*i,0,w,h*(i+1),1};
+        ctx->CopySubresourceRegion(texture_.Get(),D3D11CalcSubresource(0,i,mips_),0,0,0,src.Get(),0,&row);
+    }
+    ctx->GenerateMips(view_.Get());
+    return true;
+}
+
 bool CurvedScreen::init(ID3D11Device* device) noexcept {
     if(!device)return false;
     if(device_.Get()==device)return ready_;
@@ -189,8 +360,8 @@ void CurvedScreen::begin(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsig
     c->VSSetConstantBuffers(0,1,params_.GetAddressOf());c->PSSetConstantBuffers(0,1,params_.GetAddressOf());
 }
 void CurvedScreen::finish(ID3D11DeviceContext* c) noexcept {
-    ID3D11ShaderResourceView* empty=nullptr;
-    c->PSSetShaderResources(0,1,&empty);
+    ID3D11ShaderResourceView* empty[2]{};
+    c->PSSetShaderResources(0,2,empty);
     c->OMSetRenderTargets(0,nullptr,nullptr);
     c->OMSetBlendState(nullptr,nullptr,~0u);c->RSSetState(nullptr);
 }
@@ -216,15 +387,28 @@ bool CurvedScreen::sheet(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsig
     p.look[0]=std::min(s.opacity,1.f);p.look[1]=s.transparent?1.f:0.f;p.look[2]=q.metres;
     p.cursor[0]=cursor?s.cursorX:-1.f;p.cursor[1]=s.cursorY;
     p.cursor[2]=float(s.width);p.cursor[3]=float(s.height);
+    const auto layers=s.images && !s.transparent?s.images->layers():PanelLayers::None;
+    p.stack[0]=float(unsigned(layers));
+    if(layers!=PanelLayers::None) {
+        const auto front=PanelSurface::passes(layers)-1;
+        p.sheet[0]=q.lift;p.sheet[1]=q.forward;p.sheet[2]=q.metres;
+        for(unsigned i=0;i<3;++i)p.place[i]=eye.position[i]*s.scale;
+        for(unsigned i=0;i<front;++i)p.sizes[i]=PanelSurface::ratio(q,layers,i);
+        p.stack[3]=PanelSurface::ratio(q,layers,front);
+        const auto at=PanelSurface::plane(q,layers,front);
+        p.look[2]=at.metres;
+        if(!at.matrix(eye,s.scale,p.view))return false;
+    }
     begin(c,rt,w,h,p);
     c->VSSetShader(sheetVertex_.Get(),nullptr,0);c->PSSetShader(sheetPixel_.Get(),nullptr,0);
-    c->PSSetShaderResources(0,1,&s.image);c->PSSetSamplers(0,1,sampler_.GetAddressOf());
+    ID3D11ShaderResourceView* textures[]{s.image,s.images?s.images->view():nullptr};
+    c->PSSetShaderResources(0,2,textures);c->PSSetSamplers(0,1,sampler_.GetAddressOf());
     c->Draw(columns*rows*6,0);
     finish(c);
     return true;
 }
 bool CurvedScreen::room(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,unsigned h,
-                        const Eye& eye,float scale,float opacity) noexcept {
+                        const Eye& eye,float scale,float opacity,const Sheet* backdrop) noexcept {
     if(!ready_ || !c || !rt || !w || !h || !(opacity>0) || !(scale>0))return false;
     Params p{};
     axes(eye,p.right,p.up,p.back);
@@ -232,6 +416,18 @@ bool CurvedScreen::room(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsign
     p.place[3]=eye.down;
     p.look[3]=std::min(opacity,1.f);
     p.cursor[2]=float(w);p.cursor[3]=float(h);
+    if(backdrop && backdrop->images && backdrop->images->layers()==PanelLayers::Portrait &&
+       backdrop->height && backdrop->panel.halfWidth>0 && backdrop->panel.metres>0) {
+        p.stack[0]=5;
+        p.stack[1]=float(backdrop->height);p.stack[2]=float(backdrop->width)/backdrop->height;
+        const auto& q=backdrop->panel;
+        p.flat[0]=q.halfWidth;p.flat[1]=q.halfHeight;p.flat[2]=q.sine;p.flat[3]=q.cosine;
+        p.arc[0]=q.angleX;p.arc[1]=q.angleY;p.arc[2]=q.curve>0?1.f/q.curve:0.f;p.arc[3]=q.bulge;
+        p.sheet[0]=q.lift;p.sheet[1]=q.forward;p.sheet[2]=q.metres;
+        p.sizes[2]=PanelSurface::ratio(q,PanelLayers::Portrait,2);
+        auto* scenery=backdrop->images->view();
+        c->PSSetShaderResources(1,1,&scenery);c->PSSetSamplers(0,1,sampler_.GetAddressOf());
+    }
     begin(c,rt,w,h,p);
     c->VSSetShader(roomVertex_.Get(),nullptr,0);c->PSSetShader(roomPixel_.Get(),nullptr,0);
     c->Draw(3,0);
