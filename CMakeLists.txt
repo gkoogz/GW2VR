@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.51.18 LANGUAGES C CXX RC ASM_MASM)
+project(GW2VR VERSION 0.9.51.19 LANGUAGES C CXX RC ASM_MASM)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -57,7 +57,7 @@ add_custom_command(OUTPUT "${hud_dir}/MaterialPrograms.h"
 add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Project.cpp
     src/Scene.cpp src/ReferenceFrame.cpp src/Survey.cpp src/CameraCheck.cpp
     src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp src/ShadowDepth.cpp src/LightPatterns.cpp
-    src/CurvedScreen.cpp src/MenuFeed.cpp src/FocusNotice.cpp src/EyeWarp.cpp
+    src/CurvedScreen.cpp src/PortraitStereo.cpp src/MenuFeed.cpp src/FocusNotice.cpp src/EyeWarp.cpp
     src/HudDraw.cpp src/HudExtract.cpp src/HudLabels.cpp src/HudQuads.cpp "${hud_dir}/HudPrograms.h"
     # Windows of the desktop inside VR.
     src/panes/Place.cpp src/panes/Types.cpp src/panes/WindowList.cpp src/panes/WindowCapture.cpp src/panes/PaneText.cpp

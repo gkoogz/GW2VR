@@ -9,11 +9,17 @@ enum class GamePanel : uint8_t { Ordinary, Loading, WorldMap, CharacterSelect };
 // Each row of the private panel atlas is one complete image from this
 // Present. Stacking whole pictures keeps pixels available behind every
 // lifted label, even while a map is being dragged.
-enum class PanelLayers : uint8_t { None=0, Loading=1, Map=2, Portrait=5 };
+enum class PanelLayers : uint8_t { None=0, Loading=1, Map=2, Portrait=5, StereoPortrait=6 };
+// Stereo uses the same five physical surfaces. Rows 3 and 5 are the
+// respective eyes and row 4 is the original neutral image before controls.
+constexpr bool portraitLayers(PanelLayers layers) noexcept {
+    return layers==PanelLayers::Portrait || layers==PanelLayers::StereoPortrait;
+}
 constexpr GamePanel panelFor(PanelLayers layers,GamePanel fallback) noexcept {
     switch(layers) {
     case PanelLayers::Loading: return GamePanel::Loading;
     case PanelLayers::Map: return GamePanel::WorldMap;
+    case PanelLayers::StereoPortrait:
     case PanelLayers::Portrait: return GamePanel::CharacterSelect;
     default:return fallback;
     }

@@ -44,7 +44,7 @@ public:
     void reset() noexcept {*this={};}
 
     View step(const Input& in) noexcept {
-        const bool betweenPaintings=in.stored==PanelLayers::Portrait && in.incoming==PanelLayers::None &&
+        const bool betweenPaintings=portraitLayers(in.stored) && in.incoming==PanelLayers::None &&
             !in.live && !in.travel && (in.panel==GamePanel::Loading ||
                                       (in.theater && in.panel==GamePanel::Ordinary));
         const bool uncertainMap=in.stored==PanelLayers::Map && in.incoming==PanelLayers::None &&

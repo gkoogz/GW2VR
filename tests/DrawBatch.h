@@ -1287,6 +1287,18 @@ public:
     static constexpr bool programFits(size_t count,size_t used,size_t incoming) noexcept {
         return ProgramStorage::fits(count,used,incoming);
     }
+    // Share the existing immutable descriptor across a draw. Limit the
+    // registry lock to lookup, before any D3D work or shader creation.
+    std::shared_ptr<const PixelProgram> portraitPixel(ID3D11PixelShader* ps) {
+        return materials_.normalProgram(ps);
+    }
+    std::shared_ptr<const Program> portraitVertex(ID3D11VertexShader* vs) {
+        if(!vs)return {};
+        std::lock_guard guard(registry_);
+        const auto* item=programs_.find(vs);
+        if(!item)item=exactOnly_.find(vs);
+        return item?item->program:nullptr;
+    }
     void program(ID3D11VertexShader* vs,const void* code,SIZE_T len) {
         if(!vs || !code || len<32 || len>256*1024) return;
         const auto key=VertexDirectory::key(code,len);

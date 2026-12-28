@@ -1,10 +1,10 @@
 # True VR Mode after map travel
 
-## Character select, maps and travel in 0.9.51.18
+## Character select, maps and travel in 0.9.51.19
 
 Keep **3D pointer with golden beam** enabled to use the same pointer from character select to the world. The beam can reach [other windows](Windows.md) even while the game is loading. The game still owns the buttons and decides when they accept input.
 
-* **Character select** places the controls and row of portraits about 9 cm in front of the character's plane. Three bands of scenery recede about 5, 10 and 15 cm behind it. The edge fades into a soft surround made from the current painting. The surround leaves the character, menu and account information out of the background. Random follows the painting the game chooses.
+* **Character select** renders the selected character separately for each eye when GW2 provides a supported model pass. Lean a little to see the armor move against the body. The controls and row of portraits sit about 9 cm in front of the preview's reference plane. Three bands of scenery recede about 5, 10 and 15 cm behind it. The edge fades into a soft surround made from the current painting. The surround leaves the character, menu and account information out of the background. Random follows the painting the game chooses.
 * **Loading** brings the lettering, icons and spinner about 7 cm forward. GW2 supplies the animation, so the spinner may pause when the game stops sending updates.
 * **World map** keeps location marks and labels close to the terrain, about 2.4 cm above it. The controls painted after the map sit about 7.8 cm above the terrain. Drag and zoom the map as usual.
 
@@ -18,7 +18,11 @@ If the headset stays on the painting while the game is playable on the monitor, 
 
 ### How the layers work
 
-[PanelCapture](../src/PanelCapture.h) takes GPU copies between the game's drawing passes. It recognizes the order of the painting, character, map and UI draws on full-size targets. It checks which texture feeds the next pass. It does not need a list of waypoint icons or a copy of each backdrop. The character menu uses groups of painted cards, so particles in a group move together. The character occupies a separate depth plane. Its mesh remains part of GW2's character preview.
+[PanelCapture](../src/PanelCapture.h) takes GPU copies between the game's drawing passes. It recognizes the order of the painting, character, map and UI draws on full-size targets. It checks which texture feeds the next pass. It does not need a list of waypoint icons or a copy of each backdrop. The character menu uses groups of painted cards, so particles in a group move together.
+
+[PortraitStereo](../src/PortraitStereo.cpp) uses the preview's depth prepass to estimate a common convergence plane near the torso. It draws the animated triangles again for each eye with the live material and separate depth buffers. The [eye positions](../src/PortraitView.h) come from a tracked pair in seated coordinates. The preview follows small sideways and vertical leans up to 14.5 cm. Larger movement still moves the viewer relative to the menu. The painting and its particles keep their own camera. Text and controls come from the difference between the game's finished image and its matching image before UI.
+
+The stereo pass leaves out the original camera's final edge smoothing and glow. Applying that image to the two shifted silhouettes can leave a second outline. A missing depth pass or unsupported material leaves the ordinary layered preview available. Both eyes change together. The preview keeps no previous character mesh, and its extra render targets are released when the game enters the world.
 
 The game sends complete layers together with the final image from the same frame. [PanelSurface](../src/PanelSurface.h) places them. [CurvedScreen](../src/CurvedScreen.cpp) finds the point on each layer seen by each eye and uses the image underneath to fill the area a raised label reveals. The panel still works if a layer is missing. Unsupported draw orders, multisampled targets and layers that exceed the allocation limits use one surface. Normal play keeps these copies on the GPU. The shipping build does not save screen images.
 

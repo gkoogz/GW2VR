@@ -590,7 +590,7 @@ void paintings(ID3D11Device* device,ID3D11DeviceContext* ctx) {
             expect(warm>=3,"The game screen did not get the gold tip in both eyes");
         }
     };
-    for(auto l:{PanelLayers::Portrait,PanelLayers::Loading,PanelLayers::Map})painted(l);
+    for(auto l:{PanelLayers::Portrait,PanelLayers::StereoPortrait,PanelLayers::Loading,PanelLayers::Map})painted(l);
     r.openFirst();
     const auto s=r.scene();
     const auto* w=r.window(s);
@@ -598,7 +598,7 @@ void paintings(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     Sight ray;
     direction(w->place.point(.5f,.5f),ray.yaw,ray.pitch);
     expect(onSheet(s,ray,r.pointerX,r.pointerY),"The window is outside the map");
-    for(auto l:{PanelLayers::Map,PanelLayers::Loading,PanelLayers::Portrait}) {
+    for(auto l:{PanelLayers::Map,PanelLayers::Loading,PanelLayers::Portrait,PanelLayers::StereoPortrait}) {
         r.paint(l);
         r.settled(6);
         r.until([&] {

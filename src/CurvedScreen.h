@@ -54,6 +54,7 @@ public:
         bool transparent{};              // premultiplied display RGB with coverage
         float bounds[4]{0,0,1,1};        // used part of the image, in UV
         float cursorX=-1,cursorY=-1;     // normalized client position
+        bool rightEye{};                 // explicit view index, even while leaning
         const PanelImages* images{};     // optional same-Present intermediate pictures
     };
     bool init(ID3D11Device*) noexcept;

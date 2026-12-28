@@ -1936,7 +1936,7 @@ struct Addon {
             if(SUCCEEDED(swap->GetBuffer(0,IID_PPV_ARGS(&back)))) {
                 D3D11_TEXTURE2D_DESC desc{};back->GetDesc(&desc);
                 ComPtr<ID3D11Device> owner;back->GetDevice(&owner);
-                panelCapture.begin(owner.Get(),desc.Width,desc.Height,map);
+                panelCapture.begin(owner.Get(),desc.Width,desc.Height,map,current.stage?current.portrait:PortraitView{});
                 return;
             }
         }

@@ -514,13 +514,24 @@ inline void STDMETHODCALLTYPE instanced(ID3D11DeviceContext* c,UINT n,UINT copie
     measure.finish();
     originalInstanced(c,passed(c,n,copies),copies,first,base,start);
 }
+#ifdef GW2VR_LAB
+inline bool portraitPrograms(ID3D11VertexShader* vs,ID3D11PixelShader* ps,vr::PortraitStereo::Programs& pair) {
+    auto& batch=graphics().batch;
+    auto v=batch.portraitVertex(vs);
+    auto p=batch.portraitPixel(ps);
+    if(!v || !p)return false;
+    pair.vs={v,&v->code};
+    pair.ps={p,p->code.empty()?&p->diffuseSource:&p->code};
+    return !pair.vs->empty() && !pair.ps->empty();
+}
+#endif
 inline void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c,UINT n,UINT first,INT base) {
 #ifdef GW2VR_FRAME_AUDIT
     if(!inDraw)vr::audit::PanelAudit::draw(c,3,n,first,base);
 #endif
 #ifdef GW2VR_LAB
     if(!inDraw){
-        vr::PanelCapture::observe(c,n);
+        vr::PanelCapture::observe(c,n,{originalDraw,portraitPrograms,first,base});
         if(n==6)vr::HudQuads::observe(c,first,base);
         else vr::HudQuads::boundary(c);
     }

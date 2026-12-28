@@ -8,6 +8,7 @@
 #include "LensBands.h"
 #include "MenuFeed.h"
 #include "SessionEnd.h"
+#include "PortraitView.h"
 #include "Settings.h"
 #include "StereoPacing.h"
 #include "StereoGpuTime.h"
@@ -43,6 +44,7 @@ struct Status {
     uint64_t projectionPairs = 0, projectionPixels = 0;
     // Head-tracked pairs without a live world: the map, loading, startup.
     bool stage = false;
+    PortraitView portrait{};
     uint64_t stagePairs = 0, stagePixels = 0;
     StereoPacing::Report pacing{};
     StereoGpuTime::Counts gpuQueries{};

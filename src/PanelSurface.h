@@ -23,6 +23,7 @@ struct PanelSurface {
         switch(layers) {
         case PanelLayers::Map:return 3;       // tiles, pins & labels, windows
         case PanelLayers::Loading:return 2;   // painting, typography & spinner
+        case PanelLayers::StereoPortrait:
         case PanelLayers::Portrait:return 5;  // three banks of art, actor, UI
         default:return 1;
         }
@@ -33,6 +34,7 @@ struct PanelSurface {
         switch(layers) {
         case PanelLayers::Loading:return pass?-.071f:0.f;
         case PanelLayers::Map:return pass==2?-.078f:(pass?-.024f:0.f);
+        case PanelLayers::StereoPortrait:
         case PanelLayers::Portrait:return pass==0?.145f:pass==1?.098f:pass==2?.052f:pass==3?0.f:-.092f;
         default:return 0.f;
         }

@@ -14,8 +14,8 @@ public:
         if(settings.empty() || !settings.has_parent_path()) return;
         try {
             const auto root=settings.parent_path();
-            request_=root/L"image-order-0.9.51.18.once";
-            used_=root/L"image-order-0.9.51.18.used";
+            request_=root/L"image-order-0.9.51.19.once";
+            used_=root/L"image-order-0.9.51.19.used";
             WIN32_FILE_ATTRIBUTE_DATA data{};
             pending_=GetFileAttributesExW(request_.c_str(),GetFileExInfoStandard,&data) &&
                 !(data.dwFileAttributes&(FILE_ATTRIBUTE_DIRECTORY|FILE_ATTRIBUTE_REPARSE_POINT)) &&

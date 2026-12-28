@@ -473,7 +473,7 @@ struct Runtime {
     // about the focus lies behind them too, whichever program has it.
     template<class Point> void drawRoom(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s,
                                         VrStage::View stage,bool menus,float eyeOffset,Point point) {
-        foreground(rt,w,h,seat,s,stage,menus);
+        foreground(rt,w,h,seat,s,stage,menus,eyeOffset>0);
         openDesk(rt,w,h,seat,s);
         if(notice.visible()) {drawNotice(rt,w,h,seat,s);noticeDone=true;}
         StereoGpuTime::mark(0);
@@ -501,6 +501,7 @@ struct Runtime {
     ScreenImage pane;
     PanelImages paneImages;
     HudPlacement seatedSheet{};
+    PortraitView portrait{};
     HudPlacement panelPlacement(const Settings& s,float aspect) const noexcept {
         return seatedSheet.halfWidth>0?seatedSheet:s.hudPlacement(aspect);
     }
@@ -766,7 +767,7 @@ struct Runtime {
     // Everything that belongs in front of the finished world, for one eye.
     // Same sheet and seat as the game HUD, whatever the scene is doing.
     void foreground(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& settings,
-               VrStage::View stage,bool menus) {
+               VrStage::View stage,bool menus,bool rightEye) {
         if(!stage.covered() && !menus) return;
         if(!screen.init(device.Get())) return;
         CurvedScreen::Sheet sheet;
@@ -793,6 +794,7 @@ struct Runtime {
                 sheet.cursorX=paneX;sheet.cursorY=paneY;
             }
             sheet.images=&paneImages;
+            sheet.rightEye=rightEye;
             screen.room(ctx.Get(),rt,w,h,seat,settings.worldScale,stage.room,&sheet);
             screen.sheet(ctx.Get(),rt,w,h,seat,sheet);
         } else screen.room(ctx.Get(),rt,w,h,seat,settings.worldScale,stage.room);
@@ -949,7 +951,7 @@ struct Runtime {
                     headView.point(ctx.Get(),rt,w,h,i,*pair,placed[i],desk[i],overlay,aimed,side,settings.worldScale,now,shown,true);
                 });
                 else {
-                    foreground(rt,w,h,desk[i],settings,stage,true);
+                    foreground(rt,w,h,desk[i],settings,stage,true,i==1);
                     openDesk(rt,w,h,desk[i],settings);
                     drawPointer(rt,w,h,desk[i],i,menuRay);
                 }
@@ -990,6 +992,9 @@ struct Runtime {
             else if(t.fit(seats[0],seats[1],settings.worldScale,aspect,settings.depthLayout))
                 seatedSheet=t.panel;
         }
+        portrait=pane && portraitLayers(paneImages.layers()) ?
+            PortraitView::measure(panelPlacement(settings,float(pane.width())/pane.height()),
+                                  seats[0],seats[1],settings.worldScale):PortraitView{};
         placeNotice(seats[0],seats[1],settings,when,GetTickCount64());
 #ifdef GW2VR_HEAD_THREAD
         Eye warped[2];
@@ -1060,7 +1065,7 @@ struct Runtime {
                 else
 #endif
                 {
-                    foreground(rt,w,h,seats[i],settings,stage,false);
+                    foreground(rt,w,h,seats[i],settings,stage,false,i==1);
                     openDesk(rt,w,h,seats[i],settings);
 #ifdef GW2VR_SHEET_HAND
                     drawPointer(rt,w,h,seats[i],i,menuRay);
@@ -1327,7 +1332,7 @@ struct Runtime {
                                       i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
                     if(taken)rt=taken();
-                    foreground(rt,w,h,recordedEye,settings,stage,true);
+                    foreground(rt,w,h,recordedEye,settings,stage,true,i==1);
                     openDesk(rt,w,h,recordedEye,settings);
 #ifdef GW2VR_SHEET_HAND
                     drawPointer(rt,w,h,recordedEye,i,menuRay);
@@ -2113,6 +2118,7 @@ void Session::run(LUID adapter) {
                 state_.asleep = false;
                 state_.projected = projected;
                 state_.stage = staged;
+                state_.portrait = staged?r.portrait:PortraitView{};
                 state_.worldReady = worldReady;
                 state_.headingActive = projected && r.headingActive;
                 state_.remembered = projected ? r.surround.count() : 0;
@@ -2123,7 +2129,7 @@ void Session::run(LUID adapter) {
                 state_.verticalFov = 114.59156f * std::atan(lens.tanY);
                 if(projected)state_.message=s.demo?"Courtyard active":"Immersive view active";
                 else if(staged && r.paneImages.layers()==PanelLayers::Map)state_.message="World map";
-                else if(staged && r.paneImages.layers()==PanelLayers::Portrait)state_.message="Character select";
+                else if(staged && portraitLayers(r.paneImages.layers()))state_.message="Character select";
                 else if(staged && r.paneImages.layers()==PanelLayers::Loading)state_.message="Loading the world";
                 else state_.message=s.immersive?"Waiting for the world":
                     (state_.stereo?"Depth stereo active":"Virtual screen active");

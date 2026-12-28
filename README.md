@@ -1,6 +1,6 @@
 # GW2VR
 
-**0.9.51.18 test build.** [Character select, loading and the world map](docs/MapTravel.md) now have depth and keep the 3D pointer. True VR Mode can hold the loading artwork until you can see the destination in stereo. The installer linked below is the previous public release.
+**0.9.51.19 test build.** [Character select](docs/MapTravel.md) now draws the selected model separately for each eye on supported previews. [Head tracking while mounted](docs/Desk.md#aim-the-game-camera-with-your-head) can recover automatically after a brief coincident turn. The installer linked below is the previous public release.
 
 [Session recovery](docs/SessionRecovery.md) keeps loading newly encountered materials after long play sessions and restores the camera when two overlapping captures lose their projection. It works automatically.
 

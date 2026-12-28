@@ -318,6 +318,298 @@ void testCapture(Gpu& game,Gpu& other) {
     ctx->ClearState();
     std::puts("PASS: Loading matte, map tiles, markers, three landscape depths and actor passes stay in one frame.");
 }
+// A narrow green plate sits exactly behind a red one and in front of
+// blue. No centre-camera pixel contains any green. A shifted flat image,
+// including a depth warp, cannot reveal opposite sides of the hidden plate.
+namespace portrait {
+PortraitStereo::Programs code;
+bool available=true;
+unsigned copies=0,decals=0;
+void STDMETHODCALLTYPE effect(ID3D11DeviceContext* c,UINT,UINT,INT) {
+    ComPtr<ID3D11GeometryShader> stage;
+    c->GSGetShader(&stage,nullptr,nullptr);
+    if(!stage)++decals;
+}
+bool find(ID3D11VertexShader*,ID3D11PixelShader*,PortraitStereo::Programs& p) {
+    p=code;return available;
+}
+void STDMETHODCALLTYPE issue(ID3D11DeviceContext* c,UINT n,UINT first,INT base) {
+    ++copies;c->DrawIndexed(n,first,base);
+}
+void test(Gpu& gpu) {
+    auto* device=gpu.device.Get();auto* c=gpu.ctx.Get();
+    c->ClearState();
+    constexpr unsigned w=640,h=360;
+    const auto format=DXGI_FORMAT_B8G8R8A8_UNORM;
+    const auto render=[&](auto f) {return gpu.texture(w,h,f,D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE);};
+    auto art=render(format),color=render(format),result=render(format),resolve=render(DXGI_FORMAT_R32_FLOAT);
+    auto depth=gpu.texture(w,h,DXGI_FORMAT_D24_UNORM_S8_UINT,D3D11_BIND_DEPTH_STENCIL);
+    ComPtr<ID3D11DepthStencilView> z;
+    expect(SUCCEEDED(device->CreateDepthStencilView(depth.Get(),nullptr,&z)),"Preview depth buffer");
+    const auto view=[&](auto& t){
+        ComPtr<ID3D11ShaderResourceView> v;
+        expect(SUCCEEDED(device->CreateShaderResourceView(t.Get(),nullptr,&v)),"Art view");
+        return v;
+    };
+    auto painting=view(art),background=view(color);
+    std::vector<uint32_t> pre(size_t(w)*h,0x00ffffff);
+    for(unsigned y=h/6;y<5*h/6;++y)for(unsigned x=w/3;x<2*w/3;++x)
+        pre[y*w+x]=uint32_t(.99*0x00ffffff);
+    const auto prepass=gpu.texture(w,h,DXGI_FORMAT_R24G8_TYPELESS,D3D11_BIND_SHADER_RESOURCE,pre.data());
+    D3D11_SHADER_RESOURCE_VIEW_DESC sv{};
+    sv.Format=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;sv.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;sv.Texture2D.MipLevels=1;
+    ComPtr<ID3D11ShaderResourceView> distance;
+    expect(SUCCEEDED(device->CreateShaderResourceView(prepass.Get(),&sv,&distance)),"Preview D24");
+    constexpr char source[]=R"(
+        struct Surface {float4 pos:SV_Position;float4 rgb:COLOR0;};
+        Surface transform(float4 p:POSITION,float4 rgb:COLOR0) {
+            Surface o;o.pos=p;o.rgb=rgb;return o;
+        }
+        float4 shade(Surface s):SV_Target {return s.rgb * (1.0 + MODEL_ID/512.0);}
+    )";
+    const auto compile=[&](const char* entry,const char* profile,unsigned id=0) {
+        char value[20]{};
+        std::snprintf(value,sizeof value,"%u",id);
+        D3D_SHADER_MACRO variant[]={{"MODEL_ID",value},{nullptr,nullptr}};
+        ComPtr<ID3DBlob> blob;
+        expect(SUCCEEDED(D3DCompile(source,sizeof(source)-1,nullptr,variant,nullptr,entry,profile,0,0,&blob,nullptr)),
+               "Preview shader");
+        const auto* p=static_cast<const uint8_t*>(blob->GetBufferPointer());
+        return std::make_shared<const std::vector<uint8_t>>(p,p+blob->GetBufferSize());
+    };
+    code={compile("transform","vs_5_0"),compile("shade","ps_5_0")};
+    ComPtr<ID3D11VertexShader> vertex;ComPtr<ID3D11PixelShader> pixel;
+    expect(SUCCEEDED(device->CreateVertexShader(code.vs->data(),code.vs->size(),nullptr,&vertex)) &&
+           SUCCEEDED(device->CreatePixelShader(code.ps->data(),code.ps->size(),nullptr,&pixel)),"Model programs");
+    D3D11_INPUT_ELEMENT_DESC layout[]={
+        {"POSITION",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,0,D3D11_INPUT_PER_VERTEX_DATA,0},
+        {"COLOR",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,16,D3D11_INPUT_PER_VERTEX_DATA,0}};
+    ComPtr<ID3D11InputLayout> shape;
+    expect(SUCCEEDED(device->CreateInputLayout(layout,2,code.vs->data(),code.vs->size(),&shape)),"Model layout");
+    struct V {float x,y,z,w,r,g,b,a,u,v;};
+    std::vector<V> pts(1);std::vector<uint16_t> ix(3);
+    const auto plate=[&](float radius,float d,float r,float g,float b) {
+        const float k=.01f/(1.f-d);
+        const auto first=uint16_t(pts.size()-1);
+        for(float y:{.6f,-.6f})for(float x:{-radius,radius})pts.push_back({k*x,k*y,d*k,k,r,g,b,1,0,0});
+        for(int i:{0,1,2,1,3,2})ix.push_back(uint16_t(first+i));
+    };
+    plate(.065f,.987f,1,0,0);
+    plate(.065f,.9925f,0,1,0);
+    plate(.28f,.994f,0,0,1);
+    const auto buffer=[&](auto& v,UINT bind) {
+        D3D11_BUFFER_DESC d{};d.ByteWidth=UINT(v.size()*sizeof(v[0]));d.BindFlags=bind;
+        D3D11_SUBRESOURCE_DATA data{v.data()};
+        ComPtr<ID3D11Buffer> b;
+        expect(SUCCEEDED(device->CreateBuffer(&d,&data,&b)),"Model data");
+        return b;
+    };
+    auto vb=buffer(pts,D3D11_BIND_VERTEX_BUFFER),ib=buffer(ix,D3D11_BIND_INDEX_BUFFER);
+    PanelCapture panel;
+    // Layout padding changes between rigs and material variants. Make
+    // these genuine vertex buffers, not just a spoofed stride in the tap.
+    UINT vertexSize=40;
+    bool wrongSpan=false,splitOutfit=false,unsupported=false,insertCard=false;
+    const auto run=[&](bool hasDepth,PortraitView pose=PortraitView{}) {
+        // The sheet compositor below also draws on this test context.
+        // Set up the game's preview viewport and draw pipeline each time.
+        c->ClearState();
+        c->VSSetShader(vertex.Get(),nullptr,0);c->PSSetShader(pixel.Get(),nullptr,0);
+        c->IASetInputLayout(shape.Get());c->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,0);
+        c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};c->RSSetViewports(1,&vp);
+        copies=decals=0;
+        panel.begin(device,w,h,false,pose);
+        const auto bind=[&](const auto& dest,UINT stride,auto& tex,bool mesh=false) {
+            const UINT start=0;
+            ComPtr<ID3D11RenderTargetView> rt;
+            expect(SUCCEEDED(device->CreateRenderTargetView(dest.Get(),nullptr,&rt)),"Model RT");
+            c->OMSetRenderTargets(1,rt.GetAddressOf(),mesh?z.Get():nullptr);
+            c->PSSetShaderResources(0,1,tex.GetAddressOf());
+            c->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&start);
+            return rt;
+        };
+        auto rt=bind(color,72,painting);
+        const float black[]={0,0,0,1};
+        c->ClearRenderTargetView(rt.Get(),black);c->ClearDepthStencilView(z.Get(),D3D11_CLEAR_DEPTH,1,0);
+        c->CSSetShaderResources(0,1,painting.GetAddressOf());
+        c->CSSetShaderResources(1,1,painting.GetAddressOf());
+        const PortraitStereo::Call call{issue,find,3,1};
+        for(int i=0;i<12;++i)PanelCapture::observe(c,6,call);
+        const unsigned opening=splitOutfit?6:18;
+        if(vertexSize!=40) {
+            std::vector<uint8_t> padded(vertexSize*pts.size());
+            for(size_t i=0;i<pts.size();++i)
+                std::memcpy(padded.data()+vertexSize*i,&pts[i],sizeof(V));
+            vb=buffer(padded,D3D11_BIND_VERTEX_BUFFER);
+            bind(result,vertexSize,painting,true);
+            c->OMSetRenderTargets(0,nullptr,z.Get());
+            PanelCapture::observe(c,opening,call);
+            bind(result,vertexSize,painting,true);
+            auto first=call;
+            if(wrongSpan)first.first+=3;
+            PanelCapture::observe(c,opening,first);
+        }
+        if(hasDepth) {
+            bind(resolve,20,distance);PanelCapture::observe(c,4,call);
+        }
+        if(insertCard) {
+            bind(color,72,painting);
+            PanelCapture::observe(c,6,call);
+        }
+        auto original=bind(color,vertexSize,painting,true);
+        PanelCapture::observe(c,opening,call);
+        ComPtr<ID3D11RenderTargetView> same;ComPtr<ID3D11DepthStencilView> sameZ;
+        ComPtr<ID3D11GeometryShader> gs;ComPtr<ID3D11Buffer> uniform;
+        ComPtr<ID3D11ShaderResourceView> prev;ComPtr<ID3D11ComputeShader> cs;
+        c->OMGetRenderTargets(1,&same,&sameZ);c->GSGetShader(&gs,nullptr,nullptr);
+        c->GSGetConstantBuffers(0,1,&uniform);c->CSGetShaderResources(0,1,&prev);c->CSGetShader(&cs,nullptr,nullptr);
+        ComPtr<ID3D11ShaderResourceView> prev1;c->CSGetShaderResources(1,1,&prev1);
+        expect(!cs && !gs && !uniform && prev==painting && prev1==painting && same==original && sameZ==z,
+               "Preview leaked state");
+        const auto untouched=gpu.read(color.Get());
+        expect(std::all_of(untouched.begin(),untouched.end(),[](auto p){return p==0xff000000;}),"Wrote the desktop");
+        c->DrawIndexed(opening,3,1);
+        if(splitOutfit) {
+            auto rest=call;rest.first+=opening;
+            if(unsupported)c->PSSetShader(nullptr,nullptr,0);
+            PanelCapture::observe(c,18-opening,rest);
+            if(unsupported)c->PSSetShader(pixel.Get(),nullptr,0);
+            c->DrawIndexed(18-opening,rest.first,rest.base);
+        }
+        // A separate depth resolve then animated paint particles. These
+        // are drawn with the painting's camera, not the character lens.
+        bind(resolve,20,distance);PanelCapture::observe(c,4,call);
+        bind(color,44,painting,true);
+        PanelCapture::observe(c,24,{effect,find,0,0});
+        bind(result,12,background);
+        PanelCapture::observe(c,6,call);c->CopyResource(result.Get(),color.Get());
+        bind(result,32,painting);
+        PanelCapture::observe(c,6,call);panel.finish();
+        c->OMSetRenderTargets(0,nullptr,nullptr);
+    };
+    available=false;
+    run(true);
+    expect(panel.layers()==PanelLayers::Portrait && !copies,"Unknown shader damaged portrait");
+    available=true;
+    run(false);
+    expect(panel.layers()==PanelLayers::Portrait && !copies,"A stale prepass produced depth");
+    run(true);
+    expect(panel.layers()==PanelLayers::StereoPortrait && copies==2,"Missing binocular mesh pair");
+    expect(decals==2,"Animated painting used the model camera");
+    const auto raw=gpu.read(panel.pixels());
+    const auto row=[&](unsigned i){return raw.data()+size_t(h*i+h/2)*w;};
+    const auto center=[&](const uint32_t* line,unsigned ch) {
+        unsigned total=0,samples=0;
+        for(unsigned x=0;x<w;++x)if(channel(line[x],ch)>180){total+=x;++samples;}
+        return samples?float(total)/samples+.5f:-1.f;
+    };
+    expect(center(row(4),1)<0 && std::abs(center(row(4),2)-w*.5f)<.6f,"Hidden plate visible on desktop");
+    const float l=center(row(3),2),r=center(row(5),2);
+    const float a=center(row(3),1),b=center(row(5),1);
+    std::printf("Portrait source px. Red L/R %.2f %.2f, uncovered green L/R %.2f %.2f\n",l,r,a,b);
+    expect(l>w*.5f+2 && r<w*.5f-2 && a>0 && a<w*.5f-10 && b>w*.5f+10,
+           "No occlusion change, wrong eye, or wrong focal plane");
+    const auto plane=PanelSurface::flat(float(w)/h,3.f,1.80f,0);
+    // Eye coordinates arrive in world units. A 12 cm lean must move both
+    // near points to the left without crossing the two physical eyes.
+    auto lean=PortraitView::measure(plane,eye(0,0,.044f),eye(0,0,.076f),2);
+    run(true,lean);
+    const auto angled=gpu.read(panel.pixels());
+    const float ll=center(angled.data()+size_t(3*h+h/2)*w,2),rr=center(angled.data()+size_t(5*h+h/2)*w,2);
+    expect(rr>0 && ll>rr && ll<w*.5f-8 && std::abs((ll-rr)-(l-r))<1.1,"Stereo collapsed during a lean");
+    // Rolling the eye line rotates disparity. Eye 0 below the other
+    // must expose the bottom side, leaving the near object higher.
+    auto low=eye(0,0),high=eye(0,0);
+    low.position[1]=-.032f;high.position[1]=.032f;
+    run(true,PortraitView::measure(plane,low,high,1));
+    const auto rolled=gpu.read(panel.pixels());
+    auto vertical=[&](unsigned i) {
+        float sum=0,n=0;
+        for(unsigned j=0;j<h;++j)if(channel(rolled[(i*h+j)*w+w/2],2)>200){sum+=float(j)+.5f;++n;}
+        return n?sum/n:-1.f;
+    };
+    const float vl=vertical(3),vr=vertical(5);
+    expect(vl>0 && vl<vr && std::abs((vr-vl)-(l-r))<1.1f,"Head roll did not rotate the baseline");
+    std::printf("Portrait lean %.1f/%.1f px. Roll %.1f/%.1f px.\n",ll,rr,vl,vr);
+    run(false);
+    expect(panel.layers()==PanelLayers::Portrait && !copies,"A missing prepass kept a prior eye");
+    run(true);
+    expect(panel.layers()==PanelLayers::StereoPortrait && copies==2,"Stereo did not come back");
+    auto atlas=gpu.texture(w,h*6,format,D3D11_BIND_SHADER_RESOURCE,raw.data());
+    auto bookView=view(atlas);
+    PanelImages book;
+    expect(book.store(device,c,bookView.Get(),PanelLayers::StereoPortrait,w,h),"Transport stereo portrait");
+    CurvedScreen screen;
+    expect(screen.init(device),"Compile stereo sheet");
+    Target out(gpu,768,512);
+    auto full=view(result);
+    CurvedScreen::Sheet sheet{};
+    sheet.image=full.Get();sheet.images=&book;sheet.width=w;sheet.height=h;
+    sheet.panel=PanelSurface::flat(float(w)/h,3.f,1.85f,0);
+    // Both views use the *same* centre pose, then the same off-centre
+    // pose. The eye choice must survive leaning across the midpoint.
+    for(float x:{0.f,-.16f,.18f})for(int i=0;i<2;++i) {
+        auto seat=eye(0,0);seat.position[0]=x;
+        out.clear();sheet.rightEye=i==1;
+        expect(screen.sheet(c,out.view.Get(),out.w,out.h,seat,sheet),"Render model to eye");
+        const auto pixels=out.read();int green=0,red=0;
+        double sx=0,rx=0;
+        for(unsigned y=out.h/2-3;y<out.h/2+3;++y)for(unsigned j=0;j<out.w;++j){
+            const auto val=pixels[y*out.w+j];
+            if(channel(val,1)>165){++green;sx+=j;}
+            if(channel(val,0)>180){++red;rx+=j;}
+        }
+        expect(green>0 && red>0 && (i?sx/green>rx/red:sx/green<rx/red),"Sheet lost or reversed newly visible surface");
+    }
+    for(unsigned size:{48u,52u,56u,64u}) {
+        vertexSize=size;
+        run(true);
+        expect(panel.layers()==PanelLayers::StereoPortrait && copies==2,"Unsupported model layout");
+        const auto other=gpu.read(panel.pixels());
+        // The last standard run used the same neutral view. A different
+        // stride must not change either eye or the menu boundary.
+        expect(raw==other,"Different stride changed eye placement");
+    }
+    vertexSize=48;
+    wrongSpan=true;
+    run(true);
+    expect(panel.layers()!=PanelLayers::StereoPortrait && !copies,
+           "An unrelated draw with the same triangle count started stereo");
+    wrongSpan=false;splitOutfit=true;
+    run(true);
+    expect(copies==4 && panel.layers()==PanelLayers::StereoPortrait && raw==gpu.read(panel.pixels()),
+           "A small leading accessory was left on the painting");
+    unsupported=true;
+    run(true);
+    expect(panel.layers()==PanelLayers::Portrait && copies==2,
+           "Missing shader on a later part left a partial outfit in stereo");
+    unsupported=false;
+    run(true);
+    expect(copies==4 && raw==gpu.read(panel.pixels()),"An unsupported outfit stuck across characters");
+    insertCard=true;
+    run(true);
+    expect(panel.layers()!=PanelLayers::StereoPortrait && !copies,
+           "A depth pass from the painting was reused on a different model");
+    insertCard=splitOutfit=false;
+    // Exercise replacement on the real device. Values above 1 saturate
+    // on the UNORM target so all variants should still draw the same RGB.
+    for(unsigned id=1;id<=260;++id) {
+        code.ps=compile("shade","ps_5_0",id);
+        pixel.Reset();
+        expect(SUCCEEDED(device->CreatePixelShader(code.ps->data(),code.ps->size(),nullptr,&pixel)),
+               "Create outfit variant");
+        run(true);
+        expect(panel.layers()==PanelLayers::StereoPortrait && copies==2,
+               "A long sequence of models permanently disabled stereo");
+    }
+    expect(raw==gpu.read(panel.pixels()),"Replacing preview shader links changed eye placement");
+    c->ClearState();panel.reset();
+    code={};
+    std::puts("PASS: An invisible green plate reappears on opposite sides in the two eyes, even when leaning.");
+}
+} // namespace portrait
+
 void testRelief(Gpu& gpu) {
     using L=PanelLayers;
     const auto desk=PanelSurface::flat(1.6f,2.8f,2.f,-.1f);
@@ -327,6 +619,7 @@ void testRelief(Gpu& gpu) {
     expect(!validLayers(L::Map,GamePanel::CharacterSelect,2560,1440) &&
            !validLayers(L::Portrait,GamePanel::CharacterSelect,7680,4320) &&
            validLayers(L::Portrait,GamePanel::CharacterSelect,3840,2160) &&
+           validLayers(L::StereoPortrait,GamePanel::CharacterSelect,3840,2160) &&
            !validLayers(L::Loading,GamePanel::Loading,0,100),"Invalid transfer size");
     CurvedScreen compositor;
     expect(compositor.init(gpu.device.Get()),"Sheet shader compilation failed");
@@ -708,6 +1001,7 @@ int main(int argc,char** argv) try {
     testCard(game,nullptr);
     testLogic();
     testCapture(game,headset);
+    portrait::test(game);
     testRelief(headset);
     testUnpaintedSky(headset);
     testPlacement(headset);

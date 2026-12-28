@@ -15,7 +15,7 @@ struct CurvedScreen::Params {
     float right[4],up[4],back[4]; // eye axes, lens edges in w: left, right, up
     float place[4];  // eye position in metres, lower lens edge
     float stack[4];  // texture count, source height, aspect, top scale
-    float sheet[4];  // lift, forward, distance, reserved
+    float sheet[4];  // lift, forward, distance, stereo eye row
     float sizes[4];  // ratios of the four surfaces behind the controls
 };
 namespace {
@@ -81,7 +81,7 @@ Point sheetVertex(uint id:SV_VertexID) {
         float3 ray=normalize(p+float3(0,stack.w*sheet.xy)-eye);
         o.lower.xy=sheetUV(eye,ray,sizes.x);
         if(stack.x>=2)o.lower.zw=sheetUV(eye,ray,sizes.y);
-        if(stack.x==5) {
+        if(stack.x>=5) {
             o.upper.xy=sheetUV(eye,ray,sizes.z);
             o.upper.zw=sheetUV(eye,ray,sizes.w);
         }
@@ -109,6 +109,9 @@ float4 over(float4 bg,float4 fg) {return fg+bg*(1-fg.a);}
 float3 correction(float2 uv) {
     // Compare before tone mapping on both sides of the character pass.
     // Never lift a full frame of colour correction along with the actor.
+    // A postprocess delta from the centre camera carries the old
+    // silhouette. Only the flat fallback can reuse that delta.
+    if(stack.x==6)return 0;
     float3 raw=snapshot(uv,3);
     float mask=smoothstep(.0009,.046,peak(abs(raw-snapshot(uv,2))));
     return (snapshot(uv,4)-raw)*(1-mask);
@@ -119,7 +122,7 @@ float3 correction(float2 uv) {
 float4 relief(Point v,float2 edges) {
     float2 a=v.lower.xy,b=v.lower.zw,c=v.upper.xy,d=v.upper.zw;
     float3 top=image.Sample(smooth,v.uv).rgb;
-    if(stack.x==5) {
+    if(stack.x>=5) {
         float3 sky=snapshot(a,0),beneath=snapshot(b,0);
         float3 mid=correction(b),nearby=correction(c);
         float3 hills=saturate(snapshot(b,1)+mid);
@@ -133,7 +136,8 @@ float4 relief(Point v,float2 edges) {
         float3 shift=decode(saturate(sky+correction(a)))-decode(saturate(beneath+mid));
         float4 wall=float4(saturate(decode(hills)+support*shift),1);
         wall=over(wall,change(saturate(snapshot(c,2)+nearby),saturate(snapshot(c,1)+nearby)));
-        wall=over(wall,change(snapshot(d,4),saturate(snapshot(d,2)+correction(d))));
+        float3 actor=snapshot(d,sheet.w);
+        wall=over(wall,change(actor,saturate(snapshot(d,2)+correction(d))));
         // Feather the scenery into its own extension. Keep pale letters,
         // controls and portrait frames clear even at the four corners.
         float2 rim=smoothstep(0,float2(.047,.081),edges);
@@ -204,7 +208,7 @@ float4 roomPixel(float4 pos:SV_Position):SV_Target {
         colour=lerp(float3(.020,.027,.041),float3(.006,.008,.012)+pool*float3(.016,.019,.024),
                     smoothstep(0,.16,-ray.y));
     }
-    if(stack.x==5) {
+    if(stack.x>=5) {
         // Match the *local edge* of the painting, including seat height,
         // tilt, curve and bulge. Increase blur and decrease contrast into
         // the distance, meeting a common gradient behind the viewer. No
@@ -392,6 +396,7 @@ bool CurvedScreen::sheet(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsig
     if(layers!=PanelLayers::None) {
         const auto front=PanelSurface::passes(layers)-1;
         p.sheet[0]=q.lift;p.sheet[1]=q.forward;p.sheet[2]=q.metres;
+        p.sheet[3]=layers==PanelLayers::StereoPortrait?(s.rightEye?5.f:3.f):4.f;
         for(unsigned i=0;i<3;++i)p.place[i]=eye.position[i]*s.scale;
         for(unsigned i=0;i<front;++i)p.sizes[i]=PanelSurface::ratio(q,layers,i);
         p.stack[3]=PanelSurface::ratio(q,layers,front);
@@ -416,7 +421,7 @@ bool CurvedScreen::room(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsign
     p.place[3]=eye.down;
     p.look[3]=std::min(opacity,1.f);
     p.cursor[2]=float(w);p.cursor[3]=float(h);
-    if(backdrop && backdrop->images && backdrop->images->layers()==PanelLayers::Portrait &&
+    if(backdrop && backdrop->images && portraitLayers(backdrop->images->layers()) &&
        backdrop->height && backdrop->panel.halfWidth>0 && backdrop->panel.metres>0) {
         p.stack[0]=5;
         p.stack[1]=float(backdrop->height);p.stack[2]=float(backdrop->width)/backdrop->height;
