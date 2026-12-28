@@ -50,15 +50,29 @@ Use the selected directory for the audit request and its inputs. Do not arm the 
 Use the developer **GW2VRFrameHost** only for a planned, local test. Pictures can contain the account name, roster, chat and other game UI. Keep the raw directory private. The headset installer contains no panel recorder. The test host omits desktop-window capture and control, so use the `PanePointer` and `PaneSession` tests for the window handoff.
 
 1. With GW2 closed, preserve the headset DLL and preferences, check storage as above and use an empty `frame-audit` directory. Allow at least 2.12 GB of working space for this run in addition to the common reserve. The panel audit caps its allocations at 1.5 GB and the simulated eye recorder at 460 MB. There are also logs and support files.
-2. Place empty files named `panels`, `panel-eyes` and `scale-60` in that directory. Just before launch, write the current decimal UTC Unix time in seconds as plain ASCII to `run.once`. The recorder must claim the request within three minutes. A stereo panel run has a 390-second limit and disables the separate scripted world sweep.
+2. Place empty files named `panels`, `panel-eyes` and `scale-60` in that directory. Just before launch, write the current decimal UTC Unix time in seconds as plain ASCII to `run.once`. For a model-only check add an empty `portrait-only` file before startup. It suppresses desktop back-buffer copies, final eye images and individual draw snapshots in this recorder. Only the pre-menu painting and model rows 02–05 of a recognized character preview can be saved as images. The recorder must claim the request within three minutes. A stereo panel run has a 390-second limit and disables the separate scripted world sweep.
 3. Keep the game in focus. The host simulates the headset, enables the golden pointer, writes `panel-phases.tsv` on the game thread and `panel-vr.tsv` on the headset thread. It samples both eyes on the first recognized screens. The simulated gameplay HUD is normally disabled. For native controls such as the compass, open the VR settings panel to keep the mouse in the game interface. Close settings before checking the unobstructed image.
-4. For additional samples, use sequential, two-digit files starting at 01. Write each request atomically. In `eye-01.txt`, use two space-separated numbers for the requested layer count (5 character select, 1 loading, 2 map) and pose (0 center, 1 and 2 opposite leans, 3 down, 4 side, 5 behind). Automatic samples and requests share a 30-pair limit. Match the sample and request columns in the trace. For a game-side inspection, `panel-01.txt` containing `12 2 18` selects the map (10 plus the layer count), requests full-size layers and skips 18 matching frames before collecting the next draw list. These readbacks can hitch.
+4. For additional samples, use sequential, two-digit files starting at 01. Write each request atomically. In `eye-01.txt`, use the requested layer count (6 stereo character select, 5 layered character select, 1 loading, 2 map) and pose (0 center, 1 and 2 opposite leans, 3 down, 4 side, 5 behind). Separate the numbers with spaces. An optional third number from 6 to 300 sets how many matching frames to hold the pose before sampling. The default is 6. Automatic samples and requests share a 30-pair limit. Match the sample and request columns in the trace. For a game-side inspection, `panel-01.txt` containing `12 2 18` selects the map (10 plus the layer count), requests full-size layers and skips 18 matching frames before collecting the next draw list. For a stereo preview, use a longer hold such as `6 1 230` with `16 2 53` in the corresponding panel request. Rows 03 and 05 contain the left and right model views. Row 02 contains the near painting and row 04 the game's central view after post-processing and before menus. Compare eyes from the same packet. These readbacks can hitch.
 5. Exit the game, restore the headset DLL, confirm preferences and recheck the budget. Analyze the closed trace before moving the take. For a run with two True VR loads and one map return, run the following commands from the source directory.
 
 ```powershell
 python -B tools/TestCheckPanelTravel.py
 python -B tools/CheckPanelTravel.py "$root\frame-audit\panel-vr.tsv" --loads 2 --maps 1
 ```
+
+### Checking character depth
+
+A character-select-only run does not have to load a world. For example, use a stationary simulated head and the game-side request `9 2 60` once a preview is visible. The model-only flag above is recommended. Then check the trace and actual pictures separately. The image check needs NumPy and OpenCV.
+
+```powershell
+python -B tools/CheckPanelTravel.py "$root\frame-audit\panel-vr.tsv" --loads 0 --require-stereo
+python -B tools/TestPortrait.py
+python -B tools/MeasurePortrait.py "$root\frame-audit" 1
+```
+
+The first command rejects a missing, flat or stale character pair. The last compares one request's two model rows against the underlying art. It tests whether several different depths are visible, rejects a uniform offset and reports vertical error before and after filtering patches that have little detail along one axis. That filter uses the left image alone. The outer margins are reported separately to spot a displaced backdrop. Wide characters can reach the margins. The coverage check compares high-contrast regions from the central preview to each eye and reports the largest missing patch after allowing for parallax. Occlusion and post-processing can also change coverage. Use level, centered poses for this test. An extreme pose, low texture or a model that fills very little of the picture can make a sample inconclusive. The numbers do not establish that every surface, material or eye is correct.
+
+### Interpreting a map return
 
 A projection layer alone cannot prove a successful return. The checker follows the stored picture and its frame number until a live stereo pair takes over. It rejects flat arrivals, stale layers, empty submissions after startup, lost pointer positions and a second fade-in of a departing map. The ray check covers submitted frames with a panel at least halfway visible. It measures whether the renderer prepared the beam, not physical headset comfort or click accuracy. Compare actual left and right images as well.
 

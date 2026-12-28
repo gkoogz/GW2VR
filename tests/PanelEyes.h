@@ -1,7 +1,7 @@
 #pragma once
 // FrameHost only. Opt-in capture of the finished simulated eye pair on
 // the stage. No Windows capture or input is linked into this renderer.
-#include "CaptureStorage.h"
+#include "PanelAudit.h"
 #include "FakeXR.h"
 #include "TravelScreen.h"
 #include <d3d11.h>
@@ -14,7 +14,7 @@ class PanelEyes {
     FILE* file_{};
     uint64_t since_{},poll_{},flush_{},bytes_{460'000'000};
     unsigned sample_{},serial_{},shots_{},wait_{},requested_{},want_{},pose_{},frames_{};
-    unsigned previous_{},seen_{};
+    unsigned previous_{},seen_{},settle_=6;
     bool active_{},tried_{};
     bool take(uint64_t n) noexcept {
         if(n>bytes_ || !storage::reserve(n))return false;
@@ -64,6 +64,9 @@ public:
             FILE* f=nullptr;
             if(!fopen_s(&f,path,"r") && f) {
                 if(fscanf_s(f,"%u %u",&want_,&pose_)==2) {
+                    // A game-side pass gets its view on the next Present.
+                    // Optional settle count allows a paired paint capture.
+                    if(fscanf_s(f,"%u",&settle_)!=1 || settle_<6 || settle_>300)settle_=6;
                     requested_=++serial_;
                     wait_=0;
                     look(pose_);
@@ -73,7 +76,7 @@ public:
         }
         if(opacity<.94f || !count)return;
         ++wait_;
-        if((requested_ && (count==want_ || !want_) && wait_>=6) ||
+        if((requested_ && (count==want_ || !want_) && wait_>=settle_) ||
            (!requested_ && !(seen_&(1u<<count)) && wait_>=5) ||
            (!requested_ && count==1 && !(seen_&16) && wait_>=78)) {
             if(count==1 && wait_>=78)seen_|=16;
@@ -82,7 +85,7 @@ public:
         }
     }
     void eye(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,unsigned index) noexcept {
-        if(!sample_ || !ctx || !rt || index>1)return;
+        if(!sample_ || !ctx || !rt || index>1 || PanelAudit::portraitOnly())return;
         using Microsoft::WRL::ComPtr;
         ComPtr<ID3D11Resource> source;rt->GetResource(&source);
         ComPtr<ID3D11Texture2D> t,copy;

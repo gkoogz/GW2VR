@@ -6,7 +6,7 @@ from CheckPanelTravel import audit, passes
 
 def picture(ms, layers=0, **custom):
     row = dict(ms=ms, packet=ms, layers=layers, stored=layers, paint=ms,
-               panel={0: 0, 1: 1, 2: 2, 5: 3}[layers], kind=35, ray=1,
+               panel={0: 0, 1: 1, 2: 2, 5: 3, 6: 3}[layers], kind=35, ray=1,
                opacity=1, staged=1, projected=0, geometry=1, x=.2, y=.8)
     row.update(custom)
     return row
@@ -27,6 +27,20 @@ class PanelTravel(unittest.TestCase):
             self.assertEqual(data["arrivals"][0]["covered"], 1)
             self.assertEqual(data["visible_hands"], 5)
             self.assertFalse(passes(data, 1, 1))
+
+    def test_stereo_character_and_fallback(self):
+        rows = trip()
+        rows[0] = picture(1, 6)
+        report = audit(rows)
+        self.assertTrue(passes(report, 1, 0, True))
+        self.assertEqual(report["stereo_portrait"], 1)
+        self.assertTrue(passes(audit(trip()), 1, 0))
+        self.assertFalse(passes(audit(trip()), 1, 0, True))
+        self.assertFalse(passes(audit(rows[1:]), 1, 0, True))
+        for event in (picture(1, 5), picture(1, 6, paint=0), picture(1, 6, stored=5),
+                      picture(1, 6, staged=0), picture(1, panel=3), picture(1, 6, panel=2)):
+            self.assertFalse(passes(audit([event] + rows), 1, 0, True))
+        self.assertTrue(passes(audit([picture(0, 1), picture(1, 6)]), 0, 0, True))
 
     def test_empty_at_start_only(self):
         empty = picture(0, kind=0, ray=0, x=-1, y=-1)

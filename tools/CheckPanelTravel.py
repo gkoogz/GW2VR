@@ -15,7 +15,7 @@ def audit(rows):
     result = dict(frames=0, submitted=0, wrong_layer=0, blank_after_start=0,
                   visible_hands=0, missing_hands=0, lost_position=0, stale_packet=0,
                   map_reversals=0,
-                  character=0, loading=0, map=0, arrivals=[])
+                  character=0, stereo_portrait=0, layered_or_missing=0, loading=0, map=0, arrivals=[])
     state = None
     previous = -1
     # Compare only the final, uninterrupted departure from a verified map.
@@ -27,7 +27,7 @@ def audit(rows):
             int(row[k]) for k in "ms packet layers panel stored paint kind".split())
         staged, live, geometry = (int(row[k]) for k in "staged projected geometry".split())
         opacity = float(row["opacity"])
-        if not 0 <= opacity <= 1 or layers not in (0, 1, 2, 5) or stored not in (0, 1, 2, 5):
+        if not 0 <= opacity <= 1 or layers not in (0, 1, 2, 5, 6) or stored not in (0, 1, 2, 5, 6):
             raise ValueError("Invalid panel data")
         if ms < previous:
             raise ValueError("Non-monotonic headset clock")
@@ -44,8 +44,15 @@ def audit(rows):
             result["visible_hands"] += 1
             result["missing_hands"] += int(not int(row["ray"]))
             result["lost_position"] += int(not all(0 <= float(row[k]) < 1 for k in ("x", "y")))
+        # Character select may still have a visible panel when a model
+        # pass is unavailable. A projection submission cannot prove depth.
+        if panel == 3 or layers in (5, 6):
+            paired = (kind == 35 and panel == 3 and staged and
+                      layers == stored == 6 and paint == packet)
+            result["stereo_portrait"] += int(paired)
+            result["layered_or_missing"] += int(not paired)
         if layers:
-            result[{1: "loading", 2: "map", 5: "character"}[layers]] += 1
+            result[{1: "loading", 2: "map", 5: "character", 6: "character"}[layers]] += 1
             result["stale_packet"] += int(layers != stored or paint != packet)
         if geometry and layers == 2 and opacity >= .999:
             departing, low = True, opacity
@@ -56,7 +63,7 @@ def audit(rows):
             if opacity > low + .01:
                 result["map_reversals"] += 1
                 departing = False
-        if not geometry or layers == 5:
+        if not geometry or layers in (5, 6):
             state = None
             continue
         if layers in (1, 2) and (not state or state["stack"] != layers):
@@ -87,8 +94,10 @@ def audit(rows):
     return result
 
 
-def passes(data, loads, maps):
+def passes(data, loads, maps, require_stereo=False):
     trips = data["arrivals"]
+    if require_stereo and (not data["stereo_portrait"] or data["layered_or_missing"]):
+        return False
     return (data["submitted"] > 0 and data["visible_hands"] > 0 and
             not any(data[k] for k in ("wrong_layer", "blank_after_start",
                                       "missing_hands", "lost_position", "map_reversals",
@@ -103,13 +112,15 @@ def main():
     args.add_argument("trace", type=Path)
     args.add_argument("--loads", type=int, default=1, help="minimum confirmed True VR loads")
     args.add_argument("--maps", type=int, default=0, help="minimum confirmed True VR map returns")
+    args.add_argument("--require-stereo", action="store_true",
+                      help="require a stereo model pair on every character-select frame")
     options = args.parse_args()
     if min(options.loads, options.maps) < 0:
         args.error("Minimum counts cannot be negative")
     with options.trace.open(encoding="ascii", newline="") as data:
         report = audit(csv.DictReader(data, delimiter=" "))
     print(json.dumps(report, indent=2))
-    return 0 if passes(report, options.loads, options.maps) else 1
+    return 0 if passes(report, options.loads, options.maps, options.require_stereo) else 1
 
 
 if __name__ == "__main__":

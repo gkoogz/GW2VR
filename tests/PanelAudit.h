@@ -45,6 +45,7 @@ class PanelAudit {
     }
     void save(Tex* t,unsigned index,UINT start=0,UINT height=0) noexcept {
         if(!t || used_>=10)return;
+        if(portraitOnly() && (!height || index<99002 || index>99005))return;
         D3D11_TEXTURE2D_DESC d{};t->GetDesc(&d);
         if(start>=d.Height || height>d.Height-start)return;
         if(height)d.Height=height;
@@ -113,6 +114,12 @@ class PanelAudit {
             int(v.TopLeftX),int(v.TopLeftY),int(v.Width),int(v.Height));
     }
 public:
+    // Opt-in roster checks need only the model passes. Never write the
+    // combined screen, UI, requested draw snapshots or XR image in this mode.
+    static bool portraitOnly() noexcept {
+        static const bool value=GetFileAttributesA(GW2VR_AUDIT_DIR "portrait-only")!=INVALID_FILE_ATTRIBUTES;
+        return value;
+    }
     static bool requested() noexcept {
         static const bool flag=GetFileAttributesA(GW2VR_AUDIT_DIR "panels")!=INVALID_FILE_ATTRIBUTES;
         return flag;
@@ -152,7 +159,7 @@ public:
                 D3D11_TEXTURE2D_DESC d{};back->GetDesc(&d);
                 std::fprintf(trace_,"# back %u %u %u %u\n",key(back.Get()),d.Width,d.Height,unsigned(d.Format));
                 save(back.Get(),99999);
-                if(layers_ && strip && count<=5)
+                if(layers_ && strip && count<=6 && (!portraitOnly() || count==6 || count==5))
                     for(unsigned i=0;i<count;++i)save(strip,99000+i,d.Height*i,d.Height);
                 for(unsigned j=0;j<used_;++j)dump(pictures_[j]);
             }
