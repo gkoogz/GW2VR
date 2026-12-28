@@ -247,7 +247,7 @@ class Eyes {
     // Overlapping captures alternate between two sets of shared surfaces.
     std::array<MatchedFrame::Imports,2> imports_,fxImports_;
     std::array<std::array<MatchedFrame::Imports,GroundMarks::limit>,2> markImports_;
-    std::array<LightReader,2> lightReader_,reflectionReader_,atlasReader_,normalReader_,comparisonReader_,sunReader_;
+    std::array<LightReader,2> lightReader_,reflectionReader_,atlasReader_,normalReader_,comparisonReader_,sunReader_,patternReader_;
     struct SurfaceInputs {
         std::shared_ptr<CapturedBatch> packet;
         std::shared_ptr<StreamTicket> ticket;
@@ -430,7 +430,8 @@ class Eyes {
             stage(10);
             const auto lane=batch->lane&1;
             auto lights=NativeStereo::acquireLights(device,ctx,batch->draws,&lightReader_[lane],&blocks_[lane],&streams_[lane],
-                &batch->surfaces,&reflectionReader_[lane],&atlasReader_[lane],&normalReader_[lane],&comparisonReader_[lane],&sunReader_[lane]);
+                &batch->surfaces,&reflectionReader_[lane],&atlasReader_[lane],&normalReader_[lane],&comparisonReader_[lane],
+                &sunReader_[lane],&patternReader_[lane]);
             stage(11);
 #ifdef GW2VR_EYE_AUDIT
             if((building_%9)==0) {
@@ -706,7 +707,7 @@ public:
         for(auto& reader:blocks_) reader={};
         for(auto& reader:streams_) reader={};
         pendingSurfaces_={};
-        for(auto* readers:{&lightReader_,&reflectionReader_,&atlasReader_,&normalReader_,&comparisonReader_,&sunReader_})
+        for(auto* readers:{&lightReader_,&reflectionReader_,&atlasReader_,&normalReader_,&comparisonReader_,&sunReader_,&patternReader_})
             for(auto& reader:*readers) reader.reset();
         stableLight_={};
         surfaceReplay_={};boom_={};seatFit_.reset();zoomSmoothing_={};
@@ -1080,7 +1081,7 @@ public:
 #endif
 #ifdef GW2VR_FRAME_AUDIT
             static const bool skipPoses=GetFileAttributesA(GW2VR_AUDIT_DIR "disable-poses")!=INVALID_FILE_ATTRIBUTES;
-            live_->animate(ctx,anchor_,player_,liveTime_,skipPoses?0:pair,glide,lateFeet?&seat:nullptr,smooth);
+            live_->animate(ctx,anchor_,player_,liveTime_,skipPoses || audit_.noAnimation()?0:pair,glide,lateFeet?&seat:nullptr,smooth);
 #else
             live_->animate(ctx,anchor_,player_,liveTime_,pair,glide,lateFeet?&seat:nullptr,smooth);
 #endif
@@ -1303,22 +1304,28 @@ public:
             bool captured=false;
             const ShineInput shine=live_->encodedOutput() && !basicGeometry.load() ?
                 ShineInput::from(live_->field(),live_->primaryLight(),live_->normals(),
-                                 eye,eyeOffset,stableLight_.value()).with(live_->lamps(),live_->sunShadow()):ShineInput{};
+                                 eye,eyeOffset,stableLight_.value()).with(live_->lamps(),live_->sunShadow(),live_->lightPatterns()):ShineInput{};
             const bool ready=lit_.measureReference(ctx,rt,w,h,lighting_,[&](auto* reference,const Eye& camera) {
                 captured=true;
-                auto* sourceDepth=live_->drawReference(ctx,reference,w,h,camera,&stableLight_);
+                ID3D11ShaderResourceView* normals=nullptr;
+                auto* sourceDepth=live_->drawReference(ctx,reference,w,h,camera,&stableLight_,
+                    // A live light includes its pixel-aligned direction.
+                    // Avoid replaying a second, differently sampled normal
+                    // pass for the neutral camera. Keep it for older input.
+                    shine.lamps && shine.light && !shine.normals && switches::lightRest.on()?&normals:nullptr);
                 if(auto* log=ledger::observer)
                     parity_.submit(ctx,log->spatial,log->elapsed(),ledger::View::Desktop,lighting_.info,
                         camera,w,h,lighting_.depth.Get(),lighting_.world.Get(),sourceDepth);
 #ifdef GW2VR_EYE_AUDIT
                 audit_.step(ctx,reference,0,"reference");
                 audit_.step(ctx,sourceDepth,0,"reference-depth");
+                if(normals) audit_.step(ctx,normals,0,"reference-directions");
 #endif
-                return sourceDepth;
+                return LitStereo::ReferenceBuffers(sourceDepth,normals);
             },shine,live_->hasPoseDraws());
             if(ready && captured && history_) live_->keepPrimaryDepth(lighting_.info.lens);
 #ifdef GW2VR_FRAME_AUDIT
-            if(ready) audit_.observeLight(ctx,lit_.lightObservations(),lighting_.info,w,h);
+            if(ready) audit_.observeLight(ctx,lit_,lighting_,w,h,shine,live_->refractiveInputs()!=0);
 #endif
         }
         passMark(5);
@@ -1364,6 +1371,11 @@ public:
             if(solid && hasLighting && lighting_.separated && !menuActive_ &&
                switches::lightTwoPass.on() && !switches::lightMemory.on())
                 lightingRequest_={lightingRate.load(std::memory_order_relaxed),GetTickCount64(),lightingGeneration_};
+#ifdef GW2VR_FRAME_AUDIT
+            if(audit_.uncached()) lightingRequest_.rate=scenery::LightingRate::EveryFrame;
+            else if(audit_.cached() && lightingRequest_.rate!=scenery::LightingRate::EveryFrame)
+                lightingRequest_.rate=scenery::LightingRate::Scene;
+#endif
             if(lightingRequest_.rate==scenery::LightingRate::Adaptive && scenery::LightSchedule::fits(w,h)) {
                 const auto& f=lighting_.info;
                 const auto choice=lightPacing_.begin({lightingRequest_.clock,f.sequence,f.capturedMs,
@@ -1374,7 +1386,12 @@ public:
             } else lightPacing_.reset();
         }
         const auto liveMask=lit_.sceneryMask(lightingRequest_,w,h);
-        live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr,liveMask);
+        ID3D11ShaderResourceView* directions=nullptr;
+        live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr,liveMask,
+                       mode_ && hasLighting && lit_.usesTrueLight()?&directions:nullptr);
+#ifdef GW2VR_FRAME_AUDIT
+        audit_.measuredNormals(live_->submission(),unsigned(index),unsigned(lighting_.info.sequence),bool(directions));
+#endif
 #ifdef GW2VR_RIG
         solidCount.end(ctx);
 #endif
@@ -1423,13 +1440,17 @@ public:
         if(!index) {
             audit_.history(sequence_,*live_,history_);
             audit_.observeLight(ctx,*live_,lighting_);
-            audit_.inspectPasses(ctx,lighting_,sequence_);
             audit_.character(ctx,lighting_.auditSource?lighting_.auditSource.Get():lighting_.world.Get(),
                              lighting_.info.camera,observer_.avatar,nullptr,
                              audit::AvatarTrace::Game,sequence_,lighting_.info.lens);
             audit_.character(ctx,rt,anchor_,observer_.avatar,&eye,audit::AvatarTrace::Opaque,sequence_);
         }
+        if(audit_.tracingEye(index)) {
+            audit_.inspectPasses(ctx,lighting_,sequence_,eye,live_->depthView(),index);
+            audit_.inspectWindow(ctx,directions,audit::PassTrace::Normals);
+        }
 #endif
+        if(directions) audit_.step(ctx,directions,index,"eye-directions");
         audit_.step(ctx,rt,index,"native");
         audit_.step(ctx,live_->depthView(),index,"native-depth");
 #endif
@@ -1467,10 +1488,12 @@ public:
 #endif
             const bool keep=primary && lit_.draw(ctx,rt,w,h,eye,lighting_,live_->depthView(),fill,false,fill && soften_,aerial_,solid,
                                                 solid && recover_ ? live_->walkingDepth() : nullptr,dense_,index,layer,
-                                                actorCoverage,liveMask?lightingRequest_:scenery::SceneryLight::Request{});
+                                                actorCoverage,liveMask?lightingRequest_:scenery::SceneryLight::Request{},
+                                                directions);
             const bool full=keep && lit_.denseActive();
             if(keep && lit_.poseRepair()) repair.tagged+=live_->submission().groupTagged;
 #ifdef GW2VR_FRAME_AUDIT
+            audit_.lightStep(index,unsigned(lighting_.info.sequence),keep?lit_.lastLightAction:0u);
             if(const auto* stream=live_->poseCoverage().streams) {
                 FILE* out=nullptr;
                 if(!fopen_s(&out,GW2VR_AUDIT_DIR "pose-light.tsv","a") && out) {
@@ -1649,7 +1672,7 @@ public:
             // soft pixels wide, which no longer counts as an edge, and
             // the passes would run on all pixels of the eye for nothing.
             if(smooth && (w!=outputW || h!=outputH)) {
-                smoothed=edges_.apply(ctx,rt);
+                smoothed=edges_.apply(ctx,rt,live_->depthView());
                 ++(smoothed?edgesSmoothed:edgesRefused);
                 if(smoothed) ++edgesBeforeEnlarging;
                 smoothMark();
@@ -1660,14 +1683,15 @@ public:
                 ++lateTakes;
                 StereoGpuTime::mark(GpuParts::headsetImage);
             }
-            lit_.resolveWorld(ctx,display,outputW,outputH,scene.view,w,h,curve);
+            lit_.resolveWorld(ctx,display,outputW,outputH,scene.view,w,h,curve,
+                              lighting_.displayBloom.Get(),eye,lighting_.info.lens);
             rt=display;w=outputW;h=outputH;
         } else if(finish) {
 #ifdef GW2VR_EYE_AUDIT
             audit_.step(ctx,rt,index,"composed");
 #endif
             if(record_.active() && !index) record_.copy(ctx,rt,"composed");
-            if(lit_.finishEye(ctx,rt,w,h,lighting_) && ledger::observer) {
+            if(lit_.finishEye(ctx,rt,w,h,lighting_,eye) && ledger::observer) {
                 auto* log=ledger::observer;
                 parity_.submit(ctx,log->spatial,log->elapsed(),index?ledger::View::FinalRight:ledger::View::FinalLeft,
                     lighting_.info,eye,w,h,lighting_.depth.Get(),lighting_.world.Get(),live_->depthView(),lit_.preGradeEye(),
@@ -1677,8 +1701,11 @@ public:
         passMark(13,index);
         // The world is finished and the interface not yet drawn: its
         // letters must stay as sharp as they are.
+#ifdef GW2VR_FRAME_AUDIT
+        if(audit_.tracingEye(index)) audit_.inspectWindow(ctx,rt,audit::PassTrace::BeforeEdges);
+#endif
         if(smooth) {
-            ++(edges_.apply(ctx,rt)?edgesSmoothed:edgesRefused);
+            ++(edges_.apply(ctx,rt,live_->depthView())?edgesSmoothed:edgesRefused);
             smoothMark();
         }
         // The game draws its line over the finished world as well. It is
@@ -1704,8 +1731,17 @@ public:
         // A long scene build must not blink an otherwise current HUD.
         if(beforeHud)beforeHud(rt,w,h,eye,anchor_,live_?live_->depthView():nullptr);
         const HudDraw::Scene surroundings{solidDepth(),eye,complete_[index]};
+#ifdef GW2VR_NAME_PROBE
+        if(hud && overlay && deskEye)
+            audit_.names.measure(ctx,w,h,audit_.labelRun(),audit_.labelPicture(),index,
+                                 *hud,*overlay,*deskEye,eye,anchor_,eyeOffset,surroundings);
+        // No label, panel or pointer may enter the movie or the world proof.
+        const bool displayed=false;
+        pointer=nullptr;
+#else
         const bool displayed=hud && overlay && deskEye &&
             hud->draw(ctx,rt,w,h,*deskEye,eye,anchor_,*overlay,eyeOffset,&surroundings);
+#endif
         const bool pointed=!later && point(ctx,rt,w,h,eye,index,pointer,eyeOffset,overlay,deskEye,worldScale,displayed,false);
         if(later)*later=displayed;
 #ifdef GW2VR_EYE_AUDIT

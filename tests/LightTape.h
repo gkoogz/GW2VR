@@ -1,4 +1,5 @@
 #pragma once
+#include "CaptureStorage.h"
 #include "LightArchive.h"
 #include <cstdint>
 #include <cstdio>
@@ -58,6 +59,7 @@ public:
     }
     bool save(ID3D11DeviceContext* ctx) const {
         if(path_.empty()) return true;
+        if(!vr::audit::storage::reserve(4096+sizeof r_+16ull*r_.w*r_.h*r_.count)) return false;
         std::ofstream out(path_,std::ios::binary);
         out.write(reinterpret_cast<const char*>(&r_),sizeof r_);
         for(auto& texture:stage_) for(UINT i=0;i<r_.count;++i) {

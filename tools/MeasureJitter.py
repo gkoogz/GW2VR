@@ -80,7 +80,8 @@ def turn(a, b):
     return (b-a+np.pi) % (2*np.pi) - np.pi
 
 
-def load_trace(directory):
+def load_views(directory):
+    """Validate paired camera logs without requiring the optional image stream."""
     pairs, lens = [np.atleast_1d(np.genfromtxt(directory / name, names=True))
                    for name in ('pairs.tsv', 'frusta.tsv')]
     if (len(pairs) != len(lens) or len(pairs) < 2 or
@@ -90,6 +91,11 @@ def load_trace(directory):
             any(not np.isfinite(pairs[field]).all()
                 for field in ('ms', 'seq', 'tick', 'yaw', 'pitch', 'desk', 'cy'))):
         raise ValueError("Mismatched or invalid pose and frustum logs")
+    return pairs, lens
+
+
+def load_trace(directory):
+    pairs, lens = load_views(directory)
     stream, skipped = images(directory/'steady.bin')
     if (np.any(stream['eye'] > 1) or np.any(stream['pair'] >= len(pairs)) or
             not np.all(pairs['seq'][stream['pair']] == stream['seq'])):

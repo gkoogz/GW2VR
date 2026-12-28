@@ -336,7 +336,8 @@ void poseScreen(Replay& xr,const good_render::Camera& camera,bool fullSize,
             std::printf("%s%s %ux%u to %u eye %d. Old %u -> %u, occluder %u -> %u, current %u -> %u, replaced %u -> %u.\n",
                 circle?"Ring ":"",run.name,width,height,edge,side,ghost[0],ghost[1],foreground[0],foreground[1],
                 current[0],current[1],lost[0],lost[1]);
-            failed+=!(ghost[0]>200 && !ghost[1] && !lost[1] && foreground[0]>50 &&
+            const bool control=switches::cleanEdges.on() ? !ghost[0] && !lost[0] : ghost[0]>200;
+            failed+=!(control && !ghost[1] && !lost[1] && foreground[0]>50 &&
                       foreground[0]==foreground[1] && current[0]>500 && current[0]==current[1]);
         }
     }

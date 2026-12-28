@@ -616,10 +616,10 @@ void menu() {
     d.v.running=0;d.s.mode=2;d.frame();
     d.click("GW2 VR",{"##Tabs","Interface","Show the game HUD"});
     require(!d.s.hud && d.s.gameHud,"Theater toggle changed True VR");
-    for(const auto label:{"Size","Height","Forward / back","HUD curvature","Name size"})
+    for(const auto label:{"Size","Tilt","Height","Forward / back","HUD curvature","Bulge","Name size"})
         d.click("GW2 VR",{"##Tabs","Interface","Depth",label,"##value"});
     const auto edited=d.s.depthLayout;
-    require(edited.size<100 && edited.down<0 && edited.forward<0 && edited.curve<5 && edited.nameSize<100 &&
+    require(edited.size<100 && edited.down<0 && edited.lift<0 && edited.forward<0 && edited.curve<5 && edited.nameSize<100 &&
         d.s.hudSize==100 && d.s.hudCurve==curve && d.s.nameSize==100,"Depth controls must remain independent even without the game HUD");
     d.v.running=2;d.frame();
     d.click("GW2 VR",{"##Tabs","Interface","TrueVR","Reset HUD position"});
@@ -627,6 +627,7 @@ void menu() {
     d.v.running=-1;d.s.mode=0;d.frame();
     d.click("GW2 VR",{"##Tabs","Interface","Depth","Reset HUD position"});
     require(d.s.depthLayout.size==100 && d.s.depthLayout.down==0 && d.s.depthLayout.curve==0 &&
+        !d.s.depthLayout.lift && !d.s.depthLayout.bulge &&
         d.s.depthLayout.forward==0 && d.s.depthLayout.nameSize==edited.nameSize,"Stopped mode reset changed unrelated settings");
     d.s.mode=2;d.frame();
     d.click("GW2 VR",{"##Tabs","Interface","Say when the game is not in front"});

@@ -45,6 +45,7 @@ void report(const std::filesystem::path& path) {
     if(!std::getline(frusta,a) || !std::getline(pairs,b) ||
        a.find("tick seq h v camX")!=0 || b.find("sourceAge close far")==std::string::npos)
         throw std::runtime_error("Expected a stereo recording folder with matching pairs and frusta");
+    const bool withUp=a.find(" cUpX cUpY cUpZ")!=std::string::npos;
     std::array<Stats,4> stats{Stats{"recorded"},Stats{"square, hold vertical"},
                               Stats{"square, hold diagonal"},Stats{"square, hold horizontal"}};
     unsigned n=0;
@@ -60,6 +61,10 @@ void report(const std::filesystem::path& path) {
             for(auto& x:eye->orientation) f>>x;
             for(auto& x:eye->position) f>>x;
             f>>eye->left>>eye->right>>eye->down>>eye->up;
+        }
+        if(withUp) {
+            for(unsigned i=0;i<3;++i) if(!(f>>ignore) || !std::isfinite(ignore))
+                throw std::runtime_error("Missing captured up vector");
         }
         p>>ignore>>other>>sequence;
         for(int k=3;k<20;++k) p>>ignore;

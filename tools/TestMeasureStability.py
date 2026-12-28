@@ -1,6 +1,6 @@
 import unittest
 import numpy as np
-from MeasureStability import observe, stages, pan_target, pan_motion
+from MeasureStability import basis, capture_basis, observe, stages, pan_target, pan_motion
 
 
 def fixture():
@@ -24,6 +24,23 @@ def fixture():
 
 
 class Stability(unittest.TestCase):
+    def test_camera_roll_is_separate_from_head_motion(self):
+        p, level = fixture()
+        p['cp'] = [-.19, .1, .05, -.12]
+        frames = basis(p['cy'], p['cp'])
+        np.testing.assert_array_equal(capture_basis(p, level), frames)
+        bank = np.zeros(len(p), [('cUp'+k, float) for k in 'XYZ'])
+        roll = np.array([.01, -.003, .006, -.014])[:, None]
+        up = frames[:, 1]*np.cos(roll) - frames[:, 0]*np.sin(roll)
+        right = frames[:, 0]*np.cos(roll) + frames[:, 1]*np.sin(roll)
+        for i, k in enumerate('XYZ'):
+            bank['cUp'+k] = up[:, i]
+        np.testing.assert_allclose(capture_basis(p, bank),
+                                   np.stack((right, up, frames[:, 2]), axis=1), atol=1e-10)
+        bank['cUpY'][1] = np.nan
+        with self.assertRaises(ValueError):
+            capture_basis(p, bank)
+
     def test_motion_removed_before_scoring(self):
         p, v = fixture()
         out = observe(p, v)

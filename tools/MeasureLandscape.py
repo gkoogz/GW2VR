@@ -14,7 +14,7 @@ import cv2
 import numpy as np
 
 from MeasureJitter import frustum, load_trace
-from MeasureStability import basis
+from MeasureStability import basis, capture_basis
 
 
 def grid():
@@ -26,7 +26,7 @@ def grid():
 
 def eye_axes(pairs, lens, side):
     """Use the drawn eye instead of assuming it has caught up with the head."""
-    cam = basis(pairs['cy'], pairs['cp'])
+    cam = capture_basis(pairs, lens)
     q = np.column_stack([lens[side+k] for k in 'XYZW'])
     length = np.linalg.norm(q, axis=1)
     if not np.all(np.abs(length-1) < .01) or not np.isfinite(cam).all():

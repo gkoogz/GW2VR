@@ -405,7 +405,8 @@ private:
         return img;
     }
     std::shared_ptr<TransientImage> stage(ID3D11DeviceContext* c, ID3D11ShaderResourceView* view,UINT index,
-                                          bool diffuse,bool overlay,bool& viewLight14,bool& viewLight13,bool surface) {
+                                          bool diffuse,bool overlay,bool& viewLight14,bool& viewLight13,bool surface,
+                                          bool refractive) {
         if(!view) return {};
         D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
         view->GetDesc(&srv);
@@ -504,23 +505,33 @@ private:
         }
         if(atlas && !level) img->light=atlasPublisher_.publish(c,tex.Get(),DXGI_FORMAT_R32G32_FLOAT);
         if(!img->light) {
-            // Prefer base colour, leaving masks, normals, overlays and
-            // screen-space buffers on their existing path. Keep 48 MiB
-            // available for later draws even on a sudden camera turn.
-            const bool room=!pressured_ && !overlay &&
+            // Refraction reads a moving material field before it reads the
+            // scene. Replaying just the largest mip aliases the wave into
+            // bright flicker in the distance. Keep the authored chain on
+            // those reads, with separate bounded transfers. Extending every
+            // material chain here would starve later base-colour draws.
+            bool preserve=refractive;
+            bool late=preserve,colour=preserve;
+#ifdef GW2VR_FRAME_AUDIT
+            preserve=preserve && switches::rippleMips.on();
+            late=preserve && switches::lateMips.on();
+            colour=preserve && switches::colourMips.on();
+#endif
+            const bool room=!pressured_ && (!overlay || preserve) &&
                 bytes_+immutable_.saved()+(512u*512u)<=112u*1024*1024;
             const UINT detail=room ? detailRequest : 0;
             const UINT viewEnd=room && materialTile ? end : 0;
             // Each level costs a transfer on both devices. Keep the
             // longest chains for the base material, where pixel footprint
             // changes most across a continuous surface like a hillside.
-            const UINT tail=diffuse ? 5u : index==0 ? 4u : detail ? 2u : 1u;
-            if(!intervalLimit_ && blocks_.stage(c,tex.Get(),level,*img,detail,viewEnd,tail)) {
+            const UINT tail=diffuse || preserve ? 5u : index==0 ? 4u : detail ? 2u : 1u;
+            if(!intervalLimit_ && ((colour && chain && viewEnd && blocks_.stageColour(c,tex.Get(),level,*img,viewEnd)) ||
+                blocks_.stage(c,tex.Get(),level,*img,detail,viewEnd,tail,late))) {
                 if(img->w!=d.Width) ++upgraded_;
                 const size_t actual=img->blockBytes();
                 extraBytes_+=actual-size;
                 size=actual;
-                p.rows=img->h/4;
+                p.rows=img->fourByteColour()?img->h:img->h/4;
             } else {
                 if(surface && !atlas && size+overlayBytes_>stagingLimit) return {};
                 d.MipLevels=1; d.Usage=D3D11_USAGE_STAGING; d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -569,6 +580,48 @@ public:
         uint64_t program{};
     };
     std::unordered_map<uint64_t,Loss> misses_;
+    // Descriptor-only inventory. Group by binding and image, including the
+    // first mip available in the SRV, without saving addresses or shader data.
+    template<class Work> void auditRanges(const Work& work,UINT sequence) const {
+        if(GetFileAttributesA(GW2VR_AUDIT_DIR "texture-ranges")==INVALID_FILE_ATTRIBUTES) return;
+        static std::atomic<UINT> emitted{};
+        if(emitted.fetch_add(1)>=36) return;
+        std::unordered_map<const TransientImage*,UINT> sources;
+        for(UINT i=0;i<planes_.size();++i) if(planes_[i].result) sources.emplace(planes_[i].result.get(),i);
+        std::unordered_set<uint64_t> seen;
+        FILE* trace=nullptr;
+        if(fopen_s(&trace,GW2VR_AUDIT_DIR "texture-ranges.tsv","a") || !trace) return;
+        for(const auto& w:work) {
+            const auto* data=w.material.data.get();
+            if(!data || !data->program) continue;
+            const auto& program=*data->program;
+            const UINT role=data->refractive ? 1 : data->screenInputs ? 2 : program.needsDiffuse ? 3 : 0;
+            for(UINT i=0;i<16 && seen.size()<2048;++i) if(data->textures[i]) {
+                const auto& img=*data->textures[i];
+                auto it=sources.find(&img);
+                if(it==sources.end() || !planes_[it->second].source) continue;
+                const auto key=(uint64_t(program.serial)<<32)|(role<<24)|(i<<16)|it->second;
+                if(!seen.insert(key).second) continue;
+                D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+                const auto& v=planes_[it->second].source;
+                v->GetDesc(&srv);
+                if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D) continue;
+                Ptr<ID3D11Resource> res;v->GetResource(&res);
+                Ptr<ID3D11Texture2D> t;
+                if(!res || FAILED(res.As(&t))) continue;
+                D3D11_TEXTURE2D_DESC d{};t->GetDesc(&d);
+                const auto& s=data->samplers[i];
+                std::fprintf(trace,"%u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %.3g %.3g %.3g\n",
+                    sequence,UINT(switches::rippleMips.on())+
+                        4*UINT(switches::colourMips.on())+8*UINT(switches::lateMips.on()),
+                    program.serial,role,data->screenInputs,i,it->second,UINT(srv.Format),d.Width,d.Height,d.MipLevels,
+                    srv.Texture2D.MostDetailedMip,srv.Texture2D.MipLevels,UINT(d.Usage),d.BindFlags,d.MiscFlags,
+                    img.w,img.h,img.level,img.tailCount,UINT(bool(img.blocks)),program.samplers,UINT(s.Filter),
+                    s.MipLODBias,s.MinLOD,s.MaxLOD);
+            }
+        }
+        std::fclose(trace);
+    }
     void lost(const PixelProgram& p,ID3D11ShaderResourceView* v,UINT slot,bool surface,UINT issue) {
         if(intervalLimit_ || misses_.size()>=1024) return;
         D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
@@ -603,7 +656,7 @@ public:
             for(const auto& p:planes_) if(p.result && p.result->blocks && p.result->tailCount) {
                 ++sampled;
                 levels+=p.result->tailCount;
-                extra+=p.result->blockBytes()-size_t(p.result->pitch)*(p.result->h/4);
+                extra+=p.result->blockBytes()-size_t(p.result->pitch)*p.rows;
             }
             std::fprintf(trace,"%u %zu %zu %zu %zu %zu %zu\n",sequence,blocks_.count(),
                          sampled,levels,extra,blocks_.fallback(),upgraded_);
@@ -1121,7 +1174,7 @@ public:
                     }
                 }
                 data->textures[i]=(program->cubes&(1u<<i)) ? cube(c,v.Get()) :
-                    stage(c,v.Get(),i,program->needsDiffuse,overlay,data->viewLight14,data->viewLight13,surface);
+                    stage(c,v.Get(),i,program->needsDiffuse,overlay,data->viewLight14,data->viewLight13,surface,refractive);
                 if(!data->textures[i]) {
 #ifdef GW2VR_EYE_AUDIT
                     if(surface) ++audit_.lost[i];
@@ -1140,9 +1193,91 @@ public:
         if(program->needsDiffuse) ++diffuseStaged_;
         pending.data=std::move(data);
     }
+    std::shared_ptr<PixelProgram> normalProgram(ID3D11PixelShader* ps) {
+        if(!ps) return {};
+        std::lock_guard guard(guard_);
+        auto item=programs_.find(ps);
+        return item?item->program:nullptr;
+    }
+    ID3D11Texture2D* normalInput() const noexcept {return normals_.input();}
     void observeLight(ID3D11DeviceContext* c,UINT w,UINT h) {normals_.observe(c,w,h);}
     void observeLamp(ID3D11DeviceContext* c) {normals_.lamp(c);}
     void shareComparison(bool enable) noexcept { shareComparison_=enable; }
+    // Only lives across the end of one capture. NormalMatch still owns the
+    // game views used as keys. An absent result is cached as well.
+    struct NormalTiles {
+        std::unordered_map<ID3D11ShaderResourceView*,std::shared_ptr<TransientImage>> seen;
+        static constexpr size_t capacity=8u<<20;
+        size_t remaining=capacity;
+#if defined(GW2VR_FRAME_AUDIT) && defined(GW2VR_LAB)
+        unsigned budgetMisses{},pageMisses{};
+#endif
+    };
+#if defined(GW2VR_FRAME_AUDIT) && defined(GW2VR_LAB)
+    void auditNormals(const NormalTiles& tiles,UINT sequence) const {
+        size_t ready=0;
+        for(const auto& pair:tiles.seen) if(pair.second) ++ready;
+        FILE* fp=nullptr;
+        if(!fopen_s(&fp,GW2VR_AUDIT_DIR "direction-maps.tsv","a") && fp) {
+            std::fprintf(fp,"%u %zu %zu %zu %u %u %zu\n",sequence,tiles.seen.size(),ready,
+                tiles.capacity-tiles.remaining,tiles.budgetMisses,tiles.pageMisses,blocks_.fallback());
+            std::fclose(fp);
+        }
+    }
+#endif
+    std::shared_ptr<TransientImage> normalTile(ID3D11DeviceContext* c,ID3D11ShaderResourceView* view,
+                                               NormalTiles& cache) {
+        if(!view || !c || intervalLimit_) return {};
+        auto [it,fresh]=cache.seen.try_emplace(view);
+        if(!fresh) return it->second;
+        D3D11_SHADER_RESOURCE_VIEW_DESC srv{};
+        view->GetDesc(&srv);
+        if(srv.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D) return {};
+        Ptr<ID3D11Resource> resource;view->GetResource(&resource);
+        Ptr<ID3D11Texture2D> tex;
+        if(!resource || FAILED(resource.As(&tex))) return {};
+        D3D11_TEXTURE2D_DESC d{};tex->GetDesc(&d);
+        // This late copy is only for authored, compressed material maps.
+        // Never transport a render target, a dynamic image or a screen pass.
+        const auto stride=blockSize(srv.Format,d.Format);
+        if(!stride || (d.Usage!=D3D11_USAGE_DEFAULT && d.Usage!=D3D11_USAGE_IMMUTABLE) ||
+           d.BindFlags!=D3D11_BIND_SHADER_RESOURCE || d.CPUAccessFlags || d.MiscFlags ||
+           d.ArraySize!=1 || d.SampleDesc.Count!=1 || !srv.Texture2D.MipLevels) return {};
+        const auto first=srv.Texture2D.MostDetailedMip;
+        if(first>=d.MipLevels) return {};
+        const UINT end=first+std::min(srv.Texture2D.MipLevels,d.MipLevels-first);
+        UINT level=first;
+        while(level+1<end && ((d.Width>>level)>256 || (d.Height>>level)>256)) ++level;
+        const UINT w=d.Width>>level,h=d.Height>>level;
+        if(!w || !h || w>256 || h>256 || ((w|h)&3)) return {};
+        // Reuse a map that was already copied for a colour draw.
+        for(const auto& group:primaryTiles_) {
+            const auto where=group.find(view);
+            if(where!=group.end()) return it->second=planes_.at(where->second).result;
+        }
+        const size_t base=size_t(w/4)*(h/4)*stride;
+        const size_t maximum=base+base/4;
+        if(maximum>cache.remaining || !fits(maximum,false,false)) {
+#if defined(GW2VR_FRAME_AUDIT) && defined(GW2VR_LAB)
+            ++cache.budgetMisses;
+#endif
+            return {};
+        }
+        auto tile=std::make_shared<TransientImage>();
+        tile->format=srv.Format;tile->level=level-first;
+        tile->w=w;tile->h=h;tile->pitch=w/4*stride;
+        // Normal detail has its own bounded area in the shared page. No
+        // CPU readback, extra keyed handoff or competition with colour.
+        if(!blocks_.stageNormal(c,tex.Get(),level,*tile,end)) {
+#if defined(GW2VR_FRAME_AUDIT) && defined(GW2VR_LAB)
+            ++cache.pageMisses;
+#endif
+            return {};
+        }
+        cache.remaining-=tile->blockBytes();
+        bytes_+=tile->blockBytes();
+        return it->second=std::move(tile);
+    }
     // Called at the world boundary, before issuing the scene event.
     // Do not run compute on a partially captured or cancelled frame.
     void finishComparison(ID3D11DeviceContext* c,bool complete) noexcept {

@@ -2597,9 +2597,16 @@ void streamedActor(const Snapshot& base,ID3D11Device* device=nullptr,UINT reques
     }
     actors.push_back(wall);
     mesh.parts.push_back({3,source});
-    for(bool circle:{false,true}) {
+    // Exercise pose ownership independently, and again with the full
+    // contour path. With contours active a confirmed desktop silhouette
+    // must stay out even with the pose labels deliberately withheld.
+    const bool contours=switches::cleanEdges.on();
+    for(bool marked:{false,true}) for(bool circle:{false,true}) {
+        if(marked && !contours) continue;
+        expect(LiveSwitch::set("clean-edges",marked),"Missing edge control");
+        std::printf("Pose ownership, edges %s.\n",marked?"on":"off");
         feed=std::make_shared<AnimationFeed>();
-        feed->scene=circle?11:10;feed->reference=source;feed->streamed[3]=1;
+        feed->scene=(marked?12:10)+unsigned(circle);feed->reference=source;feed->streamed[3]=1;
         feed->sourceImage[2]=feed->sourceImage[3]=1;
         feed->prioritize(actors,camera,feet,inputs);
         feed->select(actors,mesh,{});

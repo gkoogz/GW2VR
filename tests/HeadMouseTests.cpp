@@ -181,6 +181,34 @@ void freeLook() {
             f.sentYaw(i*16,yaw);
         }
         require(linked && !f.ambiguous && !f.independent,"Slow linked steering escaped stop");
+        // The physical yaw tally can start at any value. The user's requested
+        // turn never accounts for head yaw before it, or in the other direction.
+        constexpr double base=167415.25;
+        for(int hand:{0,-20,1,19}) {
+            f.begin(0.f);
+            f.sentYaw(0,0,base);
+            require(f.coupled(41,sign*28.f,sign*28.f*float(rad),base+sign*hand) &&
+                    std::abs(f.warning.hand-sign*hand)<.001f,
+                    "A held, small or opposing mouse stroke hid an actual linked turn");
+        }
+        f.begin(0.f);
+        f.sentYaw(0,0,base);
+        require(!f.coupled(65,sign*18.f,sign*20.f*float(rad),base+sign*18) && !f.independent,
+                "Matched right-drag movement was used as head-only evidence");
+        f.sentYaw(65,sign*18.f,base+sign*18);
+        require(f.coupled(89,sign*27.f,sign*29.f*float(rad),base+sign*18),
+                "Linked head motion immediately after the hand turn was missed");
+        f.begin(0.f);
+        f.sentYaw(0,0,base);
+        bool creeping=false;
+        for(unsigned i=1;i<=150 && !creeping;++i) {
+            const double hand=base+sign*.3*i;
+            const float total=sign*.37f*i;
+            creeping=f.coupled(16*i,total,total*float(rad),hand);
+            f.sentYaw(16*i,total,hand);
+            if(i<=110)require(!creeping,"Slow shared hand motion spent more than its residual");
+        }
+        require(creeping,"Continuous mouse movement masked slow linked head yaw");
         f.begin(.5f);
         for(unsigned i=0;i<721;++i) {
             require(!f.coupled(i*16,sign*float(i),.5f),"Free camera or strafe paused");

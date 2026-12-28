@@ -360,11 +360,12 @@ void testQuiet() {
     expect(painter.init(gpu.device.Get(),L"Ctrl+Alt+W") && painter.lettering(),"The letters are missing");
     constexpr unsigned w=1500,h=1380;
     Target target(gpu,w,h);
-    for(float drop:{HudPlacement::minDrop,HudPlacement::defaultDrop})for(float away:{0.f,.8f}) {
-        const auto hud=HudPlacement::fit(16.f/9,100,drop,HudPlacement::defaultCurve,away);
+    for(float drop:{HudPlacement::minDrop,32.f,HudPlacement::defaultDrop,HudPlacement::maxDrop})for(float away:{0.f,.8f}) {
+        const bool extreme=drop==HudPlacement::minDrop || drop==HudPlacement::maxDrop;
+        const auto hud=HudPlacement::fit(16.f/9,100,drop,HudPlacement::defaultCurve,away,extreme?.31f:0.f,extreme?65.f:0.f);
         n.hang(hud);
         // Where the sheet's own maths puts that spot in this eye.
-        const auto l=look(0,-20,0,-.032f);
+        const auto l=look(0,extreme?35.75f-drop:-20.f,0,-.032f);
         float m[16];
         expect(hud.matrix(l,1,m),"No sheet");
         const auto p=hud.point(.5f,.5f*HudPlacement::skillCenter);

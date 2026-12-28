@@ -8,7 +8,7 @@ using Microsoft::WRL::ComPtr;
 struct CurvedScreen::Params {
     float view[16];
     float flat[4];   // half width, half height, tilt sine and cosine
-    float arc[4];    // longitude and latitude spans, sphere radius, curvature
+    float arc[4];    // longitude and latitude spans, sphere radius, bulge
     float bounds[4];
     float look[4];   // opacity, transparent, distance to the sheet, room opacity
     float cursor[4]; // position and source size
@@ -33,9 +33,10 @@ Point sheetVertex(uint id:SV_VertexID) {
     Point o;
     o.uv=lerp(bounds.xy,bounds.zw,at/float2(COLUMNS,ROWS));
     // Keep in step with HudPlacement::point.
-    float3 p=float3((2*o.uv.x-1)*flatSheet.x,(1-2*o.uv.y)*flatSheet.y,1);
-    if(arc.w>0) {
-        float longitude=(2*o.uv.x-1)*arc.x,t=(1-2*o.uv.y)*arc.y;
+    float x=2*o.uv.x-1,y=(1-2*o.uv.y)*(1+arc.w*saturate(1-x*x));
+    float3 p=float3(x*flatSheet.x,y*flatSheet.y,1);
+    if(arc.z>0) {
+        float longitude=x*arc.x,t=y*arc.y;
         float r=1/cosh(t);
         p=float3(sin(longitude)*r,tanh(t),cos(longitude)*r-1)*arc.z;
         p.z+=1;
@@ -210,7 +211,7 @@ bool CurvedScreen::sheet(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsig
     if(!(p.bounds[0]<p.bounds[2] && p.bounds[1]<p.bounds[3]))return false;
     const auto& q=s.panel;
     const float flat[]{q.halfWidth,q.halfHeight,q.sine,q.cosine};
-    const float arc[]{q.angleX,q.angleY,q.curve>0?1.f/q.curve:0.f,q.curve};
+    const float arc[]{q.angleX,q.angleY,q.curve>0?1.f/q.curve:0.f,q.bulge};
     std::copy_n(flat,4,p.flat);std::copy_n(arc,4,p.arc);
     p.look[0]=std::min(s.opacity,1.f);p.look[1]=s.transparent?1.f:0.f;p.look[2]=q.metres;
     p.cursor[0]=cursor?s.cursorX:-1.f;p.cursor[1]=s.cursorY;

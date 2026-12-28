@@ -60,13 +60,18 @@ struct Settings {
     bool gameHud = true, worldLabels = true;
     float hudForward = 0.f; // Metres the sheet moves away along the floor.
     float hudSize = 100.f, skillDrop = HudPlacement::defaultDrop, hudCurve = HudPlacement::defaultCurve;
+    float hudLift{},hudBulge{};
+    HudPlacement hudPlacement(float aspect) const noexcept {
+        return HudPlacement::fit(aspect,hudSize,skillDrop,hudCurve,hudForward,hudLift,hudBulge);
+    }
     float nameSize = 100.f;
     // A theater is centred on the desk, whereas the True VR HUD is
     // anchored at its lower edge. Never exchange their values on a switch.
     struct DepthLayout {
-        static constexpr float limit=30.f;
+        static constexpr float limit=60.f;
         float size=100.f,down=0.f,forward=0.f,curve=0.f,nameSize=100.f;
         bool worldLabels=true;
+        float lift{},bulge{};
     } depthLayout;
     bool adaptiveWorld = true; // Dynamic resolution. Menus, names and the pointer always stay sharp.
     unsigned dynamicLevel = 2; // How far it may go: 1 light, 2 medium, 3 strong.

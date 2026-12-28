@@ -36,6 +36,7 @@
 #include "panes/InputThread.h"
 #ifdef GW2VR_EYE_AUDIT
 #include "AuditRun.h"
+#include "CaptureStorage.h"
 #ifdef GW2VR_FRAME_AUDIT
 #include "PointerAudit.h"
 #include "MotionSources.h"
@@ -602,7 +603,8 @@ struct Addon {
            nextTake<=16 && GetTickCount64()>=nextRoutePoll) {
             nextRoutePoll=GetTickCount64()+300;
             auto* gameplay=static_cast<NexusLinkData_t*>(api->DataLink_Get(DL_NEXUS_LINK));
-            if(gameplay && gameplay->IsGameplay && audit::claimNext(GW2VR_AUDIT_DIR,nextTake,std::time(nullptr))) {
+            if(gameplay && gameplay->IsGameplay && !audit::storage::stopped() &&
+               audit::claimNext(GW2VR_AUDIT_DIR,nextTake,std::time(nullptr))) {
                 ++nextTake;
                 audit::motionCheck.ms=0;
                 audit::motionCheck.pan={};
@@ -2142,8 +2144,14 @@ void load(AddonAPI_t* api) {
     }
 #endif
 #ifdef GW2VR_EYE_AUDIT
-    if(!audit::claim(GW2VR_AUDIT_DIR,std::time(nullptr))) {
-        if(api->Log) api->Log(LOGL_INFO,title,"Eye recorder inactive. No fresh one-use request.");
+    // Never scan a data drive on an ordinary, unarmed launch. Validate
+    // storage before consuming a request or subscribing to callbacks.
+    const bool requested=GetFileAttributesA(GW2VR_AUDIT_DIR "run.once")!=INVALID_FILE_ATTRIBUTES;
+    const char* denied=requested ? audit::storage::begin(GW2VR_CAPTURE_ROOT,GW2VR_AUDIT_DIR) : nullptr;
+    if(!requested || denied || !audit::claim(GW2VR_AUDIT_DIR,std::time(nullptr))) {
+        if(requested && !denied) audit::storage::release();
+        if(api->Log) api->Log(denied?LOGL_WARNING:LOGL_INFO,title,
+                              denied?denied:"Eye recorder inactive. No fresh one-use request.");
 #ifndef GW2VR_STANDALONE
         instance.release();
 #endif
@@ -2209,6 +2217,10 @@ void load(AddonAPI_t* api) {
 #endif
     a.settings.eyePixels=0;
     a.settings.hud=a.settings.cursor=false;
+#ifdef GW2VR_NAME_PROBE
+    a.settings.gameHud=false;
+    a.settings.worldLabels=true;
+#endif
     a.settings.effects=true;
     captureOverlays=true;
     a.visible=false;
@@ -2269,6 +2281,9 @@ void unload() {
     a.save();
     delete addon;
     addon = nullptr;
+#ifdef GW2VR_EYE_AUDIT
+    audit::storage::release();
+#endif
     ImGui::SetCurrentContext(nullptr);
 #ifndef GW2VR_STANDALONE
     instance.release();

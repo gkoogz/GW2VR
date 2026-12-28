@@ -451,20 +451,26 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
         auto& size=theater?depth.size:s.hudSize;
         auto& forward=theater?depth.forward:s.hudForward;
         auto& curve=theater?depth.curve:s.hudCurve;
+        auto& lift=theater?depth.lift:s.hudLift;
+        auto& bulge=theater?depth.bulge:s.hudBulge;
         out.changed|=slide("Size",size,HudPlacement::minSize,HudPlacement::maxSize,"%.0f%%",
             theater?"Resizes the game and HUD together. At 100% the flat screen fits both eyes.":nullptr);
         if(theater)
-            out.changed|=slide("Height",depth.down,-Settings::DepthLayout::limit,Settings::DepthLayout::limit,"%+.1f deg",
-                "The center of the screen is at eye level at zero. Negative moves it up, positive moves it down.");
-        else out.changed|=slide("Height",s.skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,"%.1f deg down","How far down the skill bar sits. The whole HUD moves with it.");
+            out.changed|=slide("Tilt",depth.down,-Settings::DepthLayout::limit,Settings::DepthLayout::limit,"%+.1f deg",
+                "Rotate the theater around your seat. Negative angles tilt up and positive angles tilt down.");
+        else out.changed|=slide("Tilt",s.skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,"%.1f deg down",
+            "Rotate the HUD around your seat. Higher angles put the skill bar farther down. This was called Height.");
+        out.changed|=slide("Height",lift,-HudPlacement::liftLimit,HudPlacement::liftLimit,"%+.2f m",
+            "Move straight up or down without changing tilt or distance along the floor. Positive is up.");
         out.changed|=slide("Forward / back",forward,HudPlacement::nearest,HudPlacement::farthest,"%+.2f m",
-            theater?"Moves the whole theater closer or farther away. Plus is farther away.":
-            "Slides the whole HUD along the floor. Plus is further away. Its real size and height stay the same. Far away, the mouse cannot aim at the ground close to your character.");
+            "Positive moves away along the floor. At steep angles the screen stops short of your seat so the skill bar stays in front.");
         out.changed|=slide("HUD curvature",curve,0.f,100.f,"%.0f%%",
             theater?"Curves the screen and HUD together. At 0% the theater is flat.":"0% is a flat HUD.");
+        out.changed|=slide("Bulge",bulge,0.f,100.f,"%.0f%%",
+            "Bow the top up and the bottom down at the center. Both sides stay put. Higher values stretch the artwork more.");
         if(ImGui::SmallButton("Reset HUD position")) {
             size=100.f;
-            forward=0;
+            forward=lift=bulge=0;
             curve=theater?0.f:HudPlacement::defaultCurve;
             if(theater)depth.down=0;
             else s.skillDrop=HudPlacement::defaultDrop;

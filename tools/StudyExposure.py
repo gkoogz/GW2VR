@@ -23,8 +23,17 @@ def matching_controls(pre, post, depth, world, sky=True, *, probes=None,
     hidden = use & ~clear
     if probes is not None:
         hidden &= probes
-    query = np.flatnonzero(hidden)
-    samples = np.flatnonzero(use & clear)
+    return matching_colours(pre, world, hidden, use & clear, minimum, spread)
+
+
+def matching_colours(pre, world, targets, controls, minimum=4, spread=3):
+    """Use disjoint targets and controls chosen before inspecting any replay."""
+    if (pre.shape != world.shape or pre.shape != (*targets.shape, 3) or
+            targets.shape != controls.shape or minimum < 1 or spread < 0 or
+            np.any(targets & controls)):
+        raise ValueError('Invalid sample groups')
+    query = np.flatnonzero(targets)
+    samples = np.flatnonzero(controls)
     keys = pre.reshape(-1, 3).astype(np.int32) @ np.array([65536, 256, 1], np.int32)
     # Only aggregate colours actually needed for the tested pixels.
     palette, inverse = np.unique(keys[query], return_inverse=True)

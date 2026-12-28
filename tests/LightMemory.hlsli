@@ -29,7 +29,14 @@ float4 recallLight(float3 hit,float slack) {
     float2 uv=(v.xy/v.z-keepTangents.xz)/(keepTangents.yw-keepTangents.xz);
     uv.y=1-uv.y;
     if(!inside(uv)) return 0;
-    float2 from=uv*keepSize-.5;
+    // The sparse pass samples actual full-resolution pixel centres,
+    // e.g. 0.5, 2.5, 4.5. Treating them as the centres of an image
+    // half the size offsets the shadows by half a pixel and stretches
+    // them on odd-sized eyes. Invert the exact grid used by LIGHT_HALF.
+    // The separate history pass really does average 2x2 footprints.
+    float stepSize=max(keepSpare.z,1);
+    float2 from=keepSpare.z>0 ?
+        (uv*targetSize-.5-floor((stepSize-1)*.5))/stepSize : uv*keepSize-.5;
     int2 base=int2(floor(from));
     float2 f=from-base;
     float allowed=.012+min(.10,4*slack);
@@ -51,21 +58,18 @@ float4 recallLight(float3 hit,float slack) {
 }
 // This eye's plain material, under the lamps and the sun of the game where
 // their records are known. Only for pixels that need an estimate.
-static float3 plainKnown=-1;
 float3 plainAt(Receiver r,int2 at) {
-    [branch] if(plainKnown.x<0) {
-        plainKnown=max(0,eyeMaterial.Load(int3(at,0)).rgb);
-        [branch] if(lightKnown() && dot(r.hit,r.hit)<lightEnds()*lightEnds()) plainKnown=underLight(plainKnown,trueLight(r.hit,-r.normal),length(r.hit)); // that normal points away from the eye
-    }
-    return plainKnown;
+    float3 material=max(0,eyeMaterial.Load(int3(at,0)).rgb);
+    [branch] if(lightKnown() && dot(r.hit,r.hit)<lightEnds()*lightEnds())
+        material=underLight(material,eyeLight(r.hit,-r.normal,at),length(r.hit));
+    return material;
 }
 float3 lightBy(float3 raw,float3 ratio) {return saturate((max(raw,0)+.006)*exp2(ratio)-.006);}
 // `shown`: how surely the game's picture gave `lit`, now or in the last
 // moments (`late`). A picture of another moment has finer detail than the
 // memory, which would come and go with it: it only teaches the memory.
-float3 rememberLight(Receiver r,int2 at,float3 lit,float shown,bool late) {
+float3 rememberLight(Receiver r,float3 raw,float3 lit,float shown,bool late) {
     [branch] if(keepSpare.y<=0) return lit;
-    float3 raw=plainAt(r,at);
     float3 now=lightRatio(raw,lit);
     float4 then=recallLight(r.hit,dot(abs(r.slope),1));
     keptWhy=float3(saturate((then.a-.01)/.99),late?0:shown,late?shown:recalledInside);

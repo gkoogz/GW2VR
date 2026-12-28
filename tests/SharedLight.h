@@ -1,5 +1,6 @@
 #pragma once
 #include "Bridge.h"
+#include "../src/LightPatterns.h"
 #include <d3d11_1.h>
 #include <dxgi1_2.h>
 #include <algorithm>
@@ -114,7 +115,7 @@ class LightPublisher {
         handle->width=desc.Width;
         handle->height=desc.Height;
         if(desc.Format!=DXGI_FORMAT_R32G32_FLOAT && desc.Format!=DXGI_FORMAT_R32_FLOAT &&
-           desc.Format!=DXGI_FORMAT_R16_UNORM)
+           desc.Format!=DXGI_FORMAT_R16_UNORM && desc.Format!=DXGI_FORMAT_R8G8B8A8_UNORM)
             desc.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
         handle->format=desc.Format;
         if(desc.Format==DXGI_FORMAT_R32G32_FLOAT && !strips_.prepare(device,desc.Width,desc.Height,direct)) return false;
@@ -182,12 +183,19 @@ public:
                d.Usage==D3D11_USAGE_DEFAULT && !d.CPUAccessFlags && !d.MiscFlags &&
                d.BindFlags==D3D11_BIND_UNORDERED_ACCESS;
     }
+    static bool patterns(const D3D11_TEXTURE2D_DESC& d) {
+        return d.Format==DXGI_FORMAT_R8G8B8A8_UNORM && LightPatterns::dimensions(d.Width,d.Height) &&
+               d.MipLevels==1 && d.ArraySize==1 && d.SampleDesc.Count==1 && !d.SampleDesc.Quality &&
+               d.Usage==D3D11_USAGE_DEFAULT && !d.CPUAccessFlags && !d.MiscFlags &&
+               d.BindFlags==D3D11_BIND_UNORDERED_ACCESS;
+    }
     std::shared_ptr<LightTicket> publish(ID3D11DeviceContext* ctx,ID3D11Texture2D* input,
                                           DXGI_FORMAT requested=DXGI_FORMAT_B8G8R8A8_UNORM) {
         if(disabled_ || !ctx || !input || ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return {};
         D3D11_TEXTURE2D_DESC desc{};
         input->GetDesc(&desc);
         if(requested==DXGI_FORMAT_R32G32_FLOAT ? !atlas(desc) :
+           requested==DXGI_FORMAT_R8G8B8A8_UNORM ? !patterns(desc) :
            requested==DXGI_FORMAT_R16_UNORM ? !sunMap(desc) :
            requested==DXGI_FORMAT_R32_FLOAT ? !scalar(desc) : !eligible(14,requested,desc))return {};
         ComPtr<ID3D11Device> device,owner;
@@ -314,7 +322,8 @@ public:
         const auto& handle=*ticket->handle;
         if(!handle.value || handle.width!=w || handle.height!=h || handle.format!=format ||
            (format!=DXGI_FORMAT_B8G8R8A8_UNORM && format!=DXGI_FORMAT_R32G32_FLOAT &&
-            format!=DXGI_FORMAT_R32_FLOAT && format!=DXGI_FORMAT_R16_UNORM)) return false;
+            format!=DXGI_FORMAT_R32_FLOAT && format!=DXGI_FORMAT_R16_UNORM &&
+            !(format==DXGI_FORMAT_R8G8B8A8_UNORM && LightPatterns::dimensions(w,h)))) return false;
         auto expected=LightTicket::fresh;
         if(!ticket->state.compare_exchange_strong(expected,LightTicket::reading)) return false;
         auto fail=[&]{ticket->state.store(LightTicket::failed);return false;};

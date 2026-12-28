@@ -1,4 +1,5 @@
 #pragma once
+#include "CaptureStorage.h"
 // Optional simulator-only high-cadence image witness. A sparse set of
 // screenshots hides corrections that last just one or two display periods.
 // Reduce the finished private eye on the GPU. Never wait for a busy slot
@@ -23,7 +24,7 @@ class StabilityTrace {
         Ptr<ID3D11Texture2D> copy;
         uint32_t pair{},eye{},scene{};
     };
-    std::array<Row,12> ring_;
+    std::vector<Row> ring_;
     unsigned written_{},read_{},skipped_{};
     unsigned width_{},height_{};
     std::vector<uint8_t> data_;
@@ -51,9 +52,15 @@ class StabilityTrace {
         width_=d.Width;height_=d.Height;
         d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         d.BindFlags=d.MiscFlags=0;
+        // At eight pass samples per eye a 12-slot ring loses part of
+        // every second view, even when the GPU is only one pair behind.
+        // Allow four complete sets for the small pass tiles only. Keep
+        // the original bound on larger images and on total file output.
+        ring_.resize(passes_ && width_==192 && height_==192 ? 32 : 12);
         for(auto& r:ring_) if(FAILED(dev->CreateTexture2D(&d,nullptr,&r.copy))) return false;
         data_.resize(size_t(width_)*height_*(depth_?4:1));
-        if(fopen_s(&out_,(path+(passes_?"passes.bin":depth_?"surface.bin":"steady.bin")).c_str(),"wb") || !out_) return false;
+        if(!storage::reserve(4096) ||
+           fopen_s(&out_,(path+(passes_?"passes.bin":depth_?"surface.bin":"steady.bin")).c_str(),"wb") || !out_) return false;
         uint32_t header[]={passes_?0x31505647u:depth_?0x31534647u:0x31525647u,width_,height_,0};
         return std::fwrite(header,sizeof header,1,out_)==1;
     }
@@ -91,7 +98,8 @@ class StabilityTrace {
             } else unpack(m);
             ctx->Unmap(r.copy.Get(),0);
             const uint32_t record[]={r.pair,r.eye,r.scene};
-            if(std::fwrite(record,sizeof record,1,out_)!=1 ||
+            if(!storage::reserve(sizeof record+data_.size()) ||
+               std::fwrite(record,sizeof record,1,out_)!=1 ||
                std::fwrite(data_.data(),data_.size(),1,out_)!=1) return false;
             ++read_;
         }

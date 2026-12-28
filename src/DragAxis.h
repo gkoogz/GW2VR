@@ -2084,6 +2084,7 @@ inline pane::SurfaceHand::Around around(HWND w,bool steering,const MSG* msg=null
     const bool game=worldPointer.load();
     a.pointer=(game || menuPointer) && active(w);
     a.relative=game && hand.relative();
+    a.menu=!game && menuPointer && pane::hub.menuOpen;
     a.gameButton=physicalButtons || gameLeft;
     a.grip=steering || grip.owns(w);
     // Without a registered hand the Windows cursor is the hand.
@@ -2098,6 +2099,10 @@ inline pane::SurfaceHand::Around around(HWND w,bool steering,const MSG* msg=null
     if(!known && GetCursorInfo(&ci)) {p=ci.ptScreenPos;known=true;}
     if(known && GetClientRect(w,&rc) && ScreenToClient(w,&p) && PtInRect(&rc,p)) {
         a.u=(p.x+.5f)/rc.right;a.v=(p.y+.5f)/rc.bottom;
+        if(a.menu) {
+            a.edgeX=(p.x==rc.right-1)-(p.x==0);
+            a.edgeY=(p.y==rc.bottom-1)-(p.y==0);
+        }
     } else a.pointer=false;
     return a;
 }
@@ -2108,6 +2113,11 @@ inline void placeHand(HWND w,float u,float v,bool registerIt=false) noexcept {
     if(!ClientToScreen(w,&p))return;
     // A gap in the picture may have ended the registration meanwhile.
     if(registerIt && hand.hold(w,p))hand.track(w);
+    // The menu consumes actual Windows pixels. Return its cursor to the
+    // sheet intersection once, without requiring a previous terrain pick.
+    if(registerIt && menuPointer && !worldPointer && previousPosition && active(w) &&
+       pane::Lease::fresh(pane::hub.lease.game,GetTickCount64(),250) &&
+       !held(VK_LBUTTON) && !held(VK_RBUTTON) && previousPosition(p.x,p.y))hand.warped(p);
     // What was aimed at from the old pixel is over.
     if(hand.place(w,p)) {actions.clear();lastHover=POINT{-1,-1};}
 }
@@ -2144,10 +2154,16 @@ inline bool surfacePacket(HWND w,RAWMOUSE& m,bool steering) noexcept {
     return changed;
 }
 // After the ordinary hand has moved.
-inline void surfaceMoved(HWND w,const pane::SurfaceHand::Around& before,bool steering) noexcept {
+inline void surfaceMoved(HWND w,const pane::SurfaceHand::Around& before,bool steering,const RAWMOUSE& raw) noexcept {
     const auto a=around(w,steering);
     float u{},v{};
-    if(surface.moved(hand.spill,before.u,before.v,a.u,a.v,surfaceScene,a,u,v)) {
+    POINT spill=hand.spill;
+    if(a.menu) {
+        const bool free=before.menu && !(raw.usFlags&MOUSE_MOVE_ABSOLUTE) && !raw.usButtonFlags &&
+                        !manualDrag && !held(VK_LBUTTON) && !held(VK_RBUTTON) && !held(VK_MBUTTON);
+        spill=free?POINT{raw.lLastX,raw.lLastY}:POINT{};
+    }
+    if(surface.moved(spill,before.u,before.v,a.u,a.v,surfaceScene,a,u,v)) {
         restHand(w,u,v);
         gw2vr::hostlink::mouseAway=surface.away();
     } else settleHand(w,false,a);
@@ -2199,8 +2215,12 @@ inline bool parkCursor() noexcept {
     static bool owed{}; // the hand has come back, its cursor has not
     const auto w=gameWindow.load();
     const bool away=surface.away();
+    const bool menu=menuPointer && !worldPointer;
+    // Inside Settings the OS cursor is authoritative. It needs parking
+    // only after the ray has left, never on approach to the rim.
+    if(menu && !away) {owed=false;return false;}
     if(away)owed=true;
-    if((!owed && !surface.engaged()) || !w || !previousPosition || !active(w) || !worldPointer || !hand.relative() ||
+    if((!owed && !surface.engaged()) || !w || !previousPosition || !active(w) || (!menu && (!worldPointer || !hand.relative())) ||
        !pane::Lease::fresh(pane::hub.lease.game,GetTickCount64(),250) || held(VK_LBUTTON) || held(VK_RBUTTON))return false;
     CURSORINFO ci{sizeof(ci)};
     RECT rc{};
@@ -2569,7 +2589,7 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
         const auto before=inside ? around(window,steering):pane::SurfaceHand::Around{};
         if(inside)hand.spill={};
         if(foreground && !fromHead)handPacket(window,m,steering);
-        if(inside)surfaceMoved(window,before,steering);
+        if(inside)surfaceMoved(window,before,steering,m);
         if(foreground && !fromHead && ((m.usFlags&MOUSE_MOVE_ABSOLUTE) || m.lLastX || m.lLastY ||
            (m.usButtonFlags&~RI_MOUSE_LEFT_BUTTON_UP)) &&
            clickAnchor.load().released)

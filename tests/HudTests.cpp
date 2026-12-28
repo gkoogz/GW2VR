@@ -370,6 +370,22 @@ void continuousDesk() {
                 checks,seams,1000*largest,worstRatio);
 }
 void placement(){
+    for(float curve:{0.f,40.f,81.f,100.f}) {
+        const auto base=P::fit(16.f/9,100,32,curve,1.33f);
+        const auto lift=P::fit(16.f/9,100,32,curve,1.33f,.7f);
+        const auto bow=P::fit(16.f/9,100,32,curve,1.33f,.7f,100);
+        expect(bow.mesh() && bow.sine==lift.sine && lift.sine==base.sine &&
+               lift.forward==base.forward && bow.forward==base.forward,"Height changed the seat angle");
+        for(float u:{0.f,.1f,.3f,.5f,.75f,1.f})for(float v:{0.f,.15f,.5f,.945f,1.f}) {
+            const auto a=base.placed(u,v),b=lift.placed(u,v),c=bow.placed(u,v);
+            expect(std::abs(b.y-a.y-.7f)<1e-5f && b.x==a.x && b.z==a.z,"Height is not straight up");
+            if(u==0 || u==1 || v==.5f)
+                expect(c.x==b.x && c.y==b.y && c.z==b.z,"Bulge moved a side or the horizontal midline");
+            if(u==.5f && (v==0 || v==1))
+                expect((c.y-b.y)*(1-2*v)>.40f,"Full bulge was too small or asymmetric");
+            for(float side:{-.032f,.032f})verifyPointer(bow,pose(side,20,-10),u,v,1);
+        }
+    }
     Settings s;
     expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==P::defaultDrop &&
            s.hudCurve==P::defaultCurve,"HUD defaults");
@@ -432,8 +448,12 @@ void slide(){
     float closest=9;
     for(float forward:{P::nearest,-.3f,0.f,.6f,P::farthest})
     for(float curve:{0.f,40.f,100.f})for(float size:{P::minSize,100.f,P::maxSize})
-    for(float drop:{P::minDrop,P::defaultDrop,P::maxDrop})for(float scale:{.5f,1.f,2.f}) {
+    for(float drop:{P::minDrop,32.f,P::defaultDrop,67.f,P::maxDrop})for(float scale:{.5f,1.f,2.f}) {
         const auto still=P::fit(16.f/9,size,drop,curve),moved=P::fit(16.f/9,size,drop,curve,forward);
+        if(drop>=32 && drop<=67)expect(moved.forward==forward,"Existing slide range changed");
+        expect(moved.forward>=forward && (moved.forward==forward ||
+                std::min(still.point(.3f,0).z,still.point(.3f,1).z)+forward<=.101f),
+                "Slide clamped away from the seat without a nearby edge");
         for(const float back:{-.07f,0.f,.25f}) {
         const float lean[]{.09f,.05f,back};
         auto left=pose(-.032f/scale,14,-20),right=pose(.032f/scale,14,-20);
@@ -448,15 +468,15 @@ void slide(){
             const auto a=still.point(u,v),b=moved.point(u,v);
             for(int i=0;i<4;++i) {
                 const float seen=b.x*m[i]+b.y*m[i+4]+m[i+8]+b.z*m[i+12];
-                const float wanted=a.x*ref[i]+a.y*ref[i+4]+ref[i+8]+(a.z+forward)*ref[i+12];
+                const float wanted=a.x*ref[i]+a.y*ref[i+4]+ref[i+8]+(a.z+moved.forward)*ref[i+12];
                 expect(std::abs(seen-wanted)<2e-5f,"The HUD did not move straight along the floor");
             }
             verifyPointer(moved,left,u,v,scale);
             // The ray of the mouse starts at the head and ends at the same spot.
             const float ray[]{b.x-ui.centre.x,b.y-ui.centre.y,b.z-ui.centre.z};
-            const float spot[]{a.x-lean[0],a.y-lean[1],a.z+forward+lean[2]};
+            const float spot[]{a.x-lean[0],a.y-lean[1],a.z+moved.forward+lean[2]};
             for(int i=0;i<3;++i)expect(std::abs(ray[i]-spot[i])<1e-5f,"Mouse and HUD disagree");
-            if(u>.2f && u<.8f)closest=std::min(closest,a.z+forward);
+            if(u>.2f && u<.8f)closest=std::min(closest,a.z+moved.forward);
         }
         const auto near1=still.emitter(.2f,.8f,left,right),near2=moved.emitter(.2f,.8f,left,right);
         expect(near1.x==near2.x && near1.y==near2.y && near1.z==near2.z,"The hand moved with the HUD");
@@ -1817,6 +1837,62 @@ struct Fixture {
         fill(art,16,540*2+20,96,540*2+36,0xff00ff00);
         fill(art,from,540+262,520,540+278,0xff00ff00);
         return art;
+    }
+    // Same world and the same visible word, two moving cut-outs in the
+    // original camera. Only the intervening leaves in *this* eye may cut it.
+    void displacedCover() {
+        NameCover keep;
+        auto hud=plain();
+        const auto full=plainArt(*hud);
+        auto first=full,second=full;
+        for(unsigned y=262;y<278;++y)for(unsigned x=440;x<520;++x){
+            if((x+y*2)%13<6)first[(540+y)*960+x]=0;
+            if((x+y*2+6)%13<6)second[(540+y)*960+x]=0;
+        }
+        unsigned changed=0,control=0;
+        for(int sign:{-1,1}) {
+            auto eye=narrow();eye.position[0]=sign*.032f;eye.position[2]=-5.7f;
+            const auto leaves=scenery(eye,[&](float x,float y){
+                return x+eye.position[0]/5.f>.22f*y ? 5.f : 70.f;
+            },W/2);
+            const HudDraw::Scene scene{leaves.Get(),eye,true};
+            const auto reference=look(eye,hud->camera,present(hud,full),&scene);
+            const auto a=look(eye,hud->camera,present(hud,first),&scene);
+            const auto b=look(eye,hud->camera,present(hud,second),&scene);
+            expect(lit(reference)>3000 && lit(reference)<17000,"Invalid leaf reference");
+            for(size_t i=0;i<a.size();++i)changed+=a[i]!=reference[i] || b[i]!=reference[i];
+            // The masks must cross strokes that an eye can actually see.
+            // Keep the old policy as a positive control on the same input.
+            NameCover restore;
+            lab::nameCover=lab::bothMasks;
+            const auto old=look(eye,hud->camera,present(hud,full),&scene);
+            const auto firstOld=look(eye,hud->camera,present(hud,first),&scene);
+            const auto secondOld=look(eye,hud->camera,present(hud,second),&scene);
+            unsigned affected=0;
+            for(size_t i=0;i<old.size();++i)affected+=firstOld[i]!=old[i] || secondOld[i]!=old[i];
+            expect(affected>0,"The test mask missed the visible strokes of one eye");
+            control+=affected;
+        }
+        std::printf("Changing the source-camera cutout changed %u samples in stationary eyes, %u with both masks.\n",changed,control);
+        expect(!changed,"Moving desktop leaves stamped a second hole into the name");
+        const auto eye=narrow();
+        auto empty=scenery(eye,[](float,float){return 0.f;});
+        const HudDraw::Scene unknown{empty.Get(),eye,false};
+        const auto original=look(eye,hud->camera,present(hud,first));
+        expect(look(eye,hud->camera,present(hud,first),&unknown)==original,
+               "Unmeasured rays must preserve the game's own lettering");
+        auto clear=scenery(eye,[](float,float){return 50.f;});
+        const HudDraw::Scene open{clear.Get(),eye,true};
+        hud=plain();hud->labels[0].unseen=true;
+        expect(!lit(look(eye,hud->camera,present(hud,full),&open)),
+               "A wholly unprinted name was introduced by ordinary restoration");
+        hud=plain();hud->labels[0].ink={};
+        // The measured print has different antialiasing than the glyph
+        // page. Compare with the same unavailable page in both paths.
+        const auto measured=look(eye,hud->camera,present(hud,first));
+        expect(lit(measured)>3000 && lit(measured)<17000 &&
+               look(eye,hud->camera,present(hud,first),&open)==measured,
+               "Missing artwork should retain the actual printed samples");
     }
     void cover(){
         NameCover keep;
@@ -3242,7 +3318,7 @@ int main(int argc,char** argv) try {
     if(!f.open(test::software(argc,argv)))return 77;
     fullPass(f.d.Get(),f.c.Get());
     f.theaterNames();
-    f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.nameUnderBar();f.tooMany();f.cover();f.sameAsGame();f.steadyCover(argc==1);f.slidingCover(argc==1);f.underWater();
+    f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.nameUnderBar();f.tooMany();f.displacedCover();f.cover();f.sameAsGame();f.steadyCover(argc==1);f.slidingCover(argc==1);f.underWater();
     Scene{f.d.Get(),f.c.Get()}.tally(argc==1);
     Scene{f.d.Get(),f.c.Get()}.softArt();
     Scene{f.d.Get(),f.c.Get()}.tintedText();

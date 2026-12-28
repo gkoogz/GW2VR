@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.51.11 LANGUAGES C CXX RC ASM_MASM)
+project(GW2VR VERSION 0.9.51.17 LANGUAGES C CXX RC ASM_MASM)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -56,7 +56,7 @@ add_custom_command(OUTPUT "${hud_dir}/MaterialPrograms.h"
     DEPENDS BakeMaterials tools/MaterialLayouts.h src/ShaderLink.cpp src/ShaderLink.h VERBATIM)
 add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Project.cpp
     src/Scene.cpp src/ReferenceFrame.cpp src/Survey.cpp src/CameraCheck.cpp
-    src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp src/ShadowDepth.cpp
+    src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp src/ShadowDepth.cpp src/LightPatterns.cpp
     src/CurvedScreen.cpp src/MenuFeed.cpp src/FocusNotice.cpp src/EyeWarp.cpp
     src/HudDraw.cpp src/HudExtract.cpp src/HudLabels.cpp src/HudQuads.cpp "${hud_dir}/HudPrograms.h"
     # Windows of the desktop inside VR.
@@ -318,6 +318,9 @@ if(BUILD_TESTING)
     add_test(NAME OverlayHardware COMMAND OverlayTests --single --hardware)
     set_tests_properties(OverlayHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
     add_test(NAME StereoMotionHardware COMMAND LitStereoTests --gpu-motion)
+    add_test(NAME SurfaceGuideHardware COMMAND LitStereoTests --gpu-surface-guide)
+    add_test(NAME SurfaceGuideSoftware COMMAND LitStereoTests --surface-guide)
+    set_tests_properties(SurfaceGuideHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
     # Thousands of offscreen views with readbacks. Give motion, edges and
     # occluders separate fixtures. Keep every case and the 60 s hang limit.
     add_test(NAME SkySteadyHardware COMMAND LitStereoTests --gpu-sky-motion)
@@ -325,6 +328,16 @@ if(BUILD_TESTING)
     add_test(NAME SkyCurveHardware COMMAND LitStereoTests --gpu-sky-curve)
     add_test(NAME DisplayCodesHardware COMMAND LitStereoTests --gpu-display-codes)
     add_test(NAME DisplayCodesSoftware COMMAND LitStereoTests --display-codes)
+    add_test(NAME HaloOwnershipHardware COMMAND LitStereoTests --gpu-halo)
+    add_test(NAME EyeBloomHardware COMMAND LitStereoTests --gpu-eye-bloom)
+    add_test(NAME EyeBloomSoftware COMMAND LitStereoTests --eye-bloom)
+    add_test(NAME OpticalEdgeHardware COMMAND LitStereoTests --gpu-optical-edge)
+    add_test(NAME OpticalEdgeSoftware COMMAND LitStereoTests --optical-edge)
+    set_tests_properties(EyeBloomHardware OpticalEdgeHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
+    add_test(NAME HistorySlopeHardware COMMAND LitStereoTests --gpu-history-slope)
+    add_test(NAME ContourCoverageHardware COMMAND LitStereoTests --gpu-contours)
+    add_test(NAME ShadowGridHardware COMMAND LitStereoTests --gpu-shadow-grid)
+    set_tests_properties(HaloOwnershipHardware HistorySlopeHardware ContourCoverageHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
     add_test(NAME SkyOcclusionHardware COMMAND LitStereoTests --gpu-sky-occlusion)
     add_test(NAME PointerStereoHardware COMMAND LitStereoTests --gpu-pointer)
     set_tests_properties(PointerStereoHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
@@ -409,13 +422,7 @@ if(BUILD_TESTING)
         target_compile_definitions(GW2VRSim PRIVATE GW2VR_SIM_MIRROR)
         target_link_libraries(GW2VRSim PRIVATE gdi32)
     endif()
-    option(GW2VR_SIM_EYE_PAIRS "Record final simulator eye images in the build folder for stereo review" OFF)
-    if(GW2VR_SIM_EYE_PAIRS)
-        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/eyes")
-        file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/court")
-        target_compile_definitions(WalkingTests PRIVATE GW2VR_SIM_EYE_PAIRS="${CMAKE_CURRENT_BINARY_DIR}/court/")
-        target_compile_definitions(GW2VRSim PRIVATE GW2VR_SIM_EYE_PAIRS="${CMAKE_CURRENT_BINARY_DIR}/eyes/")
-    endif()
+    option(GW2VR_SIM_EYE_PAIRS "Save simulator eye images under GW2VR_CAPTURE_ROOT" OFF)
     target_link_libraries(GW2VRSim PRIVATE video imgui)
     # The add-on for players who still use another add-on loader.
     add_library(GW2VRLab SHARED src/Addon.cpp src/MenuCapture.cpp src/Session.cpp tests/WarpReplay.cpp)
@@ -558,6 +565,8 @@ if(BUILD_TESTING)
     add_test(NAME HudRaySoftware COMMAND LitStereoTests --hud-sweep)
     add_test(NAME LensMaskSoftware COMMAND LitStereoTests --lens)
     add_test(NAME NearLightSoftware COMMAND LitStereoTests --near-light)
+    add_test(NAME MixedOutlineSoftware COMMAND LitStereoTests --mixed-outline)
+    set_tests_properties(MixedOutlineSoftware PROPERTIES LABELS "offline-vr" TIMEOUT 120 RUN_SERIAL TRUE)
     set_tests_properties(SkyTilesSoftware OccludedSkySoftware SkyMemorySoftware SkySteadySoftware GapFillSoftware HudRaySoftware LensMaskSoftware NearLightSoftware HistoryBounds ReflectionVisibilitySoftware
         PROPERTIES LABELS "offline-vr" TIMEOUT 90 RUN_SERIAL TRUE)
     set_tests_properties(ShorelineSoftware AuditRun AuditRuntime PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE)
@@ -576,7 +585,7 @@ if(BUILD_TESTING)
         COMMAND ${CMAKE_COMMAND} -E make_directory "${fixed_dir}"
         COMMAND BakeStereo "${fixed_dir}/FixedStereoShaders.tmp"
         COMMAND ${CMAKE_COMMAND} -E rename "${fixed_dir}/FixedStereoShaders.tmp" "${fixed_dir}/FixedStereoShaders.h"
-        DEPENDS BakeStereo src/SceneryLight.h src/SceneryLight.hlsli tests/TargetOutline.h tests/HistoryBounds.h tests/LitStereo.h src/SkyTiles.h tests/PoseCoverage.h tests/PoseStreams.h tests/PoseLighting.hlsli tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/LightMemory.hlsli tests/SteadyPicture.hlsli tests/MixedPixels.hlsli tests/TrueLight.hlsli src/LightMemory.h tests/Specular.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli src/GoldRay.hlsli
+        DEPENDS BakeStereo tests/EyeBloom.h tests/EyeBloom.hlsli src/SceneryLight.h src/SceneryLight.hlsli tests/TargetOutline.h tests/HistoryBounds.h tests/LitStereo.h src/SkyTiles.h tests/PoseCoverage.h tests/PoseStreams.h tests/PoseLighting.hlsli tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/LightMemory.hlsli tests/SurfaceGuide.hlsli tests/SteadyPicture.hlsli tests/MixedPixels.hlsli tests/OpticalHalo.hlsli tests/OpticalEdge.hlsli tests/TrueLight.hlsli src/LightMemory.h tests/Specular.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli src/GoldRay.hlsli
         VERBATIM)
     add_custom_target(FixedStereoShaders DEPENDS "${fixed_dir}/FixedStereoShaders.h")
     add_executable(LightingCost EXCLUDE_FROM_ALL tools/LightingCost.cpp)
@@ -587,32 +596,95 @@ if(BUILD_TESTING)
         target_include_directories(${t} PRIVATE "${fixed_dir}")
         target_compile_definitions(${t} PRIVATE GW2VR_FIXED_SHADERS)
     endforeach()
+    # Full diagnostic recordings never belong in a build tree. With no
+    # explicitly configured data volume an audit DLL is inert.
+    set(GW2VR_CAPTURE_ROOT "" CACHE PATH "Dedicated recording data folder on a non-system volume")
+    set(gw2vr_data "${GW2VR_CAPTURE_ROOT}")
+    if(gw2vr_data)
+        cmake_path(NORMAL_PATH gw2vr_data)
+        string(REGEX REPLACE "/+$" "" gw2vr_data "${gw2vr_data}")
+        string(TOUPPER "${gw2vr_data}" upper)
+        string(TOUPPER "$ENV{SystemDrive}" system_drive)
+        if(NOT gw2vr_data MATCHES "^[A-Za-z]:/[^/]" OR
+           (system_drive AND upper MATCHES "^${system_drive}/"))
+            message(FATAL_ERROR "GW2VR_CAPTURE_ROOT must be a data folder outside the Windows volume")
+        endif()
+    endif()
+    function(gw2vr_capture_storage target folder)
+        if(gw2vr_data)
+            set(output "${gw2vr_data}/${folder}/")
+        else()
+            # Invalid drive, even for a stale call site without the runtime guard.
+            set(output "?:/recording-disabled/")
+        endif()
+        target_sources(${target} PRIVATE tests/CaptureStorage.cpp)
+        target_compile_definitions(${target} PRIVATE GW2VR_CAPTURE_ROOT="${gw2vr_data}" GW2VR_AUDIT_DIR="${output}")
+    endfunction()
+    target_sources(LitStereoTests PRIVATE tests/CaptureStorage.cpp)
+    target_compile_definitions(LitStereoTests PRIVATE GW2VR_CAPTURE_ROOT="${gw2vr_data}")
+    if(GW2VR_SIM_EYE_PAIRS)
+        if(NOT gw2vr_data)
+            message(FATAL_ERROR "Choose GW2VR_CAPTURE_ROOT before enabling GW2VR_SIM_EYE_PAIRS")
+        endif()
+        gw2vr_capture_storage(WalkingTests court)
+        gw2vr_capture_storage(GW2VRSim eyes)
+        foreach(t WalkingTests GW2VRSim)
+            target_compile_definitions(${t} PRIVATE GW2VR_SIM_EYE_PAIRS=GW2VR_AUDIT_DIR)
+        endforeach()
+    endif()
+    add_executable(CaptureStorageTests tests/CaptureStorageTests.cpp tests/CaptureStorage.cpp)
+    target_compile_options(CaptureStorageTests PRIVATE /W4)
+    target_compile_definitions(CaptureStorageTests PRIVATE GW2VR_STORAGE_TEST)
+    add_test(NAME CaptureStorage COMMAND CaptureStorageTests)
+
     # Explicit developer target. No headset, HUD capture or writes to user settings.
     add_library(GW2VRAudit SHARED EXCLUDE_FROM_ALL src/Addon.cpp src/MenuCapture.cpp src/Session.cpp tests/WarpReplay.cpp tests/FakeXR.cpp)
-    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/audit")
+    gw2vr_capture_storage(GW2VRAudit audit)
     add_dependencies(GW2VRAudit FixedStereoShaders)
     target_include_directories(GW2VRAudit PRIVATE tests ${openxr_SOURCE_DIR}/include "${fixed_dir}")
-    target_compile_definitions(GW2VRAudit PRIVATE GW2VR_LAB GW2VR_FIXED_SHADERS GW2VR_EYE_AUDIT
-        GW2VR_AUDIT_DIR="${CMAKE_CURRENT_BINARY_DIR}/audit/")
+    target_compile_definitions(GW2VRAudit PRIVATE GW2VR_LAB GW2VR_FIXED_SHADERS GW2VR_EYE_AUDIT)
     target_compile_options(GW2VRAudit PRIVATE /W4)
     target_link_libraries(GW2VRAudit PRIVATE imgui video ux)
     # Full-size motion recording using the Steam Frame profile measured
     # on the host. Only the runtime and pose source are simulated.
     add_library(GW2VRFrameAudit SHARED EXCLUDE_FROM_ALL src/Addon.cpp src/MenuCapture.cpp src/Session.cpp tests/WarpReplay.cpp tests/FakeXR.cpp)
-    file(MAKE_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/frame-audit")
+    gw2vr_capture_storage(GW2VRFrameAudit frame-audit)
     add_dependencies(GW2VRFrameAudit FixedStereoShaders)
     target_include_directories(GW2VRFrameAudit PRIVATE tests ${openxr_SOURCE_DIR}/include "${fixed_dir}")
     target_compile_definitions(GW2VRFrameAudit PRIVATE GW2VR_LAB GW2VR_FIXED_SHADERS GW2VR_EYE_AUDIT
-        GW2VR_FRAME_AUDIT GW2VR_AUDIT_DIR="${CMAKE_CURRENT_BINARY_DIR}/frame-audit/")
+        GW2VR_FRAME_AUDIT)
     target_compile_options(GW2VRFrameAudit PRIVATE /W4)
     target_link_libraries(GW2VRFrameAudit PRIVATE imgui video ux)
+    # Explicit, one-use, local stereo recorder for the standalone host.
+    # No system headset, window panes or game HUD. Never a package input.
+    add_library(GW2VRFrameHost SHARED EXCLUDE_FROM_ALL src/Addon.cpp src/MenuCapture.cpp src/Session.cpp tests/WarpReplay.cpp tests/FakeXR.cpp)
+    add_dependencies(GW2VRFrameHost FixedStereoShaders)
+    target_include_directories(GW2VRFrameHost PRIVATE tests ${openxr_SOURCE_DIR}/include "${fixed_dir}")
+    target_compile_definitions(GW2VRFrameHost PRIVATE GW2VR_STANDALONE GW2VR_LAB GW2VR_FIXED_SHADERS
+        GW2VR_EYE_AUDIT GW2VR_FRAME_AUDIT)
+    gw2vr_capture_storage(GW2VRFrameHost frame-audit)
+    target_compile_options(GW2VRFrameHost PRIVATE /W4)
+    target_link_libraries(GW2VRFrameHost PRIVATE GW2VRHost imgui video ux)
+    gw2vr_version(GW2VRFrameHost "Stereo test recorder" GW2VRFrameHost.dll)
+    # Optional matched visibility experiment. The recorder still receives
+    # only the world. Lettering goes to a separate, unsaved query target.
+    add_library(GW2VRNameCheck SHARED EXCLUDE_FROM_ALL src/Addon.cpp src/MenuCapture.cpp src/Session.cpp tests/WarpReplay.cpp tests/FakeXR.cpp)
+    add_dependencies(GW2VRNameCheck FixedStereoShaders)
+    target_include_directories(GW2VRNameCheck PRIVATE tests ${openxr_SOURCE_DIR}/include "${fixed_dir}")
+    target_compile_definitions(GW2VRNameCheck PRIVATE GW2VR_STANDALONE GW2VR_LAB GW2VR_FIXED_SHADERS
+        GW2VR_EYE_AUDIT GW2VR_FRAME_AUDIT GW2VR_LOCAL_UI_CHECK GW2VR_NAME_PROBE)
+    gw2vr_capture_storage(GW2VRNameCheck name-check)
+    target_compile_options(GW2VRNameCheck PRIVATE /W4)
+    target_link_libraries(GW2VRNameCheck PRIVATE GW2VRHost imgui video ux)
+    gw2vr_version(GW2VRNameCheck "Stereo visibility check" GW2VRNameCheck.dll)
     # One-use small stereo observation. Real D3D11 scene and eye draws, no
     # system OpenXR or headset. Requires a live external health recorder.
     add_library(GW2VRStudy SHARED EXCLUDE_FROM_ALL src/Addon.cpp src/MenuCapture.cpp src/Session.cpp tests/WarpReplay.cpp tests/FakeXR.cpp)
     add_dependencies(GW2VRStudy FixedStereoShaders)
     target_include_directories(GW2VRStudy PRIVATE tests ${openxr_SOURCE_DIR}/include "${fixed_dir}")
     target_compile_definitions(GW2VRStudy PRIVATE GW2VR_LAB GW2VR_FIXED_SHADERS GW2VR_EYE_AUDIT
-        GW2VR_BOUNDED_STUDY GW2VR_AUDIT_DIR="${CMAKE_CURRENT_BINARY_DIR}/study/")
+        GW2VR_BOUNDED_STUDY)
+    gw2vr_capture_storage(GW2VRStudy study)
     target_compile_options(GW2VRStudy PRIVATE /W4)
     target_link_libraries(GW2VRStudy PRIVATE imgui video ux)
     add_test(NAME LabHost COMMAND HostTests $<TARGET_FILE:GW2VRLab>)
@@ -696,6 +768,11 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_compile_options(EdgeSmoothTests PRIVATE /W4)
     target_link_libraries(EdgeSmoothTests PRIVATE video)
     add_test(NAME EdgeSmoothSoftware COMMAND EdgeSmoothTests --warp)
+
+    add_executable(MatchedTraceTests tests/MatchedTraceTests.cpp)
+    target_compile_options(MatchedTraceTests PRIVATE /W4)
+    target_link_libraries(MatchedTraceTests PRIVATE video)
+    add_test(NAME MatchedTraceSoftware COMMAND MatchedTraceTests)
     set_tests_properties(EdgeSmoothSoftware PROPERTIES LABELS "offline-vr" TIMEOUT 120)
     add_executable(EyeWarpTests tests/EyeWarpTests.cpp)
     target_compile_options(EyeWarpTests PRIVATE /W4)

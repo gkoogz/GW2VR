@@ -151,6 +151,28 @@ void steadyWall() {
     require(contact.observe(fixed,3.f,1290,1340)==0 && contact.observe(fixed,3.f,1340,1410)==3.f &&
             contact.observe(fixed,0,0,1650)==3.f && contact.observe(fixed,40,2550,2670)==40,
             "Short loss of depth and a real scene gap were treated alike");
+    // Actual sequence of the Gendarran transient. Three probes saturated
+    // at the near stop. The camera used to snap forward almost ten metres
+    // and remain there for all subsequent clear probes.
+    contact={};
+    BoomLimit seat;
+    const auto open=ray(0,13);
+    uint64_t probe=3000;
+    const auto feed=[&](float d) {
+        probe+=78;
+        for(unsigned i=0;i<6;++i) {
+            const auto at=probe+10+i*12;
+            seat.measured(contact.observe(open,d,probe,at),at);
+            if(seat.distance(open.length,at)<open.length) return false;
+        }
+        return true;
+    };
+    for(int i=0;i<18;++i) require(feed(40),"Clear path shortened");
+    for(float d:{1.8f,1.8f,1.8f,40.f,40.f,40.f,2.385f,2.879f,3.185f,40.f,40.f})
+        require(feed(d),"Moving obstruction latched the resting camera");
+    for(int i=0;i<5;++i) require(feed(3.25f),"Late wall accepted before qualification");
+    require(!feed(3.25f),"A persistent late wall was ignored");
+    require(contact.observe(ray(0,13,.3f),2.f,probe+90,probe+90)==2.f,"Moving turn needs instant clearance");
     std::printf("Stationary wall restraint | peak %.3f -> %.3f m in 480 simulated pairs.\n",excursion,filtered);
 }
 

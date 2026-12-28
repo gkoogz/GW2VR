@@ -1,7 +1,7 @@
 cbuffer Placement:register(b0) {
     row_major float4x4 desk;
     row_major float4x4 projection;
-    float4 panelFlat,panelArc; // tangent plane, tilt, angular spans and sphere radius
+    float4 panelFlat,panelArc; // tangent plane, tilt, angular spans, sphere radius, bulge
     float4 shape; // vertical pivot, theater focal distance or 0, centre distance, curvature
     float4 grid;  // columns, reciprocal, source lens tangents
     float4 atlas; // native height ratio, tail offset, half texel UV
@@ -59,8 +59,12 @@ float foreignPage(float4 r,float3 sheet) {
 float3 tilt(float3 p,float2 sc) {
     return float3(p.x,p.y*sc.y-p.z*sc.x,p.y*sc.x+p.z*sc.y);
 }
+float stretch(float x) {
+    return 1+panelArc.w*saturate(1-x*x);
+}
 float3 deskPoint(float2 uv) {
     float2 xy=float2(uv.x-.5,shape.x-uv.y)*2;
+    xy.y*=stretch(xy.x);
     if(shape.w==0)return tilt(float3(xy*panelFlat.xy,1),panelFlat.zw)*shape.z;
     // The same latitude and sphere as HudPlacement::point. Interpolate
     // the ends of the global column segment so a clipped label cannot
@@ -83,14 +87,19 @@ float3 deskPoint(float2 uv) {
 // translation of both eyes moves neither the world nor the name off the HUD.
 float2 stereoStep(float2 uv,float3 p) {
     float3 du=float3(2*panelFlat.x,0,0),dv=float3(0,-2*panelFlat.y,0);
+    float x=2*uv.x-1,span=stretch(x);
     [branch] if(shape.w>0) {
         float s,c;
-        sincos((2*uv.x-1)*panelArc.x,s,c);
-        float e=exp((1-2*uv.y)*panelArc.y),inv=rcp(e*e+1);
+        sincos(x*panelArc.x,s,c);
+        float e=exp((1-2*uv.y)*span*panelArc.y),inv=rcp(e*e+1);
         float r=2*e*inv,h=(e*e-1)*inv;
         du=float3(c,0,-s)*(2*panelArc.x*r*panelArc.z);
         dv=float3(s*h,-r,c*h)*(2*panelArc.y*r*panelArc.z);
     }
+    // v' = .5 + (v - .5) * span(u). The horizontal derivative matters
+    // for the ray and name disparity on the sloping sides of the arch.
+    du+=dv*((uv.y-.5)*(abs(x)<=1 ? -4*x*panelArc.w : 0));
+    dv*=span;
     du=shape.z*tilt(du,panelFlat.zw);
     dv=shape.z*tilt(dv,panelFlat.zw);
     float3 ray=p-theaterEye.xyz;
@@ -163,7 +172,7 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
     o.spot=0;
     o.label=z>0?1:(z==-2?-1:0);
     o.sheet=sheet;
-    if(z<=0 && shape.w>0) {
+    if(z<=0 && (shape.w>0 || panelArc.w>0)) {
         float first=floor(rect.x*grid.x+.00001);
         o.uv.x=clamp((first+(id>>1))*grid.y,rect.x,rect.z);
         o.uv.y=(id&1)?rect.w:rect.y;
@@ -231,8 +240,8 @@ Ink readInk(float2 uv,Vertex v) {
     float4 printed=artwork.SampleLevel(linearClamp,uv,0);
     Ink ink={printed,printed};
     // A closer name can share a rectangle with a more distant one.
-    // Give each its own lettering at its own disparity. Retain the
-    // game's per-pixel visibility test, including a partially hidden row.
+    // Keep both the measured print and the original glyph. The original
+    // camera may be several metres away from the eye that sees the word.
     [branch] if(v.sheet.z>0){
         ink.whole=artwork.SampleLevel(linearClamp,uv+v.sheet.xy,0)*v.sheet.z;
         // The page has the shape, but the game printed another colour.
@@ -297,7 +306,12 @@ float4 visibleInk(Vertex v) {
     Ink ink=filteredInk(v);
     [branch] if(v.test.x<0)return ink.seen;
     float2 view=sightline(v);
-    if(coverEye.w>1 && v.sheet.z>0)return ink.whole*view.x+ink.seen*view.y;
+    // Exactly one visibility test on measured rays. Intersecting with
+    // the source silhouette here cuts the same leaf into a second place.
+    // A missing hit falls back to print, independently for each tap.
+    // Only the laboratory's mode 2 admits a wholly unprinted submission.
+    if(coverEye.w>1 && v.sheet.z>0 && (v.test.y==0 || coverEye.w==2))
+        return ink.whole*view.x+ink.seen*view.y;
     return ink.seen*(view.x+view.y);
 }
 float3 decode(float3 c) {

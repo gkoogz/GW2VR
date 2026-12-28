@@ -60,8 +60,8 @@ const Entry* known(const List& list,const Entry& of) noexcept {
 float nearest(const HudPlacement& hud) noexcept {
     float least=100;
     for(int y=0;y<=4;++y)for(int x=0;x<=4;++x) {
-        const auto p=hud.point(.25f*x,.25f*y);
-        least=std::min(least,std::hypot(p.x,p.y,p.z+hud.forward));
+        const auto p=hud.placed(.25f*x,.25f*y);
+        least=std::min(least,std::hypot(p.x,p.y,p.z));
     }
     return least>.1f && least<100?least:HudPlacement::distance;
 }
@@ -359,7 +359,7 @@ void PaneRoom::publish(const Pair& p) noexcept {
     // Opening Settings stops game steering. It doesn't put the menu in
     // front of a Windows pane. Use the same ray for hit testing and ink.
     const bool menuHand=p.menus && p.gold && p.menuHand;
-    scene_.pointer=p.pointer && (!hub.menuOpen || menuHand);
+    scene_.pointer=p.pointer && (!hub.menuOpen || menuHand || hand_.zone==Zone::Free);
     scene_.panel=opening_.on || row_.active();
     scene_.pinned=scene_.panel && pinned_;
     ring_.fill(scene_);

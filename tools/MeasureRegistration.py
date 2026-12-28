@@ -17,7 +17,7 @@ from scipy.ndimage import map_coordinates, maximum_filter, minimum_filter, sobel
 from scipy.optimize import least_squares
 from scipy.spatial.transform import Rotation
 
-from MeasureStability import basis
+from MeasureStability import basis, capture_basis
 
 
 class View:
@@ -31,7 +31,8 @@ class View:
         self.offset = row[14:17]
         self.step = (row[[18, 19]] - row[[17, 20]]) / size
         self.zero = row[[17, 20]] + .5 * self.step
-        self.base = self.axes((0, 0))
+        self.base = capture_basis(pair, scene)[0]
+        self.bank = self.base @ basis(self.yaw, self.pitch)[0].T
         back = self.base[2, [0, 2]]
         if not back @ back > .05**2:
             raise ValueError("Vertical orbit has no reliable horizontal reach")
@@ -41,7 +42,7 @@ class View:
             raise ValueError("Requires a third-person orbit and valid eye tangents")
 
     def axes(self, change):
-        return basis(self.yaw + change[0], self.pitch + change[1])[0]
+        return self.bank @ basis(self.yaw + change[0], self.pitch + change[1])[0]
 
     def pose(self, change=(0, 0)):
         axes = self.axes(change)

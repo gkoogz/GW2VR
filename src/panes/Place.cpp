@@ -129,8 +129,7 @@ float Pane::pitch() const noexcept {return std::atan2(-shape.sine,shape.cosine);
 
 Point Pane::point(float u,float v) const noexcept {
     const float s=distance/HudPlacement::distance,cy=std::cos(yaw),sy=std::sin(yaw);
-    auto p=shape.point(u,v);
-    p.z+=shape.forward;
+    const auto p=shape.placed(u,v);
     return {s*(p.x*cy+p.z*sy),s*p.y,s*(p.z*cy-p.x*sy)};
 }
 bool Pane::meets(const Sight& sight,float& u,float& v,float& range) const noexcept {
@@ -141,8 +140,8 @@ bool Pane::meets(const Sight& sight,float& u,float& v,float& range) const noexce
     const auto home=[&](Point p,bool place) {
         p={p.x*cy-p.z*sy,p.y,p.z*cy+p.x*sy};
         if(place) {
-            p={p.x/s,p.y/s,p.z/s-shape.forward};
-            p={p.x/HudPlacement::distance,p.y/HudPlacement::distance,p.z/HudPlacement::distance};
+            p=shape.local({p.x/s,p.y/s,p.z/s});
+            p={p.x/shape.metres,p.y/shape.metres,p.z/shape.metres};
         }
         return Point{p.x,p.y*shape.cosine+p.z*shape.sine,p.z*shape.cosine-p.y*shape.sine};
     };
@@ -169,7 +168,8 @@ bool Pane::meets(const Sight& sight,float& u,float& v,float& range) const noexce
         u=.5f+(o.x+t*d.x)/(2*shape.halfWidth);
         v=.5f-(o.y+t*d.y)/(2*shape.halfHeight);
     }
-    range=t*distance;
+    if(shape.bulge>0) v=.5f+(v-.5f)/shape.stretch(u);
+    range=t*shape.metres*s;
     return true;
 }
 void Pane::eye(const Eye& in,float worldScale,Eye& out,float& scale) const noexcept {

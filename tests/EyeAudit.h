@@ -1,5 +1,6 @@
 #pragma once
 #include "SurfaceDepth.h"
+#include "CaptureStorage.h"
 // Bounded readback on the private test device only, before any HUD.
 #include "FakeXR.h"
 #include "View.h"
@@ -10,6 +11,9 @@
 #include "AvatarTrace.h"
 #include "LightTape.h"
 #include "PassTrace.h"
+#ifdef GW2VR_NAME_PROBE
+#include "NameVisibilityProbe.h"
+#endif
 #endif
 #include <atomic>
 #include <chrono>
@@ -43,7 +47,31 @@ class EyeAudit {
     audit::SurfaceTrace surfaces;
     audit::AvatarTrace torso;
     mutable audit::PassTrace passes_;
-    bool passTrace_{};
+    bool passTrace_{},compareHits_{},traceOnly_{},micro_{},uncached_{},cached_{},noAnimation_{};
+    struct LightStep {unsigned pair,eye,seq,action;};
+    std::vector<LightStep> lightSteps_;
+    struct LightUse {
+        unsigned pair,seq,enabled,sun,nearMap,address,lamps,extra,patterns,height;
+        float center,scale;
+    };
+    std::vector<LightUse> applied_;
+    struct Drawn {unsigned pair,eye,seq,ready,reserved,submitted,instances,merged,ordinary;};
+    std::vector<Drawn> drawn_;
+public:
+    bool uncached() const noexcept {return running && uncached_;}
+    bool cached() const noexcept {return running && cached_;}
+    bool noAnimation() const noexcept {return running && noAnimation_;}
+    void lightStep(unsigned index,unsigned seq,unsigned action) {
+        if(running && incident_ && lightSteps_.size()<lightSteps_.capacity())
+            lightSteps_.push_back({unsigned(pairs.size()),index,seq,action});
+    }
+    template<class S> void measuredNormals(const S& stats,unsigned index,unsigned seq,bool ready) {
+        if(running && drawn_.size()<drawn_.capacity())
+            drawn_.push_back({unsigned(pairs.size()),index,seq,unsigned(ready),stats.reserved,stats.submitted,
+                             stats.drawnInstances,stats.mergedInst,stats.ordinary});
+    }
+private:
+    unsigned probeTime_{};
     bool closeups{};
 #endif
     const bool skyline=checking && GetFileAttributesA(GW2VR_AUDIT_DIR "skyline")!=INVALID_FILE_ATTRIBUTES;
@@ -79,7 +107,7 @@ class EyeAudit {
     struct Frusta {
         Eye eye[2];
         float h{},v{};
-        float position[3]{},avatar[3]{};
+        float position[3]{},avatar[3]{},up[3]{};
     } frusta_;
     // Keep the old observer from the very same pair as a control.
     // Only the test runtime records coordinates.
@@ -103,6 +131,28 @@ class EyeAudit {
     void writePairs() {
         if(pairs.empty()) return;
         FILE* fp=nullptr;
+#ifdef GW2VR_FRAME_AUDIT
+        if(!applied_.empty() && !append(&fp,"illumination.tsv") && fp) {
+            std::fprintf(fp,"pair seq active shadow near address lights other masks height center scale\n");
+            for(const auto& a:applied_) std::fprintf(fp,"%u %u %u %u %u %u %u %u %u %u %.9g %.9g\n",
+                a.pair,a.seq,a.enabled,a.sun,a.nearMap,a.address,a.lamps,a.extra,a.patterns,a.height,a.center,a.scale);
+            std::fclose(fp);
+        }
+        applied_.clear();
+        if(!lightSteps_.empty() && !append(&fp,"light-steps.tsv") && fp) {
+            std::fprintf(fp,"pair eye seq action\n");
+            for(auto z:lightSteps_) std::fprintf(fp,"%u %u %u %u\n",z.pair,z.eye,z.seq,z.action);
+            std::fclose(fp);
+        }
+        lightSteps_.clear();
+        if(!drawn_.empty() && !append(&fp,"normals.tsv") && fp) {
+            std::fprintf(fp,"pair eye seq ready reserved submitted instances merged ordinary\n");
+            for(auto z:drawn_) std::fprintf(fp,"%u %u %u %u %u %u %u %u %u\n",
+                z.pair,z.eye,z.seq,z.ready,z.reserved,z.submitted,z.instances,z.merged,z.ordinary);
+            std::fclose(fp);
+        }
+        drawn_.clear();
+#endif
         if(!append(&fp,"pairs.tsv") && fp) {
             std::fprintf(fp,"ms tick seq yaw pitch desk cy cp sy sp x y z dx dy dz px py sceneAge sourceAge close far\n");
             for(const auto& p:pairs) std::fprintf(fp,
@@ -128,7 +178,7 @@ class EyeAudit {
         // when testing alternate game settings on the same camera path.
         if(checking && !append(&fp,"frusta.tsv") && fp) {
             std::fprintf(fp,"tick seq h v camX camY camZ avatarX avatarY avatarZ"
-                             " lX lY lZ lW lx ly lz ll lr ld lu rX rY rZ rW rx ry rz rl rr rd ru\n");
+                             " lX lY lZ lW lx ly lz ll lr ld lu rX rY rZ rW rx ry rz rl rr rd ru cUpX cUpY cUpZ\n");
             for(const auto& p:pairs) {
                 const auto& f=p.frusta;
                 std::fprintf(fp,"%llu %u %.9g %.9g",p.stamp,p.sequence,f.h,f.v);
@@ -139,6 +189,7 @@ class EyeAudit {
                     for(float x:eye.position) std::fprintf(fp," %.9g",x);
                     std::fprintf(fp," %.9g %.9g %.9g %.9g",eye.left,eye.right,eye.down,eye.up);
                 }
+                for(float x:f.up) std::fprintf(fp," %.9g",x);
                 std::fputc('\n',fp);
             }
             std::fclose(fp);
@@ -230,11 +281,33 @@ class EyeAudit {
 #ifdef GW2VR_FRAME_AUDIT
             surveyStop=landscape_ && GetFileAttributesA((directory+"vista").c_str())!=INVALID_FILE_ATTRIBUTES;
             passTrace_=landscape_ && GetFileAttributesA((directory+"pass-trace").c_str())!=INVALID_FILE_ATTRIBUTES;
+            compareHits_=passTrace_ && GetFileAttributesA((directory+"compare-hits").c_str())!=INVALID_FILE_ATTRIBUTES;
+            traceOnly_=passTrace_ && GetFileAttributesA((directory+"trace-only").c_str())!=INVALID_FILE_ATTRIBUTES;
+            if(passTrace_) passes_.configure(directory);
             circles=GetFileAttributesA((directory+"circles").c_str())!=INVALID_FILE_ATTRIBUTES;
             handTest=GetFileAttributesA((directory+"hand").c_str())!=INVALID_FILE_ATTRIBUTES;
             closeups=handTest && GetFileAttributesA((directory+"torso").c_str())!=INVALID_FILE_ATTRIBUTES;
             lightTest_=landscape_ && !surveyStop && !channels_ &&
                        GetFileAttributesA((directory+"light-history").c_str())!=INVALID_FILE_ATTRIBUTES;
+            incident_=lightTest_ && GetFileAttributesA((directory+"incident-inputs").c_str())!=INVALID_FILE_ATTRIBUTES;
+            separation_=incident_ && GetFileAttributesA((directory+"separation-inputs").c_str())!=INVALID_FILE_ATTRIBUTES;
+            applied_.clear();
+            if(incident_) applied_.reserve(2048);
+            drawn_.clear();
+            if(incident_) drawn_.reserve(4096);
+            lightSteps_.clear();
+            if(incident_) lightSteps_.reserve(4096);
+            auto flag=[&](const char* name){return incident_ && GetFileAttributesA((directory+name).c_str())!=INVALID_FILE_ATTRIBUTES;};
+            micro_=flag("micro-head");
+            uncached_=flag("shade-every");
+            cached_=flag("shade-scene");
+            noAnimation_=flag("without-pose-updates");
+            probeTime_=0;
+            if(incident_) {
+                for(const auto* name:{"light-rest","surface-guide","half-estimates","ordinary-normals","layered-normals","true-light","fixed-join","half-shadow","steady-shadows","ripple-mips","colour-mips","late-mips",
+                                     "eye-bloom","unmix-edges","own-edges"})
+                    LiveSwitch::set(name,GetFileAttributesA((directory+"without-"+name).c_str())==INVALID_FILE_ATTRIBUTES);
+            }
 #endif
             // A pose marker selects one detailed sample while replaying
             // exactly the original sweep. Resolve it once, before motion.
@@ -247,6 +320,16 @@ class EyeAudit {
             }
             stages_=audit::MotionCheck::stages(revolution,
                 GetFileAttributesA((directory+"side-stage").c_str())!=INVALID_FILE_ATTRIBUTES,probe);
+#ifdef GW2VR_FRAME_AUDIT
+            if(incident_ && skyline && !fixedHead && !handTest && probe && probe<audit::MotionCheck::snapshots-1) {
+                using Check=audit::MotionCheck;
+                for(unsigned t=Check::times[probe-1]+100;Check::canProbe(probe,t);t+=25)
+                    if(GetFileAttributesA((directory+"sample-"+std::to_string(t)).c_str())!=INVALID_FILE_ATTRIBUTES) {
+                        probeTime_=t;
+                        break;
+                    }
+            }
+#endif
             audit::motionCheck.observerOnly=!revolution &&
                 GetFileAttributesA((directory+"physical").c_str())==INVALID_FILE_ATTRIBUTES;
             fake::setHead({});
@@ -264,6 +347,7 @@ class EyeAudit {
         bool tagged() const noexcept {return d.Format==DXGI_FORMAT_R32G8X24_TYPELESS;}
         size_t size() const noexcept {return size_t(d.Width)*d.Height*(curve?16:tagged()?8:4);}
         bool save(ID3D11DeviceContext* ctx) const {
+            if(!vr::audit::storage::reserve(size()+4096)) return false;
             const size_t pitch=size_t(d.Width)*(curve?16:4);
             std::vector<unsigned char> buffer(pitch*d.Height);
             D3D11_MAPPED_SUBRESOURCE m{};
@@ -314,9 +398,14 @@ class EyeAudit {
     // and normal observations without increasing the staging budget.
     const bool channels_=checking && skyline && !visibility && allStages_ &&
                          GetFileAttributesA(GW2VR_AUDIT_DIR "light-channels")!=INVALID_FILE_ATTRIBUTES;
-    bool lightTest_{};
+    bool lightTest_{},incident_{},separation_{};
     audit::LightTape lightTape_[2];
+    audit::LightInputs inputsTape_[2];
     bool saveImages(ID3D11DeviceContext* ctx) noexcept {
+        for(auto& tape:inputsTape_) {
+            try {if(!tape.save(ctx)) imageError_=true;} catch(...) {imageError_=true;}
+            tape={};
+        }
         for(auto& tape:lightTape_) {
             try {if(!tape.save(ctx)) imageError_=true;} catch(...) {imageError_=true;}
             tape={};
@@ -332,14 +421,18 @@ class EyeAudit {
     void write(ID3D11DeviceContext* ctx,ID3D11View* view,unsigned index,const char* name) const noexcept {
         if(timingOnly || !view) return;
 #ifdef GW2VR_FRAME_AUDIT
+        if(traceOnly_) return;
         if(closeups && n!=0 && n!=11) return;
         if(surveyStop && (std::strcmp(name,"world") && std::strcmp(name,"depth") &&
            std::strcmp(name,"native-depth") && std::strcmp(name,"final"))) return;
-        if(landscape_ && (!samplePasses() || (index && std::strcmp(name,"final")) ||
-           !std::strcmp(name,"coverage") || !std::strcmp(name,"accepted") ||
+        if(landscape_ && (!samplePasses() || (index && std::strcmp(name,"final")))) return;
+        // A separation study needs the two colours straddling the late
+        // draws, both measured depths, and the result before grading.
+        // Keep the two-pose limit and the original staging guard.
+        if(landscape_ && !separation_ && (!std::strcmp(name,"coverage") || !std::strcmp(name,"accepted") ||
            !std::strcmp(name,"fx") || !std::strcmp(name,"composed") || !std::strcmp(name,"graded") ||
            (!lightTest_ && !std::strcmp(name,"clean")) || !std::strcmp(name,"after") || !std::strcmp(name,"before"))) return;
-        if(lightTest_ && (!std::strncmp(name,"mirror",6) || !std::strcmp(name,"effect-depth") ||
+        if(lightTest_ && (!std::strncmp(name,"mirror",6) || (!separation_ && !std::strcmp(name,"effect-depth")) ||
                           !std::strcmp(name,"refracted"))) return;
         if(linkCheck && std::strncmp(name,"links-",6) && std::strcmp(name,"world") &&
            (std::strcmp(name,"final") || !samplePasses())) return;
@@ -361,7 +454,8 @@ class EyeAudit {
             const bool bytes=bgr || f==27 || f==28 || f==29;
             const bool depth=f==39 || f==40 || f==41 || f==DXGI_FORMAT_R32G8X24_TYPELESS;
             const bool sky=f==DXGI_FORMAT_R32_UINT && !std::strcmp(name,"sky-atlas");
-            const bool curve=f==DXGI_FORMAT_R32G32B32A32_FLOAT && d.Width==7 && d.Height==1;
+            const bool curve=f==DXGI_FORMAT_R32G32B32A32_FLOAT && d.Height==1 &&
+                (d.Width==7 || (d.Width==1 && !std::strcmp(name,"display-spread")));
             if(d.SampleDesc.Count!=1 || d.ArraySize!=1 || d.MipLevels!=1 || (!bytes && !depth && !curve && !sky)) return;
             d.Usage=D3D11_USAGE_STAGING;
             d.BindFlags=d.MiscFlags=0;
@@ -396,6 +490,11 @@ class EyeAudit {
         }
     }
 public:
+#ifdef GW2VR_NAME_PROBE
+    audit::NameVisibilityProbe names;
+    unsigned labelRun() const {return running?take:0;}
+    unsigned labelPicture() const {return unsigned(pairs.size());}
+#endif
     // Separate test instance. Exercise the actual Live Depth render,
     // including HUD and mouse, only when explicitly requested in a lab run.
     void theater(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,unsigned index,
@@ -430,7 +529,8 @@ public:
             else {
                 fake::setHead({});
                 auditTheater=false;
-                if(!append(&fp,"complete") && fp) std::fclose(fp);
+                const char* receipt=vr::audit::storage::stopped()?"incomplete-storage":"complete";
+                if(!append(&fp,receipt) && fp) std::fclose(fp);
                 fake::finishAudit();
             }
         }
@@ -439,21 +539,52 @@ public:
         orbit_={{position[0],position[1],position[2]},{reach,rise,side},applied};
     }
 #ifdef GW2VR_FRAME_AUDIT
-    void observeLight(ID3D11DeviceContext* ctx,const LightArchive& archive,const FrameInfo& f,
-                      UINT w,UINT h) noexcept {
+    void observeLight(ID3D11DeviceContext* ctx,const LitStereo& lit,const Sample& frame,
+                      UINT w,UINT h,const ShineInput& shine,bool glass) noexcept {
+        if(running && incident_ && applied_.size()<applied_.capacity() &&
+           (applied_.empty() || applied_.back().seq!=frame.info.sequence)) {
+            LightUse u{unsigned(pairs.size()),unsigned(frame.info.sequence),unsigned(lit.usesTrueLight())};
+            u.center=shine.center[3];
+            if(const auto& t=shine.lamps) {
+                u.sun=shine.shadow?t->shadowHeight:0;
+                u.nearMap=t->nearColumns;
+                u.address=unsigned(t->worldAddress);
+                u.lamps=unsigned(t->lamps.size());
+                u.extra=t->otherLamps;
+                u.scale=t->sun[0][0];
+                if(shine.patterns) {
+                    u.height=t->patternHeight;
+                    for(const auto& p:t->projections) u.patterns+=p.tile[2]>0;
+                }
+            }
+            applied_.push_back(u);
+        }
         if(!lightTest_ || !record || timingOnly || !samplePasses()) return;
         try {
-            const auto path=directory+(n<10?"0":"")+std::to_string(n)+"-0-lights.bin";
-            if(!lightTape_[n?1:0].capture(ctx,archive,f,w,h,path)) imageError_=true;
+            const auto stem=directory+(n<10?"0":"")+std::to_string(n)+"-0-";
+            if(!lightTape_[n?1:0].capture(ctx,lit.lightObservations(),frame.info,w,h,stem+"lights.bin")) imageError_=true;
+            if(incident_ && !lit.saveInputs(ctx,frame,shine,glass,inputsTape_[n?1:0],stem+"incident.bin")) imageError_=true;
+            if(incident_) write(ctx,shine.normals,0,"normal-bgra");
         } catch(...) {imageError_=true;}
     }
-    void inspectPasses(ID3D11DeviceContext* ctx,const Sample& frame,UINT seq) {
+    bool tracingEye(unsigned index) const noexcept {
+        return passTrace_ && running && (index==0 || (index==1 && passes_.stereo()));
+    }
+    void inspectPasses(ID3D11DeviceContext* ctx,const Sample& frame,UINT seq,const Eye& eye,
+                       ID3D11ShaderResourceView* eyeZ,unsigned index) {
         if(!passTrace_ || !running) return;
         const auto i=unsigned(pairs.size());
-        passes_.begin(i,seq);
+        passes_.begin(i,seq,i ? pairs.back().now-pairs.front().now : 0.,index);
         passes_.sample(ctx,frame.auditSource?frame.auditSource.Get():frame.world.Get(),i,
                        audit::PassTrace::Desktop,directory);
         passes_.sample(ctx,frame.world.Get(),i,audit::PassTrace::Separated,directory);
+        if(compareHits_ && frame.auditSource)
+            passes_.compare(ctx,i,frame.auditSource.Get(),frame.depth.Get(),eyeZ,eye,frame.info.lens,
+                            frame.info.zFar,directory,frame.separated?frame.world.Get():nullptr);
+    }
+    void inspectWindow(ID3D11DeviceContext* ctx,ID3D11View* view,audit::PassTrace::Stage stage) {
+        if(passTrace_ && passes_.windows() && running && view)
+            passes_.sample(ctx,view,unsigned(pairs.size()),stage,directory);
     }
     bool inspectPlayer() const {return running && closeups;}
     void character(ID3D11DeviceContext* ctx,ID3D11View* target,const good_render::Camera& cam,
@@ -486,6 +617,7 @@ public:
         const auto& s=source?source->camera:c;
         for(unsigned k=0;k<3;++k) {
             frusta_.position[k]=c.position[k];
+            frusta_.up[k]=c.up[k];
             frusta_.avatar[k]=o.avatar[k];
         }
         pairs.push_back({ms,t,seq,fake::currentYaw(),fake::currentPitch(),desk,yaw(c),pitch(c),yaw(s),pitch(s),
@@ -600,6 +732,9 @@ public:
                           canopy?Check::canopy(at):gentle?Check::gentle(at):revolution?Check::revolution(at):
                           materials?Check::materials(at):
                           skyline?Check::skyline(at):Check::head(at,audit::motionCheck.observerOnly);
+#ifdef GW2VR_FRAME_AUDIT
+                if(micro_) head=Check::micro(at);
+#endif
                 if(reverseYaw) head.yaw=-head.yaw;
                 fake::setHead(head);
                 // A reference draw runs once per adopted source. Wait for that
@@ -612,7 +747,10 @@ public:
 #endif
                 // A stationary zoom test leaves time to switch focus and
                 // return within the same bounded process and camera.
-                const auto due=(fixedHead || handTest)?Check::times[n]*5/3:Check::times[n];
+                auto due=(fixedHead || handTest)?Check::times[n]*5/3:Check::times[n];
+#ifdef GW2VR_FRAME_AUDIT
+                if(probeTime_ && n==stages_.trace) due=probeTime_;
+#endif
                 record=at>=due && (!referencePair || fresh);
                 return;
             }
@@ -724,6 +862,7 @@ public:
 #ifdef GW2VR_FRAME_AUDIT
         // Six native stereo pairs plus the matching desktop colour and
         // depth and the left pre-transmission depth fit the staging cap.
+        if(traceOnly_) return false;
         if(surveyStop) return n==0 || n==3 || n==4 || n==7 || n==9 || n==11;
         if(landscape_) return n==0 || n==(stages_.trace==11 ? 4 : stages_.trace);
 #endif
@@ -829,7 +968,12 @@ public:
         // 23.5 MiB pre-recovery depth field after the paused turn.
         const bool edges=visibility && revolution;
 #ifdef GW2VR_FRAME_AUDIT
-        if(!index && passTrace_ && running) {
+        if(incident_ && running && record && !index && samplePasses() &&
+           (!std::strcmp(name,"eye-directions") || !std::strcmp(name,"reference-directions"))) {
+            write(ctx,rt,index,name);
+            return;
+        }
+        if(tracingEye(index)) {
             static constexpr const char* keys[]{"native","recovered","refracted","fx","composed","graded"};
             for(UINT i=0;i<std::size(keys);++i) if(!std::strcmp(name,keys[i]))
                 passes_.sample(ctx,rt,unsigned(pairs.size()),audit::PassTrace::Stage(audit::PassTrace::Opaque+i),directory);
@@ -926,6 +1070,7 @@ public:
                 }
                 if(!visibility) {
                     write(ctx,frame.displayCurve.Get(),0,"display");
+                    if(frame.displayBloom)write(ctx,frame.displayBloom.Get(),0,"display-spread");
                     write(ctx,frame.effectDepth.Get(),0,"effect-depth");
                 }
             }
@@ -948,6 +1093,7 @@ public:
                 write(ctx,frame.world.Get(),0,frame.separated?"clean":"world");
                 write(ctx,frame.depth.Get(),0,"depth");
                 write(ctx,frame.displayCurve.Get(),0,"display");
+                if(frame.displayBloom)write(ctx,frame.displayBloom.Get(),0,"display-spread");
             }
             if(!arc || replay) {
             write(ctx,frame.auditSource?frame.auditSource.Get():frame.world.Get(),0,"world");
@@ -983,6 +1129,7 @@ public:
             }
             if((!arc || replay) && (n<3 || n==5 || n==8 || n==10 || n==12 || n==14 || n==15)) {
                 write(ctx,frame.displayCurve.Get(),0,"display");
+                if(frame.displayBloom)write(ctx,frame.displayBloom.Get(),0,"display-spread");
                 write(ctx,frame.depth.Get(),0,"depth");
                 write(ctx,frame.effectColor.Get(),0,"particles");
                 write(ctx,frame.effectDepth.Get(),0,"particle-depth");
@@ -1018,6 +1165,7 @@ public:
                     if(closeups && !torso.finish(ctx)) receipt="incomplete-character";
                     if(passTrace_ && !passes_.finish(ctx)) receipt="incomplete-passes";
 #endif
+                    if(vr::audit::storage::stopped()) receipt="incomplete-storage";
                     if(!append(&done,receipt) && done) std::fclose(done);
                     return;
                 }

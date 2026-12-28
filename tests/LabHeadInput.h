@@ -139,6 +139,7 @@ class HeadInputFor {
     StereoFraming::Sweep sweep{};
     bool sticky{},levelDrag{};
     bool automatic{},needPatch{},clearPatch{},starting{},responding{},refused{};
+    bool poseOnly{}; // read-only XR samples for the pointer during a steering stop
     // Also recognize independent motion under a physical left drag.
     // This is observation only. No synthetic motion tests a stopped guard.
     struct FreeLookEvidence {
@@ -222,6 +223,7 @@ class HeadInputFor {
         trace={};
     }
     float deskMotion{};
+    double rightTravel{}; // unwrapped degrees, solely from a confirmed physical right drag
     bool rightPan_{};
     double strokeAt{},finishBy{};
     // The view may lead the game camera while GW2 hides its cursor. Stay
@@ -335,13 +337,14 @@ class HeadInputFor {
         left={};
         sharingLeft=false;
     }
-    void disengage(const char* why) {
+    void disengage(const char* why,bool keepPose=false) {
         endLeft();
         sites.reset();
         sweep={};
         stopSplit();
         if(armed) result=why;
-        if(armed) headSample.enable(false);
+        if(armed || poseOnly || keepPose) headSample.enable(keepPose);
+        poseOnly=keepPose;
         armed=active=false;
         if(sticky) {visibleBefore=false;Platform::release();}
         if(automatic) {
@@ -438,7 +441,7 @@ public:
         captures={};
         automatic=enabled=true;
         status="Automatic cone tracking ready.";
-        evidence={};checkingSeparation=false;recheckAfter=0;
+        evidence={};checkingSeparation=false;recheckAfter=0;rightTravel=0;
         earliest=nextPatch=settleUntil=0;misses=manualYields=resumed=ctrlHolds=0;wasUnderCtrl=false;manualTurn=refused=waitingTick=false;
     }
     void follow(AddonAPI_t* host,const char* blocked,ConeOverlap::Reading cone,unsigned age,
@@ -497,11 +500,17 @@ public:
         }
         if(pause) {
             finishTrace(host);
-            if(armed) disengage(pause);
+            if(armed || poseOnly) disengage(pause);
             else stopSplit();
             status=pause;
             earliest=now+(mouse?0:80);
             return;
+        }
+        // The pointer also needs the observer's current pose. Bringing it
+        // back after a focus or world change confers no input permission.
+        if(refused && !armed && !poseOnly) {
+            headSample.enable(true);
+            poseOnly=true;
         }
         if(mouse) {
             finishTrace(host);
@@ -545,6 +554,7 @@ public:
             if(waitingTick && r.map==map && r.tick==lastTick) return;
             waitingTick=false;
             headSample.enable(true);
+            poseOnly=false;
             map=r.map;lastTick=r.tick;fresh=started=now;
             armed=true;calibration={};drive={};samples=0;closeSum=distantSum=0;
             status="Waiting for headset direction.";
@@ -658,6 +668,11 @@ public:
             stroke=next-ahead_;
             ahead_=next;
         }
+        // The current Mumble sample predates this stroke. Only earlier
+        // physical intent can explain an observed turn. Never count desk
+        // recentering, simulated motion, left drags or headset corrections.
+        const double hand=rightTravel;
+        if(freeCamera) rightTravel+=stroke/SplitTurn::rad;
         moveDesk(stroke);
         if(stroke)strokeAt=seconds;
         const bool finishing=!gripping && seconds<finishBy && Platform::canFinish(window);
@@ -802,7 +817,16 @@ public:
         // A verified physical steering step intentionally moves the
         // avatar. Resume the free-look coupling check at its new facing.
         if(bodyTurning) facing.begin(r.body);
-        else if(facing.coupled(now,calibration.yaw,r.body)) {
+        else if(facing.coupled(now,calibration.yaw,r.body,hand)) {
+            if(host && host->Log) {
+                const auto& d=facing.warning;
+                char msg[256];
+                std::snprintf(msg,sizeof msg,
+                    "Free look guard. Map %u, interval %llu ms, camera %+.2f, body %+.2f, physical right drag %+.2f deg, grip %u, independent %u, recheck %u.",
+                    r.map,static_cast<unsigned long long>(d.ms),d.camera,d.body,d.hand,
+                    unsigned(gripping),unsigned(facing.independent),unsigned(checkingSeparation));
+                host->Log(LOGL_INFO,"GW2 VR",msg);
+            }
             // Stop on the first warning. When the measured angles disagree
             // or this orbit already proved independent, permit exactly one
             // clean reacquisition. Another warning before a fresh proof
@@ -818,7 +842,7 @@ public:
             }
             finishTrace(host);
             refused=true;
-            return disengage("Game steering also turned character.");
+            return disengage("Game steering also turned character.",true);
         }
         if(facing.independent) checkingSeparation=false;
         const auto motion=drive.update(h,now,r.tick,r.yaw,r.pitch,drive.origin,age,deskRate,seconds,packet,footprint);
@@ -898,7 +922,7 @@ public:
             return;
         }
         if(!sentAt) sentAt=now;
-        if(motion.dx) facing.sentYaw(now,calibration.yaw);
+        if(motion.dx) facing.sentYaw(now,calibration.yaw,hand);
         calibration.sent(motion.dx,motion.dy);
     }
     void setLatch() {

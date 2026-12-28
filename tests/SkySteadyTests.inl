@@ -486,6 +486,38 @@ void skyUnderACurve(SteadySky& s,unsigned captures,bool day) {
     expect(most[0]>=3,"This test shows no fault");
     expect(most[2]<=1 && most[2]<=.3*most[0],"The remembered sky flickers with the colour curve of each scene");
 }
+// A smooth gradient retained just above the lens. A changing mix of
+// timestamps at a cube knot used to leave a narrow line there.
+void smoothSkyRows(SteadySky& s) {
+    auto& v=s.f.frame.info;
+    struct RestoreLens {Lens& target;Lens saved;~RestoreLens(){target=saved;}} restore{v.lens,v.lens};
+    v.lens={1.24517f,.700408f};
+    int jump=0,pulse=0;
+    for(int sign:{-1,1}) {
+        const SteadySky::Paint sky=[sign](const float* d,float* c) {
+            const float g=sign<0?102-135*d[1]:30+145*d[1];
+            c[0]=g*.7f;c[1]=g;c[2]=g+31;
+        };
+        s.restart();
+        s.look(0,-.058f,&sky);
+        for(int i=0;i<4;++i) s.draw(0,.058f,100);
+        Image prev;
+        for(int j=0;j<20;++j) {
+            const float next=-.24f+.009f*std::sin(.13f*j);
+            s.look(0,next,&sky);
+            // The eye stays level while the game camera pans down.
+            const auto p=s.draw(0,-next,100);
+            for(unsigned y=3;y<40;++y) for(unsigned x=110;x<390;++x) {
+                const int g=SteadySky::green(p,x,y);
+                jump=std::max(jump,std::abs(g-SteadySky::green(p,x,y-1)));
+                if(j) pulse=std::max(pulse,std::abs(g-SteadySky::green(prev,x,y)));
+            }
+            prev=p;
+        }
+    }
+    std::printf("Two smooth sky gradients above the lens, maximum step %d in space and %d in time.\n",jump,pulse);
+    expect(jump<=3 && pulse<=3,"A time boundary cuts across a smooth sky");
+}
 // Two pieces of sky seen one after the other, the second a quarter darker,
 // as when the exposure or the clouds change. Seconds later the player looks
 // at where they meet and at their upper border: no line may show there.
@@ -1013,6 +1045,7 @@ void steadySky(Fixture& f,bool full,SkyGroup group=SkyGroup::All) {
         run([&]{skyUnderACurve(s,full?160:80,true);});
     }
     if(group==SkyGroup::All || group==SkyGroup::Edges) {
+        run([&]{smoothSkyRows(s);});
         run([&]{rememberedPieces(s);});
         run([&]{skyBeyondTheLens(s);});
         run([&]{skyLeftBehind(s);});

@@ -184,6 +184,21 @@ struct ViewRegistration {
         uintptr_t program;
         Point anchor{};
     };
+    // A game camera can also roll around its arm (impact, shake, etc.).
+    // A few tenths of a degree is already several pixels near the edge.
+    // When a full rigid rotation closes on the same pivot, use all three
+    // axes from the draws. Never flatten the camera, move the eye or
+    // learn the world scale from the offset of a tilted view.
+    static bool turnAtPivot(const Rigid& reported,const Rigid& pose,const OrbitSample& orbit,Point residual) noexcept {
+        const float tolerance=.004f+.00075f*std::min(orbit.reach,16.f);
+        const auto nearLevel=[](const Rigid& r) {
+            const float flat=r.z.x*r.z.x+r.z.z*r.z.z;
+            return flat>.01f && r.x.y*r.x.y<.025f*.025f*flat;
+        };
+        return orbit.valid && orbit.reach>1 && residual.norm2()<=tolerance*tolerance &&
+               !pose.sameAxes(reported,.00004f) && pose.agrees(reported,.125f,3.2f) &&
+               nearLevel(reported) && nearLevel(pose);
+    }
     // Resolve the metric scale near the avatar. A fractional depth-fit
     // error is multiplied by the distance to world zero. During a turn
     // the orbit radius can also change slightly, so prefer a measurement
@@ -193,12 +208,18 @@ struct ViewRegistration {
         bool known(float source) const noexcept {
             return units>0 && std::abs(source-units)<.0015f*units;
         }
-        void adjust(Rigid& pose,const Rigid& reported,const OrbitSample& orbit,float source,bool moving=false) noexcept {
+        bool adjust(Rigid& pose,const Rigid& reported,const OrbitSample& orbit,float source,
+                    bool moving=false,unsigned votes=0) noexcept {
             const float reach=orbit.reach;
-            if(!(reach>1 && source>0)) return;
+            if(!(reach>1 && source>0)) return false;
             const auto ref=reported.p+(reported.z-pose.z)*reach+(pose.x-reported.x)*orbit.side;
             const float q=pose.p.norm2();
-            if(!(q>16)) return;
+            if(!(q>16)) return false;
+            // During a long shake there may be no upright frame to calibrate
+            // against yet. Trust this packet only if the *unfitted* camera
+            // in native inches already agrees about the pivot. No latching.
+            if(!known(source) && votes>=24 && std::abs(source-wholeInch(39.37f))<.00015f &&
+               turnAtPivot(reported,pose,orbit,pose.p-ref)) return true;
             const float fit=ref.dot(pose.p)/q;
             // A step toward world zero can look exactly like a change
             // of scale. Retain a calibrated scale during locomotion.
@@ -207,6 +228,7 @@ struct ViewRegistration {
                 units=source/fit;
             const float ratio=known(source) ? source/units : fit;
             if(std::abs(ratio-1.f)<.0015f) pose.p=pose.p*ratio;
+            return known(source);
         }
     };
     static Point axis(Point v) noexcept {
@@ -342,6 +364,8 @@ struct ViewRegistration {
                 }
             }
         }
+        const bool pivotTurn=wide && swept && stats.inliers>=24 && turnAtPivot(reported,pose,orbit,shift);
+        const bool orientation=pivotTurn || std::abs(pose.x.y-reported.x.y)<.001f;
         const float travel=wide ? shift.dot(pose.z) : 0.f;
         const auto lateral=shift-pose.z*travel;
         const float allowance=.012f+std::min(.085f,radians*reach*.35f);
@@ -412,7 +436,7 @@ struct ViewRegistration {
             if(log && lines<20000) {
                 ++lines;
                 const bool sure=switches::longWay.on() && stats.inliers>=24 && radians>.0005f;
-                const bool taken=reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior || between || sure) && std::abs(pose.x.y-reported.x.y)<.001f;
+                const bool taken=reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior || between || sure || pivotTurn) && orientation;
                 std::fprintf(log,"%d %d %d %d %d %u %.3f",int(taken),int(plausibleArm),int(prior),int(between),int(plausible(pose,reported,wide)),stats.inliers,reach);
                 auto put=[&](const Point& a) {std::fprintf(log," %.5f %.5f %.5f",a.x,a.y,a.z);};
                 put(reported.p);put(reported.z);put(reported.y);put(pose.p);put(pose.z);put(pose.y);put(step);
@@ -432,14 +456,14 @@ struct ViewRegistration {
         // ways left the bounds above.) Still upright and within reach.
         // Only where the view differs as well: a wrong scale of the world shifts
         // the measured camera, with every draw agreeing, but never turns it.
-        const bool certain=!plausibleArm && !prior && !between && switches::longWay.on() && swept && wide && stats.inliers>=24 && radians>.0005f;
+        const bool certain=!pivotTurn && !plausibleArm && !prior && !between && switches::longWay.on() && swept && wide && stats.inliers>=24 && radians>.0005f;
         if(certain && previous && previous->valid) {
             const auto from=Point::read(previous->p),way=reported.p-from;
             part=way.norm2()>.004f*.004f?std::clamp((pose.p-from).dot(way)/way.norm2(),0.f,1.f):1.f;
         } else if(certain) part=1;
-        if(!(reach>1.f && plausible(pose,reported,wide) && (plausibleArm || prior || between || certain) &&
-             std::abs(pose.x.y-reported.x.y)<.001f)) {
-            stats.refusal=!(reach>1.f && plausible(pose,reported,wide)) ? 1 : (plausibleArm || prior || between || certain) ? 2 :
+        const bool witnessed=plausibleArm || prior || between || certain || pivotTurn;
+        if(!(reach>1.f && plausible(pose,reported,wide) && witnessed && orientation)) {
+            stats.refusal=!(reach>1.f && plausible(pose,reported,wide)) ? 1 : witnessed ? 2 :
                 !(step.norm2()>0) ? 3 : !translated ? 4 : 5;
             if(stats.travel.measured) {
                 if(pose.agrees(reported,.00004f,.004f)) stats.travel.aligned=1;
@@ -557,12 +581,13 @@ public:
         const auto orbit=OrbitSample::read(camera.position,camera.front,avatar.position);
         const auto step=Point::read(avatar.step);
         stats.travel.moving=avatar.moving || step.norm2()>0;
-        if(direct && orbit.valid) metric_.adjust(absolute,reported,orbit,sourceUnits,stats.travel.moving!=0);
+        const bool calibrated=direct && orbit.valid &&
+            metric_.adjust(absolute,reported,orbit,sourceUnits,stats.travel.moving!=0,a);
         if((direct || (matched && corrected_<3)) && orbit.valid && orbit.reach>1.f &&
            !(direct && matched && !absolute.agrees(relative,.0008f,.065f))) {
             const auto& proposal=direct?absolute:relative;
             stats.inliers=direct?a:b;
-            if(apply(reported,proposal,orbit,direct,metric_.known(sourceUnits),stats,camera,step,&avatar.previous,true
+            if(apply(reported,proposal,orbit,direct,calibrated,stats,camera,step,&avatar.previous,true
 #ifdef GW2VR_RIG
                 ,avatar.way
 #endif
@@ -582,7 +607,7 @@ public:
         // the preceding scene in favour of either view.
         doubtful_=direct && !stats.corrected && orbit.valid && orbit.reach>1.f &&
             !(matched && relative.agrees(reported,.0035f,.05f)) &&
-            !absolute.agrees(reported,.0035f,metric_.known(sourceUnits)?.05f:1.e6f);
+            !absolute.agrees(reported,.0035f,calibrated?.05f:1.e6f);
         stats.conflict=doubtful_;
 #ifdef GW2VR_FRAME_AUDIT
         if(sequence<=600 && GetFileAttributesA(GW2VR_AUDIT_DIR "motion-survey")!=INVALID_FILE_ATTRIBUTES) {

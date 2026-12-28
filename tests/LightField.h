@@ -87,7 +87,9 @@ static_assert(sizeof(Lamp)==48);
 // Only so many lamps go to the shader. More of them, and the ones whose light
 // ends farthest from the camera stay out. No lamp may appear or vanish at that
 // limit in one step: over the last three metres before it they fade.
-inline void nearestLamps(std::vector<Lamp>& lamps,const float* camera,size_t most) {
+inline void nearestLamps(std::vector<Lamp>& lamps,const float* camera,size_t most,
+                         std::vector<LampPattern>* projections=nullptr) {
+    if(projections && projections->size()!=lamps.size()) {projections->clear();projections=nullptr;}
     if(lamps.size()<=most) return;
     std::vector<std::pair<float,size_t>> order(lamps.size());
     for(size_t i=0;i<lamps.size();++i) {
@@ -98,14 +100,20 @@ inline void nearestLamps(std::vector<Lamp>& lamps,const float* camera,size_t mos
     std::nth_element(order.begin(),order.begin()+most,order.end());
     const float limit=order[most].first;
     std::vector<Lamp> kept;
+    std::vector<LampPattern> keptPatterns;
+    if(projections) keptPatterns.reserve(most);
     kept.reserve(most);
     for(size_t i=0;i<most;++i) {
         Lamp l=lamps[order[i].second];
         const float share=std::clamp((limit-order[i].first)/120.f,0.f,1.f);
         for(float& c:l.color) c*=share;
-        if(share>0) kept.push_back(l);
+        if(share>0) {
+            kept.push_back(l);
+            if(projections) keptPatterns.push_back((*projections)[order[i].second]);
+        }
     }
     lamps=std::move(kept);
+    if(projections) *projections=std::move(keptPatterns);
 }
 struct NormalTicket {
     std::shared_ptr<LightTicket> image;
@@ -117,11 +125,15 @@ struct NormalTicket {
     LightField::Source sun{};
     bool sunKnown{},lampsKnown{};
     std::vector<Lamp> lamps;
+    std::vector<LampPattern> projections;
+    std::shared_ptr<LightTicket> patterns;
+    UINT patternHeight{};
     unsigned otherLamps{}; // with a shadow of their own, or a block of baked light
     unsigned drawnLamps{}; // before the choice
     std::shared_ptr<LightTicket> shadow; // the sun's shadow maps, R16
-    UINT shadowWidth{},shadowHeight{};
-    bool farShadow{}; // with the coarse map of everything farther away
+    UINT shadowWidth{},shadowHeight{},nearColumns{};
+    bool alignedShadow{};
+    SunShadow::Address worldAddress{SunShadow::Address::Missing};
 };
 
 // A screen triangle immediately after linear depth writes the light
@@ -144,8 +156,13 @@ class NormalCapture {
 #endif
     static constexpr UINT lampBytes=352,coneBytes=432;
     ComPtr<ID3D11ShaderResourceView> sunView_,farView_;
+    SunShadow::Address worldAddress_{SunShadow::Address::Missing};
     SunShadow sunShadow_;
+    bool haveProjection_{};
     LightPublisher sunPublisher_;
+    LightPatterns patterns_;
+    LightPublisher patternPublisher_;
+    std::array<UINT,NormalTicket::recordedLamps> patternIndex_{};
     template<class V> static ComPtr<ID3D11Texture2D> texture(V* view) {
         ComPtr<ID3D11Resource> r;
         ComPtr<ID3D11Texture2D> t;
@@ -154,7 +171,8 @@ class NormalCapture {
         return t;
     }
 public:
-    void reset() noexcept {destination_.Reset(); input_.Reset(); pending_.reset();sunView_.Reset();farView_.Reset();lamps_=others_=0;overflow_=false;}
+    void reset() noexcept {destination_.Reset(); input_.Reset(); pending_.reset();sunView_.Reset();farView_.Reset();patterns_.reset();lamps_=others_=0;overflow_=false;}
+    ID3D11Texture2D* input() const noexcept {return input_.Get();}
     void observe(ID3D11DeviceContext* c,UINT w,UINT h) {
         if(!c || destination_ || pending_ || !w || !h) return;
         ComPtr<ID3D11Buffer> cb;
@@ -191,13 +209,22 @@ public:
         c->CopyResource(staging_.Get(),cb.Get());
         width_=w;height_=h;
         destination_=std::move(dst);input_=std::move(source);
+        patterns_.reset();
         lamps_=others_=0;overflow_=false;
         wanted_=switches::trueLight.on();
         if(!wanted_) {sunView_.Reset();farView_.Reset();return;}
         c->PSGetShaderResources(11,1,sunView_.ReleaseAndGetAddressOf());
         if(!SunShadow::usable(sunView_.Get())) sunView_.Reset();
+        static_assert(sizeof(LightField::Source)==SunShadow::projectorBytes);
+        haveProjection_=sunView_ && switches::halfShadow.on() && switches::steadyShadows.on() &&
+                        sunShadow_.snapshot(c,cb.Get());
         c->PSGetShaderResources(15,1,farView_.ReleaseAndGetAddressOf());
         if(!SunShadow::usableFar(farView_.Get())) farView_.Reset();
+        if(farView_) {
+            ComPtr<ID3D11SamplerState> sampler;
+            c->PSGetSamplers(15,1,&sampler);
+            worldAddress_=SunShadow::address(sampler.Get());
+        }
         if(lampStage_) lampStage_->GetDevice(owner.ReleaseAndGetAddressOf());
         if(!lampStage_ || owner!=device) {
             D3D11_BUFFER_DESC l{};
@@ -239,6 +266,12 @@ public:
             return;
         }
         if(lamps_>=NormalTicket::recordedLamps) {overflow_=true;return;}
+        if(cone) {
+            ComPtr<ID3D11ShaderResourceView> image;
+            ComPtr<ID3D11SamplerState> sampler;
+            c->PSGetShaderResources(2,1,&image);c->PSGetSamplers(2,1,&sampler);
+            patternIndex_[lamps_]=patterns_.add(image.Get(),sampler.Get());
+        }
         c->CopySubresourceRegion(lampStage_.Get(),0,lamps_*coneBytes,0,0,cb.Get(),0,nullptr);
         cone_[lamps_]=cone;
         sign_[lamps_++]=adds?1.f:-1.f;
@@ -253,7 +286,14 @@ public:
         rigcost::Producer::Timer timer(cost_,rigcost::Producer::Shadow);
 #endif
         auto view=std::move(sunView_),distant=std::move(farView_);
-        if(!complete || !pending_ || !view || !sunPublisher_.available()) return;
+        if(complete && pending_ && !overflow_ && patternPublisher_.available()) try {
+            if(auto* sheet=patterns_.pack(c)) {
+                pending_->patterns=patternPublisher_.publish(c,sheet,DXGI_FORMAT_R8G8B8A8_UNORM);
+                if(pending_->patterns) pending_->patternHeight=pending_->patterns->handle->height;
+            }
+        } catch(...) {pending_->patterns.reset();}
+        patterns_.reset();
+        if(!complete || !pending_ || (!view && !distant) || !sunPublisher_.available()) return;
         try {
 #ifdef GW2VR_RIG
             struct Card {
@@ -261,11 +301,13 @@ public:
                 ~Card() {rigcost::Producer::end(c,q);}
             } card{c,cost_.begin(c)};
 #endif
-            auto* map=sunShadow_.convert(c,view.Get(),distant.Get());
+            auto* map=sunShadow_.convert(c,view.Get(),distant.Get(),haveProjection_,&pending_->alignedShadow);
             if(!map) return;
             D3D11_TEXTURE2D_DESC d{};map->GetDesc(&d);
             pending_->shadow=sunPublisher_.publish(c,map,DXGI_FORMAT_R16_UNORM);
-            pending_->farShadow=distant!=nullptr && d.Width>=2*SunShadow::farSide;
+            if(!pending_->shadow) return;
+            pending_->nearColumns=sunShadow_.nearColumns();
+            if(distant) pending_->worldAddress=worldAddress_;
             pending_->shadowWidth=d.Width;pending_->shadowHeight=d.Height;
         } catch(...) {pending_->shadow.reset();}
     }
@@ -288,6 +330,18 @@ public:
             if(m.pData) std::memcpy(&src,m.pData,sizeof(src));
             c->Unmap(staging_.Get(),0);
             if(ticket->field.decode(src,width_,height_)) {
+                // Move only the private cascade projections. The ticket and
+                // any later replay carry a complete map and its own mapping.
+                if(ticket->alignedShadow && ticket->shadow && ticket->shadowHeight>SunShadow::farSide) {
+                    const UINT w=2*ticket->nearColumns,h=2*(ticket->shadowHeight-SunShadow::farSide);
+                    if(w && src[14][1]*h==w && w<=4*h)
+                        for(UINT i=0;i<w/h;++i) {
+                            auto& u=src[16+4*i][3];
+                            auto& v=src[17+4*i][3];
+                            u=SunShadow::projectedOffset(u,w);
+                            v=SunShadow::projectedOffset(v,h);
+                        }
+                }
                 ticket->sun=src;ticket->sunKnown=true;
                 ticket->otherLamps=others_;
                 readLamps(c,*ticket);
@@ -307,6 +361,7 @@ private:
         if(FAILED(c->Map(lampStage_.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m))) return;
         try {
             ticket.lamps.reserve(lamps_);
+            if(ticket.patterns) ticket.projections.resize(lamps_);
             bool sound=true;
             for(unsigned i=0;i<lamps_;++i) {
                 LightField::Row r[4]{};
@@ -316,10 +371,16 @@ private:
                 for(int k=0;k<3;++k) l.position[k]=r[0][k];
                 if(cone_[i]) {
                     // Direction, colour, then the slopes and offsets of the
-                    // cone and of the distance. Its small picture is even.
+                    // cone and of the distance. The last three rows aim its
+                    // authored mask in world space, even behind an occluder.
                     for(int k=0;k<3;++k) {l.axis[k]=r[1][k]*r[3][0];l.color[k]=sign_[i]*r[2][k];}
                     l.open=r[3][1];l.fall=-r[3][2];
                     l.reach=l.fall>0?r[3][3]/l.fall:0;
+                    if(ticket.patterns) {
+                        float rows[12]{};
+                        std::memcpy(rows,static_cast<const uint8_t*>(m.pData)+size_t(i)*coneBytes+24*sizeof(LightField::Row),sizeof rows);
+                        LightPatterns::describe(ticket.projections[i],patternIndex_[i],ticket.patternHeight,rows);
+                    }
                 } else {
                     for(int k=0;k<3;++k) l.color[k]=sign_[i]*r[1][k];
                     l.reach=r[0][3];l.fall=r[1][3];
@@ -331,7 +392,7 @@ private:
                 ticket.lamps.push_back(l);
             }
             ticket.drawnLamps=lamps_;
-            if(sound) nearestLamps(ticket.lamps,ticket.sun[13].data(),NormalTicket::maxLamps);
+            if(sound) nearestLamps(ticket.lamps,ticket.sun[13].data(),NormalTicket::maxLamps,&ticket.projections);
             ticket.lampsKnown=sound;
         } catch(...) {}
         if(!ticket.lampsKnown) ticket.lamps.clear();

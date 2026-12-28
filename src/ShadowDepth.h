@@ -27,14 +27,28 @@ class SunShadow {
     Ptr<ID3D11Texture2D> output_;
     Ptr<ID3D11UnorderedAccessView> write_;
     Ptr<ID3D11ComputeShader> shader_;
-    UINT width_{},height_{};
+    UINT width_{},height_{},nearColumns_{};
+    Ptr<ID3D11Buffer> transform_;
 public:
     static constexpr UINT farSide=1024; // the rows added below the atlas
+    // The world map can be the only shadow map. Its sampler is independent
+    // of the comparison sampler for the close cascades. Shared with TrueLight.
+    enum class Address : unsigned { Missing, LitOutside, Wrap, Clamp };
+    static Address address(ID3D11SamplerState*) noexcept;
+    UINT nearColumns() const noexcept {return nearColumns_;}
     // 2: kept at half its size (live switch half-shadow).
     static UINT part(UINT width) noexcept {return width>=4096 && switches::halfShadow.on()?2:1;}
+    // The game's light buffer contains 56 float4 rows. Freeze it on the
+    // GPU at the same time as the matching non-blocking CPU snapshot.
+    static constexpr UINT projectorBytes=56*4*sizeof(float);
+    bool snapshot(ID3D11DeviceContext*,ID3D11Buffer*) noexcept;
+    // The reduced image represents one of four samples. Translate the
+    // projection, in full-resolution texels, onto the one actually kept.
+    static float projectedOffset(float translation,UINT dimension) noexcept;
     static bool usable(ID3D11ShaderResourceView*) noexcept;
     static bool usableFar(ID3D11ShaderResourceView*) noexcept;
-    // The second one may be missing.
-    ID3D11Texture2D* convert(ID3D11DeviceContext*,ID3D11ShaderResourceView*,ID3D11ShaderResourceView*) noexcept;
+    // Either view may be absent. Zero rows above the world map means no cascades.
+    ID3D11Texture2D* convert(ID3D11DeviceContext*,ID3D11ShaderResourceView*,ID3D11ShaderResourceView*,
+                              bool haveProjection=false,bool* aligned=nullptr) noexcept;
 };
 } // namespace vr

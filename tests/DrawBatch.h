@@ -12,6 +12,7 @@
 #include "PlayerParts.h"
 #include "CalibrationCache.h"
 #include "MaterialCapture.h"
+#include "NormalMatch.h"
 #include "OverlayCapture.h"
 #include "EffectLayer.h"
 #include "SurfaceAudit.h"
@@ -98,13 +99,13 @@ class DrawBatch {
     template<class T> using Ptr = Microsoft::WRL::ComPtr<T>;
     struct ProgramEntry { std::shared_ptr<Program> program; };
     struct LayoutEntry {
-        std::vector<Attribute> elements;
+        std::shared_ptr<const std::vector<Attribute>> elements;
         PlacementInput placement;
         bool same(const LayoutEntry& other) const noexcept {
             if(placement.kind!=other.placement.kind || placement.extent!=other.placement.extent ||
-               elements.size()!=other.elements.size()) return false;
-            for(size_t i=0;i<elements.size();++i) {
-                const auto& a=elements[i];const auto& b=other.elements[i];
+               elements->size()!=other.elements->size()) return false;
+            for(size_t i=0;i<elements->size();++i) {
+                const auto& a=(*elements)[i];const auto& b=(*other.elements)[i];
                 if(a.semantic!=b.semantic || a.index!=b.index || a.format!=b.format || a.offset!=b.offset ||
                    a.slot!=b.slot || a.step!=b.step) return false;
             }
@@ -119,6 +120,7 @@ class DrawBatch {
         GeometryPages::Slice slice;
         Ptr<ID3D11Buffer> b;
         ConstantReadback::Range vertex;
+        NormalMatch::Pending shading;
     };
     // Everything that outlives a single scene. Normally one DrawBatch owns
     // it alone. With overlapping captures two of them share it: the game
@@ -137,6 +139,7 @@ class DrawBatch {
     OverlayCapture overlays_;
     StagePool pool_;
     ConstantReadback vertexReadback_,pixelReadback_;
+    NormalMatch normals_;
     GeometryPages pages_;
     GeometryPages::Indices indices_;
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
@@ -459,6 +462,8 @@ class DrawBatch {
             }
             auto& mat=p.material;
             if(!mat.data) continue;
+            if(p.shading.programs)
+                p.draw.authored=p.shading.resolve(vertices,pixels,p.draw.vs->projection,p.draw.cb);
             for(size_t i=0;i<mat.buffers.size();++i) {
                 auto& data=mat.data->constants[i];
                 if(!data.empty() || (!mat.buffers[i] && !mat.ranges[i].page)) continue;
@@ -779,6 +784,9 @@ class DrawBatch {
             FILE* fp=nullptr;
             if(!fopen_s(&fp,GW2VR_AUDIT_DIR "budget.tsv","a") && fp) {
                 materials_.auditBudget(fp,sequence_);
+#ifdef GW2VR_FRAME_AUDIT
+                if(sequence_%108==19) materials_.auditRanges(work_,sequence_);
+#endif
                 std::fclose(fp);
                 if(!fopen_s(&fp,GW2VR_AUDIT_DIR "staging.tsv","a") && fp) {
                     std::lock_guard guard(registry_);
@@ -1218,6 +1226,7 @@ public:
         shadows_.clear();
 #endif
         work_.clear();
+        normals_.reset();
         vertexReadback_.clear();pixelReadback_.clear();
         depth_.Reset();camera_.reset();fence_.Reset();
         pages_.reset();pool_.nextFrame();materials_.nextFrame();indices_={};
@@ -1234,7 +1243,31 @@ public:
         importedBatch=consumedBatch=0;
         return true;
     }
-    void directional(ID3D11DeviceContext* c,UINT w,UINT h) {materials_.observeLight(c,w,h);}
+    void prelight(NormalPrelude& lead,ID3D11DeviceContext* c,NormalMatch::Shape shape,UINT w,UINT h) {
+        if(!switches::trueLight.on()) return;
+        lead.matches.observe(c,shape,w,h,[&](ID3D11VertexShader* shader,ID3D11InputLayout* layout,
+                                             UINT step,NormalDraw& draw) {
+            if(!shader || !layout) return;
+            std::lock_guard guard(registry_);
+            const auto* entry=programs_.find(shader);
+            const auto* input=layouts_.find(layout);
+            if(!entry || !input) return;
+            const auto& placement=input->placement;
+            if(draw.ordinary) {
+                if(placement.kind!=PlacementInput::Kind::None) return;
+            } else if(placement.kind!=PlacementInput::Kind::Instance || placement.extent>step) return;
+            draw.vertex=entry->program;
+            draw.layout=input->elements;
+        },[&](ID3D11PixelShader* ps){return materials_.normalProgram(ps);},lead.vertices,lead.pixels);
+    }
+    void acceptNormals(NormalPrelude& lead) noexcept {
+        if(enabled_ && !sealed_ && !recalibrate_ && switches::trueLight.on())
+            lead.transfer(normals_,vertexReadback_,pixelReadback_);
+    }
+    void directional(ID3D11DeviceContext* c,UINT w,UINT h) {
+        materials_.observeLight(c,w,h);
+        normals_.select(materials_.normalInput());
+    }
     void lamp(ID3D11DeviceContext* c) {materials_.observeLamp(c);}
     void pixel(ID3D11PixelShader* ps,const void* src,SIZE_T len) { materials_.program(ps,src,len); }
     ~DrawBatch(){ join(); }
@@ -1268,7 +1301,8 @@ public:
         // Disassembly can be expensive. Run it outside the registry lock,
         // once per unseen program, and check for a concurrent insert below.
         VertexRead vertex;
-        const auto use=classifyVertex(code,len,&vertex);
+        ProjectionRows projection;
+        const auto use=classifyVertex(code,len,&vertex,&projection);
         if(use==VertexUse::Unsupported) {
 #ifdef GW2VR_EYE_AUDIT
             std::lock_guard guard(registry_);
@@ -1284,6 +1318,7 @@ public:
         const auto bytes=static_cast<const uint8_t*>(code);
         auto item=std::make_shared<Program>();
         item->vertex=vertex;
+        item->projection=projection;
         item->code.assign(bytes,bytes+len);
         registry.add(vs,key,{item});used+=UINT(len);
     }
@@ -1296,14 +1331,15 @@ public:
     void layout(ID3D11InputLayout* object,const D3D11_INPUT_ELEMENT_DESC* elements,UINT count) {
         if(!object || !elements || !count || count>32) return;
         std::lock_guard guard(registry_);
-        size_t bytes=sizeof(LayoutEntry)+sizeof(Attribute)*count;
+        size_t bytes=sizeof(LayoutEntry)+sizeof(std::vector<Attribute>)+sizeof(Attribute)*count;
 #ifdef GW2VR_FRAME_AUDIT
         inputs_.layout(object,elements,count);
 #endif
         if(layouts_.find(object)) return;
         LayoutEntry item;
         uint64_t key=count;
-        item.elements.reserve(count);
+        auto fields=std::make_shared<std::vector<Attribute>>();
+        fields->reserve(count);
         UINT next=0;
         bool vertex=false;
         for(UINT i=0;i<count;++i) {
@@ -1312,15 +1348,17 @@ public:
             vertex|=!a.InputSlot;
             bytes+=std::strlen(a.SemanticName)+1;
             key=(key*16777619u)^a.Format^(uint64_t(a.InputSlot)<<16)^a.AlignedByteOffset;
-            item.elements.push_back({a.SemanticName,a.SemanticIndex,a.Format,a.AlignedByteOffset,a.InputSlot,a.InputSlot});
+            fields->push_back({a.SemanticName,a.SemanticIndex,a.Format,a.AlignedByteOffset,a.InputSlot,a.InputSlot});
         }
         if(!vertex) return;
+        item.elements=std::move(fields);
         if(layouts_.reuse(object,key,[&](const LayoutEntry& existing){return existing.same(item);})) return;
         if(!layoutFits(layouts_.size(),layoutBytes_,bytes)) {layouts_.refused();return;}
         layouts_.add(object,key,std::move(item));
         layoutBytes_+=bytes;
     }
     bool arm(ID3D11Device* dev,bool requireCalibration=false) {
+        normals_.reset();
         vertexReadback_.reset();pixelReadback_.reset();
         eligible_=0;
         stagedRows_=0;inputMs_=imageMs_=0;
@@ -1377,7 +1415,7 @@ public:
             if(p && !p->program->vertex.active()) s.vs=p->program;
             const auto layout=layouts_.find(il);
             if(layout && (layout->placement.kind==PlacementInput::Kind::None ||
-               layout->placement.kind==PlacementInput::Kind::Instance)) s.layout=layout->elements;
+               layout->placement.kind==PlacementInput::Kind::Instance)) s.layout=*layout->elements;
         },copies,start);
     }
 #endif
@@ -1520,6 +1558,7 @@ private:
         constantBytes_=0;
         instanceCalls_=instancedVS_=instancedLayouts_=instancedCaptured_=expanded_=0;
         bytes_=totalIndices_=known_=knownLayout_=rejected_=polls_=0;
+        normals_.reset();
         sealed_=enabled_=delivered_=false;
         time_=0;
         matched_={};
@@ -2045,7 +2084,7 @@ public:
             if(!interval && copies && explicitInstances) ++instancedLayouts_;
             if(!interval) ++knownLayout_;
             p.draw.vs=a->program;
-            p.draw.layout=b->elements;
+            p.draw.layout=*b->elements;
         }
         ledger::mark(ledger::Streams);
         Ptr<ID3D11Buffer> cb, vb, ib;
@@ -2233,6 +2272,12 @@ public:
                 }
             }
         } else materials_.sample(c,p.material,overlay!=OverlayBlend::None,false,nullptr,&pixelReadback_);
+        const bool ordinary=!explicitInstances && !copies && !p.draw.vertexSample &&
+                            !p.draw.transientGeometry && switches::ordinaryNormals.on();
+        if(!surfaceOnly && !interval && !shape.direct && !shape.strip && (ordinary || (explicitInstances && copies)) &&
+           !p.draw.splitVertices && !p.draw.singlePlacement && overlay==OverlayBlend::None &&
+           p.material.data && p.material.data->program)
+            p.shading=normals_.find(c,{n,first,base,copies,start},*p.draw.vs,*p.material.data->program);
 #ifdef GW2VR_LAB
         if(!surfaceOnly && !shape.direct && !shape.strip && !copies && !p.draw.vertexSample && overlay==OverlayBlend::None &&
            (inspectVertices || (v.Usage==D3D11_USAGE_IMMUTABLE && i.Usage==D3D11_USAGE_IMMUTABLE)) &&
@@ -2367,6 +2412,25 @@ public:
         if(delivered_ && mappedContext_ && readersDone_) drainReadback();
         if(!enabled_ || delivered_) return;
         if(!sealed_) {
+            // Colour, geometry and effects get first claim on the pages.
+            // Only now fill missing normal inputs while the paired views
+            // still belong to this frame, before the same GPU handoff.
+            if(!normals_.empty() && !work_.empty()) {
+                MaterialCapture::NormalTiles tiles;
+                // New layered inputs cannot spend the shared tile budget
+                // until the existing grouped and single-stream inputs had
+                // their turn. Keep grouped priority within each class.
+                for(bool layered:{false,true}) for(bool ordinary:{false,true}) for(auto& p:work_)
+                    if((p.shading.maps || p.shading.states) && p.shading.programs &&
+                       p.shading.programs->ordinary==ordinary && p.shading.programs->layered()==layered)
+                        normals_.complete(p.shading,[&](ID3D11ShaderResourceView* v) {
+                            return materials_.normalTile(ctx,v,tiles);
+                        });
+#if defined(GW2VR_FRAME_AUDIT) && defined(GW2VR_LAB)
+                materials_.auditNormals(tiles,sequence_);
+#endif
+            }
+            normals_.reset();
             if(work_.empty()) {
                 // A candidate can fail after reserving a GPU page. Do not
                 // carry a producer lock across an empty capture interval.
@@ -2422,6 +2486,7 @@ public:
         shadows_.clear();
 #endif
         work_.clear(); camera_.reset(); depth_.Reset(); shared_={}; fence_.Reset();
+        normals_.reset();
         vertexReadback_.clear();pixelReadback_.clear();
         return out.str();
     }

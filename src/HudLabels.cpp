@@ -1030,7 +1030,7 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         for(int y=box.t;y<box.b;y++)
             std::fill_n(f.coverage.data()+y*g.w+box.l,box.width(),uint8_t(0x80));
     };
-    const bool restore=lab::nameCover.load()==2;
+    const bool restore=lab::nameCover.load()==lab::eyeAllSubmitted;
     unsigned unseen=0;
     for(const auto& q:quads){
         if(q.left>=q.right || q.top>=q.bottom || q.right>f.width || q.bottom>f.height ||

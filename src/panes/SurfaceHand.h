@@ -18,7 +18,13 @@ public:
     // u and v: the hand's pixel on the sheet, now. A press in zone Game asks
     // with it what lies under a hand that did not move.
     // gameButton: the game holds the left or right button. grip: right steers.
-    struct Around{bool pointer{},front{},relative{},gameButton{},grip{};float u{.5f},v{.5f};uint64_t now{};};
+    struct Around{
+        bool pointer{},front{},relative{},gameButton{},grip{};
+        float u{.5f},v{.5f};
+        uint64_t now{};
+        bool menu{};                  // physical Settings pixel, no world registration required
+        int edgeX{},edgeY{};          // -1 left/top, +1 right/bottom, 0 inside
+    };
     static constexpr int friction=16;                        // pixels against the edge before the hand leaves
     bool engaged() const noexcept {                          // any thread. False without windows
         return hub.live.load(std::memory_order_relaxed) || busy_.load(std::memory_order_relaxed);
@@ -74,9 +80,11 @@ public:
     bool moved(POINT spill,float oldU,float oldV,float u,float v,const Scene& scene,const Around& a,
                float& backU,float& backV) noexcept {
         look(scene,a);
-        if(hand_.zone!=Zone::Game || !usable(scene,a) || !a.relative || a.gameButton || a.grip || owes()) {pushX_=pushY_=0;return false;}
+        if(hand_.zone!=Zone::Game || !usable(scene,a) || !(a.relative || a.menu) || a.gameButton || a.grip || owes()) {
+            pushX_=pushY_=0;return false;
+        }
         const auto at=goldSight(scene,u,v);
-        if(u!=oldU || v!=oldV)if(const auto h=hit(scene,at)) {
+        if(a.relative && (u!=oldU || v!=oldV))if(const auto h=hit(scene,at)) {
             leave(scene,at,h);
             finish(a.now);
             backU=oldU;backV=oldV;
@@ -85,6 +93,15 @@ public:
         // Friction, so that a quick move to the minimap does not slip out.
         // Only one stroke counts, and only against the edge.
         if(a.now-pushedAt_>250)pushX_=pushY_=0;
+        if(a.menu) {
+            // Windows stops at the last physical pixel, but the device keeps
+            // sending counts. Only count outward pressure on that same rim.
+            const auto outward=[](int edge,LONG& delta,int& accumulated) {
+                if(!edge || (delta && (delta>0)!=(edge>0)))delta=accumulated=0;
+            };
+            outward(a.edgeX,spill.x,pushX_);
+            outward(a.edgeY,spill.y,pushY_);
+        }
         const auto push=[](int& sum,LONG lost,bool inward) {
             if(!lost) {if(inward)sum=0;return 0;}
             if((lost<0)!=(sum<0))sum=0;

@@ -3,6 +3,7 @@
 // successive 30-degree crossings. Both depth planes belong to the same
 // rendered eye. No waits on the GPU, and never map on the game's device.
 #include "FakeXR.h"
+#include "CaptureStorage.h"
 #include "CapturedBatch.h"
 #include "NativeStereo.h"
 #include "WalkAnchor.h"
@@ -51,6 +52,7 @@ class WalkTelemetry {
             return true;
         }
         static bool output(Readings pixels,UINT w,UINT h,DXGI_FORMAT fmt,int key) {
+            if(!audit::storage::reserve(32768+32ULL*w*h)) return false;
             const bool bgra=fmt==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
             std::vector<uint8_t> rgb(size_t(w)*h*3);
             for(unsigned eye=0;eye<2;++eye) {

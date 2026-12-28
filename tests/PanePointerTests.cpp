@@ -836,6 +836,48 @@ void menuHand() {
                  r.count(Event::Kind::Release)==1,"One physical click must go only to the front window");
     }
 }
+void menuEdges() {
+    // Settings uses the actual client pixel. It must work before the first
+    // world pickup, as well as with a registered game hand already parked.
+    for(int sign:{-1,1})for(bool registered:{false,true}) {
+        Room r;
+        during="Through Settings edge to a Windows pane";
+        r.hud=HudPlacement::fit(float(width)/height,100,32,81,1.33f,.38f,55);
+        r.sheet=pane::Pane::hud(r.hud);
+        const POINT edge{sign>0?width-1:0,height/2};
+        const auto seam=r.sheet.point((edge.x+.5f)/width,(edge.y+.5f)/height);
+        float yaw,pitch;
+        pane::direction(seam,yaw,pitch);
+        r.look(yaw,pitch);
+        const auto id=r.window(yaw+sign*.55f,pitch,26);
+        r.steer=false;
+        worldPointer=false;menuPointer=true;pane::hub.menuOpen=true;
+        if(!registered)clearField();
+        cursorPos=r.lastOS=screen(edge);
+        r.frame();
+        r.raw(sign*15,0);
+        expectIn(!surface.away() && same(cursorPos,screen(edge)),"A small menu edge bump must stay inside");
+        r.raw(sign,0);
+        expectIn(surface.away(),"The Settings pointer was trapped at the client boundary");
+        r.frame();
+        expectIn(apart(r.shown(),{{},yaw,pitch})<.09,"The menu pointer jumped while leaving the sheet");
+        r.pointAt(id,Part::Content);
+        r.game={};r.events.clear();
+        r.left(true,registered);r.left(false,registered);r.frame();
+        expectIn(r.game.nothing() && r.count(Event::Kind::Press)==1 && r.count(Event::Kind::Release)==1,
+                 "The click outside Settings did not go just to the window");
+        r.look(yaw,pitch);r.frame();
+        for(int n=0;n<180 && surface.away();++n){r.move(-sign*10,0);r.frame();}
+        expectIn(!surface.away() && !gw2vr::hostlink::mouseAway,"The pointer did not reenter Settings");
+        const auto p=client(cursorPos);
+        expectIn(std::abs(p.x-edge.x)<width/15 && p.y>0 && p.y<height,
+                 "The physical Settings cursor did not follow the ray back to the edge");
+        const auto home=cursorPos;
+        r.frame();r.frame();
+        expectIn(same(home,cursorPos) && !worldPointer && !r.steer,"Return moved the menu hand a second time");
+    }
+    std::puts("PASS: Settings pointer reached Windows panes on both sides and returned at the hit pixel.");
+}
 void clearSpot() {
     for(int holding=0;holding<2;++holding) {
         Room r;
@@ -1201,7 +1243,7 @@ void unloading() {
 }
 void floating() {
     const auto position=previousPosition;
-    nothingOpen();edges();buttons();rightButton();steering();owedRelease();stillHand();menuHand();clearSpot();waysHome();parking();turns();carrying();shelves();tablet();
+    nothingOpen();edges();buttons();rightButton();steering();owedRelease();stillHand();menuHand();menuEdges();clearSpot();waysHome();parking();turns();carrying();shelves();tablet();
     unloading();
     previousPosition=position;
     REQUIRE(messages && hookThread==GetCurrentThreadId());

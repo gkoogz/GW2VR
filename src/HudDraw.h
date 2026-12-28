@@ -51,6 +51,7 @@ public:
         bool displayOnly{};
         HudPlacement::Point emitter=HudPlacement::neutralEmitter;
         const Theater* theater{}; // only for the duration of the current stereo pair
+        unsigned nameMask=lab::nameCover.load(std::memory_order_relaxed); // shared by the eyes
         void aim(const FrameInfo& f,const Eye& left,const Eye& right) noexcept {
             emitter=f.grid ? panel.emitter(f.grid.x,f.grid.y,left,right) : HudPlacement::neutralEmitter;
         }

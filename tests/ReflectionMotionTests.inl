@@ -604,6 +604,7 @@ void mirrorArc(Fixture& f,const std::string& tag,const Eye& eye,UINT w,UINT h,
     auto ctx=f.ctx.Get();
     const std::string poses=tag+"-poses.tsv";
     expect(!std::filesystem::exists(poses),"mirror pass already recorded");
+    reserveExport(16384);
     std::ofstream metadata(poses);
     metadata.precision(9);
     for(int method=0;method<2;method++) {
@@ -633,6 +634,7 @@ void mirrorArc(Fixture& f,const std::string& tag,const Eye& eye,UINT w,UINT h,
             ctx->CopyResource(buffer.Get(),view.Get());
             std::string name=tag+(method?"-depth-":"-angle-")+(i<10?"0":"")+std::to_string(i)+".ppm";
             expect(!std::filesystem::exists(name),"mirror frame already exists");
+            reserveExport(4096+3ULL*w*h);
             std::ofstream file(name,std::ios::binary);
             file<<"P6\n"<<w<<" "<<h<<"\n255\n";
             D3D11_MAPPED_SUBRESOURCE pixels{};

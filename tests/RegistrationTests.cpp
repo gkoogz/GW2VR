@@ -42,8 +42,8 @@ struct Scene {
     std::vector<Snapshot> draws;
     SurfaceMesh mesh;
     std::shared_ptr<Program> programs[2]={std::make_shared<Program>(),std::make_shared<Program>()};
-    Scene() {
-        for(unsigned n=0;n<18;++n) {
+    explicit Scene(unsigned count=18) {
+        for(unsigned n=0;n<count;++n) {
             auto& s=draws.emplace_back();
             s.vs=programs[n%2];s.material=std::make_shared<Material>();
             s.indices.resize(72+6*n);s.stride=24;
@@ -1366,8 +1366,82 @@ void doubleReports() {
     avatar=old;
     expect(wrong.empty(),wrong.c_str());
 }
+// A decoupled eye stays put while the game camera pitches, turns and
+// briefly tilts on its arm. Both the scene capture and the separately
+// sampled animation camera must invert the *whole* draw transform.
+void pivotShake() {
+    Scene scene(36);
+    const auto seat=Rigid::from(orbit(0,-.19f));
+    const auto rolled=[](good_render::Camera camera,float angle) {
+        auto t=Rigid::from(camera);
+        const auto x=t.x,y=t.y;
+        t.x=x*std::cos(angle)+y*std::sin(angle);
+        t.y=y*std::cos(angle)-x*std::sin(angle);
+        t.write(camera);
+        return camera;
+    };
+    float peak[2]{},uncorrected[2]{};
+    unsigned missed[2]{},poses[2]{};
+    for(int cold=0;cold<2;++cold) {
+        CameraFit fit;
+        AnimationFeed feed;
+        feed.reference=clip;
+        for(unsigned i=0;i<160;++i) {
+            const bool settled=!cold && i<4;
+            const float u=float(i)*.079f;
+            const float yaw=.19f*std::cos(u),pitch=-.16f+.13f*std::sin(u);
+            const auto report=orbit(yaw,pitch);
+            const auto drawn=settled?report:rolled(orbit(yaw+.008f*std::sin(u*5.1f),
+                pitch+.006f*std::cos(u*3.7f)),.005f*std::cos(u*3.1f));
+            scene.pose(drawn,true);
+            auto camera=report;
+            const auto sceneProof=fit.update(camera,avatar,scene.draws,scene.mesh,i+1,1100+18*i);
+            AnimationFrame pose;
+            pose.camera=report;pose.player=avatar;
+            for(unsigned j=0;j<scene.draws.size();++j) {
+                const auto& d=scene.draws[j];
+                feed.witness[j+1]={uintptr_t(j%2+1),j+1};
+                expect(pose.place(j+1,d.cb.data(),unsigned(d.cb.size())),"No shake witness");
+            }
+            const auto proof=feed.registerView(pose);
+            if(settled) continue;
+            missed[cold]+=!sceneProof.corrected || sceneProof.conflict;
+            poses[cold]+=!proof.corrected || pose.conflict || !pose.registered;
+            for(float ipd:{-.032f,.032f}) {
+                auto eye=seat;
+                eye.p=seat.world({ipd,0,0});
+                for(auto target:{Point{1.1f,1.6f,4},Point{-2.f,-1.f,9},Point{18,8,44}}) {
+                    const auto point=Rigid::from(drawn).local(eye.world(target));
+                    auto error=[&](const good_render::Camera& c) {
+                        const auto q=eye.local(Rigid::from(c).world(point));
+                        return 930.f*std::hypot(q.x/q.z-target.x/target.z,q.y/q.z-target.y/target.z);
+                    };
+                    peak[cold]=std::max({peak[cold],error(camera),error(pose.camera)});
+                    uncorrected[cold]=std::max(uncorrected[cold],error(report));
+                }
+            }
+        }
+        std::printf("Turn with roll, cold %d: %u missed, %u poses, peak %.4f px (%.2f using report).\n",
+                    cold,missed[cold],poses[cold],peak[cold],uncorrected[cold]);
+    }
+    expect(!missed[0] && !missed[1] && !poses[0] && !poses[1] &&
+           std::max(peak[0],peak[1])<.12f && std::min(uncorrected[0],uncorrected[1])>10,
+           "A changing bank at a proven pivot rocked the world");
+    const auto camera=orbit(0,-.14f);
+    const auto base=Rigid::from(camera);
+    const auto arm=OrbitSample::read(camera.position,camera.front,avatar.position);
+    for(unsigned i=0;i<7;++i) {
+        auto pose=Rigid::from(rolled(i==6?camera:orbit(.012f,-.14f),i==4?.12f:.006f));
+        if(i==3) pose.p.y+=.13f;
+        Registration evidence{};evidence.inliers=i==1?12:36;
+        auto result=camera;
+        const bool ok=ViewRegistration::apply(base,pose,arm,i!=2,i!=5,evidence,result);
+        expect(ok==(i==0 || i==6),"Weak, implausible or displaced frame accepted during roll, or true roll lost");
+    }
+}
+
 int main() try {
-    roughScale();
+    pivotShake();roughScale();
     testSavedMotion();precision();running();jumping();wallTurn();longWay();doubleReports();travelChecks();circles();conflictedSamples();layerRegistration();
     testRegistration(true);testRegistration(false);disputes();gate();reject();visibility();crowd();
     std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");

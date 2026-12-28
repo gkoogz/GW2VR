@@ -46,9 +46,16 @@ void hudSweep(bool hardware,const std::filesystem::path& folder={}) {
             std::fill(ink.begin()+w*row+l,ink.begin()+w*row+r,rgba);
     };
     const unsigned top=layout->skills.top;
+    for(bool bowed:{false,true})
     for(float curvature:{0.f,P::defaultCurve,50.f,100.f})for(unsigned y:{165u,top-1,top,top+1,503u})
     for(unsigned x:{285u,480u,675u}) {
         settings.hudCurve=curvature;
+        // Exercise the ray and drawn pixels together after every transform,
+        // including a bulging sheet with zero underlying curvature.
+        settings.hudLift=bowed?.18f:0.f;
+        settings.hudForward=bowed?.62f:0.f;
+        settings.hudBulge=bowed?75.f:0.f;
+        settings.skillDrop=bowed?48.f:P::defaultDrop;
         auto pair=draw.prepare(f.ctx.Get(),sample,settings,1502);
         const float u=(x+.5f)/w,v=(y+.5f)/h;
         m.grid.x=u;m.grid.y=v;
@@ -80,7 +87,7 @@ void hudSweep(bool hardware,const std::filesystem::path& folder={}) {
             auto project=[&](float x,float y,float z) {
                 return std::array<float,2>{fx*((x-e.position[0])/z-e.left),fy*(y/z+e.up)};
             };
-            const auto p=control->point(u,v);
+            const auto p=control->placed(u,v);
             const float a=-30*P::rad;
             const auto contact=project(p.x,p.z*std::sin(a)-p.y*std::cos(a),
                                        p.z*std::cos(a)+p.y*std::sin(a));
@@ -112,8 +119,9 @@ void hudSweep(bool hardware,const std::filesystem::path& folder={}) {
             expect(changed(contact,180),"Gold contact missed a rendered control");
             expect(changed(apex,35),"Emitter detached from the near surface");
             ++tested;
-            if(!folder.empty() && curvature==P::defaultCurve) {
+            if(!folder.empty() && !bowed && curvature==P::defaultCurve) {
                 const auto name="pointer-"+std::to_string(x)+"-"+std::to_string(y)+(e.position[0]<0?"-L":"-R")+".ppm";
+                reserveExport(4096+3ULL*n*n);
                 std::ofstream out(folder/name,std::ios::binary);
                 out<<"P6\n"<<n<<' '<<n<<"\n255\n";
                 for(auto& pixel:final.rgb)out.write(reinterpret_cast<const char*>(&pixel),3);
@@ -121,7 +129,7 @@ void hudSweep(bool hardware,const std::filesystem::path& folder={}) {
             }
         }
     }
-    expect(skills && panels && tested==120 && panels==48 && skills==12,"Incomplete control transitions");
+    expect(tested==240 && panels==96 && skills==24,"Incomplete control transitions");
     std::printf("HUD sweep: %u per-eye renders, %u panel and %u skill picks, peak centre error %.3f px.\n",
                 tested,panels,skills,maxError);
 }

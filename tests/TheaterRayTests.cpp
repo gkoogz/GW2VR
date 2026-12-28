@@ -116,13 +116,19 @@ struct Test {
     }
     void run() {
         using Layer=TheaterRay::Layer;
-        for(unsigned k=0;k<5;++k) {
+        for(unsigned k=0;k<8;++k) {
             Settings::DepthLayout layout{};
             scale=k==1?.7f:k==2?1.3f:1;
             layout.curve=k==1?45.f:k==2?100.f:k==3?70.f:0.f;
             layout.size=k==3?83.f:k==1?110.f:100.f;
             layout.down=k==1?-6.f:k==2?8.f:0;
             layout.forward=k==2?.48f:k==4?-.19f:0;
+            if(k>=5) {
+                layout.lift=k==5?.21f:-.27f;
+                layout.curve=k==5?0.f:k==6?81.f:100.f;
+                layout.bulge=k==6?55.f:100.f;
+                layout.down=k==7?-12.f:7.f;
+            }
             Eye l{},r{};
             l.position[0]=-.032f/scale;r.position[0]=.032f/scale;
             if(k) {

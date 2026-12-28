@@ -820,10 +820,10 @@ struct Control {
                 if(ImGui::IsItemHovered()) ImGui::SetTooltip("Adjust the estimate used in place of monitor-space lighting on supported materials.");
             }
             {
-                static const char* covers[]={"As on the monitor","Also hidden for each eye","Only as each eye sees it"};
-                int cover=int(std::min(nameCover.load(),2u));
-                if(ImGui::Combo("Names behind scenery",&cover,covers,3)) nameCover=unsigned(cover);
-                if(ImGui::IsItemHovered()) ImGui::SetTooltip("The last choice also brings back names that only the game's own camera had covered.");
+                static const char* covers[]={"As on the monitor","Both cameras","Each eye, all submitted names","Each eye, visible names"};
+                int cover=int(std::min(nameCover.load(),unsigned(eyeVisibleWords)));
+                if(ImGui::Combo("Names behind scenery",&cover,covers,IM_ARRAYSIZE(covers))) nameCover=unsigned(cover);
+                if(ImGui::IsItemHovered()) ImGui::SetTooltip("Visible names use eye depth to trim each word. All submitted names can also restore entirely covered labels.");
             }
             if(choice==2 || choice==solidSurfaces) {
                 bool soften=extendSky.load();

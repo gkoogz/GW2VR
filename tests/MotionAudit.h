@@ -17,6 +17,11 @@ struct MotionCheck {
     static constexpr unsigned sizeX=560,sizeY=500;
     static constexpr unsigned times[snapshots]={600,1900,2600,3300,4100,5000,5900,6600,7850,9300,10700,duration};
     static_assert(snapshots>0 && times[snapshots-1]==duration);
+    // Move one material readback within its own interval. Keep the
+    // endpoints, neighbouring samples, head trajectory and budget fixed.
+    static constexpr bool canProbe(unsigned index,unsigned ms) noexcept {
+        return index>0 && index<snapshots-1 && ms>=times[index-1]+100 && ms<=times[index+1]-100;
+    }
     // Only the recorder writes these. The game thread reads the last time
     // actually sampled by the simulated HMD, even on a slow first frame.
     std::atomic<unsigned> ms{};
@@ -48,6 +53,16 @@ struct MotionCheck {
     }
     // Pure rotation for comparing the same headset path at rest, under
     // a desk turn and while strafing. No synthetic translation of the seat.
+    // Model the small residual movement of a nominally still viewer.
+    // Both axes cross sub-pixel boundaries. This is synthetic motion,
+    // not a calibration or an estimate of any device's tracking noise.
+    static fake::Head micro(unsigned at) noexcept {
+        const float s=.001f*std::min(at,duration);
+        const float k=std::clamp(std::min(s-.4f,12.8f-s)/.5f,0.f,1.f);
+        return {k*(.0026f*std::sin(5.8f*s)+.0005f*std::sin(23.3f*s)),
+                k*(.002f*std::cos(4.2f*s)+.0004f*std::cos(16.1f*s)),
+                k*.0009f*std::sin(3.7f*s),k*.0006f*std::cos(4.9f*s),0.f};
+    }
     static fake::Head circles(unsigned at) noexcept {
         const float s=.001f*std::min(at,duration);
         const float blend=std::clamp(std::min(s-.4f,12.8f-s)/.9f,0.f,1.f);

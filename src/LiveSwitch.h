@@ -123,5 +123,10 @@ inline LiveSwitch doubleReport{"double-report"};
 inline LiveSwitch worldFeet{"world-feet"};
 // The same for his poses, which ask for themselves. Apart, to see what each does.
 inline LiveSwitch doubleReportPoses{"double-report-poses",false};
+#ifdef GW2VR_FRAME_AUDIT
+inline LiveSwitch rippleMips{"ripple-mips"};
+inline LiveSwitch colourMips{"colour-mips"};
+inline LiveSwitch lateMips{"late-mips"};
+#endif
 } // namespace switches
 } // namespace vr

@@ -16,7 +16,7 @@ struct HudProjection {
         // Theater eyes and their midpoint already use physical metres.
         if(!q.matrix(seat,center?1.f:scale,desk))return false;
         panel={{q.halfWidth,q.halfHeight,q.sine,q.cosine},
-               {q.angleX,q.angleY,q.curve>0?1.f/q.curve:0.f,0.f}};
+               {q.angleX,q.angleY,q.curve>0?1.f/q.curve:0.f,q.bulge}};
         shape[0]=HudPlacement::flatPivot;
         shape[2]=q.metres;shape[3]=q.curve;
         grid[0]=float(columns);grid[1]=1.f/columns;
@@ -27,6 +27,7 @@ struct HudProjection {
                 eye[i]=sign*seat.position[i];
                 baseline[i]=sign*(seat.position[i]-center[i]);
             }
+            eye[1]-=q.lift;
             eye[2]-=q.forward;
             eye[3]=1.f/scale;
             baseline[3]=float(rows);

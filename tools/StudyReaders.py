@@ -12,7 +12,7 @@ import shutil
 import numpy as np
 from pathlib import Path
 from CompareWorld import image, flat, row, magnitude, count, save, summarise
-from StudyWorld import replay
+from StudyWorld import check_storage, data_folder, replay
 
 def input_file(r,key):
     return Path(r['input'])/f"{r['pose']:02d}-0-{key}"
@@ -98,7 +98,7 @@ def main():
     a=p.parse_args()
     if any(not re.fullmatch("[A-Za-z0-9_]+",t) for t in [a.tag,a.base]) or a.tag==a.base:
         p.error("distinct simple tags required")
-    root=a.out
+    root=data_folder(a.out)
     records=json.loads((root/f"study-{a.base}.json").read_text())
     if records["mode"]!="--study-split": p.error("use a --split baseline")
     used=sum(k.stat().st_size for k in root.rglob("*") if k.is_file())
@@ -113,8 +113,10 @@ def main():
         if dest.exists():
             if not np.array_equal(flat(dest,mask.shape),mask): raise ValueError("use a new witness tag")
         else:
-            if used+mask.nbytes>limit or shutil.disk_usage(root).free<mask.nbytes+2_000_000_000:
+            if used+mask.nbytes>limit or shutil.disk_usage(root).free<mask.nbytes+(100<<30):
                 raise RuntimeError("evidence storage budget")
+            if dest.parent.resolve().parent!=root: raise ValueError("mask outside study")
+            check_storage(a.exe,dest.parent,mask.nbytes+4096)
             with dest.open("xb") as f: mask.tofile(f)
             used+=mask.nbytes
         cases.append(r)

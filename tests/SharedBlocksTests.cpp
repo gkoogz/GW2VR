@@ -226,6 +226,113 @@ void mutableFields(Device& game,Device& eyes) {
     std::puts("PASS: 64 distinct versions of a changing field, page limits, stale rejection, reuse and cancellation.");
 }
 
+void fullColourAtlas(Device& game,Device& eyes) {
+    // The late BC5 map must survive even when this view has more
+    // materials than the colour atlas can hold. Test both block widths.
+    BlockPublisher publisher;
+    BlockReader reader;
+    for(auto f:{DXGI_FORMAT_BC5_UNORM,DXGI_FORMAT_BC4_UNORM}) {
+        Source tex(game,f,f,512,512,0),map(game,f,f,256,256,0);
+        const unsigned full=f==DXGI_FORMAT_BC5_UNORM?192:128;
+        for(unsigned turn=0;turn<2;++turn) {
+            publisher.next();
+            tex.write(game,13+turn);
+            map.write(game,71+turn);
+            std::shared_ptr<TransientImage> last;
+            for(unsigned i=0;i<full;++i) {
+                last=std::make_shared<TransientImage>(tex.info);
+                expect(publisher.stage(game.ctx.Get(),tex.texture.Get(),0,*last),"Lost ordinary colour space");
+            }
+            auto overflow=tex.info;
+            expect(!publisher.stage(game.ctx.Get(),tex.texture.Get(),0,overflow),"Colour borrowed normal space");
+            auto normal=std::make_shared<TransientImage>(map.info);
+            auto oversized=tex.info;
+            expect(!publisher.stageNormal(game.ctx.Get(),tex.texture.Get(),0,oversized,1),
+                   "Oversized normal accepted");
+            expect(publisher.stageNormal(game.ctx.Get(),map.texture.Get(),0,*normal,1),
+                   "A full colour atlas discarded the normal map");
+            expect(last->blocks==normal->blocks,"Normal map required another keyed handoff");
+            for(unsigned i=1;i<128;++i) {
+                auto extra=map.info;
+                expect(publisher.stageNormal(game.ctx.Get(),map.texture.Get(),0,extra,1),
+                       "Normal band filled early");
+            }
+            auto over=map.info;
+            expect(!publisher.stageNormal(game.ctx.Get(),map.texture.Get(),0,over,1),
+                   "Normal wrote beyond the shared allocation");
+            publisher.seal();
+            game.fence();
+            auto got=reader.read(eyes.gpu.Get(),eyes.ctx.Get(),{last,normal});
+            expect(!got.failures && got.tiles.size()==2,"Full atlas import lost a map");
+            eyes.verify(got.tiles[0],tex.bytes);
+            eyes.verify(got.tiles[1],map.bytes);
+        }
+    }
+    std::puts("PASS: independent bounded colour and normal bands, both block sizes, shared ticket and page reuse.");
+}
+
+void colourLevels(Device& game,Device& eyes) {
+    BlockPublisher publisher;
+    BlockReader reader;
+    for(auto f:{DXGI_FORMAT_B8G8R8A8_UNORM,DXGI_FORMAT_R8G8B8A8_UNORM,
+               DXGI_FORMAT_B8G8R8A8_UNORM_SRGB,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB}) {
+        const bool bgra=BlockTicket::colourFormat(f)==DXGI_FORMAT_B8G8R8A8_UNORM;
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=bgra?512:474;d.Height=bgra?512:182;
+        d.Format=bgra?DXGI_FORMAT_B8G8R8A8_TYPELESS:DXGI_FORMAT_R8G8B8A8_TYPELESS;
+        d.MipLevels=8;d.ArraySize=d.SampleDesc.Count=1;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> src;
+        check(game.gpu->CreateTexture2D(&d,nullptr,&src),"Colour chain");
+        std::vector<std::vector<BYTE>> expected(d.MipLevels);
+        for(UINT i=0;i<d.MipLevels;++i) {
+            const UINT pitch=(d.Width>>i)*4;
+            auto& bytes=expected[i];bytes.resize(size_t(pitch)*(d.Height>>i));
+            for(size_t j=0;j<bytes.size();++j) bytes[j]=BYTE(i*31+j*27+(j>>5));
+            game.ctx->UpdateSubresource(src.Get(),i,nullptr,bytes.data(),pitch,0);
+        }
+        TransientImage shape;
+        shape.w=d.Width>>1;shape.h=d.Height>>1;shape.pitch=shape.w*4;shape.format=f;shape.level=1;
+        for(const UINT end:{8u,4u,3u}) {
+            publisher.next();
+            std::vector<std::shared_ptr<TransientImage>> group;
+            expect(!publisher.stageColour(game.ctx.Get(),src.Get(),1,shape,2) && !shape.blocks,
+                   "Copied outside a single mip view");
+            for(UINT n=0;n<2;++n) {
+                auto map=std::make_shared<TransientImage>(shape);
+                expect(publisher.stageColour(game.ctx.Get(),src.Get(),1,*map,end),"Colour range was refused");
+                group.push_back(std::move(map));
+            }
+            publisher.seal();game.fence();
+            auto got=reader.read(eyes.gpu.Get(),eyes.ctx.Get(),group);
+            expect(!got.failures && got.tiles.size()==2,"Colour range missing after import");
+            const UINT levels=std::min(end-1,6u);
+            size_t total=0;
+            for(const auto& item:got.tiles) {
+                const auto& t=*item.image;
+                expect(t.tailCount+1==levels && item.texture && !item.texture->field,
+                       "Wrong mip count or colour mistaken for displacement");
+                size_t bytes=0;
+                for(UINT i=0;i<levels;++i) {
+                    TransientImage slice;
+                    slice.w=t.w>>i;slice.h=t.h>>i;slice.format=f;slice.pitch=slice.w*4;
+                    auto stage=eyes.staging(slice);
+                    eyes.ctx->CopySubresourceRegion(stage.Get(),0,0,0,0,item.texture->surface.Get(),i,nullptr);
+                    eyes.fence();
+                    std::vector<BYTE> data(expected[i+1].size());
+                    eyes.read(stage.Get(),slice,data.data());
+                    expect(data==expected[i+1],"Authored colour mip was corrupted");
+                    bytes+=data.size();
+                }
+                expect(bytes==t.blockBytes() && bytes==item.texture->size,"Colour import counted the wrong size");
+                total+=bytes;
+            }
+            expect(total==publisher.bytes() && total==got.bytes && !publisher.fieldBytes(),
+                   "Colour mips leaked into the displacement budget");
+        }
+    }
+    std::puts("PASS: Authored BGRA and RGBA mip views, odd extents, sRGB, range limits and byte counts.");
+}
+
 void filtered(Device& game,Device& eyes) {
     BlockPublisher publisher;
     BlockReader reader;
@@ -537,7 +644,9 @@ int main() try {
     expect(eyes.create(adapter.Get()) && game.gpu.Get()!=eyes.gpu.Get(),"Private eye device");
     exercise(game,eyes);
     mutableFields(game,eyes);
+    fullColourAtlas(game,eyes);
     filtered(game,eyes);
+    colourLevels(game,eyes);
     material(game,eyes);
     fieldCost(game,eyes);
     benchmark(game,eyes);

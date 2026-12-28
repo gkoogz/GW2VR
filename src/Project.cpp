@@ -231,7 +231,7 @@ void Project::draw(ID3D11DeviceContext* c, ID3D11RenderTargetView* target, unsig
             throw std::runtime_error("Invalid theater eye");
         distance=surface.metres+surface.forward;
         vertices=6*HudProjection::columns*HudProjection::rows;
-        if(!surface.curve) {
+        if(!surface.mesh()) {
             placement.grid[0]=placement.grid[1]=placement.baseline[3]=1;
             vertices=6;
         }

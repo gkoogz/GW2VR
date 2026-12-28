@@ -140,6 +140,256 @@ static_assert(!vr::SurfaceLimits::accepts(424,250000,0,3,UINT64_MAX));
 static_assert(!vr::SurfaceLimits::accepts(1,3,UINT64_MAX));
 using namespace drawfixture;
 
+// Make the early pass while an older capture is still being prepared.
+// The receiving lane must own its data even after the source changes,
+// a frame goes uncaptured, or a second reception is attempted.
+void normalPrelude(ID3D11Device* device=nullptr) {
+    Fixture f(device);
+    auto* ctx=f.ctx.Get();
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=width;d.Height=height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+    ComPtr<ID3D11Texture2D> normal,z;
+    ComPtr<ID3D11RenderTargetView> target;
+    ComPtr<ID3D11DepthStencilView> depth;
+    expect(SUCCEEDED(f.device->CreateTexture2D(&d,nullptr,&normal)) &&
+           SUCCEEDED(f.device->CreateRenderTargetView(normal.Get(),nullptr,&target)),"Pre-light target");
+    d.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+    expect(SUCCEEDED(f.device->CreateTexture2D(&d,nullptr,&z)) &&
+           SUCCEEDED(f.device->CreateDepthStencilView(z.Get(),nullptr,&depth)),"Pre-light depth");
+    ctx->OMSetRenderTargets(1,target.GetAddressOf(),depth.Get());
+    UINT offset=0;
+    ctx->IASetVertexBuffers(1,1,f.vertices.GetAddressOf(),&stride,&offset);
+    const UINT pixelBytes[4]{7,2,0,1};
+    auto constants=f.buffer(D3D11_BIND_CONSTANT_BUFFER,sizeof pixelBytes,pixelBytes);
+    ctx->PSSetConstantBuffers(0,1,constants.GetAddressOf());
+    auto vertex=std::make_shared<vr::Program>();
+    auto pixel=std::make_shared<vr::PixelProgram>();
+    pixel->constants=1;
+    vr::PixelProgram colour{};
+    colour.textures=1u<<14;
+    const vr::NormalMatch::Shape shape{6,0,0,2,0};
+    vr::NormalPrelude early;
+    auto fields=std::make_shared<std::vector<vr::Attribute>>();
+    fields->push_back({"POSITION",0,DXGI_FORMAT_R32G32_FLOAT,0,0,0});
+    auto input=[&](auto*,auto*,UINT,vr::NormalDraw& draw) {
+        draw.vertex=vertex;
+        draw.layout=fields;
+    };
+    auto observe=[&] {
+        early.matches.observe(ctx,shape,width,height,input,[&](auto*){return pixel;},
+                              early.vertices,early.pixels);
+        expect(!early.matches.empty(),"Did not see the normal draw before capture");
+    };
+    vr::NormalMatch capture;
+    vr::ConstantReadback vertices,pixels;
+    observe();
+    early.endFrame();
+    expect(!early.transfer(capture,vertices,pixels),"Accepted a different frame's data");
+    observe();
+    expect(early.transfer(capture,vertices,pixels) && early.matches.empty() &&
+           !early.transfer(capture,vertices,pixels),"Normal data was consumed more than once");
+    const UINT replacement[4]{9,3,4,2};
+    ctx->UpdateSubresource(constants.Get(),0,nullptr,replacement,0,0);
+    observe();
+    expect(!early.transfer(capture,vertices,pixels),"Overwrote in-flight normal data");
+    early.endFrame();
+    expect(!capture.find(ctx,shape,*vertex,colour).programs,"Matched without identifying the game's light input");
+    capture.select(normal.Get());
+    auto changed=shape;
+    ++changed.copies;
+    expect(!capture.find(ctx,changed,*vertex,colour).programs,"Mismatched instance counts");
+    offset=stride;
+    ctx->IASetVertexBuffers(1,1,f.vertices.GetAddressOf(),&stride,&offset);
+    auto match=capture.find(ctx,shape,*vertex,colour);
+    expect(bool(match.programs),"Did not link the repacked placements");
+    capture.reset();
+    f.waitHost();
+    vr::ConstantReadback::Reader<ID3D11DeviceContext> v(ctx),p(ctx);
+    auto inputs=match.resolve(v,p);
+    expect(inputs && inputs->ps.size()==sizeof pixelBytes &&
+           !std::memcmp(inputs->ps.data(),pixelBytes,sizeof pixelBytes),"Pre-light program read another frame");
+    observe();observe();
+    early.matches.select(normal.Get());
+    expect(!early.matches.find(ctx,shape,*vertex,colour).programs,"Accepted two possible source materials");
+    early.clear();
+
+    // A regular DrawIndexed has no placement stream. Slot 1 may be
+    // left over from grass. Never interpret it as part of this surface.
+    const vr::NormalMatch::Shape single{6,0,0,0,0};
+    const auto observeSingle=[&] {
+        early.matches.observe(ctx,single,width,height,input,[&](auto*){return pixel;},early.vertices,early.pixels);
+    };
+    {
+        const UINT notUsed=16;
+        ctx->IASetVertexBuffers(1,1,f.vertices.GetAddressOf(),&stride,&notUsed);
+        observeSingle();
+        early.matches.select(normal.Get());
+        ID3D11Buffer* empty=nullptr;
+        ctx->IASetVertexBuffers(1,1,&empty,&stride,&offset);
+        auto paired=early.matches.find(ctx,single,*vertex,colour);
+        expect(paired.programs && paired.programs->ordinary,"Lost a single-stream lighting draw to unused instance state");
+        expect(!early.matches.find(ctx,shape,*vertex,colour).programs,"An ordinary draw lit an instanced one");
+        ctx->IASetIndexBuffer(f.indices.Get(),DXGI_FORMAT_R16_UINT,0);
+        expect(!early.matches.find(ctx,single,*vertex,colour).programs,"Used a different index window for a surface");
+        ctx->IASetIndexBuffer(f.indices.Get(),DXGI_FORMAT_R16_UINT,2);
+        early.clear();
+        observeSingle();observeSingle();
+        early.matches.select(normal.Get());
+        expect(!early.matches.find(ctx,single,*vertex,colour).programs,"An ambiguous ordinary draw supplied a normal");
+        early.clear();
+        // Repeated trees share buffers, lenses, textures and shaders.
+        // Each tree still has to match its own position and pixel inputs.
+        {
+            vertex->projection={0,8,5};
+            vr::Program scene;
+            scene.projection={4,9,0};
+            float a[8][4]{};
+            for(unsigned i=0;i<4;++i) a[i][i]=1;
+            for(unsigned i=0;i<3;++i) a[5+i][i]=1;
+            auto transforms=f.buffer(D3D11_BIND_CONSTANT_BUFFER,sizeof a,a);
+            ctx->VSSetConstantBuffers(0,1,transforms.GetAddressOf());
+            auto place=[&](float t,UINT tag) {
+                a[5][3]=t;
+                ctx->UpdateSubresource(transforms.Get(),0,nullptr,a,0,0);
+                UINT values[]{tag,10,2,1};
+                ctx->UpdateSubresource(constants.Get(),0,nullptr,values,0,0);
+                observeSingle();
+            };
+            place(1.f,9);place(17.f,43);place(82.f,12);place(82.f,33);
+            early.matches.select(normal.Get());
+            auto options=early.matches.find(ctx,single,scene,colour);
+            expect(options.programs && options.alternatives && options.alternatives->size()==3,
+                   "Did not retain alternative transforms");
+            f.waitHost();
+            vr::ConstantReadback::Reader<ID3D11DeviceContext> vs(ctx),ps(ctx);
+            auto solve=[&](float t,bool shift=false,bool shortBlock=false) {
+                auto choices=options;
+                std::vector<uint8_t> cb(16*9);
+                a[5][3]=t;
+                std::memcpy(cb.data(),a[5],48);
+                std::memcpy(cb.data()+64,a,64);
+                if(shift) cb[64]^=1;
+                if(shortBlock) cb.resize(64);
+                return choices.resolve(vs,ps,scene.projection,cb);
+            };
+            auto second=solve(17);
+            auto first=solve(1);
+            expect(second && first && second!=first && first->ps.at(0)==9 && second->ps.at(0)==43,
+                   "Mixed up two objects with different transforms");
+            expect(!solve(82) && !solve(10) && !solve(17,true) && !solve(17,false,true),
+                   "Selected a duplicate, absent or incompatible transform");
+            vertex->projection={};
+            ctx->VSSetConstantBuffers(0,1,f.constants.GetAddressOf());
+        }
+        early.clear();
+        // Never let new terrain claims evict an otherwise matching
+        // instanced batch that the game submits later.
+        for(size_t j=0;j<=vr::NormalMatch::ordinaryCandidates;++j) observeSingle();
+        ctx->IASetVertexBuffers(1,1,f.vertices.GetAddressOf(),&stride,&offset);
+        observe();
+        early.matches.select(normal.Get());
+        expect(bool(early.matches.find(ctx,shape,*vertex,colour).programs),"Ordinary meshes displaced an instance batch");
+        early.clear();
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        observeSingle();
+        expect(early.matches.empty(),"A non-triangle list fed a regular material");
+        ctx->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        D3D11_BUFFER_DESC dyn{};
+        dyn.Usage=D3D11_USAGE_DYNAMIC;dyn.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+        dyn.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;dyn.ByteWidth=1024;
+        ComPtr<ID3D11Buffer> moving;
+        expect(SUCCEEDED(f.device->CreateBuffer(&dyn,nullptr,&moving)),"Mutable vertices");
+        ctx->IASetVertexBuffers(0,1,moving.GetAddressOf(),&stride,&stride);
+        observeSingle();
+        expect(early.matches.empty(),"A mutable stream entered ordinary surface matching");
+        ctx->IASetVertexBuffers(0,1,f.vertices.GetAddressOf(),&stride,&stride);
+    }
+
+    // A common material reads colour and a normal in the first pass,
+    // then only colour and the scene lighting in the second. Slot 1 is
+    // already unbound when the colour draw arrives.
+    D3D11_SAMPLER_DESC desc{};
+    desc.AddressU=desc.AddressV=desc.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+    desc.Filter=D3D11_FILTER_MIN_MAG_MIP_POINT;
+    desc.ComparisonFunc=D3D11_COMPARISON_NEVER;
+    desc.MaxLOD=4;
+    ComPtr<ID3D11SamplerState> point;
+    expect(SUCCEEDED(f.device->CreateSamplerState(&desc,&point)),"Normal sampler");
+    pixel->textures=pixel->samplers=3;
+    colour.textures=(1u<<14)|1u;colour.samplers=1;
+    ID3D11ShaderResourceView* both[]={f.depth.Get(),f.depth.Get()};
+    ID3D11SamplerState* states[]={point.Get(),point.Get()};
+    ctx->PSSetShaderResources(0,2,both);ctx->PSSetSamplers(0,2,states);
+    // A late candidate must remain reachable even after the old 192 slots.
+    for(UINT i=0;i<220;++i) {
+        auto other=shape;
+        other.first=i+1;
+        early.matches.observe(ctx,other,width,height,input,[&](auto*){return pixel;},
+                              early.vertices,early.pixels);
+    }
+    observe();
+    early.matches.select(normal.Get());
+    both[1]=nullptr;states[1]=nullptr;
+    ctx->PSSetShaderResources(0,2,both);ctx->PSSetSamplers(0,2,states);
+    auto separate=early.matches.find(ctx,shape,*vertex,colour);
+    expect(separate.programs && separate.maps==2 && separate.states==2 &&
+           !vr::NormalMatch::compatible(*separate.programs,*vertex,colour),"Lost separate normal binding");
+    auto declined=separate;
+    early.matches.complete(declined,[](auto*){return std::shared_ptr<vr::TransientImage>{};});
+    expect(!declined.resolve(v,p),"Resolved a normal shader without its map");
+    auto tile=std::make_shared<vr::TransientImage>();
+    early.matches.complete(separate,[&](auto* srv){return srv==f.depth.Get()?tile:nullptr;});
+    expect(separate.programs && vr::NormalMatch::compatible(*separate.programs,*vertex,colour) &&
+           separate.programs->extra->maps[1]==tile && separate.programs->extra->states[1].MaxLOD==4,
+           "Did not preserve the first pass texture and sampler");
+    both[0]=nullptr;
+    ctx->PSSetShaderResources(0,1,both);
+    expect(!early.matches.find(ctx,shape,*vertex,colour).programs,"Accepted a missing shared binding");
+    early.matches.reset();
+    f.waitHost();
+    auto ready=separate.resolve(v,p);
+    expect(ready && ready->layout==fields,"Lost a complete normal or its layout before publication");
+    // The normal shader of a layered material can read two independent
+    // texture/sampler pairs missing from the colour pass, and another
+    // pair which the colour draw must prove identical even at t7/s7.
+    auto layered=std::make_shared<vr::PixelProgram>(*pixel);
+    layered->textures=layered->samplers=(1u<<1)|(1u<<3)|(1u<<6)|(1u<<7);
+    const auto shared=(1u<<3)|(1u<<7);
+    const auto missing=(1u<<1)|(1u<<6);
+    colour.textures=(1u<<14)|shared;colour.samplers=shared;
+    for(UINT slot:{1u,3u,6u,7u}) {
+        ctx->PSSetShaderResources(slot,1,f.depth.GetAddressOf());
+        ctx->PSSetSamplers(slot,1,point.GetAddressOf());
+    }
+    early.matches.observe(ctx,shape,width,height,input,[&](auto*){return layered;},
+                          early.vertices,early.pixels);
+    early.matches.select(normal.Get());
+    for(UINT slot:{1u,6u}) {
+        ctx->PSSetShaderResources(slot,1,both);
+        ctx->PSSetSamplers(slot,1,states+1);
+    }
+    auto combined=early.matches.find(ctx,shape,*vertex,colour);
+    expect(combined.programs && combined.maps==missing && combined.states==missing &&
+           combined.programs->layered(),"Lost a layered normal input");
+    ctx->PSSetShaderResources(7,1,both);
+    expect(!early.matches.find(ctx,shape,*vertex,colour).programs,"Ignored missing t7");
+    ctx->PSSetShaderResources(7,1,f.depth.GetAddressOf());
+    ctx->PSSetSamplers(7,1,states+1);
+    expect(!early.matches.find(ctx,shape,*vertex,colour).programs,"Ignored missing s7");
+    auto shortRead=combined;
+    unsigned requested=0;
+    early.matches.complete(shortRead,[&](auto*){return ++requested==1?tile:nullptr;});
+    expect(requested==2 && !shortRead.resolve(v,p),"A partial normal material escaped");
+    early.matches.complete(combined,[&](auto*){return tile;});
+    expect(combined.programs && vr::NormalMatch::compatible(*combined.programs,*vertex,colour) &&
+           combined.programs->extra->maps[6]==tile && combined.programs->extra->samplers==missing,
+           "An extended normal binding was not retained");
+    early.matches.reset();
+    f.waitHost();
+    expect(bool(combined.resolve(v,p)),"Lost a layered shader on publication");
+}
+
 // Compare against the previous one-resource-per-constant path, including
 // DISCARD of the original D3D buffer between two uses of the same binding.
 void packedConstants(ID3D11Device* device=nullptr) {
@@ -2052,6 +2302,7 @@ int main(int argc,char** argv) try {
     if(argc==2 && !std::strcmp(argv[1],"--player-hardware")) {
         Microsoft::WRL::ComPtr<ID3D11Device> gpu;
         if(!vr::test::create(false,nullptr,0,&gpu,nullptr) || !vr::test::hardware(gpu.Get())) return 77;
+        normalPrelude(gpu.Get());
         packedConstants(gpu.Get());
         posePasses(gpu.Get());
         vr::IntervalTest::placementCapture(gpu.Get());
@@ -2060,6 +2311,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(argc!=1) throw std::runtime_error("Expected no arguments or --player-hardware");
+    normalPrelude();
     packedConstants();
     posePasses();
     vr::IntervalTest::placementCapture();

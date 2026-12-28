@@ -306,10 +306,10 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
            hud->time<frame_->time || hud->sequence<frame_->sequence) {++without;return {};}
     }
     const float aspect=float(hud->width)/hud->height;
-    const auto panel=theater?theater->panel:HudPlacement::fit(aspect,s.hudSize,s.skillDrop,s.hudCurve,s.hudForward);
+    const auto panel=theater?theater->panel:s.hudPlacement(aspect);
     ComPtr<ID3D11Device> d;c->GetDevice(&d);
     try {
-        if((!fresh && d.Get()!=device_.Get()) || !init(d.Get()) || !partition(c,hud,panel.curve>0)) {++without;return {};}
+        if((!fresh && d.Get()!=device_.Get()) || !init(d.Get()) || !partition(c,hud,panel.mesh())) {++without;return {};}
     } catch(...) {++without;return {};}
     if(fresh)lastFreshPair_=now;
     Pair result{&sample,panel,s.worldScale,enabled,labels,
@@ -361,7 +361,7 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
         const auto& c0=frame_->camera;
         p.name[1]=c0.up[2]*c0.front[0]-c0.up[0]*c0.front[2];
         p.name[2]=c0.up[1];p.name[3]=c0.front[1];
-        const unsigned mode=lab::nameCover.load();
+        const unsigned mode=pair.nameMask;
         D3D11_SHADER_RESOURCE_VIEW_DESC view{};
         if(scene && scene->depth && mode)scene->depth->GetDesc(&view);
         if(view.ViewDimension==D3D11_SRV_DIMENSION_TEXTURE2D &&
@@ -374,7 +374,7 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
                 image->GetDesc(&size);
                 for(int i=0;i<3;++i)for(int j=0;j<3;++j)
                     p.coverEye[i]+=delta.rotation[3*i+j]*(scene->eye.position[j]*(j==2?-1.f:1.f)-delta.translation[j]);
-                p.coverEye[3]=float(std::min(mode,2u));
+                p.coverEye[3]=float(std::min(mode,unsigned(lab::eyeVisibleWords)));
                 p.coverSize[0]=float(size.Width);p.coverSize[1]=float(size.Height);
                 p.coverSize[2]=scene->complete;
             }
@@ -399,7 +399,7 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     c->PSSetSamplers(0,1,sampler_.GetAddressOf());
     if(labels)c->DrawInstanced(4,words_,0,panels_);
     if(panel){
-        if(pair.panel.curve==0)c->DrawInstanced(4,panels_,0,0);
+        if(!pair.panel.mesh())c->DrawInstanced(4,panels_,0,0);
         else {
             UINT start=0;
             for(size_t i=0;i<columns.size();++i)if(bands_[i]){

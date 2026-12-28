@@ -1,4 +1,5 @@
 #pragma once
+#include "CaptureStorage.h"
 // Private-device motion comparisons, before the mouse and UI. One crop
 // around the measured avatar per layer. Keep absolute pixel addresses so
 // a motion test can separate camera motion from a moving layer.
@@ -57,7 +58,7 @@ private:
     std::vector<uint8_t> image_;
     bool open(const std::string& path) {
         image_.resize(size_t(4)*w*h);
-        if(fopen_s(&out_,(path+"torso.bin").c_str(),"wb") || !out_) return false;
+        if(!vr::audit::storage::reserve(4096) || fopen_s(&out_,(path+"torso.bin").c_str(),"wb") || !out_) return false;
         const uint32_t header[]={0x31545647,w,h,0};
         return std::fwrite(header,sizeof(header),1,out_)==1;
     }
@@ -71,7 +72,8 @@ private:
             for(unsigned y=0;y<h;++y)
                 std::memcpy(image_.data()+y*w*4,static_cast<const uint8_t*>(m.pData)+size_t(y)*m.RowPitch,w*4);
             ctx->Unmap(slot.copy.Get(),0);
-            if(std::fwrite(slot.header,sizeof(slot.header),1,out_)!=1 ||
+            if(!vr::audit::storage::reserve(sizeof(slot.header)+image_.size()) ||
+               std::fwrite(slot.header,sizeof(slot.header),1,out_)!=1 ||
                std::fwrite(image_.data(),image_.size(),1,out_)!=1) return false;
             ++tail_;
         }

@@ -14,7 +14,7 @@ import json
 from pathlib import Path
 import re
 import numpy as np
-from StudyWorld import manifest_cases, select
+from StudyWorld import manifest_cases, select, verify_lighting
 from CompareWorld import classifier, image, flat, row, grid, camera, change_camera, project
 from CompareWorld import count, magnitude, record_error, save, summarise
 
@@ -67,7 +67,8 @@ class Frame:
             if rgb.shape!=self.eye.shape: raise ValueError("changed output size")
             self.runs[tag]=(rgb,flat(prefix.with_suffix(".f32"),self.eye.shape))
     def sample(self,columns):
-        y,x=grid(self.h,self.w,columns)
+        return self.sample_at(*grid(self.h,self.w,columns))
+    def sample_at(self,y,x):
         z=self.nz[y,x]
         clean=z>1.e-5
         for j,i in [(-1,0),(1,0),(0,1),(0,-1)]:
@@ -149,12 +150,18 @@ def compare(prev,cur,others,columns,tags):
         output.append(record)
     return output
 
-def run(root,tags,out,columns,max_ms,subset=None):
+def common_cases(root,tags,subset=None):
     records={}
     shared=None
+    lighting=None
     for tag in tags:
         if not re.fullmatch('[A-Za-z0-9_]+',tag): raise ValueError("invalid tag")
-        rows=select(manifest_cases(root/f"study-{tag}.json"),subset)
+        manifest=root/f"study-{tag}.json"
+        incident=json.loads(manifest.read_text()).get("mode") in ("--study-incident","--gpu-study-incident")
+        if lighting is not None and lighting!=incident:
+            raise ValueError("cannot combine isolated lighting and full compositor studies")
+        lighting=incident
+        rows=select(manifest_cases(manifest),subset)
         done={r["id"] for line in (root/f"study-{tag}.jsonl").read_text().splitlines()
               if (r:=json.loads(line))["ok"]}
         if any(r["id"] not in done for r in rows): raise ValueError(f"incomplete study {tag}")
@@ -163,15 +170,22 @@ def run(root,tags,out,columns,max_ms,subset=None):
             if records.setdefault(k,v)!=v: raise ValueError("mismatched pose")
         shared=set(current) if shared is None else shared.intersection(current)
     if not shared: raise ValueError("no shared cases")
+    cases=[records[k] for k in sorted(shared)]
+    if lighting:
+        verify_lighting(cases)
+    return cases, lighting
+
+
+def run(root,tags,out,columns,max_ms,subset=None):
+    rows,lighting=common_cases(root,tags,subset)
     groups=defaultdict(list)
-    for k in sorted(shared):
-        r=records[k]
+    for r in rows:
         groups[r["input"]].append(r)
     results=[]
     for i,folder in enumerate(sorted(groups),1):
         group=sorted(groups[folder],key=lambda r:r["pose"])
         if len(group)<2: continue
-        frames=[Frame(r,root,tags) for r in group]
+        frames=[Frame(r,root,tags,lighting=lighting) for r in group]
         frames=[f for f in frames if f.time>0]
         for a,b in zip(frames,frames[1:]):
             if not 0<b.time-a.time<=max_ms or not b.e[2]>a.e[2]: continue

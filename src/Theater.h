@@ -71,7 +71,8 @@ struct Theater {
         const float size=std::clamp(layout.size,HudPlacement::minSize,HudPlacement::maxSize);
         const auto limit=Settings::DepthLayout::limit;
         panel=HudPlacement::shape(aspect,halfHeight*(.01f*size),
-            std::clamp(layout.down,-limit,limit)*HudPlacement::rad,layout.curve,layout.forward,distance,false);
+            std::clamp(layout.down,-limit,limit)*HudPlacement::rad,layout.curve,layout.forward,distance,false,
+            layout.lift,layout.bulge);
         aperture={panel.halfWidth,panel.halfHeight};
         return aperture.valid();
     }

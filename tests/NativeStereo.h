@@ -7,6 +7,8 @@
 #include "BetweenFrames.h"
 #include "SharedLight.h"
 #include "LightField.h"
+#include "NormalMatch.h"
+#include "EyeNormals.h"
 #include "NeutralLight.h"
 #include "SharedBlocks.h"
 #include "GpuStreams.h"
@@ -79,6 +81,9 @@ bool makeRoom(Map& table,unsigned serial,size_t limit) {
 class NativeStereo {
 public:
     struct Submission {
+#ifdef GW2VR_FRAME_AUDIT
+        unsigned reserved{},submitted{},drawnInstances{},mergedInst{},ordinary{};
+#endif
         // Per-eye, per-draw measurements. The old path issued ten binding
         // calls and one transform upload per draw, excluding raster changes
         // and fixed target/viewport setup and cleanup.
@@ -197,6 +202,7 @@ private:
         PlacementPage::Key rows;
         Ranges ranges;
         ProjectionPage::Range projected;
+        std::shared_ptr<EyeNormals::Stage> authored;
         std::array<Buffer,4> constants;
         std::array<View,16> textures;
         std::array<Ptr<ID3D11SamplerState>,16> samplers;
@@ -328,7 +334,7 @@ private:
     unsigned visibleIntervals_{},intervalCount_{},visibleInputs_{};
     uint64_t firstPair_{};
     LightLease mirror_;
-    LightLease normals_,sunShadow_;
+    LightLease normals_,sunShadow_,patterns_;
     std::shared_ptr<const NormalTicket> lamps_;
     LightField field_{};
     struct Lighting {LightLease source,atlas,comparison;};
@@ -470,7 +476,9 @@ private:
     size_t bufferBytesReused_{},bufferCacheBytes_{};
     size_t placementRows_{},placementBytes_{};
     bool canOffset_{};
-    ProjectionPage projections_;
+    ProjectionPage projections_,normalRows_;
+    unsigned ordinaryNormals_{};
+    EyeNormals eyeNormals_;
     size_t packedDraws_{},packedBytes_{},packedRanges_{};
     // The sampled key is a lookup hint only. Require identical bytes, size
     // and role before recycling a buffer. No game device object is retained.
@@ -858,8 +866,12 @@ private:
         }
         d.measure=cached->measure;
     }
-    ProjectionRows vertex(const Snapshot& s,Call& d) {
-        const auto& code=s.vs->code;
+    ProjectionRows vertex(const Snapshot& s,Call& d,const NormalDraw* normal=nullptr) {
+        // Read the matching program's original declaration in place. Copy
+        // the vector and its strings only when adding a new cached layout.
+        const bool projectOnly=normal!=nullptr;
+        const auto& code=normal?normal->vertex->code:s.vs->code;
+        const auto& fields=normal?*normal->layout:s.layout;
         const auto key=fingerprint(code.data(),code.size(),0);
         const auto range=vertices_.equal_range(key);
         const auto use=linkUse(d.overlay,d.skinned);
@@ -870,15 +882,17 @@ private:
             cached=&it->second;
             cached->frame=serial_;
             d.vs=cached->vs;
-            auto& stage=cached->gs[size_t(use)];
-            if(!stage) stage=materialShader(code,use);
-            d.gs=stage;
-            pairShader(code,cached,d);
-            measurementShader(cached,d,s);
+            if(!projectOnly) {
+                auto& stage=cached->gs[size_t(use)];
+                if(!stage) stage=materialShader(code,use);
+                d.gs=stage;
+                pairShader(code,cached,d);
+                measurementShader(cached,d,s);
 #ifdef GW2VR_FRAME_AUDIT
-            compareProgram(use,cached,code,d);
+                compareProgram(use,cached,code,d);
 #endif
-            for(const auto& l:cached->layouts) if(l.matches(s.layout)) {
+            }
+            for(const auto& l:cached->layouts) if(l.matches(fields)) {
                 ++layoutHits_;
                 d.layout=l.gpu;
                 return cached->rows;
@@ -887,22 +901,58 @@ private:
         }
         if(!cached) {
             if(code.size()>256*1024) throw std::runtime_error("Material linkage");
-            d.gs=materialShader(code,use);
+            if(!projectOnly) d.gs=materialShader(code,use);
             check(device_->CreateVertexShader(code.data(),code.size(),nullptr,&d.vs));
             if(program_cache::makeRoom(vertices_,serial_,program_cache::vertexLimit)) {
-                cached=&vertices_.emplace(key,Vertex{code,d.vs,{},{},serial_,ProjectionRows::inspect(code.data(),code.size())})->second;
-                cached->gs[size_t(use)]=d.gs;
-                pairShader(code,cached,d);
-                measurementShader(cached,d,s);
+                auto rows=(normal?normal->vertex:s.vs)->projection;
+                if(!rows) rows=ProjectionRows::inspect(code.data(),code.size());
+                cached=&vertices_.emplace(key,Vertex{code,d.vs,{},{},serial_,rows})->second;
+                if(!projectOnly) {
+                    cached->gs[size_t(use)]=d.gs;
+                    pairShader(code,cached,d);
+                    measurementShader(cached,d,s);
+                }
             }
 #ifdef GW2VR_FRAME_AUDIT
-            compareProgram(use,cached,code,d);
+            if(!projectOnly) compareProgram(use,cached,code,d);
 #endif
         }
-        check(VertexInput::create(device_.Get(),s,&d.layout));
-        if(cached && cached->layouts.size()<16) cached->layouts.push_back({s.layout,d.layout});
+        check(VertexInput::create(device_.Get(),fields,code,&d.layout));
+        if(cached && cached->layouts.size()<16) cached->layouts.push_back({fields,d.layout});
         return cached?cached->rows:ProjectionRows{};
     }
+    void prepareDirections(const Snapshot& s,Call& d,ProjectionRows colorRows,BatchCache& cache) noexcept try {
+        // We can reuse the displayed geometry even if the two instance
+        // uploads were at different offsets. Neither a second transform
+        // nor the first pass's object positions cross this boundary.
+        const auto& n=*s.authored;
+        if(!n.vertex || !n.layout || !n.pixel || !NormalMatch::compatible(n,*s.vs,*s.material->program) ||
+           d.screenInputs || d.singlePlacement || d.splitVertices || n.ordinary==bool(d.perInstance) ||
+           bool(n.pixel->constants)!=!n.ps.empty() || (n.ps.size()&15)) return;
+        if(n.ordinary) {
+            if(ordinaryNormals_>=NormalMatch::ordinaryLimit || d.instanceCount!=1 ||
+               d.vertexMap.texture || s.transientGeometry || d.skinned) return;
+        } else if(normalRows_.size()-ordinaryNormals_>=NormalMatch::instances) return;
+        Call program;
+        const auto rows=vertex(s,program,&n);
+        if(!EyeNormals::sameLens(colorRows,s.cb,rows,n.vs)) return;
+        auto stage=std::make_shared<EyeNormals::Stage>();
+        stage->vs=program.vs;
+        stage->layout=program.layout;
+        stage->ps=pixel(n.pixel->code);
+        if(!n.ps.empty()) stage->constants=buffer(D3D11_BIND_CONSTANT_BUFFER,n.ps.size(),n.ps.data());
+        if(n.extra) for(UINT i=0;i<NormalDraw::slots;++i) {
+            if(n.extra->maps[i]) stage->maps[i]=image(n.extra->maps[i],cache);
+            if(n.extra->samplers&(1u<<i)) stage->samples[i]=sampler(n.extra->states[i]);
+        }
+        // Separate page, with a unique start key. The game is free to vary
+        // the rest of its constants independently of the colour draw.
+        stage->rows=normalRows_.add(rows,n.vs,d.source,normalRows_.size());
+        if(stage->rows.count) {
+            d.authored=std::move(stage);
+            if(n.ordinary) ++ordinaryNormals_;
+        }
+    } catch(...) {} // a missing input must never cost us a colour draw
     Ptr<ID3D11SamplerState> sampler(const D3D11_SAMPLER_DESC& desc) {
         for(const auto& entry:samplers_)
             if(!std::memcmp(&entry.desc,&desc,sizeof(desc))) return entry.gpu;
@@ -1112,6 +1162,8 @@ private:
         if(d.ranges.count[0] && !d.surface && !d.refractive && !skeletal && !interval &&
            d.overlay==OverlayBlend::None && !d.sourceDepthBias)
             d.projected=projections_.add(cameraRows,s.cb,d.source,d.ranges.first[0]);
+        if(d.projected.count && s.authored && normalRows_.size()<NormalMatch::limit)
+            prepareDirections(s,d,cameraRows,cache);
         if(draws_.empty()) displayEncoded_=s.displayEncoded;
         else d.changes=compareBindings(draws_.back(),d);
         // The clip projection can be identical while the game camera
@@ -1154,7 +1206,7 @@ public:
         std::shared_ptr<const TransientImage> comparison;
         LightLease comparisonView;
         LightLease normals;
-        LightLease sunShadow;
+        LightLease sunShadow,patterns;
         BlockViews blocks;
         Buffer vb;
         std::shared_ptr<StreamTicket> ticket;
@@ -1167,7 +1219,7 @@ public:
                                     BlockReader* blocks=nullptr,StreamReader* streams=nullptr,
                                     const std::vector<Snapshot>* surfaces=nullptr,LightReader* reflections=nullptr,
                                     LightReader* maps=nullptr,LightReader* normals=nullptr,LightReader* shadows=nullptr,
-                                    LightReader* sun=nullptr) {
+                                    LightReader* sun=nullptr,LightReader* patterns=nullptr) {
         LightViews result;
         for(const auto& draw:batch) if(auto& m=draw.material; m && m->refractive && m->mirror) {
             LightReader temporary;
@@ -1193,6 +1245,9 @@ public:
                 const auto& t=draw.vertexSample->field;
                 if(t->blocks && seen.emplace(t.get()).second) images.push_back(t);
             }
+            for(const auto& draw:packet) if(draw.authored && draw.authored->extra)
+                for(const auto& t:draw.authored->extra->maps)
+                    if(t && t->blocks && seen.emplace(t.get()).second) images.push_back(t);
             for(const auto& draw:packet) if(draw.material) for(const auto& t:draw.material->textures) {
                 if(t && t->blocks && seen.emplace(t.get()).second) images.push_back(t);
                 if(!t || !t->light) continue;
@@ -1235,6 +1290,10 @@ public:
                 auto& map=sun?*sun:spare;
                 if(ticket.shadow && map.open(device,ticket.shadow,ticket.shadowWidth,ticket.shadowHeight,DXGI_FORMAT_R16_UNORM) &&
                    map.copy(ctx)) result.sunShadow=map.view();
+                LightReader patternBackup;
+                auto& sheet=patterns?*patterns:patternBackup;
+                if(ticket.patterns && sheet.open(device,ticket.patterns,LightPatterns::width,ticket.patternHeight,DXGI_FORMAT_R8G8B8A8_UNORM) &&
+                   sheet.copy(ctx)) result.patterns=sheet.view();
             } catch(...) {} // Optional light evidence must never invalidate the surface.
         }
         return result;
@@ -1273,6 +1332,8 @@ public:
         }
         draws_.clear();
         projections_.reset(canOffset_ && allowPacking);
+        normalRows_.reset(canOffset_ && allowPacking);
+        ordinaryNormals_=0;
         saved_={};
         rolling_={};
         still_={};
@@ -1290,7 +1351,7 @@ public:
         intervalCount_=visibleIntervals_=visibleInputs_=0;
         intervalInputs_={};firstPair_=0;
         mirror_=std::move(lights.mirror);
-        lighting_={};normals_.reset();sunShadow_.reset();lamps_.reset();field_={};
+        lighting_={};normals_.reset();sunShadow_.reset();patterns_.reset();lamps_.reset();field_={};
 #ifdef GW2VR_EYE_AUDIT
         surfaceErrors_.clear();
 #endif
@@ -1426,6 +1487,7 @@ public:
                     if(owner.Get()==device) {
                         normals_=std::move(lights.normals);
                         sunShadow_=std::move(lights.sunShadow);
+                        patterns_=std::move(lights.patterns);
                         lamps_=lights.source->normals;
                         field_=lights.source->normals->field;
                     }
@@ -1477,6 +1539,7 @@ public:
         hasPoseLabels_=label!=0;
         if(hasPoseLabels_) poses_.prepare(device);
         projections_.reserve(device);
+        normalRows_.reserve(device);
         auto finishImages=[&] {
             images_=cache.views.size();
             if(prices_.seal(payload_-std::min(payload_,fieldPayload_)))
@@ -2318,6 +2381,7 @@ public:
     const LightField& field() const noexcept {return field_;}
     const std::shared_ptr<const NormalTicket>& lamps() const noexcept {return lamps_;}
     ID3D11ShaderResourceView* sunShadow() const noexcept {return sunShadow_?sunShadow_->srv.Get():nullptr;}
+    ID3D11ShaderResourceView* lightPatterns() const noexcept {return patterns_?patterns_->srv.Get():nullptr;}
     ID3D11ShaderResourceView* normals() const noexcept {return normals_?normals_->srv.Get():nullptr;}
     ID3D11ShaderResourceView* primaryLight() const noexcept {return lighting_.source?lighting_.source->srv.Get():nullptr;}
     unsigned failed() const { return failed_; }
@@ -2456,14 +2520,14 @@ public:
         return submission_.draws;
     }
     ID3D11ShaderResourceView* drawReference(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,
-                  UINT w,UINT h,const Eye& eye,NeutralLight* stable) {
+                  UINT w,UINT h,const Eye& eye,NeutralLight* stable,ID3D11ShaderResourceView** directions=nullptr) {
         measuredPoses_=false;
         referenceLens_={};
         const bool tag=hasPoseLabels_ && sourcePose_.prepare(device_.Get(),w,h);
         poses_.begin(true);
         if(!tag) hasPoseLabels_=false; // No repeat reference work on unsupported devices.
         draw(ctx,rt,w,h,eye,false,true,false,false,stable,false,{},nullptr,
-             nullptr,nullptr,nullptr,false,false,tag);
+              nullptr,nullptr,nullptr,false,false,tag,nullptr,{},directions);
         if(!tag) return depthView();
         // The tagged reference already has separate storage. Keep the
         // ordinary eye depth available for reflection and stereo draws.
@@ -2472,10 +2536,11 @@ public:
         return sourcePose_.depth();
     }
     void drawEye(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
-                 bool supplemental,bool history,NeutralLight* stable,scenery::SurfaceMask markLive={}) {
+                 bool supplemental,bool history,NeutralLight* stable,scenery::SurfaceMask markLive={},
+                 ID3D11ShaderResourceView** directions=nullptr) {
         poses_.begin(false);
         draw(ctx,rt,w,h,eye,false,true,supplemental,history,stable,false,{},nullptr,
-             nullptr,nullptr,nullptr,false,true,false,nullptr,markLive);
+             nullptr,nullptr,nullptr,false,true,false,nullptr,markLive,directions);
     }
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
               bool untextured=false,bool reuseState=true,bool includeSupplemental=false,bool includeMerged=true,
@@ -2483,7 +2548,9 @@ public:
               SceneInput scene={},ID3D11ShaderResourceView* softDepth=nullptr,
               const Refraction* transmission=nullptr,const ReflectionPlane* reflected=nullptr,
               ID3D11DepthStencilView* privateDepth=nullptr,bool integratedSky=false,bool refreshPose=false,
-              bool tagSource=false,const DrawLabels* labelled=nullptr,scenery::SurfaceMask markLive={}) {
+              bool tagSource=false,const DrawLabels* labelled=nullptr,scenery::SurfaceMask markLive={},
+              ID3D11ShaderResourceView** directions=nullptr) {
+        if(directions) *directions=nullptr;
         // The scene itself and everything checked against the game's own
         // image stay in place. In the eyes the player is at the seat.
         const auto* ride=(refreshPose || effectsOnly || transmission) && !privateDepth && !reflected && !tagSource ?
@@ -2639,6 +2706,9 @@ public:
         // its rounding near the waterline. Only project ordinary eyes.
         auto* projected=ranged && !effectsOnly && !transmission && !privateDepth && !reflected ?
             projections_.upload(ctx,eye) : nullptr;
+        EyeNormals::Visible<Call> visible[NormalMatch::limit];
+        UINT normalCount=0;
+        const bool collect=directions && projected && normalRows_.size() && !labelled;
         DriverCalls::Count calls;
         auto submit=[&](const std::vector<Call>& packet,const CameraDelta& pose,const Angle* angle,
                         const CameraDelta* toAvatar=nullptr,bool expired=false,bool rolling=false) {
@@ -2751,6 +2821,11 @@ public:
                 if(effectsOnly && call.particle.group) ++submission_.particleCalls;
                 auto updated=refreshPose && !merged ?
                     animation_.lookup(call.animationSlot,call.animationBytes) : PoseContinuity::Binding{};
+                if(updated && projected && call.authored && !call.rider && !call.animatedVertices &&
+                   !call.skinned && !particle && !tagSource && !animation_.priority(call.animationSlot)) {
+                    const auto* row=animation_.stationaryRows(call.animationSlot,call.animationBytes,updated);
+                    if(projections_.unchanged(call.projected,row,call.animationBytes)) updated={};
+                }
                 ID3D11Buffer* stream=nullptr;
                 if(updated && (call.animatedVertices || updated.slice->vertexBytes)) {
                     if(call.animatedVertices==updated.slice->vertexBytes) stream=animation_.stream(*updated.slice);
@@ -2965,15 +3040,31 @@ public:
 #ifdef GW2VR_EYE_AUDIT
                 if(ownership) ownership->bind(ctx,call,merged);
 #endif
+                UINT submitted=1;
                 if(call.perInstance) {
                     const bool extend=call.extraInstances && includeMerged && !merged && !privateDepth &&
                         instanceTime_>=call.oldestInstance &&
                         instanceTime_-call.oldestInstance<=scenery::InstancePlan::lifetime;
                     const auto n=call.instanceCount+(extend?call.extraInstances:0);
                     ctx->DrawIndexedInstanced(call.count,n,call.firstIndex,0,0);
+                    submitted=n;
                 }
                 else if(particle) ctx->DrawIndexed(particle->count,0,0);
                 else ctx->DrawIndexed(call.count,call.firstIndex,0);
+                const bool eligible=direct && !particle && call.authored;
+#ifdef GW2VR_FRAME_AUDIT
+                if(directions) {
+                    submission_.reserved=normalRows_.size();
+                    submission_.submitted+=eligible;
+                    if(eligible) submission_.drawnInstances+=submitted;
+                    if(call.perInstance) {
+                        if(merged) submission_.mergedInst+=submitted;
+                        else submission_.ordinary+=submitted;
+                    }
+                }
+#endif
+                if(collect && eligible && normalCount<NormalMatch::limit)
+                    visible[normalCount++]={&call,submitted};
                 submission_.placed+=call.singlePlacement;
                 submission_.split+=call.splitVertices;
                 submission_.mapped+=bool(call.vertexMap.texture);
@@ -3062,6 +3153,11 @@ public:
         ctx->PSSetShaderResources(0,16,blank);
         ctx->GSSetShader(nullptr,nullptr,0);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        if(normalCount) {
+            *directions=eyeNormals_.draw(device_.Get(),ranged.Get(),w,h,opaqueTarget,normalRows_.upload(ctx,eye),
+                                         visible,normalCount,raster_);
+            ctx->OMSetDepthStencilState(depthState_.Get(),0);
+        }
         if(destination) {
             ctx->CopySubresourceRegion(destination.Get(),0,0,0,0,encoded_.Get(),0,nullptr);
             ++submission_.eyeCopies;

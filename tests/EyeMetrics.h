@@ -5,6 +5,7 @@
 #include <d3d11.h>
 #ifdef GW2VR_SIM_EYE_PAIRS
 #include <fstream>
+#include "CaptureStorage.h"
 #endif
 #include <wrl/client.h>
 #include <bitset>
@@ -138,6 +139,7 @@ public:
         const auto& f=eyes_[eye];
         if(f.rgb.empty()) return;
         static_assert(sizeof(RGB)==3);
+        if(!audit::storage::reserve(4096+f.rgb.size()*3)) return;
         const auto path=std::string(GW2VR_SIM_EYE_PAIRS)+"pose"+std::to_string(pose)+(eye?"-R.ppm":"-L.ppm");
         std::ofstream file(path,std::ios::binary|std::ios::trunc);
         file<<"P6\n"<<f.width<<" "<<f.height<<"\n255\n";

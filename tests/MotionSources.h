@@ -1,4 +1,5 @@
 #pragma once
+#include "CaptureStorage.h"
 #ifdef GW2VR_FRAME_AUDIT
 #include "BoomClearance.h"
 #include "CameraTrack.h"
@@ -30,7 +31,7 @@ struct MotionSources {
         }
         void save() noexcept {
             static unsigned count=0;
-            if(!stamp || count>=4096)return;
+            if(!stamp || count>=4096 || !storage::reserve(sizeof stamp+sizeof ray+sizeof values))return;
             FILE* f=nullptr;
             if(!fopen_s(&f,GW2VR_AUDIT_DIR "sweeps.bin","ab") && f) {
                 std::fwrite(&stamp,sizeof stamp,1,f);

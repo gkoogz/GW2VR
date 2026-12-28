@@ -48,6 +48,7 @@ void skyRays(Fixture& f,const std::string& prefix,const std::string& path,
             // 255 records full white. Reserve 2 for a non-sky output.
             coverage[j]=static_cast<unsigned char>(g==255 && b==255 ? (r==0?1 : r<3?3 : r) : 2);
         }
+        reserveExport(4096+coverage.size());
         std::ofstream out(path+std::to_string(side)+".pgm",std::ios::binary);
         out<<"P5\n"<<w<<" "<<w<<"\n255\n";
         out.write(reinterpret_cast<const char*>(coverage.data()),coverage.size());

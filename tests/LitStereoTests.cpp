@@ -2,6 +2,7 @@
 // samples use the exact 0.08 / eye-axial-metres convention of NativeStereo.
 #define GW2VR_TEST_MIRROR_INPUTS
 #include "LitStereo.h"
+#include "CaptureStorage.h"
 #include "HudDraw.h"
 #include "WorldSurface.h"
 #include "AvatarTrace.h"
@@ -32,6 +33,16 @@ constexpr uint32_t red=0xff0000ff,blue=0xffff0000,green=0xff00ff00,gray=0xff8080
                    yellow=0xff00ffff,cyan=0xffffff00;
 void expect(bool condition,const char* why) {
     if(!condition) throw std::runtime_error(why);
+}
+// All bulk exports use the same lease and accounting as the live recorder.
+// A normal synthetic test with no export never touches the data drive.
+void startExport(const std::filesystem::path& path) {
+    const auto output=std::filesystem::absolute(path).lexically_normal().string();
+    if(auto error=audit::storage::beginReplay(GW2VR_CAPTURE_ROOT,output.c_str()))
+        throw std::runtime_error(error);
+}
+void reserveExport(std::uint64_t bytes) {
+    expect(audit::storage::reserve(bytes),"Replay would exceed the recording or free-space limit");
 }
 struct Image {
     UINT w,h;
@@ -71,6 +82,7 @@ struct Fixture {
     Sample frame;
     const Sample* pointer{};
     const HudPlacement* control{};
+    std::vector<float>* inspectDepth{};
     float baseline{};
     std::vector<uint32_t> rgb=std::vector<uint32_t>(W*H,blue);
     std::vector<float> depth=std::vector<float>(W*H,.08f);
@@ -114,7 +126,7 @@ struct Fixture {
                  PanoramaStereo* panorama=nullptr,bool keepPrimary=false,SceneAngles* history=nullptr,
                  bool aerial=false,bool holesOnly=false,bool recover=false,bool dense=true,unsigned eyeIndex=2,bool skyOnly=false,
                  const uint32_t* initialPixels=nullptr,const std::string& depthOutput={},
-                 LitStereo::Layer layer=LitStereo::Layer::Combined) {
+                 LitStereo::Layer layer=LitStereo::Layer::Combined,ID3D11ShaderResourceView* directions=nullptr) {
         expect(eyeZ.size()==size_t(w)*h,"Incorrect test eye size");
         ComPtr<ID3D11ShaderResourceView> z;
         ComPtr<ID3D11DepthStencilView> dsv;
@@ -141,9 +153,9 @@ struct Fixture {
         bool drawn;
         if(history) drawn=history->draw(ctx.Get(),target.Get(),w,h,eye,z.Get(),fill,soften);
         else if(panorama) drawn=panorama->draw(ctx.Get(),target.Get(),w,h,eye,z.Get(),fill,soften,keepPrimary,skyOnly);
-        else drawn=lit.draw(ctx.Get(),target.Get(),w,h,eye,frame,z.Get(),fill,shade,soften,aerial,holesOnly,dsv.Get(),dense,eyeIndex,layer);
+        else drawn=lit.draw(ctx.Get(),target.Get(),w,h,eye,frame,z.Get(),fill,shade,soften,aerial,holesOnly,dsv.Get(),dense,eyeIndex,layer,{},{},directions);
         expect(drawn==accepted,"Lighting view validation");
-        if(!depthOutput.empty()) {
+        if(!depthOutput.empty() || inspectDepth) {
             // Reject any point the coverage pass replaced with nearer
             // geometry when comparing hidden-surface lighting offline.
             auto read=texture(w,h,DXGI_FORMAT_R32_TYPELESS,0);
@@ -151,18 +163,25 @@ struct Fixture {
             z->GetResource(&actual);
             ctx->CopyResource(read.Get(),actual.Get());
             D3D11_MAPPED_SUBRESOURCE data{};
-            std::ofstream file(depthOutput,std::ios::binary);
+            std::ofstream file;
+            if(!depthOutput.empty()) file.open(depthOutput,std::ios::binary);
+            if(inspectDepth) inspectDepth->resize(size_t(w)*h);
             check(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&data),"Read recovered depth");
-            for(UINT row=0;row<h;++row)
-                file.write(static_cast<const char*>(data.pData)+size_t(data.RowPitch)*row,w*sizeof(float));
+            for(UINT row=0;row<h;++row) {
+                auto* from=static_cast<const char*>(data.pData)+size_t(data.RowPitch)*row;
+                if(inspectDepth) std::memcpy(inspectDepth->data()+size_t(w)*row,from,w*sizeof(float));
+                if(!depthOutput.empty()) file.write(from,w*sizeof(float));
+            }
             ctx->Unmap(read.Get(),0);
-            file.close();
-            expect(bool(file),"Could not save recovered depth");
+            if(!depthOutput.empty()) {
+                file.close();
+                expect(bool(file),"Could not save recovered depth");
+            }
         }
         if(frame.effectColor)
             expect(lit.effects(ctx.Get(),target.Get(),w,h,eye,frame,z.Get()),"Effect dispatch failed");
         if(frame.displayCurve && drawn)
-            expect(lit.finishEye(ctx.Get(),target.Get(),w,h,frame),"Display response failed");
+            expect(lit.finishEye(ctx.Get(),target.Get(),w,h,frame,eye),"Display response failed");
         if(pointer) {
             const bool drawnPointer=lit.pointer(ctx.Get(),target.Get(),w,h,eye,frame.info.camera,*pointer,baseline,control);
             expect(drawnPointer==(pointer->info.cursorX>=0),"Wrong mouse visibility");
@@ -175,12 +194,13 @@ struct Fixture {
         expect(!output,"Eye target left bound");
         if(recover) {
             ComPtr<ID3D11UnorderedAccessView> uav;
-            ComPtr<ID3D11ShaderResourceView> src,native,extra;
+            ComPtr<ID3D11ShaderResourceView> src,native,extra,ownership;
             ctx->CSGetUnorderedAccessViews(0,1,&uav);
             ctx->CSGetShaderResources(1,1,&src);
             ctx->CSGetShaderResources(2,1,&native);
+            ctx->CSGetShaderResources(47,1,&ownership);
             ctx->PSGetShaderResources(4,1,&extra);
-            expect(!uav && !src && !native && !extra,"Coverage resources left bound");
+            expect(!uav && !src && !native && !extra && !ownership,"Coverage resources left bound");
         }
         for(UINT i=0;i<20u;++i) {
             ComPtr<ID3D11ShaderResourceView> resource;
@@ -794,6 +814,54 @@ void measuredLighting(Fixture& f) {
     f.frame=saved;
     std::puts("PASS: translated world observation survives binocular reveal and rejects unrelated depth and map changes.");
 }
+// When the camera is slightly higher, the pixels of a sloping floor
+// sample different distances even if the floor has not moved. Comparing
+// all four taps with a single depth used to leave a comb of missing rows.
+void historySlope(Fixture& f) {
+    const auto saved=f.frame;
+    auto& v=f.frame.info;
+    v.camera={};v.camera.front[2]=v.camera.up[1]=1;
+    v.camera.position[1]=30.61f;
+    v.sequence=71;v.generation=198;v.capturedMs=25000;
+    v.lens={1,.6f};v.zFar=100;
+    f.frame.separated=true;
+    constexpr uint32_t floor=0xff725339u;
+    const float focal=.5f*W;
+    std::vector<float> eye(W*H);
+    std::vector<uint32_t> raw(W*H,gray);
+    auto render=[&](float x) {
+        return f.render(pose(x),eye,true,true,W,H,false,true,nullptr,false,nullptr,
+                        false,true,false,true,0,false,raw.data());
+    };
+    for(unsigned y=0;y<H;++y) for(unsigned x=0;x<W;++x) {
+        const unsigned i=y*W+x;
+        const float t=(y+.5f-.5f*H)/focal;
+        eye[i]=t>.04f?.08f*t/3.f:0;
+        f.depth[i]=t>.04f?3.61f/(t*v.zFar):1;
+        f.rgb[i]=floor;
+        if(x>278 && x<308) {f.depth[i]=.03f;f.rgb[i]=red;}
+    }
+    f.upload();render(0);
+    ++v.sequence;v.capturedMs+=55;v.camera.position[1]=30;
+    std::fill(f.depth.begin(),f.depth.end(),.02f);
+    std::fill(f.rgb.begin(),f.rgb.end(),red);
+    f.upload();
+    for(float offset:{-.032f,.032f}) {
+        auto view=render(offset);
+        // Start above the one-sided slope limit. At row 167 both
+        // neighbours are 5.7% away in reciprocal depth. At row 222
+        // the gradient is only 1.4%. Both belong to the same plane.
+        for(int y=167;y<=222;++y) {
+            auto pixel=view.at(250,y);
+            for(int shift:{0,8,16})
+                expect(std::abs(int((pixel>>shift)&255)-int((floor>>shift)&255))<=2,
+                       "Stored rays accepted only some rows of the floor");
+            expect(view.at(293,y)==gray,"Stored foreground material spread over the floor");
+        }
+    }
+    f.frame=saved;
+    std::puts("PASS: each history ray tests the surface in its own perspective.");
+}
 void directionalReference(Fixture& f) {
     LightField::Source src{};
     src[0]={.25f,4,1.f/128,128};
@@ -946,8 +1014,83 @@ void lampLimit() {
 }
 // The sun's shadow maps leave the game's device at half their size when they are
 // large, whole when they are small, with the coarse far map below them.
+// A one-texel scroll on the shadow map must not change which world
+// texels survive the half-size transfer. No history is involved.
+void shadowGrid(Fixture& f) {
+    constexpr UINT n=1024,w=4*n;
+    const auto level=[](UINT x,UINT y) {return 0x150000u+(x&1u)*0x320000u+(y&1u)*0x880000u;};
+    std::vector<uint32_t> source(w*n);
+    for(UINT y=0;y<n;++y) for(UINT x=0;x<w;++x) source[y*w+x]=level(x,y);
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=w;d.Height=n;d.SampleDesc.Count=d.MipLevels=d.ArraySize=1;
+    d.Format=DXGI_FORMAT_R24G8_TYPELESS;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    D3D11_SUBRESOURCE_DATA input{source.data(),4*w,0};
+    ComPtr<ID3D11Texture2D> atlas;
+    ComPtr<ID3D11ShaderResourceView> view;
+    check(f.device->CreateTexture2D(&d,&input,&atlas),"Moving shadow map");
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.Format=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;sd.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
+    sd.Texture2D.MipLevels=1;
+    check(f.device->CreateShaderResourceView(atlas.Get(),&sd,&view),"Moving shadow view");
+    ComPtr<ID3D11Buffer> cb;
+    D3D11_BUFFER_DESC bd{};
+    bd.ByteWidth=sizeof(LightField::Source);bd.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+    check(f.device->CreateBuffer(&bd,nullptr,&cb),"Moving shadow projections");
+    SunShadow sun;
+    ComPtr<ID3D11Texture2D> read;
+    for(int frame=0;frame<4;++frame) {
+        LightField::Source map{};
+        map[14][1]=4;
+        for(unsigned j=0;j<4;++j) {
+            map[16+4*j][3]=float(-6102+int(j)+(frame&1))/w;
+            map[17+4*j][3]=float(4213+int(j>>1)-(frame>>1))/n;
+        }
+        f.ctx->UpdateSubresource(cb.Get(),0,nullptr,&map,0,0);
+        expect(sun.snapshot(f.ctx.Get(),cb.Get()),"Projection was not captured");
+        // The game is free to overwrite its buffer after the light draw.
+        LightField::Source blank{};
+        f.ctx->UpdateSubresource(cb.Get(),0,nullptr,&blank,0,0);
+        f.ctx->CSSetConstantBuffers(1,1,cb.GetAddressOf());
+        bool aligned=false;
+        const bool have=frame!=3;
+        auto* out=sun.convert(f.ctx.Get(),view.Get(),nullptr,have,&aligned);
+        expect(out && aligned==have,"Alignment leaked across a missing projection");
+        ComPtr<ID3D11Buffer> after;
+        f.ctx->CSGetConstantBuffers(1,1,&after);
+        expect(after==cb,"Conversion left its private projection bound");
+        if(!read) {
+            out->GetDesc(&d);
+            d.Usage=D3D11_USAGE_STAGING;d.BindFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            check(f.device->CreateTexture2D(&d,nullptr,&read),"Read moving atlas");
+        }
+        f.ctx->CopyResource(read.Get(),out);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(f.ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&m),"Map moving atlas");
+        int worst=0;
+        for(UINT j=0;j<4;++j) {
+            const float u=map[16+4*j][3],v=map[17+4*j][3];
+            UINT x=have?(int(u*w)&1):1,y=have?(int(v*n)&1):1;
+            for(UINT p:{0u,13u,511u}) {
+                const auto* row=reinterpret_cast<const uint16_t*>(static_cast<const uint8_t*>(m.pData)+m.RowPitch*p);
+                const int expected=int(std::lround(level(x,y)/16777215.*65535));
+                worst=std::max(worst,std::abs(int(row[j*n/2+p])-expected));
+            }
+            if(have) {
+                const float ex=(SunShadow::projectedOffset(u,w)-u)*w+x;
+                const float ey=(SunShadow::projectedOffset(v,n)-v)*n+y;
+                if(std::abs(ex-.5f)>.002f || std::abs(ey-.5f)>.002f) worst=9999;
+            }
+        }
+        f.ctx->Unmap(read.Get(),0);
+        expect(worst<=1,"Shadow samples or projected centres changed parity when the map scrolled");
+    }
+    ID3D11Buffer* empty=nullptr;
+    f.ctx->CSSetConstantBuffers(1,1,&empty);
+    expect(SunShadow::projectedOffset(.25f/w,w)==.25f/w,"Fractional projection was snapped");
+    std::puts("PASS: world-locked sample centres on all four cascades, signed scroll and missing-buffer fallback.");
+}
 void smallerShadow(Fixture& f) {
-    for(const UINT width:{4096u,2048u}) {
+    for(const UINT width:{4096u,2048u,1024u}) {
         constexpr UINT height=64;
         const auto depth=[](UINT x,UINT y) {return (x*37+y*101)%65536*256u;}; // of 24 bits, exact in 16
         std::vector<uint32_t> texels(width*height);
@@ -973,7 +1116,8 @@ void smallerShadow(Fixture& f) {
         expect(out,"The shadow maps were not converted");
         D3D11_TEXTURE2D_DESC o{};out->GetDesc(&o);
         const UINT part=width>=4096?2:1;
-        expect(o.Width==width/part && o.Height==height/part+vr::SunShadow::farSide,"Wrong size of the shadow maps");
+        expect(o.Width==(std::max)(width/part,2*vr::SunShadow::farSide) &&
+               shadow.nearColumns()==width/part && o.Height==height/part+vr::SunShadow::farSide,"Wrong size of the shadow maps");
         o.Usage=D3D11_USAGE_STAGING;o.BindFlags=o.MiscFlags=0;o.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         ComPtr<ID3D11Texture2D> read;
         check(f.device->CreateTexture2D(&o,nullptr,&read),"Read shadow maps");
@@ -988,6 +1132,20 @@ void smallerShadow(Fixture& f) {
         f.ctx->Unmap(read.Get(),0);
         std::printf("Shadow maps %u wide: kept at %u, largest error %d of 65535, far mean %d, spread %d.\n",width,width/part,worst,mean,spread);
         expect(worst<=1 && std::abs(mean-16384)<=1 && std::abs(spread-6554)<=2,"The shadow maps were changed on the way");
+        if(width==1024) {
+            expect(!shadow.convert(f.ctx.Get(),nullptr,nullptr),"Absent inputs returned a stale map");
+            out=shadow.convert(f.ctx.Get(),nullptr,farView.Get());
+            expect(out && !shadow.nearColumns(),"No world map without a close atlas");
+            out->GetDesc(&o);
+            expect(o.Width==2048 && o.Height==1024,"World map has stale rows");
+            o.Usage=D3D11_USAGE_STAGING;o.BindFlags=o.MiscFlags=0;o.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            check(f.device->CreateTexture2D(&o,nullptr,read.ReleaseAndGetAddressOf()),"Read world map");
+            f.ctx->CopyResource(read.Get(),out);
+            check(f.ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&m),"Read world map");
+            const bool stored=std::abs(at(0,0)-16384)<=1 && std::abs(at(2047,1023)-6554)<=2;
+            f.ctx->Unmap(read.Get(),0);
+            expect(stored,"World map alone has wrong moments or offset");
+        }
     }
 }
 // A lamp beside a wall, and a figure in front of the wall that only the game's
@@ -1033,36 +1191,59 @@ void lampBehind(Fixture& f) {
     check(f.device->CreateTexture2D(&d,&data,&image),"Shadow map");
     check(f.device->CreateShaderResourceView(image.Get(),nullptr,&shadow),"Shadow map");
     float sunlight=1.2f;
+    bool sunOnly=false;
+    bool contact=false,readCentre=false;
+    UINT readX=W/2;
     bool cone=false; // the lamp shines aside, only a part of the wall lies in its cone
+    bool shutter=false;
+    ID3D11ShaderResourceView* patterns=nullptr;
     auto light=[&](float x,float y,bool shadows,int channel) {
         const float wx=x*10,wy=y*10; // metres on the wall
         float sum=.5f+sunlight*(shadows && wx<0?0.f:1.f);
         const float dist=std::sqrt(wx*wx+wy*wy+1);
-        sum+=std::array<float,3>{2.4f,1.6f,.8f}[channel]*std::clamp((3-dist)/2,0.f,1.f)/dist*
-            (cone?std::clamp((.6f*wx+.8f)/dist*4-2.8f,0.f,1.f):1.f);
+        if(!sunOnly) sum+=std::array<float,3>{2.4f,1.6f,.8f}[channel]*std::clamp((3-dist)/2,0.f,1.f)/dist*
+            (cone?std::clamp((.6f*wx+.8f)/dist*4-2.8f,0.f,1.f):1.f)*(shutter && wx<0?0.f:1.f);
         return std::clamp(sum*.25f,0.f,1.f);
     };
     constexpr float neutral=38.f/255;
     constexpr int plain=0x50;
     float follows=1; // the share of the colour that is not haze
-    auto finished=[&](float l) {return int(std::lround(std::clamp(plain*(1+follows*(l/neutral-1)),0.f,255.f)));};
+    float exposure=1,edge=1;
+    bool widerEye=false,nearEdge=false,tilted=false;
+    ComPtr<ID3D11ShaderResourceView> directions,replayNormals;
+    uint32_t sourceNormal=0xff808000;
+    float captureZ=10;
+    auto finished=[&](float l) {return int(std::lround(std::clamp(plain*(1+follows*(exposure*l/neutral-1)),0.f,255.f)));};
     auto test=[&](const std::shared_ptr<const NormalTicket>& records,ID3D11ShaderResourceView* maps,bool on) {
         vr::LiveSwitch::set("true-light",on);
         auto& info=f.frame.info;
         info.camera={};info.camera.front[2]=info.camera.up[1]=1;
         ++info.sequence;++info.generation;info.capturedMs+=100;
         f.frame.separated=true;
-        std::vector<uint32_t> seen(W*H),raw(W*H,0xff000000u|plain*0x10101u),normal(W*H,0xff808000);
+        std::vector<uint32_t> seen(W*H),raw(W*H,0xff000000u|plain*0x10101u),normal(W*H,sourceNormal);
         std::vector<float> reference(W*H,.008f),eyeZ(W*H,.008f);
         auto figure=[](UINT x,UINT y){return x>=W/2-30 && x<W/2+30 && y>=H/2-60 && y<H/2+60;};
+        // Small local shadows right at the measurement rays. The
+        // shadow atlas shows sun on the revealed wall itself.
+        auto speck=[](UINT v,UINT extent) {
+            const auto n=(extent+7)/8;
+            for(unsigned j:{2u,5u}) {
+                unsigned cell=v*n/extent;
+                if(v==unsigned((cell+(j+.5f)/8)*extent/n)) return true;
+            }
+            return false;
+        };
         for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
             const auto i=y*W+x;
             const float tx=2*(x+.5f)/W-1,ty=.6f*(1-2*(y+.5f)/H);
             uint32_t l=0,c=0;
             for(int k=0;k<3;++k) {
-                const float v=light(tx,ty,maps!=nullptr,k);
+                const bool inShade=contact && tx>0 && speck(x,W) && speck(y,H);
+                const float v=inShade?.125f:light(tx,ty,maps!=nullptr,k);
                 l|=uint32_t(std::lround(v*255))<<(16-8*k); // BGRA
-                c|=uint32_t(finished(v))<<(8*k);
+                int code=finished(v);
+                if(widerEye && tx<-.89f) code=int(std::lround(edge*code));
+                c|=uint32_t(code)<<(8*k);
             }
             f.rgb[i]=c|0xff000000;seen[i]=l;f.depth[i]=.1f;
             if(figure(x,y)) {f.rgb[i]=0xff000000;f.depth[i]=.025f;reference[i]=.032f;seen[i]=0;}
@@ -1076,11 +1257,36 @@ void lampBehind(Fixture& f) {
         expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
             ComPtr<ID3D11Resource> out;rt->GetResource(&out);
             f.ctx->UpdateSubresource(out.Get(),0,nullptr,raw.data(),W*4,0);
-            return z.Get();
-        },ShineInput::from(field,b.Get(),a.Get(),pose(0),0,neutral).with(records,maps)),"Lamp test reference");
-        const auto view=f.render(pose(0),eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
-                                 false,true,false,true,0,false,raw.data());
+            return LitStereo::ReferenceBuffers(z.Get(),replayNormals.Get());
+        },ShineInput::from(field,b.Get(),a.Get(),pose(0),0,neutral).with(records,maps,patterns)),"Lamp test reference");
+        auto camera=pose(0);
+        if(widerEye) {
+            camera.left=-1.75f;camera.right=1.25f;
+            // The eye sees a plane ten metres away. Walk that plane
+            // through the game camera without changing the illumination.
+            camera.position[2]=10-captureZ;
+        }
+        const auto view=f.render(camera,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                                 false,true,false,true,0,false,raw.data(),{},LitStereo::Layer::Combined,directions.Get());
+        if(readCentre) return double((view.at(readX,H/2)>>8)&255);
         double sum=0;int n=0;
+        if(widerEye) {
+            // An unrelated local change at the desktop border is visible
+            // *there*. It must not stretch over the unseen continuation.
+            // x=125 is the left edge in this eye. Test the adjacent
+            // unobserved strip separately from the distant continuation.
+            const UINT first=nearEdge?113u:6u,last=nearEdge?123u:65u;
+            for(UINT y=50;y<H-50;y+=3) for(UINT x=first;x<last;x+=2) {
+                const auto c=view.at(x,y);
+                const float tx=camera.left+(camera.right-camera.left)*(x+.5f)/W;
+                const float ty=.6f*(1-2*(y+.5f)/H);
+                for(int k=0;k<3;++k) {
+                    const auto expected=tilted && y<H/2?.5f*.25f:light(tx,ty,maps!=nullptr,k);
+                    sum+=std::abs(int((c>>(8*k))&255)-finished(expected));++n;
+                }
+            }
+            return sum/n;
+        }
         for(UINT y=H/2-54;y<H/2+54;y+=3) for(UINT x=W/2-27;x<W/2+27;x+=3) {
             const float tx=2*(x+.5f)/W-1,ty=.6f*(1-2*(y+.5f)/H);
             if(maps && std::abs(tx*10)<.6f) continue; // the soft edge of the shadow
@@ -1092,6 +1298,56 @@ void lampBehind(Fixture& f) {
     const std::shared_ptr<const NormalTicket> shadowed=std::make_shared<NormalTicket>(shaded);
     const double guess=test(ticket,nullptr,false),known=test(ticket,nullptr,true);
     const double guessShade=test(shadowed,shadow.Get(),false),knownShade=test(shadowed,shadow.Get(),true);
+    // Close shadows off. The game still supplies a wrapping world map.
+    // A move across a tile boundary changes the integer part of both UVs.
+    // The lighting on the wall behind the foreground figure must stay put.
+    auto world=std::make_shared<NormalTicket>(*ticket);
+    world->sun[1]=shaded.sun[16];world->sun[2]=shaded.sun[17];world->sun[3]=shaded.sun[18];
+    world->worldAddress=SunShadow::Address::Wrap;
+    world->shadowWidth=2048;world->shadowHeight=1024;
+    d.Width=2048;d.Height=1024;
+    map.assign(d.Width*d.Height,0);
+    for(UINT y=0;y<d.Height;++y) for(UINT x=512;x<1024;++x) map[y*d.Width+x]=65535;
+    data={map.data(),d.Width*2,0};
+    ComPtr<ID3D11Texture2D> worldImage;
+    ComPtr<ID3D11ShaderResourceView> worldMap;
+    check(f.device->CreateTexture2D(&d,&data,&worldImage),"World moments");
+    check(f.device->CreateShaderResourceView(worldImage.Get(),nullptr,&worldMap),"World moments view");
+    const double mid=test(world,worldMap.Get(),true);
+    world->sun[1][3]+=1;world->sun[2][3]-=2;
+    const double tiled=test(world,worldMap.Get(),true);
+    world->worldAddress=SunShadow::Address::LitOutside;
+    const double untiled=test(world,worldMap.Get(),true);
+    std::printf("Occluded wall, world map alone: %.2f in tile, %.2f across tiles, %.2f ignoring repeat. ",mid,tiled,untiled);
+    expect(mid<6 && tiled<6 && std::abs(mid-tiled)<1 && tiled<untiled*.5,
+           "World shadows changed across whole tiles with no close shadows");
+    // The lamp projects a half-mask on the wall hidden from the game.
+    // Other tiles are bright green so an incorrect offset is conspicuous.
+    auto projected=std::make_shared<NormalTicket>(*ticket);
+    projected->patternHeight=LightPatterns::side;
+    projected->projections.resize(1);
+    const float projection[12]{.5f/(12*unit),0,0,.5f,0,0,0,.5f,0,0,0,1};
+    expect(LightPatterns::describe(projected->projections[0],2,LightPatterns::side,projection),"Lamp projection");
+    d.Width=LightPatterns::width;d.Height=LightPatterns::side;d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    std::vector<UINT> colors(d.Width*d.Height,0xff00ff00u);
+    for(UINT y=0;y<d.Height;++y) for(UINT x=0;x<LightPatterns::side;++x)
+        colors[y*d.Width+2*LightPatterns::side+x]=x<LightPatterns::side/2?0xff000000u:0xffffffffu;
+    data={colors.data(),d.Width*4,0};
+    ComPtr<ID3D11Texture2D> sheet;
+    ComPtr<ID3D11ShaderResourceView> view;
+    check(f.device->CreateTexture2D(&d,&data,&sheet),"Lamp mask");
+    check(f.device->CreateShaderResourceView(sheet.Get(),nullptr,&view),"Lamp mask view");
+    shutter=true;
+    const double bare=test(projected,nullptr,true);
+    patterns=view.Get();
+    const double pattern=test(projected,nullptr,true);
+    patterns=nullptr;
+    const double gone=test(projected,nullptr,true);
+    shutter=false;
+    const double plainAgain=test(ticket,nullptr,true);
+    std::printf("Lamp mask behind figure: uniform %.2f, projection %.2f, missing %.2f, plain %.2f. ",bare,pattern,gone,plainAgain);
+    expect(pattern<4 && pattern<bare*.5 && std::abs(gone-bare)<1 && plainAgain<4,
+           "Missing, stale or misplaced projection behind the foreground silhouette");
     cone=true;
     auto aimed=*ticket;
     aimed.lamps[0].axis[0]=.6f*4;aimed.lamps[0].axis[2]=.8f*4;aimed.lamps[0].open=-2.8f;
@@ -1108,6 +1364,115 @@ void lampBehind(Fixture& f) {
     vr::LiveSwitch::set("light-rest",true);
     const double carried=test(without,nullptr,true),still=test(ticket,nullptr,true),shadeStill=test(shadowed,shadow.Get(),true);
     std::printf("Unknown lamp: %.1f without the rest, %.1f with it, guessed %.1f; known lamp %.1f, shadow %.1f. ",dark,carried,guess,still,shadeStill);
+    // A blade rasterised in the reference grid can own the same subpixel
+    // address as a sunlit surface in another grid. Its direction must not
+    // teach a bright, missing lamp to the lit wall between the two eyes.
+    sunOnly=true;
+    const double noFill=test(without,nullptr,true);
+    std::vector<uint32_t> wrongFace(W*H,0xff8080ff); // +X in RGBA8
+    replayNormals=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,wrongFace.data());
+    const double spur=test(without,nullptr,true);
+    sunOnly=false;
+    const double crossed=test(ticket,nullptr,true);
+    const double crossedLamp=test(without,nullptr,true);
+    replayNormals.Reset();
+    sourceNormal=0; // cleared source buffer
+    const double invalid=test(ticket,nullptr,true);
+    sourceNormal=0xff808000;
+    std::printf("Misregistered reference normal, known %.2f / unknown %.2f / clear %.2f. ",crossed,crossedLamp,invalid);
+    std::printf("Sunlit background, correct %.2f / neighbour %.2f. ",noFill,spur);
+    expect(noFill<4 && std::abs(noFill-spur)<1 && std::abs(crossed-still)<1 && std::abs(crossedLamp-carried)<1 && invalid<4,
+           "A neighbouring direction changed the recovered lamp or a clear normal defeated the fallback");
+    auto day=std::make_shared<NormalTicket>(shaded);
+    day->lamps.clear();
+    sunOnly=true;
+    const double open=test(day,shadow.Get(),true);
+    contact=true;
+    const double leaves=test(day,shadow.Get(),true);
+    contact=sunOnly=false;
+    std::printf("Local shadow on a revealed wall, clear %.2f / leaves %.2f. ",open,leaves);
+    expect(open<6 && leaves<open+4,"A few local contact shadows darkened the exposed wall");
+    // Behind the occluder a single lit blade crosses the columns
+    // of the sparse lighting pass. Even when the two estimate rays see
+    // different shading normals, the blade's own normal is known.
+    readCentre=sunOnly=true;
+    vr::LiveSwitch::set("light-rest",false);
+    readX=W/2+1;
+    const bool oldHalf=vr::switches::halfEstimates.on();
+    auto stripe=[&](bool narrow,bool half,bool lit) {
+        vr::LiveSwitch::set("half-estimates",half);
+        std::vector<uint32_t> faces(W*H,0xff008080u); // -Z
+        for(UINT y=0;y<H;++y) for(UINT x=W/2-8;x<W/2+8;++x)
+            if(!lit || (narrow && x!=readX)) faces[y*W+x]=0xff8080ffu; // +X
+        directions=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,faces.data());
+        return test(day,nullptr,true);
+    };
+    const double narrowFull=stripe(true,false,true),broad=stripe(false,true,true);
+    const double narrowHalf=stripe(true,true,true),darkBlade=stripe(true,true,false);
+    directions.Reset();
+    readX=W/2;
+    vr::LiveSwitch::set("half-estimates",oldHalf);
+    vr::LiveSwitch::set("light-rest",true);
+    readCentre=sunOnly=false;
+    std::printf("Narrow sunlit blade full %.0f, sparse %.0f, wide %.0f and dark %.0f. ",
+                narrowFull,narrowHalf,broad,darkBlade);
+    expect(narrowFull-darkBlade>60 && std::abs(narrowFull-narrowHalf)<5 && std::abs(narrowHalf-broad)<5,
+           "The sparse light estimate replaced a blade's shading normal with that of its neighbours");
+    // The side of a cascade has a second seam. The first depth
+    // map puts this receiver in shade and the next has full sun.
+    // A millimetre of sway must not switch the entire radial blend on
+    // and off. Two decimetres either way must retain each map's weight.
+    auto seam=std::make_shared<NormalTicket>(*day);
+    seam->sun[14][1]=2;
+    seam->sun[15][0]=3.3f*unit;
+    seam->sun[15][1]=100*unit;
+    for(int i=0;i<2;++i) {
+        seam->sun[16+4*i]={0,0,0,.25f+.5f*i};
+        seam->sun[17+4*i]={0,0,0,.5f};
+        seam->sun[18+4*i]={0,0,0,.5f};
+    }
+    readCentre=sunOnly=true;
+    vr::LiveSwitch::set("light-rest",false);
+    const auto crossing=[&](float offset) {
+        // The camera is at zero. Centre c such that (c-hit) dot c is zero.
+        const float z=5+std::sqrt(25-9+3*10.f/W);
+        seam->sun[32]={3*unit,0,(z+offset)*unit,0};
+        return test(seam,shadow.Get(),true);
+    };
+    const double start=crossing(-.2f),enter=crossing(-.001f);
+    const double leave=crossing(.001f),end=crossing(.2f);
+    readCentre=sunOnly=false;
+    vr::LiveSwitch::set("light-rest",true);
+    std::printf("Shadow handoff %.0f / %.0f / %.0f / %.0f. ",start,enter,leave,end);
+    expect(start-end>50 && std::abs(enter-leave)<10 && enter>leave-2 &&
+           enter<start-10 && leave>end+10,"A moving cascade cut through a stationary surface");
+    // The back of the near cascade can be visible only to the eye.
+    // Cross its outer radius on the shadowed side, perpendicular to
+    // the sun ray. A hard transition would exchange both entire maps.
+    readCentre=sunOnly=true;
+    vr::LiveSwitch::set("light-rest",false);
+    const auto rear=[&](float offset) {
+        seam->sun[32]={(3.3f+offset+10.f/W)*unit,-6.f/H*unit,10*unit,0};
+        return test(seam,shadow.Get(),true);
+    };
+    const double inside=rear(-.6f),part=rear(-.165f),nearEdgeIn=rear(-.001f);
+    const double nearEdgeOut=rear(.001f),outside=rear(.6f);
+    // Rightmost centre of cascade 0, then half a pixel on. The
+    // comparison including linear filtering must not fetch the adjacent
+    // sunlit tile. At the bottom it must not fetch the far map.
+    seam->sun[16][3]=31.5f/64;
+    const double atRight=rear(-.6f);
+    seam->sun[16][3]=.5f;
+    seam->sun[17][3]=1;
+    const double atCorner=rear(-.6f);
+    readCentre=sunOnly=false;
+    vr::LiveSwitch::set("light-rest",true);
+    std::printf("Rear radius %.0f / %.0f / %.0f / %.0f / %.0f, border %.0f / %.0f. ",
+                inside,part,nearEdgeIn,nearEdgeOut,outside,atRight,atCorner);
+    expect(std::abs(atRight-inside)<4 && std::abs(atCorner-inside)<4,
+           "The shadow filter sampled a neighbouring shadow map");
+    expect(part>inside+20 && part<outside-20 && outside-inside>60 && std::abs(nearEdgeOut-nearEdgeIn)<8 &&
+           std::abs(nearEdgeOut-outside)<5,"The back rim of a shadow map switched between light and dark");
     // A cave: the game's record of the sun is there, but the sun is dark.
     src[54]={0,0,0,1};src[53]=src[55]={};
     LightField below;
@@ -1122,6 +1487,49 @@ void lampBehind(Fixture& f) {
     follows=.4f;
     const double misty=test(shadowed,shadow.Get(),false),mistyKnown=test(shadowed,shadow.Get(),true);
     std::printf("In haze guessed %.1f, worked out %.1f. ",misty,mistyKnown);
+    // The game can brighten a material as well as put haze in front of
+    // it. Exercise both independently, with and without a stray dark
+    // strip appearing and disappearing at the edge of the source.
+    widerEye=true;exposure=1.22f;follows=.68f;
+    const double bright=test(shadowed,shadow.Get(),true);
+    edge=.4f;
+    const double marked=test(shadowed,shadow.Get(),true);
+    nearEdge=true;
+    const double darkRim=test(shadowed,shadow.Get(),true);
+    edge=1.9f;
+    const double brightRim=test(shadowed,shadow.Get(),true);
+    std::printf("Beyond a dark / bright border: %.2f / %.2f. ",darkRim,brightRim);
+    expect(darkRim<20 && brightRim<20,
+           "A dark or bright border lit the unobserved wall directly beside it");
+    nearEdge=false;
+    edge=1;exposure=.78f;follows=1;
+    const double dimmed=test(shadowed,shadow.Get(),true);
+    std::printf("Outside the camera: %.2f brighter with haze, %.2f beside a dark strip, %.2f dimmed. ",bright,marked,dimmed);
+    expect(bright<4 && marked<5 && dimmed<4 && std::abs(bright-marked)<3,
+           "A change at the edge of the camera projected over the wall in the wider eye");
+    // A side-lit wall remains visible in the eye even behind the reference.
+    // The near clip, exact zero and negative depth must never turn it grey.
+    double worst=0;
+    for(float z:{.1f,.025f,.005f,0.f,-.1f,-6.f}) {
+        captureZ=z;
+        const double error=test(shadowed,shadow.Get(),true);
+        std::printf("z %.3f: %.2f. ",z,error);
+        worst=std::max(worst,error);
+    }
+    expect(worst<4,"The game-camera plane turned off the light on a surface in front of the eye");
+    // The wall's top half has an authored direction at right angles
+    // to its visible depth plane. Leave the bottom half without evidence.
+    // Beyond the desktop silhouette, both must keep their own lighting.
+    captureZ=10;exposure=1;tilted=true;
+    const double geometric=test(ticket,nullptr,true);
+    std::vector<uint32_t> card(W*H,0);
+    std::fill_n(card.begin(),W*(H/2),0x008080ff); // +X in RGBA8
+    directions=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,card.data());
+    const double authored=test(ticket,nullptr,true);
+    directions.Reset();tilted=false;
+    const double cleared=test(ticket,nullptr,true);
+    std::printf("Bent normals, geometry / authored / reset: %.2f / %.2f / %.2f. ",geometric,authored,cleared);
+    expect(geometric>36 && authored<4 && cleared<4,"Per-eye shading normal or missing-evidence fallback");
     std::printf("Wall behind a figure, mean error of 255: beside a lamp guessed %.1f, worked out %.1f. "
                 "Across a shadow's edge %.1f and %.1f.\n",guess,known,guessShade,knownShade);
     vr::LiveSwitch::set("true-light",before);
@@ -1191,13 +1599,21 @@ void stationaryReference(Fixture& f) {
     std::printf("Neutral reference, 30 hidden samples, max channel error %d/255.\n",worst);
     expect(worst<=3,"Head rotation changed the light on a hidden receiver");
     expect(f.lit.bandDraws==bands+1,"Repeated the sky and water survey during a head turn");
-    const auto survey=[&](LitStereo::Layer layer,unsigned n) {
+    // The time stamp alone cannot name the lighting. A new neutral
+    // reference, or glass separated from a combined surface, has its
+    // own set of sparse light samples. Reuse the unchanged view once.
+    const auto survey=[&](LitStereo::Layer layer,unsigned n,bool reuse=false) {
+        const auto recalls=vr::estimateUse.read.load();
+        const auto builds=vr::estimateUse.again.load();
         f.render(pose(0),eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
-                 false,true,false,true,1,false,raw.data(),{},layer);
+                 false,true,false,true,0,false,raw.data(),{},layer);
         expect(f.lit.bandDraws==bands+n,"Sky survey ignored a change of surface or refraction layer");
+        expect(vr::estimateUse.read==recalls+unsigned(reuse) &&
+               vr::estimateUse.again==builds+unsigned(!reuse),
+               "Lighting grid reused across a change of reference or layer");
     };
     survey(LitStereo::Layer::OpaqueBeforeRefraction,2);
-    survey(LitStereo::Layer::OpaqueBeforeRefraction,2);
+    survey(LitStereo::Layer::OpaqueBeforeRefraction,2,true);
     survey(LitStereo::Layer::Combined,3);
     f.frame.depth=f.input(DXGI_FORMAT_R32_FLOAT,f.depth.data());
     expect(!f.lit.hasReference(f.frame) && prepare() && calls==2,"Reused lighting for another depth surface");
@@ -1551,6 +1967,72 @@ void gamePixelDetail(Fixture& f) {
     expect(std::abs(glow-lit)<.10*lit,"A black material blew up or lost a measured glow");
     f.frame=saved;
 }
+// A leaf, almost edge-on in the desktop, spans a large area in the
+// raised eye. Minute motion changes which single desktop row describes
+// it. This glare on the neighbouring surface must not project over it.
+// The separate front-on test below checks that we do keep a real shadow.
+void obliqueFootprint(Fixture& f) {
+    const auto saved=f.frame;
+    const auto rgb=f.rgb;
+    const auto depths=f.depth;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=430;info.capturedMs=52000;info.generation=116;
+    info.zFar=100;f.frame.separated=true;
+    std::vector<float> reference(W*H),eyeZ(W*H);
+    std::vector<uint32_t> raw(W*H,0xff606060u);
+    std::vector<uint32_t> seen(W*H,0xff262626u),normal(W*H,0xff80ff80u);
+    LightField::Source src{};
+    src[0]={.25f,4,1.f/128,128};
+    src[7]={1.f/W,1.f/H,0,0};
+    src[8][0]=1;src[9][1]=.6f;src[10][3]=1;
+    src[11]={0,0,-.099f,.1f};
+    constexpr float neutral=38.f/255;
+    src[50][3]=src[51][3]=src[52][3]=neutral*4;
+    LightField field;
+    expect(field.decode(src,W,H),"Grazing camera constants");
+    auto records=std::make_shared<NormalTicket>();
+    records->field=field;records->sun=src;records->sunKnown=records->lampsKnown=true;
+    auto a=f.input(DXGI_FORMAT_B8G8R8A8_UNORM,normal.data()),b=f.input(DXGI_FORMAT_B8G8R8A8_UNORM,seen.data());
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Oblique target");
+    constexpr float observer=2.98f;
+    int peak=0,worst=0;
+    for(float side:{-.032f,.032f}) {
+        int last=-1;
+        for(float height:{.057f,.060f,.063f,.060f}) {
+            ++info.sequence;info.capturedMs+=50;
+            for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) {
+                auto i=y*W+x;
+                float down=(y+.5f-H/2)*2/W;
+                reference[i]=.08f*std::max(0.f,down)/height;
+                eyeZ[i]=.08f*std::max(0.f,down)/observer;
+                f.depth[i]=down>0?height/(down*info.zFar):1.f;
+                f.rgb[i]=y==H/2+1 && x>=202 && x<298?0xffbcbcbcu:raw[i];
+            }
+            f.upload();
+            auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+            expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+                ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+                f.ctx->UpdateSubresource(out.Get(),0,nullptr,raw.data(),W*4,0);
+                return z.Get();
+            },ShineInput::from(field,b.Get(),a.Get(),pose(0),0,neutral).with(records,nullptr)),
+                "Oblique light field");
+            auto eye=pose(side);eye.position[1]=observer-height;
+            const auto v=f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                                  false,true,false,true,0,false,raw.data());
+            int value=int(v.at(W/2,H/2+74)&255);
+            if(last>=0) peak=std::max(peak,std::abs(value-last));
+            worst=std::max(worst,std::abs(value-96));
+            last=value;
+        }
+    }
+    std::printf("Edge-on row, maximum flicker %d/255, error %d/255.\n",peak,worst);
+    f.frame=saved;f.rgb=rgb;f.depth=depths;
+    expect(peak<8 && worst<12,"A single tangent sample replaced the resolved lighting of the eye");
+}
 // From very near one game pixel covers thirty of the eye's. The coarse
 // light takes over there and must not replace what the game measured, or
 // a flat triangle stands out from its steeper neighbour.
@@ -1681,6 +2163,152 @@ struct SwitchFor {
     }
     ~SwitchFor() {LiveSwitch::set(name,was);}
 };
+void surfaceGuide(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=220;info.capturedMs=90000;info.map=101;info.generation=20;
+    f.frame.separated=true;
+    auto texture=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(texture.Get(),nullptr,&target),"Guide target");
+    std::vector<uint32_t> raw(W*H);
+    std::vector<float> eyeZ(W*H),reference(W*H);
+    // The two eyes look past an obstruction in the original camera.
+    // Only the evidence on the surrounding wall can change. Direct
+    // observations at the edge must follow the current scene exactly.
+    auto scene=[&](uint32_t value,unsigned material=80,float distance=10.f,unsigned dt=32) {
+        ++info.sequence;info.capturedMs+=dt;
+        std::fill(f.rgb.begin(),f.rgb.end(),0xff000000u+0x010101u*value);
+        std::fill(f.depth.begin(),f.depth.end(),distance/info.zFar);
+        std::fill(raw.begin(),raw.end(),0xff000000u+0x010101u*material);
+        std::fill(reference.begin(),reference.end(),.08f/distance);
+        std::fill(eyeZ.begin(),eyeZ.end(),.08f/distance);
+        for(UINT y=82;y<218;++y) for(UINT x=225;x<275;++x) {
+            const auto i=y*W+x;
+            f.rgb[i]=red;f.depth[i]=.025f;reference[i]=.032f;
+        }
+        f.upload();
+        auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+        expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+            ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+            f.ctx->UpdateSubresource(out.Get(),0,nullptr,raw.data(),W*4,0);
+            return z.Get();
+        }),"No reference for the lighting transition");
+    };
+    auto eye=[&](int value,unsigned side=0,float dx=.018f,LitStereo::Layer layer=LitStereo::Layer::Combined) {
+        const auto view=f.render(pose(side?dx:-dx),eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                                 false,true,false,true,side,false,raw.data(),{},layer);
+        expect(std::abs(int(view.at(182)&255)-value)<=2,"History delayed an actual measurement");
+        return int(view.at(250)&255);
+    };
+    const SwitchFor on("surface-guide",true);
+    const SwitchFor grid("half-estimates",true);
+    int previous=0,pulse=0,returned=0,current=0;
+    for(bool guide:{false,true}) {
+        ++info.generation;
+        const SwitchFor test("surface-guide",guide);
+        scene(120);
+        previous=eye(120);
+        scene(150);
+        pulse=eye(150,0,.024f);
+        if(!guide)current=pulse;
+        int other=eye(150,1);
+        int again=eye(150,0,.024f);
+        scene(120);
+        returned=eye(120);
+        std::printf("Guide %d at covered wall %d %d %d, other %d, repeat %d.\n",
+                    guide,previous,pulse,returned,other,again);
+        expect(again==pulse && std::abs(other-current)<=2,"A repeat aged the light or one eye guided the other");
+    }
+    expect(current-previous>24 && pulse>previous && pulse<=previous+15 && returned<pulse,
+           "Changing neighbours still switch the whole hidden surface");
+    auto fresh=[&](const char* label,unsigned material=80,float distance=10.f,unsigned dt=32,
+                   LitStereo::Layer layer=LitStereo::Layer::Combined) {
+        scene(150,material,distance,dt);
+        int value=eye(150,0,.018f,layer);
+        std::printf("New %s %d.\n",label,value);
+        expect(std::abs(value-150)<=3,"Reused the estimate of an unrelated surface");
+        scene(120);
+        eye(120);
+    };
+    ++info.map;
+    fresh("map");
+    ++info.generation;
+    fresh("session");
+    ++info.sequence;
+    fresh("skipped scene");
+    fresh("timeout",80,10,250);
+    fresh("layer",80,10,32,LitStereo::Layer::OpaqueBeforeRefraction);
+    fresh("material",159);
+    fresh("depth",80,11.f);
+    ++info.map;
+    expect(!f.lit.hasReference(f.frame),"Reused the same sequence and time across a map boundary");
+    f.frame=saved;
+}
+// The hardware shortcut and the weighted receiver must integrate the
+// same footprint. Sweep its size with the same source texel exactly
+// under the eye ray. A fine stripe in front of a bright field is the
+// limiting case for a blade and its shadow.
+void footprintJoin(Fixture& f) {
+    const SwitchFor fast("whole-samples",true);
+    const SwitchFor direct("steady-picture",false);
+    const auto saved=f.frame;
+    const auto rgb=f.rgb;
+    const auto depths=f.depth;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=210;info.capturedMs=71100;info.generation=305;
+    info.zFar=100;f.frame.separated=true;
+    const std::vector<float> depth(W*H,.08f/5);
+    const std::vector<uint32_t> neutral(W*H,0xff808080);
+    for(UINT i=0;i<W*H;++i) {
+        f.depth[i]=5.f/info.zFar;
+        f.rgb[i]=i%W==W/2?0xff101010:0xfff0f0f0;
+    }
+    // Match the game's dual UNORM and sRGB views. A typed test
+    // resource silently disables the sampling path under test.
+    auto world=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_TYPELESS,D3D11_BIND_SHADER_RESOURCE,f.rgb.data());
+    D3D11_SHADER_RESOURCE_VIEW_DESC sd{};
+    sd.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;sd.Texture2D.MipLevels=1;
+    sd.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+    check(f.device->CreateShaderResourceView(world.Get(),&sd,f.frame.world.ReleaseAndGetAddressOf()),"Footprint world");
+    f.frame.depth=f.input(DXGI_FORMAT_R32_FLOAT,f.depth.data());
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Footprint target");
+    auto look=[&](float width,float phase) {
+        ++info.sequence;info.capturedMs+=40;
+        auto z=f.input(DXGI_FORMAT_R32_FLOAT,depth.data());
+        expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+            ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+            f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+            return z.Get();
+        }),"No stripe reference");
+        auto eye=pose();
+        eye.left=info.lens.tanX*(-width+(1-width+2*phase)/W);
+        eye.right=eye.left+2*width*info.lens.tanX;
+        eye.down=-info.lens.tanY;eye.up=info.lens.tanY;
+        const auto image=f.render(eye,depth,true,true,W,H,false,true,nullptr,false,nullptr,
+                                  false,true,false,true,0,false,neutral.data());
+        return int(image.at(W/2,H/2)&255);
+    };
+    const auto full=look(1,0),low=look(1.138f,0),high=look(1.142f,0);
+    const auto left=look(1.4f,.198f),right=look(1.4f,.202f);
+    const auto edge=look(1.08f,.10f);
+    int reference=0;
+    {
+        const SwitchFor slow("whole-samples",false);
+        reference=look(1.08f,.10f);
+    }
+    std::printf("Footprint %d | %d %d; side %d %d, fast/explicit %d %d.\n",
+                full,low,high,left,right,edge,reference);
+    expect(full<22 && low>full+40 && std::abs(high-low)<4 && std::abs(left-right)<4 &&
+           std::abs(edge-reference)<3,"A narrow stripe changed brightness when the footprint crossed the sampling shortcut");
+    f.frame=saved;f.rgb=rgb;f.depth=depths;
+}
 void steadyTexture(Fixture& f) {
     const SwitchFor filter("steady-picture",true);
     const auto saved=f.frame;
@@ -1851,7 +2479,8 @@ void hiddenOutline(Fixture& f,float figureZ) {
 // figure is part figure, on some rows more than on others, and has the depth of
 // the wall. The eye sees past the figure and must not find his outline as
 // bright dashes on the wall. Then leaves with narrow gaps, where every pixel of
-// the wall may be mixed: that must not get worse. Returns the brightest stray.
+// the wall may be mixed. Check the exposed wall, then cover it again
+// so a stale source image could bring the same false outline back.
 void mixedOutline(Fixture& f) {
     const auto saved=f.frame;
     auto& info=f.frame.info;
@@ -1865,9 +2494,10 @@ void mixedOutline(Fixture& f) {
     const std::vector<uint32_t> neutral(W*H,0xff505050);
     struct Look {double worst{},off{};Image image;};
     // gap 0: one figure. Otherwise leaves two pixels wide with such gaps.
-    auto look=[&](int gap,bool close,float shift,bool clean) {
+    auto look=[&](int gap,bool close,float shift,bool clean,bool next=false,bool stain=true) {
         LiveSwitch::set("clean-edges",clean);
-        ++info.sequence;++info.generation;info.capturedMs+=40;
+        ++info.sequence;info.capturedMs+=40;
+        if(!next) ++info.generation;
         std::vector<float> reference(W*H),eyeZ(W*H,close?.08f/3:.08f/9);
         auto leaf=[&](int x){return gap?x>=200 && x<300 && (x-200)%(gap+2)<2:x>=242 && x<258;};
         for(int y=0;y<int(H);++y) for(int x=0;x<int(W);++x) {
@@ -1875,7 +2505,7 @@ void mixedOutline(Fixture& f) {
             const bool figure=leaf(x),beside=!figure && (leaf(x-1) || leaf(x+1));
             const float z=figure?2.f:9.f;
             f.depth[i]=z/info.zFar;reference[i]=.08f/z;
-            const uint32_t v=figure?0xf0:beside?(y%12<5?0x90:0x50):0x48;
+            const uint32_t v=figure?0xf0:beside && stain?(y%12<5?0x90:0x50):0x48;
             f.rgb[i]=0xff000000|v*0x10101;
         }
         f.upload();
@@ -1892,7 +2522,7 @@ void mixedOutline(Fixture& f) {
         }
         Look r;
         r.image=f.render(eye,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
-                         false,true,false,true,0,false,neutral.data());
+                         false,true,false,true,next?2:0,false,neutral.data());
         int n=0;
         for(UINT y=100;y<200;++y) for(UINT x=close?190:210;x<(close?310u:290u);++x) {
             const double v=std::abs(int(r.image.at(x,y)&255)-0x48);
@@ -1931,10 +2561,23 @@ void mixedOutline(Fixture& f) {
                 "Change over half a pixel %.1f %.1f %.1f, before %.1f %.1f %.1f.\n",
                 off[1][1],off[1][2],off[1][3],off[0][1],off[0][2],off[0][3],
                 moves[1][1],moves[1][2],moves[1][3],moves[0][1],moves[0][2],moves[0][3]);
+    auto retained=[&](bool stain) {
+        look(2,false,0,true,false,stain);
+        return look(0,false,0,true,true).image;
+    };
+    const auto original=retained(false),mixed=retained(true);
+    int bleed=0;
+    for(int y=100;y<200;++y) for(int x=243;x<257;++x)
+        bleed=std::max(bleed,std::abs(int(original.at(x,y)&255)-int(mixed.at(x,y)&255)));
+    std::printf("Old view behind a moving figure, largest imprint from a previous leaf %d/255.\n",bleed);
     LiveSwitch::set("clean-edges",before);LiveSwitch::set("steady-picture",filter);
     expect(old>30,"The test does not show the dashes without the change");
     expect(now<=12,"A figure's outline lies on the wall behind him as bright dashes");
-    for(int gap=1;gap<4;++gap) expect(off[1][gap]<=off[0][gap]+1 && moves[1][gap]<=moves[0][gap]+1,"The wall between leaves got worse");
+    for(int gap=1;gap<4;++gap) {
+        expect(off[0][gap]>15,"Test missed the mixed wall colour behind the leaves");
+        expect(off[1][gap]<2 && moves[1][gap]<2,"A narrow gap retained the leaf's colour or moved with the camera");
+    }
+    expect(bleed<=2,"The previous source view restored a mixed outline");
     }
     f.frame=saved;
 }
@@ -2677,6 +3320,68 @@ void displayOwnership(Fixture& f) {
     }
     f.frame=saved;
     std::puts("PASS: native and fallback glass under a cross-channel grade leave no response on the wall or sky.");
+}
+#include "EyeBloomTests.inl"
+#include "OpticalEdgeTests.inl"
+#include "Photometry.inl"
+// A two metre spark blooms onto an otherwise unchanged twelve metre
+// wall. Its core will be drawn by the native renderer, omitted here to
+// expose the wall. In the old path only the ring moved with the wall.
+void haloOwnership(Fixture& f) {
+    const auto saved=f.frame;
+    constexpr uint32_t wall=0xff505050u,haze=0xff787878u;
+    std::vector<float> eye(W*H,.08f/12),coverage(W*H,1);
+    std::fill(f.depth.begin(),f.depth.end(),.12f);
+    std::fill(f.rgb.begin(),f.rgb.end(),wall);
+    for(UINT y=0;y<H;++y) for(UINT x=0;x<W;++x) if(x<120 || x>=380) {
+        const uint32_t light=(x*31+y*7)%220;
+        f.rgb[y*W+x]=0xff000000u|light*0x010101u;
+    }
+    f.frame.opaqueColor=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,f.rgb.data());
+    for(UINT y=64;y<248;++y) for(UINT x=240;x<256;++x) {
+        unsigned i=y*W+x;
+        f.rgb[i]=y>=213 ? 0xff121212u:0xfff0f0f0u;
+        coverage[i]=y<110 && x%2==0 ? .99f:.96f; // two unrelated depths above
+    }
+    f.frame.surfaceColor=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,f.rgb.data());
+    for(UINT y=68;y<244;++y) for(UINT x=256;x<264;++x) {
+        f.rgb[y*W+x]=(y>=157 && y<181) ? 0xff585858u:haze;
+        f.rgb[y*W+x+64]=haze; // equally bright, no measured origin
+        f.rgb[y*W+x-24]=0xff363636u; // unrelated darkening
+    }
+    f.upload();
+    const auto source=f.frame;
+    auto z=f.input(DXGI_FORMAT_R32_FLOAT,coverage.data());
+    auto render=[&](float x) {return f.render(pose(x),eye,true,true,W,H,false,false,nullptr,false,nullptr,false,true);};
+    auto level=[](uint32_t pixel,int expected) {
+        for(unsigned s:{0u,8u,16u}) if(std::abs(int(pixel>>s&255)-expected)>3) return false;
+        return true;
+    };
+    expect(f.lit.separate(f.ctx.Get(),f.frame,z.Get(),1,-.08f,z.Get()),"Halo measurement failed");
+    expect(level(render(0).at(258),120),"Additive halo did not reconstruct the original ray");
+    for(float x:{-.24f,.24f}) {
+        int sign=x>0?1:-1;
+        auto view=render(x);
+        expect(level(view.at(258-5*sign),80),"Halo still rides on the distant wall");
+        expect(level(view.at(258-5*sign,169),80),"Faint spread retained a hollow outline");
+        expect(level(view.at(258-30*sign,169),x>0?66:88),"Faint spread disappeared from the eye");
+        // In the right eye the halo lands on the darker stripe: add only
+        // its light (sRGB 120 minus 80 in linear space) to sRGB 54.
+        expect(level(view.at(258-30*sign),x>0?106:120),"Halo no longer follows the emitter");
+        expect(level(view.at(322-5*sign),120) && level(view.at(239-5*sign),54),"Unrelated light or shadow moved");
+        expect(level(view.at(258-5*sign,80),120) && level(view.at(258-5*sign,230),120),
+               "Ambiguous depth or dark material seeded a halo");
+    }
+    std::fill(eye.begin(),eye.end(),.08f);
+    expect(render(0).at(258)==cyan,"Light behind a nearer receiver leaked through");
+    std::fill(eye.begin(),eye.end(),.08f/12);
+    f.frame=source;
+    std::fill(coverage.begin(),coverage.end(),1.f);
+    auto empty=f.input(DXGI_FORMAT_R32_FLOAT,coverage.data());
+    expect(f.lit.separate(f.ctx.Get(),f.frame,z.Get(),1,-.08f,empty.Get()),"Lost fallback layer");
+    expect(level(render(.24f).at(253),120),"A preceding frame or unverified emitter moved the wall");
+    f.frame=saved;
+    std::puts("PASS: optical spread follows a coherent emitter, preserving native cores, shadows and occlusion.");
 }
 // The fitted final response must remain invertible. A strong tone curve
 // therefore also leaves part of its response in the lit receiver. Crossing
@@ -4318,6 +5023,139 @@ void recoverMissingObject(Fixture& f) {
     }
     std::puts("PASS: foreground over a wall recovered in both eyes with head translation, occlusion and sky rejection.");
 }
+// A thin moving foreground may be present in the eye one sample to the
+// side of the source projection. Distinguish this from an unsubmitted
+// object, a clear eye pixel, and something in front of the proposed hit.
+void contourCoverage(Fixture& f) {
+    const auto saved=f.frame;
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=20;
+    info.sequence=602;info.capturedMs=107000;info.generation=46;
+    f.frame.separated=true;
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Contour reference target");
+    std::vector<uint32_t> neutral(W*H,0xff505050);
+    constexpr float front=.08f/4,wall=.08f/10;
+    std::vector<float> reference(W*H,wall);
+    std::fill(f.depth.begin(),f.depth.end(),.10f);
+    std::fill(f.rgb.begin(),f.rgb.end(),gray);
+    // Replayed blade, unobserved blade, missed blade with a nearby native
+    // sample, blade over empty sky, hidden blade, and a wide unobserved post.
+    for(UINT y=64;y<236;++y) for(UINT x=0;x<W;++x) {
+        if(x!=120 && x!=155 && x!=190 && x!=225 && x!=260 && x!=366 && (x<295 || x>=335)) continue;
+        f.rgb[y*W+x]=green;
+        f.depth[y*W+x]=.04f;
+        if(x==120 || x==225) reference[y*W+x]=front;
+    }
+    // The source sees a one-texel diagonal, three isolated coverage
+    // samples, and a staircase. No corresponding neutral-view depth
+    // exists. Test the actual projected winners, including a clear gap.
+    auto put=[&](UINT x,UINT y) {
+        f.depth[y*W+x]=.04f;
+        f.rgb[y*W+x]=green;
+    };
+    for(UINT i=0;i<=54;++i) {
+        put(400+i,90+i);
+        put(455-i,156+i);
+    }
+    put(414,133);
+    put(420,141);
+    put(408,186);
+    for(UINT i=0;i<30;++i) put(402+i,212+i/2);
+    f.upload();
+    auto z=f.input(DXGI_FORMAT_R32_FLOAT,reference.data());
+    expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+        ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+        f.ctx->UpdateSubresource(out.Get(),0,nullptr,neutral.data(),W*4,0);
+        return z.Get();
+    }),"No contour reference");
+    for(int sign:{-1,1}) {
+        const int shift=-2*sign;
+        const auto view=pose(sign*.032f);
+        std::vector<float> eye(W*H,wall),actual;
+        for(UINT y=64;y<236;++y) {
+            eye[y*W+120+shift+sign]=front;
+            eye[y*W+190+shift-sign]=front;
+            eye[y*W+225+shift]=0;
+            eye[y*W+260+shift]=.08f/2;
+            // A one-sample wire immediately in front of a *flat* panel.
+            // Proximity alone cannot prove the wire was rendered.
+            for(int x=355;x<=377;++x) eye[y*W+x]=.08f/4.35f;
+        }
+        eye[141*W+420+shift]=0;
+        for(int y=175;y<195;++y)
+            for(int x=398;x<418;++x) eye[y*W+x]=.08f/4.35f;
+        f.inspectDepth=&actual;
+        f.render(view,eye,true,true,W,H,false,true,nullptr,false,nullptr,
+                 false,true,true,true,sign<0?0:1,false,neutral.data());
+        f.inspectDepth=nullptr;
+        expect(f.lit.denseActive(),"No dense recovery for contour test");
+        for(UINT y=70;y<230;++y) {
+            auto is=[&](int x,float d){return std::abs(actual[y*W+x+shift]-d)<1.e-6f;};
+            expect(is(120,wall) && is(120+sign,front),"Replayed blade doubled over the native background");
+            expect(is(155,front),"A genuinely missing thin object was rejected");
+            expect(is(190,wall) && is(190-sign,front),"A shifted eye edge was duplicated");
+            expect(is(225,front),"A mark blocked filling an empty eye pixel");
+            expect(is(260,.08f/2),"Contour crossed an occluder");
+            expect(is(366,front),"Depth proximity alone removed an unobserved wire");
+            expect(is(295,front) && is(315,front) && is(334,front),"Unobserved post lost its edges or interior");
+        }
+        auto surface=[&](int x,int y,float d) {
+            return std::abs(actual[y*W+x+shift]-d)<1.e-6f;
+        };
+        for(int i=1;i<54;++i) {
+            expect(surface(400+i,90+i,front),"Unobserved diagonal strand lost its middle");
+            expect(surface(455-i,156+i,front),"Unobserved reverse diagonal was rejected");
+        }
+        for(int i=1;i<29;++i)
+            expect(surface(402+i,212+i/2,front),"A rasterized shallow wire lost its continuity");
+        expect(surface(414,133,wall),"A lone foreground sample overwrote intact eye geometry");
+        expect(surface(408,186,.08f/4.35f),"An unconfirmed speck jumped onto a close wall");
+        expect(surface(420,141,front),"An isolated sample failed to repair an actual gap");
+    }
+    f.frame=saved;
+    std::puts("PASS: both eyes distinguish displaced cutouts, unobserved geometry, clear gaps and occluders.");
+}
+void recoverVisibleSide(Fixture& f) {
+    std::vector<float> native(W*H,.08f/8);
+    std::fill(f.rgb.begin(),f.rgb.end(),red);
+    // Steep X and Y planes include an edge too oblique to bridge pixels.
+    // For example 1/Z = 1 + 4 X/Z crosses the observer's X axis at .25 m.
+    // The third case looks back through a flat sheet from a metre beyond it.
+    for(int axis=0;axis<3;++axis) {
+        std::fill(f.depth.begin(),f.depth.end(),1.f);
+        for(unsigned j=0;j<140;++j) for(unsigned i=0;i<90;++i) {
+            const unsigned x=axis==1?180+j:194+i;
+            const unsigned y=axis==1?94+i:80+j;
+            const float ray=axis==2?0:(float(i)-55.5f)/250;
+            f.depth[y*W+x]=1/((1+4*ray)*f.frame.info.zFar);
+        }
+        f.upload();
+        for(float ipd:{-.032f,.032f}) for(bool dense:{false,true}) {
+            auto paint=[&](const Eye& eye) {
+                return f.render(eye,native,true,true,W,H,false,false,nullptr,false,
+                                nullptr,false,true,true,dense);
+            };
+            Eye eye=pose(ipd);
+            const auto front=paint(eye);
+            expect(std::count(front.rgb.begin(),front.rgb.end(),red)>6800,
+                   "Lost front-facing source sheet or half its triangles");
+            if(axis==0) eye.position[0]+=.5f;
+            if(axis==1) eye.position[1]=-.5f;
+            if(axis==2) {
+                eye.position[2]=-2;
+                eye.orientation[1]=1;
+                eye.orientation[3]=0;
+            }
+            const auto rear=paint(eye);
+            expect(std::count(rear.rgb.begin(),rear.rgb.end(),cyan)==W*H,
+                   "Recovered the monitor's colour on the back of a plane");
+        }
+    }
+    std::puts("PASS: both eyes recover horizontal, vertical and tilted surfaces only on the observed side.");
+}
 void thinGeometry(Fixture& f) {
     // A row of one-pixel-wide slats falls between every grid sample.
     // No actual material, shader, object type or mesh is registered.
@@ -5221,7 +6059,7 @@ std::pair<size_t,size_t> bankDepth(Fixture& f,const Eye& eye,UINT w,UINT h,
 void recheck(Fixture& f,const std::string& tag,const std::string& id,bool resplit,bool retain,
              bool opaqueOnly=false,bool arc=false,std::pair<size_t,size_t>* bank=nullptr,
              std::filesystem::path destination={},bool withReaders=false,bool pair=false,bool reflection=false,
-             bool responseOnly=false,bool withLight=false,bool rays=false) {
+             bool responseOnly=false,bool withLight=false,bool rays=false,bool incident=false,bool repairs=false) {
     expect(!tag.empty() && tag.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")==std::string::npos,
            "Use an alphanumeric replay tag");
     expect(!id.empty() && id.size()<=2 && id.find_first_not_of("0123456789")==std::string::npos,"Bad pose number");
@@ -5326,6 +6164,7 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
         auto savePlane=[&](ID3D11ShaderResourceView* srv,DXGI_FORMAT fmt,const char* suffix,bool color) {
             std::string file=product+suffix;
             expect(!std::filesystem::exists(file),"Reflection output already exists");
+            reserveExport(4096+4ULL*w*h);
             auto buffer=f.texture(w,h,fmt,0);
             ComPtr<ID3D11Resource> texture;srv->GetResource(&texture);
             f.ctx->CopyResource(buffer.Get(),texture.Get());
@@ -5371,9 +6210,16 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
     } else f.frame.world=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,rgb.data(),w,h);
     f.frame.depth=f.input(DXGI_FORMAT_R32_FLOAT,depth("depth",w,h).data(),w,h);
     f.frame.displayCurve.Reset();
-    if(clean && !resplit && std::filesystem::exists(prefix+"display.f32")) {
+    f.frame.displayBloom.Reset();
+    if(clean && !resplit && !incident && std::filesystem::exists(prefix+"display.f32")) {
         const auto data=depth("display",7,4);
         f.frame.displayCurve=f.input(DXGI_FORMAT_R32G32B32A32_FLOAT,data.data(),7,1);
+        if(std::filesystem::exists(prefix+"display-spread.f32")) {
+            const auto spread=depth("display-spread",1,4);
+            expect(spread.size()==4 && std::isfinite(spread[0]) && spread[0]>=0 && spread[0]<=.36f,
+                   "Invalid recorded optical response");
+            f.frame.displayBloom=f.input(DXGI_FORMAT_R32G32B32A32_FLOAT,spread.data(),1,1);
+        }
     }
     if(resplit) {
         // Start with the actual pre-HUD world. A prior clean image has
@@ -5418,6 +6264,7 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
         auto saveSplit=[&](ID3D11ShaderResourceView* view,const char* suffix,bool color) {
             std::string name=product+suffix;
             expect(view && !std::filesystem::exists(name),"Missing split evidence or output already exists");
+            reserveExport(4096+4ULL*w*h);
             ComPtr<ID3D11Resource> resource;
             view->GetResource(&resource);
             auto staging=f.texture(w,h,color?DXGI_FORMAT_R8G8B8A8_UNORM:DXGI_FORMAT_R32_FLOAT,0);
@@ -5442,6 +6289,7 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
         if(responseOnly) {
             const auto name=product+"-display.f32";
             expect(!std::filesystem::exists(name),"Display output exists");
+            reserveExport(4096);
             ComPtr<ID3D11Resource> source;
             f.frame.displayCurve->GetResource(&source);
             auto staging=f.texture(7,1,DXGI_FORMAT_R32G32B32A32_FLOAT,0);
@@ -5453,6 +6301,21 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
             f.ctx->Unmap(staging.Get(),0);
             out.close();
             expect(bool(out),"Failed to save the measured display response");
+            if(f.frame.displayBloom) {
+                const auto light=product+"-display-spread.f32";
+                expect(!std::filesystem::exists(light),"Optical output exists");
+                reserveExport(4096);
+                ComPtr<ID3D11Resource> gain;
+                f.frame.displayBloom->GetResource(&gain);
+                auto cell=f.texture(1,1,DXGI_FORMAT_R32G32B32A32_FLOAT,0);
+                f.ctx->CopyResource(cell.Get(),gain.Get());
+                std::ofstream trace(light,std::ios::binary);
+                check(f.ctx->Map(cell.Get(),0,D3D11_MAP_READ,0,&mapped),"Read optical response");
+                trace.write(static_cast<const char*>(mapped.pData),4*sizeof(float));
+                f.ctx->Unmap(cell.Get(),0);
+                trace.close();
+                expect(bool(trace),"Failed to save the optical response");
+            }
             return;
         }
         saveSplit(f.frame.effectDepth.Get(),"-particle-depth.f32",false);
@@ -5462,7 +6325,18 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
         }
     }
     auto native=pixels("native",w,h);
-    if(withLight) {
+    ShineInput shine{};
+    if(incident) {
+        const auto normals=prefix+"normal-bgra.bgra";
+        expect(f.lit.replayInputs.load(f.device.Get(),v,prefix+"incident.bin",shine,
+               std::filesystem::exists(normals)?normals:""),"Mismatched light inputs");
+        if(shine.normals) f.frame.observerLight=true;
+        // Raw lamp/normal observations are unchanged. Past colour,
+        // measured fog and archived ratios contain the old separation.
+        // Never combine them with a newly measured display pipeline.
+        if(resplit)f.lit.replayInputs.useLiveHistory(true);
+    }
+    if(withLight && !resplit) {
         expect(clean && std::filesystem::exists(prefix+"reference.ppm") &&
                f.lit.replayLights.load(f.device.Get(),v,w,h,prefix+"lights.bin"),
                "Missing or mismatched lighting history");
@@ -5471,6 +6345,12 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
         unsigned rw{},rh{};
         auto raw=pixels("reference",rw,rh);
         expect(w==rw && h==rh,"Reference size mismatch");
+        ComPtr<ID3D11ShaderResourceView> normals;
+        if(incident && std::filesystem::exists(prefix+"reference-directions.ppm")) {
+            auto directions=pixels("reference-directions",rw,rh);
+            expect(w==rw && h==rh,"Reference direction size mismatch");
+            normals=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,directions.data(),rw,rh);
+        }
         auto input=f.input(DXGI_FORMAT_R32_FLOAT,depth("reference-depth",w,h).data(),w,h);
         auto tex=f.texture(w,h,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
         ComPtr<ID3D11RenderTargetView> rt;
@@ -5478,12 +6358,14 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
         expect(f.lit.measureReference(f.ctx.Get(),rt.Get(),w,h,f.frame,[&](auto* target,const Eye&) {
             ComPtr<ID3D11Resource> output;target->GetResource(&output);
             f.ctx->UpdateSubresource(output.Get(),0,nullptr,raw.data(),w*4,0);
-            return input.Get();
-        }),"Failed to replay lighting reference");
+            return LitStereo::ReferenceBuffers(input.Get(),normals.Get());
+        },shine),"Failed to replay lighting reference");
+        if(incident && shine.light && switches::trueLight.on())
+            expect(f.lit.usesTrueLight(),"Failed to load captured lamps");
     }
     // A refracted depth attachment is only recorded when the geometry
     // renderer actually ran its second, scene-reading material pass.
-    const auto layer=std::filesystem::exists(prefix+"refracted-depth.f32")
+    const auto layer=(incident?f.lit.replayInputs.glass():std::filesystem::exists(prefix+"refracted-depth.f32"))
         ? LitStereo::Layer::OpaqueBeforeRefraction : LitStereo::Layer::Combined;
     for(unsigned which=0;which<=(pair?1u:0u);++which) {
         if(which) {
@@ -5493,11 +6375,34 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
                    std::filesystem::exists(eyeFile(1)+"refracted-depth.f32")==
                    std::filesystem::exists(prefix+"refracted-depth.f32"),"Mismatched stereo inputs");
         }
+        ComPtr<ID3D11ShaderResourceView> directions;
+        if(incident && std::filesystem::exists(eyeFile(which)+"eye-directions.ppm")) {
+            unsigned dw{},dh{};
+            const auto data=pixels("eye-directions",dw,dh,which);
+            expect(w==dw && h==dh,"Inconsistent eye normals");
+            directions=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,data.data(),dw,dh);
+        }
         const auto stem=(destination/(eyeFile(which)+"recheck-"+tag)).string();
+        if(repairs) expect(!std::filesystem::exists(stem+".u32"),"Repair output exists");
+        reserveExport(8192+(repairs?11ULL:7ULL)*w*h); // Float depth, RGB, optional source key.
         const Image result=f.render(which?right:eye,depth("native-depth",w,h,which),true,true,w,h,
                                     false,true,nullptr,false,nullptr,false,true,true,true,which,
-                                    false,native.data(),stem+".f32",layer);
+                                     false,native.data(),stem+".f32",layer,directions.Get());
         expect(f.lit.denseActive() && f.lit.domeActive(),"Lighting replay did not enable depth and sky");
+        if(repairs) {
+            auto* view=f.lit.repairSources();
+            expect(view!=nullptr,"No recorded repair decisions");
+            ComPtr<ID3D11Resource> source;
+            ComPtr<ID3D11Texture2D> image;
+            view->GetResource(&source);
+            check(source.As(&image),"Missing coverage texture");
+            auto stage=f.texture(w,h,DXGI_FORMAT_R32_UINT,0);
+            auto keys=f.readback(image.Get(),stage.Get(),w,h);
+            std::ofstream out(stem+".u32",std::ios::binary);
+            out.write(reinterpret_cast<const char*>(keys.rgb.data()),keys.rgb.size()*sizeof(uint32_t));
+            out.close();
+            expect(bool(out),"Could not save repair sources");
+        }
         std::ofstream file(stem+".ppm",std::ios::binary);
         file<<"P6\n"<<w<<' '<<h<<"\n255\n";
         for(auto& pixel:result.rgb) file.write(reinterpret_cast<const char*>(&pixel),3);
@@ -5612,20 +6517,38 @@ int main(int argc,char** argv) try {
     }
     const bool gpu=command.rfind("--gpu-",0)==0;
     if(gpu) command.erase(2,4);
+    if(command=="--check-storage") {
+        expect(argc==4,"--check-storage output-folder bytes");
+        startExport(argv[2]);
+        const std::string bytes=argv[3];
+        expect(!bytes.empty() && bytes.find_first_not_of("0123456789")==std::string::npos,"Invalid byte count");
+        reserveExport(std::stoull(bytes));
+        return 0;
+    }
+    if(command=="--recheck" || command=="--mirror-arc" || command=="--resplit" ||
+       command=="--opaque" || command=="--sequence" || command=="--resplit-sequence" ||
+       command=="--opaque-sequence" || command=="--wedge") startExport(std::filesystem::current_path());
     if(command=="--pointer") {pointerStereo(gpu);panePointer(gpu);return 0;}
     if(gpu && command=="--finish") {finishCost();return 0;}
     if(gpu && command=="--mirror") {mirrorCost();return 0;}
     if(command=="--hud-sweep") {
         expect(argc==2 || (argc==3 && std::filesystem::is_directory(argv[2])),"--hud-sweep [output directory]");
+        if(argc==3) startExport(argv[2]);
         hudSweep(gpu,argc==3?argv[2]:"");
         panePointer(gpu);return 0;
     }
+    // Repeat the new split, recovered incident light and finish on the
+    // same recorded input. Old recordings may retain raw left-eye data
+    // only; never substitute a copy for the other eye.
+    const bool litStudy=command=="--study-illuminated";
     const bool withReaders=command=="--study-witness";
     const bool rays=command=="--study-sky";
     const bool pair=command=="--study-pair" || rays;
     const bool reflection=command=="--study-mirror";
     const bool response=command=="--study-response";
-    const bool withLight=command=="--study-light";
+    const bool repairs=command=="--study-repairs";
+    const bool incident=command=="--study-incident" || repairs || litStudy;
+    const bool withLight=command=="--study-light" || incident;
     if(command=="--study" || withLight || command=="--study-split" || command=="--study-sequence" || pair || withReaders || reflection || response) {
         expect(argc>=5,"Usage: --study|--study-split|--study-sequence|--study-response|--study-sky OUT TAG pose [pose ...]");
         DWORD_PTR process{},system{};
@@ -5634,12 +6557,20 @@ int main(int argc,char** argv) try {
         const auto out=std::filesystem::absolute(argv[2]);
         expect(std::filesystem::is_directory(out) && !std::filesystem::equivalent(out,std::filesystem::current_path()),
                "Choose a separate existing output directory");
+        startExport(out);
         const bool sequence=command=="--study-sequence";
         std::unique_ptr<Fixture> sample;
         for(int i=4;i<argc;++i) {
             if(!sample || !sequence) sample=std::make_unique<Fixture>(gpu,!gpu);
-            recheck(*sample,argv[3],argv[i],command=="--study-split" || withReaders || response,sequence,false,false,
-                    nullptr,out,withReaders,pair,reflection,response,withLight,rays);
+            bool stereo=pair;
+            if(litStudy) {
+                std::string p=argv[i];
+                if(p.size()==1)p="0"+p;
+                expect(p.size()==2 && p.find_first_not_of("0123456789")==std::string::npos,"Bad illuminated pose");
+                stereo=std::filesystem::exists(p+"-1-native.ppm");
+            }
+            recheck(*sample,argv[3],argv[i],command=="--study-split" || withReaders || response || litStudy,sequence,false,false,
+                    nullptr,out,withReaders,stereo,reflection,response,withLight,rays,incident,repairs);
         }
         return 0;
     }
@@ -5653,6 +6584,16 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--display-codes") {displayCodes(f);return 0;}
+    if(command=="--halo") {haloOwnership(f);return 0;}
+    if(command=="--eye-bloom") {eyeBloom(f);return 0;}
+    if(command=="--optical-edge") {edgeColours(f);return 0;}
+    if(command=="--photometry" || command=="--optical-motion") {
+        expect(argc>=3,"Usage: --photometry pose [pose ...]");
+        for(int i=2;i<argc;++i)measureOptics(f,argv[i],command=="--optical-motion");
+        return 0;
+    }
+    if(command=="--history-slope") {historySlope(f);return 0;}
+    if(command=="--contours") {contourCoverage(f);return 0;}
     if(command=="--lower-sky") {lowerSky(f);nearSky(f);return 0;}
     if(command=="--lens") {visibleLens(f);lensPasses(f);return 0;}
     if(command=="--exposure") {exposureOwnership(f);return 0;}
@@ -5670,8 +6611,12 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(command=="--pattern") {reflectedPattern(f);return 0;}
-    if(command=="--true-light") {lampLimit();smallerShadow(f);lampBehind(f);return 0;}
-    if(command=="--near-light") {gamePixelDetail(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);
+    if(command=="--shadow-grid") {shadowGrid(f);return 0;}
+    if(command=="--true-light") {lampLimit();smallerShadow(f);shadowGrid(f);lampBehind(f);return 0;}
+    if(command=="--stationary") {stationaryReference(f);return 0;}
+    if(command=="--surface-guide") {surfaceGuide(f);return 0;}
+    if(command=="--oblique") {obliqueFootprint(f);footprintJoin(f);return 0;}
+    if(command=="--near-light") {gamePixelDetail(f);obliqueFootprint(f);footprintJoin(f);stretchedPixel(f);unseenFacets(f);rememberedEdge(f);
         steadyTexture(f);hiddenOutline(f,2);hiddenOutline(f,8.7f);
         const double fixed=hiddenBeside(f,false),toward=hiddenBeside(f,true);
         expect(toward<20,"A near figure left a patch of foreign light on the wall behind it");
@@ -5697,6 +6642,7 @@ int main(int argc,char** argv) try {
         closedSurfaces(f);
         protectNativeFloor(f);
         recoverMissingObject(f);
+        recoverVisibleSide(f);
         thinGeometry(f);
         return 0;
     }
@@ -5730,6 +6676,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     if(argc==2 && std::string(argv[1])=="--wedge") {
+        reserveExport(64ULL*(4096+3ULL*W*H));
         f.frame.info.camera.front[2]=f.frame.info.camera.up[1]=1;
         std::fill(f.depth.begin(),f.depth.end(),.02f);
         f.upload();
@@ -5797,6 +6744,7 @@ int main(int argc,char** argv) try {
     splitPass(f);
     displayResponse(f);
     displayOwnership(f);
+    haloOwnership(f);
     exposureOwnership(f);
     mountedGlass(f);
     silhouetteDisplay(f);
@@ -5804,15 +6752,17 @@ int main(int argc,char** argv) try {
     translucentRim(f);
     receiverLight(f);
     measuredLighting(f);
+    historySlope(f);
     directionalReference(f);
     stationaryReference(f);
-    lampLimit();smallerShadow(f);lampBehind(f);
+    lampLimit();smallerShadow(f);shadowGrid(f);lampBehind(f);
     grazingReceiver(f);
-    gamePixelDetail(f);stretchedPixel(f);
+    gamePixelDetail(f);obliqueFootprint(f);footprintJoin(f);stretchedPixel(f);
     unseenFacets(f);
     rememberedEdge(f);
     steadyTexture(f);
     mixedOutline(f);
+    contourCoverage(f);
     hiddenOutline(f,2);hiddenOutline(f,8.7f);
     edgeProjection(f);
     remoteSupport(f);
@@ -5830,6 +6780,7 @@ int main(int argc,char** argv) try {
     closedSurfaces(f);
     protectNativeFloor(f);
     recoverMissingObject(f);
+    recoverVisibleSide(f);
     thinGeometry(f);
     farPlane(f);
     softenedEdges(f);

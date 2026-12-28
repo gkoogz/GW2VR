@@ -41,11 +41,13 @@ inline bool positionRead(std::string_view text,VertexRead& read) noexcept {
     read=found;
     return true;
 }
-inline VertexUse classifyVertex(const void* code,SIZE_T length,VertexRead* read=nullptr) {
+inline VertexUse classifyVertex(const void* code,SIZE_T length,VertexRead* read=nullptr,
+                                ProjectionRows* projection=nullptr) {
+    if(projection) *projection={};
     if(read) *read={};
     if(!code || length<32 || length>256*1024 || std::memcmp(code,"DXBC",4)) return VertexUse::Unsupported;
     Microsoft::WRL::ComPtr<ID3DBlob> blob;
-    if(FAILED(D3DDisassemble(code,length,0,nullptr,&blob))) return VertexUse::Unsupported;
+    if(FAILED(D3DDisassemble(code,length,projection?D3D_DISASM_PRINT_HEX_LITERALS:0,nullptr,&blob))) return VertexUse::Unsupported;
     std::string text(static_cast<char*>(blob->GetBufferPointer()),blob->GetBufferSize());
     auto first=text.find("\nvs_");
     if(first==std::string::npos) return VertexUse::Unsupported;
@@ -59,7 +61,10 @@ inline VertexUse classifyVertex(const void* code,SIZE_T length,VertexRead* read=
     if(text.find("dcl_resource")!=std::string::npos || text.find("dcl_sampler")!=std::string::npos) {
         if(!read || text.find("\nloop")!=std::string::npos || !positionRead(text,*read)) return VertexUse::Unsupported;
     }
-    return text.find("\nloop")!=std::string::npos ? VertexUse::ExactOnly : VertexUse::Calibratable;
+    if(text.find("\nloop")!=std::string::npos) return VertexUse::ExactOnly;
+    // Reuse the classification disassembly. No inspection at draw time.
+    if(projection) *projection=ProjectionRows::parse(text);
+    return VertexUse::Calibratable;
 }
 // One vertex input contract for material replay and source-depth replay.
 struct VertexInput {
@@ -76,15 +81,18 @@ struct VertexInput {
         return true;
     }
     static HRESULT create(ID3D11Device* device,const Snapshot& s,ID3D11InputLayout** dst) {
-        if(!s.vs || s.layout.empty() || s.layout.size()>32) return E_INVALIDARG;
-        const auto& code=s.vs->code;
+        return s.vs?create(device,s.layout,s.vs->code,dst):E_INVALIDARG;
+    }
+    static HRESULT create(ID3D11Device* device,const std::vector<Attribute>& fields,
+                          const std::vector<uint8_t>& code,ID3D11InputLayout** dst) {
+        if(fields.empty() || fields.size()>32) return E_INVALIDARG;
         D3D11_INPUT_ELEMENT_DESC layout[32]{};
-        for(size_t i=0;i<s.layout.size();++i) {
-            const auto& a=s.layout[i];
+        for(size_t i=0;i<fields.size();++i) {
+            const auto& a=fields[i];
             layout[i]={a.semantic.c_str(),a.index,a.format,a.slot,a.offset,
                        a.step?D3D11_INPUT_PER_INSTANCE_DATA:D3D11_INPUT_PER_VERTEX_DATA,a.step};
         }
-        return device->CreateInputLayout(layout,UINT(s.layout.size()),code.data(),code.size(),dst);
+        return device->CreateInputLayout(layout,UINT(fields.size()),code.data(),code.size(),dst);
     }
 };
 }

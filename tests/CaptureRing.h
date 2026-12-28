@@ -33,6 +33,7 @@ inline bool videoMemoryAllows(ID3D11Device* device,uint64_t reserve) noexcept {
 class CaptureRing : public DrawBatch {
     using Moment=good_render::Moment;
     std::unique_ptr<DrawBatch> second_;
+    NormalPrelude prelight_;
     DrawBatch* front_=this;       // the newest scene, recording or sent
     unsigned age_{},checked_{};   // game frames since it was started
     unsigned retrying_{}; // do not replace a camera retry before its outcome
@@ -64,6 +65,7 @@ public:
     unsigned slots() const noexcept {return second_?2:1;}
     // Once per game frame, at PostRender.
     void frame() noexcept {
+        prelight_.endFrame();
         if(age_<1000) ++age_;
         scenePipeline.sample(inFlight());
     }
@@ -128,6 +130,7 @@ public:
     bool resumeRefresh(ID3D11Device* dev) {return front_->resumeRefresh(dev);}
     bool interruptRefresh() {return front_->interruptRefresh();}
     void cancelCapture() {
+        prelight_.clear();
         if(second_) second_->cancelCapture();
         DrawBatch::cancelCapture();
     }
@@ -140,6 +143,7 @@ public:
         DrawBatch::releaseExports();
     }
     bool resetCapture() {
+        prelight_.clear();
         if(second_) {
             if(!second_->stopped()) return false;
             second_->join();
@@ -149,6 +153,7 @@ public:
         return true;
     }
     std::string finish() {
+        prelight_.clear();
         if(second_) second_->cancelCapture();
         single();
         return DrawBatch::finish();
@@ -232,6 +237,10 @@ public:
     void onBlend(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,ID3D11DepthStencilView* z,UINT w,UINT h) {
         front_->onBlend(c,rt,z,w,h);
     }
+    void prelight(ID3D11DeviceContext* c,NormalMatch::Shape shape,UINT w,UINT h) {
+        DrawBatch::prelight(prelight_,c,shape,w,h);
+    }
+    void acceptNormals() noexcept {front_->acceptNormals(prelight_);}
     void directional(ID3D11DeviceContext* c,UINT w,UINT h) {front_->directional(c,w,h);}
     void lamp(ID3D11DeviceContext* c) {front_->lamp(c);}
     template<class... Args> void captureSurface(Args&&... args) {front_->captureSurface(std::forward<Args>(args)...);}

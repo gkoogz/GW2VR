@@ -14,8 +14,21 @@ struct BlockTicket {
     // carry exact single-level displacement fields, one texel per cell.
     static constexpr UINT maxBlocks=2048,maxFields=192;
     static constexpr UINT fields=4, extent=2048;
+    // Two optional 2048 by 256 pages hold the authored lower levels of
+    // ordinary RGBA and BGRA textures. Never take a displacement slot.
+    static constexpr UINT colours=2, texelPages=fields+colours, maxColour=256;
     DXGI_FORMAT field=DXGI_FORMAT_UNKNOWN;
     UINT page{};
+    bool colour() const noexcept {return field!=DXGI_FORMAT_UNKNOWN && page>=fields;}
+    static DXGI_FORMAT colourFormat(DXGI_FORMAT f) noexcept {
+        switch(f) {
+        case DXGI_FORMAT_R8G8B8A8_UNORM:case DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:
+        case DXGI_FORMAT_R8G8B8A8_TYPELESS:return DXGI_FORMAT_R8G8B8A8_UNORM;
+        case DXGI_FORMAT_B8G8R8A8_UNORM:case DXGI_FORMAT_B8G8R8A8_UNORM_SRGB:
+        case DXGI_FORMAT_B8G8R8A8_TYPELESS:return DXGI_FORMAT_B8G8R8A8_UNORM;
+        default:return DXGI_FORMAT_UNKNOWN;
+        }
+    }
     DXGI_FORMAT format() const noexcept {
         if(field!=DXGI_FORMAT_UNKNOWN) return field;
         return stride==8 ? DXGI_FORMAT_R16G16B16A16_UINT : DXGI_FORMAT_R32G32B32A32_UINT;

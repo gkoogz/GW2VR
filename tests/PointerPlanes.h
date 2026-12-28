@@ -1,4 +1,5 @@
 #pragma once
+#include "CaptureStorage.h"
 #include "Bridge.h"
 #include <algorithm>
 #include <cstdint>
@@ -55,7 +56,8 @@ class PointerPlanes {
         ctx->Unmap(slot.stage.Get(),0);
         const uint32_t head[]{0x31525047u,slot.id,width,height,step};
         bytes+=sizeof head+sizeof(float)*(1+plane.size());
-        if(bytes>limit || std::fwrite(head,sizeof head,1,file)!=1 ||
+        if(bytes>limit || !vr::audit::storage::reserve(sizeof head+sizeof(float)*(1+plane.size())) ||
+           std::fwrite(head,sizeof head,1,file)!=1 ||
            std::fwrite(&slot.farMetres,sizeof(float),1,file)!=1 ||
            std::fwrite(plane.data(),sizeof(float),plane.size(),file)!=plane.size()) stopped=true;
         slot.id=0;

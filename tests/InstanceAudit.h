@@ -1,4 +1,5 @@
 #pragma once
+#include "CaptureStorage.h"
 #ifdef GW2VR_FRAME_AUDIT
 #include "CapturedBatch.h"
 #include <cstdio>
@@ -81,7 +82,8 @@ public:
         }
         if(rows_.empty()) return;
         fp=nullptr;
-        if(!fopen_s(&fp,GW2VR_AUDIT_DIR "groups.bin","ab") && fp) {
+        if(vr::audit::storage::reserve(sizeof(Row)*rows_.size()) &&
+           !fopen_s(&fp,GW2VR_AUDIT_DIR "groups.bin","ab") && fp) {
             total_+=std::fwrite(rows_.data(),sizeof(Row),rows_.size(),fp);
             std::fclose(fp);
         }

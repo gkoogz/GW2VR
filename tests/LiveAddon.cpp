@@ -4,6 +4,7 @@
 // FASTWALK includes an attended, bounded in-game free-look probe and
 // a separate optional XR sweep after measured two-axis calibration.
 #include "Session.h"
+#include "CaptureStorage.h"
 #include "Survey.h"
 #include "SimRun.h"
 #include "PipelineStats.h"
@@ -655,6 +656,12 @@ void world(const good_render::Moment* m) {
 }
 void load(AddonAPI_t* api) {
     if (run || !api || !api->GUI_Register || !api->GUI_Deregister) return;
+#ifdef GW2VR_SIM_EYE_PAIRS
+    if(auto error=vr::audit::storage::begin(GW2VR_CAPTURE_ROOT,GW2VR_SIM_EYE_PAIRS)) {
+        if(api->Log) api->Log(LOGL_WARNING,"GW2VRSim",error);
+        return;
+    }
+#endif
     run = new Run;
     run->api = api;
     try {
@@ -700,6 +707,9 @@ void unload() {
     takeBatch();
     delete run;
     run = nullptr;
+#ifdef GW2VR_SIM_EYE_PAIRS
+    vr::audit::storage::release();
+#endif
 }
 } // namespace
 

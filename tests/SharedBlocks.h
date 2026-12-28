@@ -58,6 +58,11 @@ struct BlockDetail {
 class BlockPublisher {
     // 16 MiB for BC1/4 and 48 MiB for BC2/3/5. Place equal-height
     // rectangles together so interleaved small mips do not waste rows.
+    // A separate band at the end of each allocation holds late surface
+    // maps (4/8 MiB). It shares the existing ticket, lock and handoff.
+    // Neither band contributes to the other's packing forecast.
+    static constexpr UINT colourRows(UINT stride) {return stride==8 ? 1024 : 1536;}
+    static constexpr UINT normalRows=256;
     struct Page {
         ComPtr<ID3D11Texture2D> atlas;
         ComPtr<IDXGIKeyedMutex> mutex;
@@ -65,8 +70,9 @@ class BlockPublisher {
         std::shared_ptr<BlockTicket> active;
         struct Shelf {UINT x{},y{};};
         std::array<Shelf,513> shelves{};
+        std::array<Shelf,65> normals{};
         BlockDetail detail;
-        UINT nextY{},mipCopies{},fieldX{},fieldY{};
+        UINT nextY{},normalY{},mipCopies{},fieldX{},fieldY{};
         bool held{},attempted{},disabled{};
         ~Page() { cancel(); }
         void cancel() noexcept {
@@ -111,7 +117,8 @@ class BlockPublisher {
                 try { address->adapter=adapterId(device); } catch(...) { disabled=true;return false; }
                 D3D11_TEXTURE2D_DESC d{};
                 d.Width=address->width=BlockDetail::width;
-                d.Height=address->height=field!=DXGI_FORMAT_UNKNOWN ? BlockTicket::extent : stride==8 ? 1024 : 1536;
+                d.Height=address->height=ticket->colour() ? BlockTicket::maxColour :
+                    field!=DXGI_FORMAT_UNKNOWN ? BlockTicket::extent : colourRows(stride)+normalRows;
                 d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
                 d.Format=address->format=ticket->format();
                 d.BindFlags=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
@@ -130,6 +137,7 @@ class BlockPublisher {
             ticket->handle=handle;
             active=std::move(ticket);
             nextY=mipCopies=fieldX=fieldY=0;shelves={};
+            normalY=colourRows(stride);normals={};
             held=true;
             return true;
         }
@@ -154,7 +162,7 @@ class BlockPublisher {
             const auto addedRows=(!row.x || row.x+w/4>handle->width) ? h/4 : 0u;
             const auto pitch=w/4*active->stride;
             const size_t increase=size_t(pitch)*(h/4)-size_t(image.pitch)*(image.h/4);
-            if(!detail.allow(quality,active->stride,handle->height,nextY,addedRows,increase)) return;
+            if(!detail.allow(quality,active->stride,colourRows(active->stride),nextY,addedRows,increase)) return;
             // The shelf check guarantees append succeeds. Exactly one
             // CopySubresourceRegion is issued, just as for the baseline.
             detail.upgradedRows+=addedRows;
@@ -163,20 +171,23 @@ class BlockPublisher {
             --image.level;
             image.w=w;image.h=h;image.pitch=pitch;
         }
-        bool append(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& image,UINT mip=0) {
+        bool append(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& image,UINT mip,bool normal) {
             const UINT w=(image.w>>mip)/4,h=(image.h>>mip)/4;
-            auto& row=shelves[h];
+            if(normal && h>=normals.size()) return false;
+            auto& row=normal?normals[h]:shelves[h];
+            auto& cursor=normal?normalY:nextY;
+            const UINT end=normal?handle->height:colourRows(active->stride);
             if(!row.x || row.x+w>handle->width) {
-                if(nextY+h>handle->height) return false;
+                if(cursor+h>end) return false;
                 // Never grow the page. Leave space for the predicted
                 // ordinary workload before accepting another shelf.
-                if(mip) {
+                if(mip && !normal) {
                     const UINT future=std::max(detail.rows,detail.forecast)-detail.rows;
-                    if(nextY+h+future+64>handle->height) return false;
+                    if(cursor+h+future+64>end) return false;
                     detail.upgradedRows+=h;
                 }
-                row={0,nextY};
-                nextY+=h;
+                row={0,cursor};
+                cursor+=h;
             }
             if(!mip) {
                 image.blocks=active;
@@ -185,7 +196,7 @@ class BlockPublisher {
                 image.tailCount=0;
             } else {
                 image.blockTail[image.tailCount++]={uint16_t(row.x),uint16_t(row.y)};
-                ++mipCopies;
+                if(!normal) ++mipCopies;
             }
             // Source is a whole, aligned BC mip. Destination coordinates
             // count UINT texels, one for each source block.
@@ -195,7 +206,7 @@ class BlockPublisher {
         }
     };
     std::array<Page,2> pages_;
-    std::array<std::unique_ptr<Page>,BlockTicket::fields> fields_;
+    std::array<std::unique_ptr<Page>,BlockTicket::texelPages> fields_;
     size_t fieldCount_{},fieldBytes_{};
     size_t count_{},bytes_{},fallback_{};
 public:
@@ -216,7 +227,7 @@ public:
         ctx->GetDevice(&device);
         source->GetDevice(&owner);
         if(device.Get()!=owner.Get()) return false;
-        for(UINT i=0;i<fields_.size();++i) {
+        for(UINT i=0;i<BlockTicket::fields;++i) {
             auto& page=fields_[i];
             if(!page) page=std::make_unique<Page>();
             if(!page->enter(device.Get(),4,t.format,i)) continue;
@@ -227,8 +238,59 @@ public:
         }
         return false;
     }
+    bool stageColour(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& t,UINT viewEnd) {
+        // One copy per original mip, across the same keyed hand-off as BC
+        // textures. Only copy authored levels from this view. Never generate
+        // normals, alpha or refraction masks by averaging arbitrary colours.
+        const auto format=BlockTicket::colourFormat(t.format);
+        if(!blockTransferEnabled.load(std::memory_order_relaxed) || !ctx || !source ||
+           !t.fourByteColour() || count_>=BlockTicket::maxBlocks ||
+           t.blocks || t.light || t.normals || t.pendingCopy || !t.pixels.empty() ||
+           t.tailCount || t.cubeMips || t.w<2 || t.h<2 || t.pitch!=4*t.w ||
+           t.w>BlockTicket::maxColour || t.h>BlockTicket::maxColour ||
+           ctx->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return false;
+        D3D11_TEXTURE2D_DESC d{};source->GetDesc(&d);
+        if(BlockTicket::colourFormat(d.Format)!=format || d.MiscFlags || d.CPUAccessFlags || d.ArraySize!=1 ||
+           d.SampleDesc.Count!=1 || d.BindFlags!=D3D11_BIND_SHADER_RESOURCE || d.Usage!=D3D11_USAGE_DEFAULT ||
+           level>=d.MipLevels || level+1>=std::min(viewEnd,d.MipLevels) ||
+           (d.Width>>level)!=t.w || (d.Height>>level)!=t.h || t.level>level) return false;
+        ComPtr<ID3D11Device> device,owner;
+        ctx->GetDevice(&device);source->GetDevice(&owner);
+        if(device.Get()!=owner.Get()) return false;
+        const UINT slot=BlockTicket::fields+(format==DXGI_FORMAT_R8G8B8A8_UNORM);
+        auto& page=fields_[slot];
+        if(!page) page=std::make_unique<Page>();
+        if(!page->enter(device.Get(),4,format,slot)) return false;
+        // Place a column of smaller levels to the right of the base. The
+        // column is strictly shorter than the base, including odd extents.
+        const UINT x=page->fieldX;
+        if(x+t.w+t.w/2>page->handle->width || page->mipCopies>=32) return false;
+        ctx->CopySubresourceRegion(page->atlas.Get(),0,x,0,0,source,level,nullptr);
+        t.blocks=page->active;t.blockX=x;t.blockY=0;
+        UINT y=0;
+        for(UINT mip=1;mip<=t.blockTail.size() && level+mip<std::min(viewEnd,d.MipLevels) &&
+            (t.w>>mip) && (t.h>>mip) && page->mipCopies<32;++mip) {
+            ctx->CopySubresourceRegion(page->atlas.Get(),0,x+t.w,y,0,source,level+mip,nullptr);
+            t.blockTail[t.tailCount++]={uint16_t(x+t.w),uint16_t(y)};
+            y+=t.h>>mip;
+            ++page->mipCopies;
+        }
+        page->fieldX=x+t.w+t.w/2;
+        bytes_+=t.blockBytes();
+        ++count_;
+        return true;
+    }
     bool stage(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& image,UINT quality=0,
-               UINT viewEnd=0,UINT maxTail=5) {
+               UINT viewEnd=0,UINT maxTail=5,bool late=false) {
+        return publish(ctx,source,level,image,quality,viewEnd,maxTail,false,late);
+    }
+    bool stageNormal(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& image,UINT viewEnd) {
+        if(image.w>256 || image.h>256 || viewEnd<=level) return false;
+        return publish(ctx,source,level,image,0,viewEnd,1,true);
+    }
+private:
+    bool publish(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& image,UINT quality,
+                 UINT viewEnd,UINT maxTail,bool normal,bool late=false) {
         if(!blockTransferEnabled.load(std::memory_order_relaxed) || !ctx || !source || image.blocks ||
            image.light || image.pendingCopy || !image.pixels.empty() ||
            !image.w || !image.h || (image.w|image.h)&3u || image.w>2048 || image.h>2048 ||
@@ -244,24 +306,25 @@ public:
         source->GetDevice(&owner);
         if(owner.Get()!=device.Get()) return false;
         auto& page=pages_[stride==8?0:1];
-        page.detail.observe(image.w/4,image.h/4);
+        if(!normal) page.detail.observe(image.w/4,image.h/4);
         if(count_>=BlockTicket::maxBlocks || !page.enter(device.Get(),stride)) {
             ++fallback_; return false;
         }
         page.sharpen(d,quality,level,image);
-        if(!page.append(ctx,source,level,image)) {++fallback_;return false;}
+        if(!page.append(ctx,source,level,image,0,normal)) {++fallback_;return false;}
         // Keep the game's own prefiltered colours and masks. Mips below
         // the SRV, or with a partial BC block, are never copied. Under
         // pressure a shorter chain is valid and leaves the base intact.
         for(UINT mip=1;mip<=maxTail && mip<=image.blockTail.size() && level+mip<std::min(viewEnd,d.MipLevels) &&
-                         page.mipCopies<384;++mip) {
+                         (normal || page.mipCopies<(late?416u:384u));++mip) {
             const UINT w=image.w>>mip,h=image.h>>mip;
-            if(!w || !h || (w|h)&3u || !page.append(ctx,source,level,image,mip)) break;
+            if(!w || !h || (w|h)&3u || !page.append(ctx,source,level,image,mip,normal)) break;
         }
         ++count_;
         bytes_+=image.blockBytes();
         return true;
     }
+public:
     void seal() {
         for(auto& page:pages_) page.seal();
         for(auto& page:fields_) if(page) page->seal();
@@ -333,7 +396,7 @@ class BlockReader {
         }
     };
     ComPtr<ID3D11Device> device_;
-    std::array<Page,2+BlockTicket::fields> pages_;
+    std::array<Page,2+BlockTicket::texelPages> pages_;
     // Private surfaces recycle only after every draw list and pending
     // worker releases its lease. All GPU work uses the same XR context.
     using Tile=std::shared_ptr<BlockTexture>;
@@ -360,7 +423,7 @@ class BlockReader {
         }
     }
     Tile allocate(const TransientImage& t,size_t& reuses) {
-        const auto key=uint64_t(t.tailCount)<<48|uint64_t(t.format)<<32|uint64_t(t.w)<<16|t.h;
+        const auto key=uint64_t(t.blocks->colour())<<63|uint64_t(t.tailCount)<<48|uint64_t(t.format)<<32|uint64_t(t.w)<<16|t.h;
         auto& free=available_[key];
         if(!free.empty()) {
             auto tile=pool_[free.back()];
@@ -377,7 +440,7 @@ class BlockReader {
         if(FAILED(device_->CreateTexture2D(&d,nullptr,&tile->surface)) ||
            FAILED(device_->CreateShaderResourceView(tile->surface.Get(),nullptr,&tile->view))) return {};
         tile->key=key;
-        tile->field=t.blocks->field!=DXGI_FORMAT_UNKNOWN;
+        tile->field=t.blocks->field!=DXGI_FORMAT_UNKNOWN && !t.blocks->colour();
         tile->size=tile->field ? size_t(t.pitch)*t.h : t.blockBytes();
         tile->last=serial_;
         auto& bytes=tile->field?fieldRetained_:retained_;
@@ -403,7 +466,7 @@ public:
         // Keep the two independent budgets even for an invalid batch.
         if(images.size()>BlockTicket::maxFields) {
             const size_t fields=std::count_if(images.begin(),images.end(),[](const auto& t) {
-                return t && t->blocks && t->blocks->field!=DXGI_FORMAT_UNKNOWN;
+                return t && t->blocks && t->blocks->field!=DXGI_FORMAT_UNKNOWN && !t->blocks->colour();
             });
             if(fields>BlockTicket::maxFields || images.size()-fields>BlockTicket::maxBlocks) {
                 views.failures=images.size();return views;
@@ -411,7 +474,7 @@ public:
         }
         begin(device);
         views.tiles.reserve(images.size());
-        std::array<std::shared_ptr<BlockTicket>,2+BlockTicket::fields> tickets{};
+        std::array<std::shared_ptr<BlockTicket>,2+BlockTicket::texelPages> tickets{};
         for(const auto& image:images) {
             if(!image || !image->blocks) {++views.failures;continue;}
             const auto& t=*image;
@@ -419,7 +482,11 @@ public:
             const auto& handle=ticket->handle;
             const bool field=ticket->field!=DXGI_FORMAT_UNKNOWN;
             const UINT scale=field?1:4,stride=field?4:blockSize(t.format,t.format);
-            if(field && (!BlockTicket::transferable(t.format) || ticket->field!=t.format ||
+            if(ticket->colour() && (ticket->page>=BlockTicket::texelPages || !t.tailCount ||
+               !t.fourByteColour() || BlockTicket::colourFormat(t.format)!=ticket->field ||
+               t.w>BlockTicket::maxColour || t.h>BlockTicket::maxColour ||
+               t.cubeMips || t.light || t.normals || !t.pixels.empty() || t.pendingCopy)) {++views.failures;continue;}
+            if(field && !ticket->colour() && (!BlockTicket::transferable(t.format) || ticket->field!=t.format ||
                ticket->page>=BlockTicket::fields || t.tailCount || t.cubeMips || t.level ||
                t.light || t.normals || !t.pixels.empty() || t.pendingCopy)) {++views.failures;continue;}
             if(!stride || stride!=ticket->stride || !handle || !t.w || !t.h || ((t.w|t.h)&(scale-1)) ||
@@ -430,8 +497,8 @@ public:
             for(UINT mip=1;valid && mip<=t.tailCount;++mip) {
                 const auto b=t.blockTail[mip-1];
                 const UINT w=t.w>>mip,h=t.h>>mip;
-                valid=w && h && !((w|h)&3u) && b.x<=handle->width && w/4<=handle->width-b.x &&
-                      b.y<=handle->height && h/4<=handle->height-b.y;
+                valid=w && h && !((w|h)&(scale-1)) && b.x<=handle->width && w/scale<=handle->width-b.x &&
+                      b.y<=handle->height && h/scale<=handle->height-b.y;
             }
             if(!valid) {++views.failures;continue;}
             auto& group=tickets[field?ticket->page+2:stride==8?0:1];
@@ -453,12 +520,12 @@ public:
             if(ok) {
                 for(const auto& record:views.tiles) if(record.image->blocks==tickets[i]) {
                     const auto& t=*record.image;
-                    const UINT scale=record.texture->field ? 1:4;
+                    const UINT scale=ticket.field!=DXGI_FORMAT_UNKNOWN ? 1:4;
                     const D3D11_BOX box{t.blockX,t.blockY,0,t.blockX+t.w/scale,t.blockY+t.h/scale,1};
                     ctx->CopySubresourceRegion(record.texture->surface.Get(),0,0,0,0,page.atlas.Get(),0,&box);
                     for(UINT mip=1;mip<=t.tailCount;++mip) {
                         const auto b=t.blockTail[mip-1];
-                        const D3D11_BOX source{b.x,b.y,0,b.x+(t.w>>mip)/4,b.y+(t.h>>mip)/4,1};
+                        const D3D11_BOX source{b.x,b.y,0,b.x+(t.w>>mip)/scale,b.y+(t.h>>mip)/scale,1};
                         ctx->CopySubresourceRegion(record.texture->surface.Get(),mip,0,0,0,page.atlas.Get(),0,&source);
                     }
                 }

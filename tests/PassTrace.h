@@ -1,21 +1,37 @@
 #pragma once
 #include "StabilityTrace.h"
+#include "MatchedTrace.h"
 
 namespace vr::audit {
 // Record a small, synchronised strip of evidence for every new scene.
-// One eye only. A rare one-update defect need not coincide with any of
+// One or both eyes. A one-update defect need not coincide with any of
 // the detailed snapshots. Store the pass name independently of order,
 // since e.g. a missing water submission is itself important evidence.
 class PassTrace {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
-    Ptr<ID3D11ComputeShader> shaders_[2];
+    // Steam's left and right frusta can be displaced by several
+    // entire windows. The optional right-eye centres move the sample
+    // sites, while the file format and per-take budget stay unchanged.
+    struct Sites {
+        TraceWindows windows;
+        MatchedTrace matched;
+        Ptr<ID3D11ComputeShader> shaders[2];
+    };
+    Sites sites_[2];
+    Sites& sites() noexcept {
+        return sites_[eyeOffset_ && sites_[1].windows.active()?1:0];
+    }
     Ptr<ID3D11UnorderedAccessView> output_;
     StabilityTrace trace_{StabilityTrace::Data::Pass};
     static constexpr UINT side=192;
     UINT pair_{~0u},seq_{};
-    bool error_{};
+    bool error_{},eachPair_{},stereo_{},opaqueSource_{};
+    UINT eyeOffset_{};
+    UINT recorded_{};
     bool prepare(ID3D11Device* dev) {
-        constexpr char src[]=R"(
+        constexpr char src[]=
+#include "TraceWindows.hlsli"
+R"(
 Texture2D<float4> scene:register(t0);
 RWTexture2D<uint> target:register(u0);
 [numthreads(8,8,1)]
@@ -24,6 +40,10 @@ void main(uint3 id:SV_DispatchThreadID) {
     scene.GetDimensions(w,h);
     target.GetDimensions(x,y);
     float2 scale=float2(w,h)/float2(x,y);
+#ifdef TRACE_CENTRES
+    uint2 centre=windowPixel(id.xy,x,int2(w,h));
+    float3 group=scene[centre].rgb;
+#else
     float3 group=0;
     // Identical stratified footprint for all eye stages. A camera image
     // goes on its own normalised grid and is never assumed eye-aligned.
@@ -32,20 +52,29 @@ void main(uint3 id:SV_DispatchThreadID) {
         group+=scene[p].rgb;
     }
     group/=16;
+    // The three colour channels average away subpixel changes. Preserve
+    // one native sample as well, with no increase in transfer size.
+    uint2 centre=min(uint2(w,h)-1,uint2((id.xy+.5)*scale));
+#endif
+    float detail=scene[centre].g;
 #ifdef LINEAR
     group=lerp(group*12.92,1.055*pow(saturate(group),1./2.4)-.055,step(.0031308,group));
+    detail=detail<=.0031308?detail*12.92:1.055*pow(saturate(detail),1./2.4)-.055;
 #endif
     uint3 rgb=round(saturate(group)*255);
-    target[id.xy]=rgb.r|(rgb.g<<8)|(rgb.b<<16);
+    target[id.xy]=rgb.r|(rgb.g<<8)|(rgb.b<<16)|(uint(round(saturate(detail)*255))<<24);
 }
 )";
-        D3D_SHADER_MACRO sRGB[]={{"LINEAR","1"},{nullptr,nullptr}};
-        for(UINT i=0;i<2;++i) {
-            Ptr<ID3DBlob> code;
-            if(FAILED(D3DCompile(src,sizeof(src)-1,nullptr,i?sRGB:nullptr,nullptr,
-                                 "main","cs_5_0",0,0,&code,nullptr)) ||
-               FAILED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shaders_[i])))
-                return false;
+        for(auto& s:sites_) {
+            if(&s==&sites_[1] && !s.windows.active()) continue;
+            for(UINT i=0;i<2;++i) {
+                D3D_SHADER_MACRO defs[]{s.windows.define(),{i?"LINEAR":"PLAIN","1"},{nullptr,nullptr}};
+                Ptr<ID3DBlob> code;
+                if(FAILED(D3DCompile(src,sizeof(src)-1,nullptr,defs,nullptr,
+                                     "main","cs_5_0",0,0,&code,nullptr)) ||
+                   FAILED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&s.shaders[i])))
+                    return false;
+            }
         }
         D3D11_TEXTURE2D_DESC d{};
         d.Width=d.Height=side;
@@ -56,13 +85,61 @@ void main(uint3 id:SV_DispatchThreadID) {
                SUCCEEDED(dev->CreateUnorderedAccessView(tex.Get(),nullptr,&output_));
     }
 public:
-    enum Stage:UINT {Desktop,Separated,Opaque,Relit,Refracted,Effects,Composed,Graded};
-    void begin(UINT pair,UINT seq) noexcept {
-        if(seq!=seq_) {pair_=pair;seq_=seq;}
+    enum Stage:UINT {Desktop,Separated,Opaque,Relit,Refracted,Effects,Composed,Graded,Projected,Hits,BeforeEdges,Normals,SourceOpaque};
+    void configure(const std::string& directory) {
+        error_=!sites_[0].windows.load(directory) || !sites_[1].windows.load(directory,true);
+        eachPair_=GetFileAttributesA((directory+"trace-pairs").c_str())!=INVALID_FILE_ATTRIBUTES;
+        stereo_=GetFileAttributesA((directory+"trace-stereo").c_str())!=INVALID_FILE_ATTRIBUTES;
+        opaqueSource_=GetFileAttributesA((directory+"trace-opaque-source").c_str())!=INVALID_FILE_ATTRIBUTES;
+        if(opaqueSource_ && !windows()) error_=true;
+        if((stereo_ && !eachPair_) || (sites_[1].windows.active() && !stereo_)) error_=true;
+        eyeOffset_=0;
+        // This mode samples eight fields per image in four native tiles.
+        // Keep the same staging and storage limits even at high frame rates.
+        if(eachPair_ && !windows()) error_=true;
+        pair_=~0u;seq_=recorded_=0;
+    }
+    bool windows() const noexcept {return sites_[0].windows.active();}
+    bool stereo() const noexcept {return stereo_;}
+    // Both sets share the camera row and trace budget. Stage IDs 0..11
+    // remain readable as before. Bit 4 identifies a right-eye sample.
+    void begin(UINT pair,UINT seq,double elapsedMs,UINT eye=0) noexcept {
+        eyeOffset_=eye ? 16u : 0u;
+        if(eye) {
+            if(eye!=1 || !stereo_ || pair!=pair_ || seq!=seq_) pair_=~0u;
+            return;
+        }
+        if(eachPair_) {
+            // Wait through warm-up. Include every intermediate projection of
+            // the same game scene. A re-used scene can have a new eye pose.
+            if(elapsedMs<3000 || recorded_>=(stereo_?250u:500u) || error_) {pair_=~0u;return;}
+            ++recorded_;
+        } else if(seq==seq_) return;
+        pair_=pair;seq_=seq;
+    }
+    void compare(ID3D11DeviceContext* ctx,UINT pair,ID3D11ShaderResourceView* world,
+                 ID3D11ShaderResourceView* sourceZ,ID3D11ShaderResourceView* eyeZ,
+                 const Eye& eye,Lens lens,float farZ,const std::string& path,
+                 ID3D11ShaderResourceView* opaque=nullptr) noexcept {
+        if(pair!=pair_ || !world || !sourceZ || !eyeZ || error_) return;
+        auto& s=sites();
+        if(!s.matched.run(ctx,side,world,sourceZ,eyeZ,eye,lens,farZ,s.windows)) {error_=true;return;}
+        // Same staging queue, record cap and reservation as the pass images.
+        trace_.sample(ctx,s.matched.light(),pair,eyeOffset_+Projected,seq_,path);
+        trace_.sample(ctx,s.matched.hits(),pair,eyeOffset_+Hits,seq_,path);
+        // The game's final image and its lit opaque image are different
+        // references. Measure both *on the same rays*. Reuse the probe and
+        // the slot normally devoted to normals. No extra files, storage or
+        // staging buffers. Never substitute a final view for a missing pass.
+        if(opaqueSource_ && opaque && opaque!=world) {
+            if(!s.matched.run(ctx,side,opaque,sourceZ,eyeZ,eye,lens,farZ,s.windows)) {error_=true;return;}
+            trace_.sample(ctx,s.matched.light(),pair,eyeOffset_+SourceOpaque,seq_,path);
+        }
     }
     void sample(ID3D11DeviceContext* ctx,ID3D11View* target,UINT pair,Stage stage,
                 const std::string& path) noexcept {
-        if(pair!=pair_ || !target || error_) return;
+        if(pair!=pair_ || !target || error_ || (stage==Normals && opaqueSource_)) return;
+        if(windows() && (stage==Desktop || stage==Separated || stage==Refracted || stage==Effects)) return;
         Ptr<ID3D11Device> dev;ctx->GetDevice(&dev);
         Ptr<ID3D11ShaderResourceView> read;
         if(!output_ && !prepare(dev.Get())) {error_=true;return;}
@@ -90,7 +167,7 @@ public:
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         ctx->CSSetShaderResources(0,1,read.GetAddressOf());
         ctx->CSSetUnorderedAccessViews(0,1,output_.GetAddressOf(),nullptr);
-        ctx->CSSetShader(shaders_[linear].Get(),nullptr,0);
+        ctx->CSSetShader(sites().shaders[linear].Get(),nullptr,0);
         ctx->Dispatch(side/8,side/8,1);
         ctx->CSSetShaderResources(0,1,srv.GetAddressOf());
         ctx->CSSetUnorderedAccessViews(0,1,uav.GetAddressOf(),nullptr);
@@ -98,12 +175,13 @@ public:
         UINT len=8;while(len && !rt[len-1]) --len;
         ctx->OMSetRenderTargets(len,rt,depth.Get());
         for(auto* view:rt) if(view) view->Release();
-        trace_.sample(ctx,output_.Get(),pair,stage,seq_,path);
+        trace_.sample(ctx,output_.Get(),pair,eyeOffset_+stage,seq_,path);
     }
     bool finish(ID3D11DeviceContext* ctx) noexcept {
         const bool ok=trace_.finish(ctx) && !error_;
         error_=false;pair_=~0u;seq_=0;
-        output_.Reset();for(auto& cs:shaders_) cs.Reset();
+        for(auto& s:sites_) s={};
+        output_.Reset();
         return ok;
     }
 };

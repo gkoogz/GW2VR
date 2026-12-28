@@ -19,6 +19,13 @@ inline LiveSwitch lightMemory{"light-memory",false};
 // Off: that light is guessed from the nearest places the camera does see
 // (TrueLight.hlsli).
 inline LiveSwitch trueLight{"true-light"};
+// The same deferred normal program can belong to a simple indexed
+// surface or to a set of instances. Reject ambiguous matches in both.
+inline LiveSwitch ordinaryNormals{"ordinary-normals"};
+// Layered solid materials can place a second tangent or mask texture
+// beyond t2. Keep the same budget and the same verification as the
+// first three slots. The narrower path is retained for comparisons.
+inline LiveSwitch layeredNormals{"layered-normals"};
 // Only with true-light. On: where our sum of lamps and sun does not explain the
 // light the game shows, the difference is carried to hidden places nearby.
 // Off: it is missing there (dark patches on far buildings, whose lamps the game
@@ -43,12 +50,23 @@ inline LiveSwitch cleanEdges{"clean-edges"};
 // itself is exact with any curve, it is taken off and laid on again.
 // Off: every scene has a curve of its own, as before.
 inline LiveSwitch steadyCurve{"steady-curve"};
+// Measure the optical spread of this game's final picture and put
+// that glow around bright objects at their positions in each eye.
+inline LiveSwitch eyeBloom{"eye-bloom"};
+// Separate desktop edge smoothing when both the picture and the
+// individual pixel show colour leaking across a depth step.
+inline LiveSwitch unmixEdges{"unmix-edges"};
+inline LiveSwitch ownEdges{"own-edges"};
 // On: what the game's picture does not show is estimated once per scene, for
 // every second pixel in each direction, and all pairs of that scene read it. The
 // estimate is a smooth ratio, every pixel keeps its own texture. Only where no
 // neighbour of the same surface has one does a pixel make its own.
 // Off: every pixel of every pair makes the whole estimate, as before.
 inline LiveSwitch halfEstimates{"half-estimates"};
+// Only the estimated part of an unobserved surface's illumination may
+// use the matching estimate of the previous scene. Each eye keeps its
+// own. Current lamps, shadow maps and material are always sampled fresh.
+inline LiveSwitch surfaceGuide{"surface-guide"};
 // Only with half-estimates. On: the estimates of a scene last as long as the scene.
 // Every pixel finds its place in them by its depth, so they stay right while the
 // eye moves on, and only a place they do not hold is worked out by the pixel.
@@ -58,6 +76,9 @@ inline LiveSwitch lastingEstimates{"lasting-estimates"};
 // On: large shadow maps of the sun reach the eyes at half their width and height,
 // a third of the memory and of the copying (ShadowDepth.hlsl). Off: whole.
 inline LiveSwitch halfShadow{"half-shadow"};
+// Align the reduced atlas to the sun's stationary texel grid. The matching
+// sample offset travels with the atlas projection in the same scene.
+inline LiveSwitch steadyShadows{"steady-shadows"};
 // On: beyond 140 m hidden places get the light of their neighbours, as before
 // true-light (TrueLight.hlsli). Off: the sum of lamps and sun at any distance.
 inline LiveSwitch nearLight{"near-light"};

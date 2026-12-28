@@ -335,7 +335,25 @@ public:
         rebased_=false;
         return write;
     }
+    // Do not unproject and fit Z again at an unchanged camera. The
+    // fitted slope is measured, not necessarily bit-identical to the
+    // game's projection. Even one ULP would create a false pose change.
+    static bool sameCamera(const CameraDelta& d) noexcept {
+        for(unsigned i=0;i<9;++i)
+            if(!(std::abs(d.rotation[i]-(i%4==0?1.f:0.f))<1.e-7f)) return false;
+        for(float t:d.translation) if(!(std::abs(t)<1.e-7f)) return false;
+        return true;
+    }
     bool between() const noexcept {return blending() && shown_<1;}
+    // "between" applies to an entire feed. Many slots do not have a
+    // previous pose at all, or have the very same bytes at both ends.
+    bool changes(unsigned slot,const uint8_t* latest,UINT bytes) const noexcept {
+        if(!slot || slot>=slots || !latest) return true;
+        const auto& p=parts_[slot];
+        if(!p.blend) return false;
+        return p.bytes!=bytes || p.first>from_.size() || bytes>from_.size()-p.first ||
+               std::memcmp(from_.data()+p.first,latest,bytes)!=0;
+    }
     bool blending() const noexcept {return span_>0 && !from_.empty();}
     // Over a copy of the newest packet, or over the rows a pair has placed.
     void write(void* data,void* stream,unsigned base) const noexcept {
@@ -381,6 +399,7 @@ private:
         }
     }
     void turnRow(uint8_t* data,const Part& p,const CameraDelta& d) const noexcept {
+        if(sameCamera(d)) return;
         float m[16];
         std::memcpy(m,data+16*p.row,sizeof m);
         turn(m,p.transpose,clip_,d);

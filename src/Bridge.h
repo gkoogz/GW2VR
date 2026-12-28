@@ -74,12 +74,16 @@ struct Sample {
     std::array<ComPtr<ID3D11ShaderResourceView>,3> markBefore,markAfter;
     unsigned marks{};
     bool separated{};
+    bool ownEdges{}; // This packet labels verified single-surface colours in the separated image.
     // Unused during normal play. The diagnostic target may retain the
     // unmodified reference until the corresponding eye pair is measured.
     ComPtr<ID3D11ShaderResourceView> auditSource;
     // Seven RGB coefficients shared by both eyes for this scene only.
     // No source silhouettes or screen-space masks may enter this stage.
     ComPtr<ID3D11ShaderResourceView> displayCurve;
+    // One scalar response and its fit diagnostics. No source-space
+    // bloom image survives the separation of this packet.
+    ComPtr<ID3D11ShaderResourceView> displayBloom;
     bool observerLight{}; // world contains the paired directional correction
     std::shared_ptr<const HudFrame> hud;
     ComPtr<ID3D11ShaderResourceView> hudColor;

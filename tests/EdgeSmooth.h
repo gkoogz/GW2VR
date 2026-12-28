@@ -20,7 +20,8 @@ public:
     struct Count {unsigned long long pictures{},failed{};};
     const Count& count() const noexcept {return count_;}
     // Smooths the picture in place. False leaves it untouched.
-    bool apply(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* picture) noexcept {
+    bool apply(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* picture,
+               ID3D11ShaderResourceView* eyeDepth=nullptr) noexcept {
         if(!ctx || !picture) return false;
         Ptr<ID3D11Resource> resource;
         Ptr<ID3D11Texture2D> target;
@@ -40,6 +41,9 @@ public:
         ctx->GetDevice(&device);
         if(!prepare(device.Get(),desc.Width,desc.Height,view.Format)) return fail();
         const UINT w=desc.Width,h=desc.Height;
+        // Only same-resolution, same-device geometry can guide coverage.
+        // A colour-only caller retains the ordinary line filter.
+        if(eyeDepth && (!findThin_ || !mixThin_ || !matches(eyeDepth,w,h))) eyeDepth=nullptr;
         ID3D11RenderTargetView* none[2]{};
         ID3D11ShaderResourceView* empty[3]{};
         ctx->OMSetRenderTargets(2,none,nullptr);
@@ -70,14 +74,30 @@ public:
         };
         ctx->ClearRenderTargetView(edgeTarget_.Get(),zero);
         ctx->ClearRenderTargetView(shareTarget_.Get(),zero);
-        pass(find_.Get(),edgeTarget_.Get(),copyView_.Get(),nullptr,nullptr);
+        pass(eyeDepth?findThin_.Get():find_.Get(),edgeTarget_.Get(),copyView_.Get(),eyeDepth,nullptr);
         pass(follow_.Get(),shareTarget_.Get(),nullptr,edgeView_.Get(),nullptr);
-        pass(mix_.Get(),picture,copyView_.Get(),nullptr,shareView_.Get());
+        pass(eyeDepth?mixThin_.Get():mix_.Get(),picture,copyView_.Get(),eyeDepth?edgeView_.Get():nullptr,shareView_.Get());
         ++count_.pictures;
         return true;
     }
 private:
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
+    bool matches(ID3D11ShaderResourceView* view,UINT w,UINT h) const noexcept {
+        D3D11_SHADER_RESOURCE_VIEW_DESC desc{};
+        view->GetDesc(&desc);
+        if(desc.ViewDimension!=D3D11_SRV_DIMENSION_TEXTURE2D || desc.Texture2D.MostDetailedMip ||
+           desc.Format!=DXGI_FORMAT_R32_FLOAT) return false;
+        Ptr<ID3D11Device> owner;
+        view->GetDevice(&owner);
+        if(owner.Get()!=device_.Get()) return false;
+        Ptr<ID3D11Resource> resource;
+        Ptr<ID3D11Texture2D> texture;
+        view->GetResource(&resource);
+        if(!resource || FAILED(resource.As(&texture))) return false;
+        D3D11_TEXTURE2D_DESC d{};
+        texture->GetDesc(&d);
+        return d.Width==w && d.Height==h;
+    }
     static bool colour(DXGI_FORMAT f) noexcept {
         return f==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB || f==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB ||
                f==DXGI_FORMAT_R16G16B16A16_FLOAT;
@@ -90,6 +110,7 @@ private:
     void release() noexcept {
         releaseSize();
         device_.Reset();vs_.Reset();find_.Reset();follow_.Reset();mix_.Reset();
+        findThin_.Reset();mixThin_.Reset();
     }
     static Ptr<ID3DBlob> compile(const char* entry,const char* profile) noexcept {
         // The steps of an edge are found in the encoded picture, because
@@ -97,7 +118,10 @@ private:
         // an sRGB view reads and writes linear values.
         static const char code[]=R"hlsl(
 Texture2D<float4> picture:register(t0);
-Texture2D<float2> edges:register(t1);
+// Only the first pass reads eye depth. Later passes reuse this slot
+// for the edge map. No shader reads both views at once.
+Texture2D<float> eyeZ:register(t1);
+Texture2D<float4> edges:register(t1);
 Texture2D<float4> shares:register(t2);
 static const float threshold=THRESHOLD;
 static const int reach=REACH;
@@ -109,93 +133,169 @@ float seen(int2 p) {
     return dot(sqrt(saturate(picture.Load(int3(p,0)).rgb)),float3(.2126,.7152,.0722));
 }
 // x: a step to the pixel on the left. y: a step to the pixel above.
-// A step counts only if it is at least half of the strongest step around
-// it, so the grain of a texture beside a real edge is left alone.
-float2 find(float4 at:SV_Position):SV_Target {
+// Keep the contrast threshold and the half-maximum test as smooth
+// confidence ramps. An edge just crossing either threshold can otherwise
+// change the weights an entire search radius away.
+float2 stepsAt(float4 at) {
     int2 p=int2(at.xy);
     float here=seen(p),left=seen(p-int2(1,0)),above=seen(p-int2(0,1));
     float2 step_=abs(here-float2(left,above));
-    float2 edge=step(threshold,step_);
+    float2 edge=smoothstep(threshold*.60,threshold*1.40,step_);
     // Nothing lies beyond the picture to mix with.
     if(p.x==0) edge.x=0;
     if(p.y==0) edge.y=0;
-    if(edge.x+edge.y==0) discard;
+    if(edge.x+edge.y==0) return 0;
     float right=abs(here-seen(p+int2(1,0))),below=abs(here-seen(p+int2(0,1)));
     float further=abs(left-seen(p-int2(2,0))),higher=abs(above-seen(p-int2(0,2)));
     float most=max(max(max(step_.x,step_.y),max(right,below)),max(further,higher));
-    edge*=step(most,2*step_);
-    if(edge.x+edge.y==0) discard;
+    edge*=smoothstep(.33*most,.67*most,step_);
     return edge;
 }
-bool2 edge(int2 p) {return edges.Load(int3(p,0))>.5;}
-// The end of a run at pixel q: +1 if the line steps to the far row there,
-// -1 if it steps to this row, 0 if it does neither. A step is one pixel
-// high. An edge that goes on across the run is a real corner, of a window
-// or a crate, and stays as sharp as it was drawn.
-float turn(int2 q,int2 across,bool level,bool here,bool there) {
-    bool2 a=edge(q+across),b=edge(q-2*across);
-    if(here && (level?a.x:a.y)) here=false;
-    if(there && (level?b.x:b.y)) there=false;
-    return float(there)-float(here);
+float4 find(float4 at:SV_Position):SV_Target {
+    float2 edge=stepsAt(at);
+    if(edge.x+edge.y==0) discard;
+    return float4(edge,0,0);
 }
-// One straight run of an edge line, seen from the pixel p below it (or
-// right of it). Walk along the line to both ends. Where a run ends in a
-// step to the next row, the true line crosses the pixel row there and
-// meets the middle of the run. Returns the share of this pixel on the far
-// side of the true line: positive, the pixel across the line takes some
-// of this one; negative, this one takes some of that.
+// A cutout thinner than one pixel is not a staircase. It steps in depth
+// then immediately steps back. A bilinear texture filter cannot smooth a
+// binary discard. Measure that event on the actual eye geometry, never on
+// the desktop.
+float4 findThin(float4 at:SV_Position):SV_Target {
+    int3 p=int3(at.xy,0);
+    float d=eyeZ.Load(p);
+    float2 a=float2(eyeZ.Load(p-int3(1,0,0)),eyeZ.Load(p-int3(0,1,0)));
+    float2 b=float2(eyeZ.Load(p+int3(1,0,0)),eyeZ.Load(p+int3(0,1,0)));
+    float2 da=d-a,db=d-b;
+    float2 small=min(abs(da),abs(db)),large=max(abs(da),abs(db));
+    // Leave slopes, single depth edges, sky and distant silhouettes alone.
+    float2 thin=(da*db>0 && d>0 && a>0 && b>0) ?
+        smoothstep(.003*d,.014*d,small)*(1-smoothstep(.25*d,.6*d,large)) : 0;
+    float2 stair=stepsAt(at);
+    if(dot(stair+thin,1)==0) discard;
+    return float4(stair,thin);
+}
+float2 edge(int2 p) {return edges.Load(int3(p,0)).xy;}
+// Integrate the probability that a neighbouring edge is still part of
+// this run. One weak pixel should not flip eight other pixels at once.
+// A clear step recovers the exact length and direction of the hard run.
+float2 extent(int2 p,int2 along,int2 across,bool level,bool right) {
+    float progress=0,turn=0,survival=1;
+    int2 advance=right?along:-along;
+    int2 q=right?p+along:p;
+    [loop] for(int i=0;i<=reach;++i,q+=advance) {
+        float2 a=edge(q),b=edge(q-across);
+        float here=level?a.x:a.y,there=level?b.x:b.y;
+        [branch] if(here+there>0) {
+            float2 u=edge(q+across),v=edge(q-2*across);
+            turn+=survival*(there*(1-(level?v.x:v.y))-here*(1-(level?u.x:u.y)));
+            survival*=(1-here)*(1-there);
+        }
+        if(i==reach || survival<.002) break;
+        float2 h=right?a:edge(q-along);
+        survival*=level?h.y:h.x;
+        if(survival<.002) break;
+        progress+=survival;
+    }
+    return float2(progress,turn);
+}
 float cut(int2 p,int2 along,int2 across,bool level) {
-    int before=0,after=0;
-    float first=0,last=0;
-    [loop] for(int i=0;i<=reach;++i) {
-        bool2 a=edge(p-along*i),b=edge(p-along*i-across);
-        bool here=level?a.x:a.y,there=level?b.x:b.y;
-        before=i;
-        if(here || there) {first=turn(p-along*i,across,level,here,there);break;}
-        bool2 next=edge(p-along*(i+1));
-        if(!(level?next.y:next.x)) break;
-    }
-    [loop] for(int j=1;j<=reach+1;++j) {
-        bool2 a=edge(p+along*j),b=edge(p+along*j-across);
-        bool here=level?a.x:a.y,there=level?b.x:b.y;
-        after=j-1;
-        if(here || there) {last=turn(p+along*j,across,level,here,there);break;}
-        if(!(level?a.y:a.x)) break;
-    }
-    float half_=.5*(before+after+1),place=before+.5;
-    return place<half_ ? first*.5*(1-place/half_) : last*.5*(place/half_-1);
+    float2 left=extent(p,along,across,level,false);
+    float2 right=extent(p,along,across,level,true);
+    return .5*dot(float2(left.y,right.y),max(0,float2(right.x-left.x,left.x-right.x)))/(1+left.x+right.x);
 }
-// xy: for the line above this pixel, the share this pixel takes from the
-// one above, and the share that one takes from this. zw: the same for the
-// line on the left.
 float4 follow(float4 at:SV_Position):SV_Target {
     int2 p=int2(at.xy);
-    bool2 e=edge(p);
+    float2 e=edge(p);
     if(!any(e)) discard;
     float4 share=0;
     [branch] if(e.y) {
-        float c=cut(p,int2(1,0),int2(0,1),true);
+        float c=e.y*cut(p,int2(1,0),int2(0,1),true);
         share.xy=float2(max(-c,0),max(c,0));
     }
     [branch] if(e.x) {
-        float c=cut(p,int2(0,1),int2(1,0),false);
+        float c=e.x*cut(p,int2(0,1),int2(1,0),false);
         share.zw=float2(max(-c,0),max(c,0));
     }
     if(dot(share,1)==0) discard;
     return share;
 }
+float4 lineWeights(int3 p) {
+    float4 own=shares.Load(p);
+    return float4(own.x,shares.Load(p+int3(0,1,0)).y,own.z,shares.Load(p+int3(1,0,0)).w);
+}
+float4 lineColour(int3 p,float4 take) {
+    if(dot(take,1)<.002) discard;
+    // Split the vote at a crossing. A tie must not switch between
+    // a dark row and a bright column.
+    float2 strength=max(take.xz,take.yw);
+    strength/=max(1.e-6,strength.x+strength.y);
+    take*=strength.xxyy;
+    float4 c=picture.Load(p);
+    float3 a=picture.Load(p-int3(0,1,0)).rgb,b=picture.Load(p+int3(0,1,0)).rgb;
+    float3 l=picture.Load(p-int3(1,0,0)).rgb,r=picture.Load(p+int3(1,0,0)).rgb;
+    // A soft corner already partway between its two neighbours can
+    // reverse which side claims the line as it moves. When the colour
+    // fits that segment, assign both sides continuously from its position.
+    // If it is a third colour keep the measured directional weights.
+    float3 gap=b-a,wide=r-l;
+    float2 aim=saturate(float2(dot(c.rgb-a,gap),dot(c.rgb-l,wide))/max(1.e-6,float2(dot(gap,gap),dot(wide,wide))));
+    float3 vertical=lerp(a,b,aim.x)-c.rgb;
+    float3 horizontal=lerp(l,r,aim.y)-c.rgb;
+    float2 error=float2(dot(vertical,vertical),dot(horizontal,horizontal));
+    float2 safe=saturate(1-error/(.00005+.12*float2(dot(gap,gap),dot(wide,wide))));
+    float3 base=a*take.x+b*take.y+l*take.z+r*take.w;
+    float2 vote=take.xz+take.yw;
+    float2 rel=safe*(take.xz-vote*aim);
+    return float4(c.rgb*(1-dot(take,1))+base+gap*rel.x+wide*rel.y,c.a);
+}
 float4 mix(float4 at:SV_Position):SV_Target {
     int3 p=int3(at.xy,0);
-    float4 own=shares.Load(p);
-    float4 take=float4(own.x,shares.Load(p+int3(0,1,0)).y,own.z,shares.Load(p+int3(1,0,0)).w);
-    if(dot(take,1)<.002) discard;
-    // One line through a pixel. Take the stronger direction.
-    bool upright=max(take.x,take.y)>=max(take.z,take.w);
-    float4 c=picture.Load(p);
-    float3 a=picture.Load(p+(upright?int3(0,-1,0):int3(-1,0,0))).rgb;
-    float3 b=picture.Load(p+(upright?int3(0,1,0):int3(1,0,0))).rgb;
-    float2 k=upright?take.xy:take.zw;
-    return float4(c.rgb*(1-k.x-k.y)+a*k.x+b*k.y,c.a);
+    return lineColour(p,lineWeights(p));
+}
+float2 thinAt(int3 p) {
+    return edges.Load(p).zw;
+}
+// One of the four 2x2 footprints containing the sample. b and c
+// face a across x and y, d lies diagonally opposite. A lone thin
+// line keeps the 1/8 transfer on either side. When lines alternate
+// at every pixel the pixel phase cannot be resolved. Share one
+// mean across the row, column or cell they actually cover. All four
+// corners agree on the coefficients, so light never appears or
+// disappears when the pattern slides across a cell boundary.
+float3 cellShare(float2 a,float2 b,float2 c,float2 d) {
+    float2 here=max(a,float2(b.x,c.y)),there=max(d,float2(c.x,b.y));
+    float2 repeat=min(min(a,b),min(c,d));
+    float2 span=min(here,there);
+    float both=min(span.x,span.y);
+    float2 side=here+repeat*(1-span.yx);
+    return float3(lerp(side,1,both),both)*.0625;
+}
+float4 mixThin(float4 at:SV_Position):SV_Target {
+    int3 p=int3(at.xy,0),x=int3(1,0,0),y=int3(0,1,0);
+    float2 c=thinAt(p);
+    float2 l=thinAt(p-x),r=thinAt(p+x),u=thinAt(p-y),v=thinAt(p+y);
+    float4 own=max(float4(l.x,r.x,u.y,v.y),c.xxyy);
+    [branch] if(dot(own,1)<.002) return lineColour(p,lineWeights(p));
+    float3 lu=cellShare(c,l,u,thinAt(p-x-y)),ru=cellShare(c,r,u,thinAt(p+x-y));
+    float3 lv=cellShare(c,l,v,thinAt(p-x+y)),rv=cellShare(c,r,v,thinAt(p+x+y));
+    float4 transfer=float4(lu.x+lv.x,ru.x+rv.x,lu.y+ru.y,lv.y+rv.y);
+    float4 corner=float4(lu.z,ru.z,lv.z,rv.z);
+    float4 here=picture.Load(p);
+    float3 sum=picture.Load(p-x).rgb*transfer.x+picture.Load(p+x).rgb*transfer.y+
+               picture.Load(p-y).rgb*transfer.z+picture.Load(p+y).rgb*transfer.w;
+    if(dot(corner,1)>0)
+        sum+=picture.Load(p-x-y).rgb*corner.x+picture.Load(p+x-y).rgb*corner.y+
+             picture.Load(p-x+y).rgb*corner.z+picture.Load(p+x+y).rgb*corner.w;
+    // Thinness is gradual too. The first nonzero depth vote must not
+    // erase a fully covered staircase on this pixel or its neighbour.
+    float4 result=float4(here.rgb*(1-dot(transfer+corner,1))+sum,here.a);
+    float cover=max(max(own.x,own.y),max(own.z,own.w));
+    [branch] if(cover<1) {
+        float4 take=lineWeights(p);
+        [branch] if(dot(take,1)>.002)
+            result.rgb+=(1-cover)*(lineColour(p,take).rgb-here.rgb);
+    }
+    return result;
 }
 )hlsl";
         static const char limit[]={char('0'+reach),0};
@@ -222,6 +322,11 @@ float4 mix(float4 at:SV_Position):SV_Target {
                 broken_=device;
                 return false;
             }
+            auto fine=compile("findThin","ps_5_0"),resolve=compile("mixThin","ps_5_0");
+            if(fine && resolve) {
+                device->CreatePixelShader(fine->GetBufferPointer(),fine->GetBufferSize(),nullptr,&findThin_);
+                device->CreatePixelShader(resolve->GetBufferPointer(),resolve->GetBufferSize(),nullptr,&mixThin_);
+            }
             device_=device;
         }
         if(w==w_ && h==h_ && format==format_) return true;
@@ -237,7 +342,7 @@ float4 mix(float4 at:SV_Position):SV_Target {
         Ptr<ID3D11Texture2D> edges,shares;
         const UINT both=D3D11_BIND_SHADER_RESOURCE|D3D11_BIND_RENDER_TARGET;
         if(!make(format,D3D11_BIND_SHADER_RESOURCE,copy_,copyView_,nullptr) ||
-           !make(DXGI_FORMAT_R8G8_UNORM,both,edges,edgeView_,&edgeTarget_) ||
+           !make(DXGI_FORMAT_R8G8B8A8_UNORM,both,edges,edgeView_,&edgeTarget_) ||
            !make(DXGI_FORMAT_R8G8B8A8_UNORM,both,shares,shareView_,&shareTarget_)) {
             releaseSize();
             return false;
@@ -248,7 +353,7 @@ float4 mix(float4 at:SV_Position):SV_Target {
     Ptr<ID3D11Device> device_;
     ID3D11Device* broken_{};
     Ptr<ID3D11VertexShader> vs_;
-    Ptr<ID3D11PixelShader> find_,follow_,mix_;
+    Ptr<ID3D11PixelShader> find_,follow_,mix_,findThin_,mixThin_;
     Ptr<ID3D11Texture2D> copy_;
     Ptr<ID3D11ShaderResourceView> copyView_,edgeView_,shareView_;
     Ptr<ID3D11RenderTargetView> edgeTarget_,shareTarget_;

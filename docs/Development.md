@@ -11,6 +11,10 @@ Use the [Windows build instructions](../README.md#build-the-headset-add-on) firs
 5. [RigidScene.h](../tests/RigidScene.h) checks agreement between world transforms and the reported camera. [SceneryCatalog.h](../tests/SceneryCatalog.h) tracks stationary placements through consecutive captures. [Scenery.md](Scenery.md) explains how to check actual image motion and interpret the log.
 6. [HudExtract.cpp](../src/HudExtract.cpp) compares the world and the native UI on the GPU. [HudQuads.cpp](../src/HudQuads.cpp) checks range data from native label draws. [HudLabels.cpp](../src/HudLabels.cpp) checks visibility and estimates ranges on a smaller grid for other text. [HudDraw.cpp](../src/HudDraw.cpp) draws panels and words for each eye. See the [interface checks](Interface.md#automated-checks).
 
+## Diagnostic storage
+
+Before saving full-size frames or replay output, [configure one shared data folder](RecordingStorage.md) on a separate drive. Developer recorders default to off and their output no longer goes in the build directory.
+
 ## Local checks
 
 With a configured build directory, build these targets and run CTest from the source root.

@@ -644,6 +644,22 @@ void recheckSeparation(bool reallyLinked) {
         for(int i=0;i<200;++i) frame(75);
         require(!w.orbiting && !r.input.tracking() && w.orbitMoves==stopped,
                 "Repeated coupling did not stop steering");
+        const auto pose=headSample.read();
+        require(pose.valid && pose.stamp==w.ms-2 && !w.allowSplit && !w.arrow,
+                "A stopped steering guard took the cursor's live pose with it");
+        w.focus=false;frame(82);
+        require(!headSample.enabled() && !w.orbiting,"Camera observer retained a background pose");
+        w.focus=true;
+        for(int i=0;i<8;++i)frame(83);
+        require(headSample.read().valid && headSample.read().epoch!=pose.epoch && !w.allowSplit &&
+                !w.arrow && !r.input.tracking() && w.orbitMoves==stopped,
+                "Focus recovery either lost the pointer or restarted a linked turn");
+        w.nexus.IsGameplay=false;frame(84);
+        require(!headSample.enabled(),"Loading kept the last world's pose");
+        w.map=42;w.nexus.IsGameplay=true;
+        for(int i=0;i<8;++i)frame(86);
+        require(headSample.read().valid && !w.allowSplit && w.orbitMoves==stopped,
+                "World transition confused pointer tracking with steering permission");
         w.right=false;w.held=true;w.hidden=true;
         for(int i=0;i<15;++i) {w.camera+=2;w.body+=2;frame(75);}
         w.held=w.hidden=false;
@@ -667,6 +683,51 @@ void recheckSeparation(bool reallyLinked) {
                 "Proven free look did not restore recovery");
     }
     std::printf("PASS: guarded camera recheck, real coupling %d. No replayed steering.\n",int(reallyLinked));
+}
+// Reconstruct the class of failure seen on arrival in Lion's Arch. The
+// recording contains totals, not a per-tick path. During a continuous drag
+// the moving avatar kept up after the last turn key had already ended.
+void movingDrag() {
+    for(int sign:{-1,1}) {
+        Run r;
+        w.nexus.IsMoving=true;
+        r.input.automaticAim();r.input.splitSteering(true,130.f);
+        float desk=sign*167.f;
+        w.camera=w.body=desk;
+        auto frame=[&](float yaw) {
+            r.input.heading(std::remainder(desk,360.f)*rad);
+            if(r.input.needsPatch())r.input.patch(true);
+            r.frame(yaw);
+            desk+=r.input.takeDeskMotion()/rad;
+        };
+        for(int i=0;i<16;++i)frame(0);
+        w.right=true;
+        for(int i=0;i<16;++i)frame(0);
+        require(w.orbiting && !w.arrow,"Moving drag did not acquire camera");
+        const unsigned starts=w.starts;
+        const auto ticket=headSample.ticket();
+        const float origin=desk;
+        constexpr int strokes[]={14,10,10,10,10,10,10,10,10,9,7,7,7,7,7};
+        for(unsigned i=0;i<15;++i) {
+            w.ms+=7;
+            w.rawX=-sign*strokes[i];
+            w.body=desk+sign*(i==0?-1.55f:.65f);
+            w.camera=desk+sign*2.6f*i/15.f;
+            frame(sign*2.6f*(i+1)/15.f);
+            if(!w.orbiting)std::printf("Lost grip at %u, body %+.1f, desk %+.1f, camera %+.1f. %s\n",
+                i,w.body-origin,desk-origin,w.camera-origin,r.input.message());
+            require(w.orbiting,"Following a deliberate right drag tripped the steering guard");
+        }
+        require(std::abs(desk-origin-sign*39.468f)<.02f,"Right drag lost physical travel");
+        require(w.orbiting && w.starts==starts && w.allowSplit && ticket && headSample.ticket()==ticket,
+                "Following a right drag falsely stopped independent head steering");
+        w.right=false;
+        const float end=w.body;
+        for(int i=0;i<164;++i)frame(sign*169.f);
+        require(r.input.tracking() && std::abs(std::remainder(w.camera-desk-sign*169.f,360.f))<1.f &&
+                w.body==end && !w.arrow,"Rear view did not return after moving right drag");
+    }
+    std::puts("PASS: moving right drag across north then a rear look in both directions.");
 }
 void skyRecovery() {
     for(float angle:{-71.64f,33.29f,72.f}) {
@@ -1405,7 +1466,7 @@ void delayedStart() {
 int main() try {
     storedGain();
     horizontal(); cameraPitch(); walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
-    recheckSeparation(false);recheckSeparation(true);skyRecovery();
+    recheckSeparation(false);recheckSeparation(true);movingDrag();skyRecovery();
     gripAfterFailure();straightStrafe(.34f);straightStrafe(.50f);straightStrafe(1.f);
     automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();restartAfterKey();tappedKey(false);tappedKey(true);ctrlHold(false);ctrlHold(true);
     for(int from:{99,0,1,2,4}) for(float blend:{.335f,.46f}) strayCalibration(from,blend);

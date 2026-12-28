@@ -248,7 +248,7 @@ struct Runtime {
     void placeNotice(const Eye& left,const Eye& right,const Settings& s,XrTime when,uint64_t now) {
 #ifdef GW2VR_PANES
         if(notice.picture().hung) {
-            notice.hang(HudPlacement::fit(gameAspect,s.hudSize,s.skillDrop,s.hudCurve,s.hudForward));
+            notice.hang(s.hudPlacement(gameAspect));
             return;
         }
 #endif
@@ -341,8 +341,7 @@ struct Runtime {
         if(!paneTools || !(u>=0 && u<1 && v>=0 && v<1 && panel.halfWidth>0))return at;
         const auto head=pane::View::from(left,right,scale,projected[0].width);
         if(!head.valid())return at;
-        auto to=panel.point(u,v);
-        to.z+=panel.forward;
+        const auto to=panel.placed(u,v);
         at.sight.from=head.at;
         const pane::Point ray{to.x-head.at.x,to.y-head.at.y,to.z-head.at.z};
         at.range=std::hypot(ray.x,ray.y,ray.z);
@@ -379,7 +378,7 @@ struct Runtime {
     void stepRoom(const Eye& left,const Eye& right,const Settings& s,XrTime when,VrStage::View stage,const FrameInfo* live) {
         menuRay={};
         if(!paneTools)return;
-        paneHud=HudPlacement::fit(gameAspect,s.hudSize,s.skillDrop,s.hudCurve,s.hudForward);
+        paneHud=s.hudPlacement(gameAspect);
         panePhase=float((when%6400000000LL)*(6.283185307179586/6400000000.));
         pane::PaneRoom::Pair p;
         p.left=&left;p.right=&right;p.settings=&s;p.hud=paneHud;p.eyeWidth=projected[0].width;
@@ -681,7 +680,7 @@ struct Runtime {
         if(!screen.init(device.Get())) return;
         CurvedScreen::Sheet sheet;
         const auto place=[&] {
-            sheet.panel=HudPlacement::fit(float(sheet.width)/sheet.height,settings.hudSize,settings.skillDrop,settings.hudCurve,settings.hudForward);
+            sheet.panel=settings.hudPlacement(float(sheet.width)/sheet.height);
             sheet.scale=settings.worldScale;
         };
         if(menus && stage.pane<1 && windows.sheet(sheet)) {
@@ -814,8 +813,7 @@ struct Runtime {
         Sample pointer;
         if(settings.worldCursor && frame.info.height) {
             if(!overlay.panel.halfWidth)
-                overlay.panel=HudPlacement::fit(float(frame.info.width)/frame.info.height,
-                    settings.hudSize,settings.skillDrop,settings.hudCurve,settings.hudForward);
+                overlay.panel=settings.hudPlacement(float(frame.info.width)/frame.info.height);
             overlay.aim(frame.info,desk[0],desk[1]);
             if(rig.time && settings.gameHud)
                 rig.ui=PointerPanel::locate(overlay.panel,desk[0],desk[1],settings.worldScale);
@@ -937,7 +935,13 @@ struct Runtime {
                     auto eye=seats[i];
                     if(settings.lockHeading) materialEyes.align(eye);
                     const auto* visible=visibility.forEye(session,i,poses[i].fov);
-                    materialEyes.lensCover(i,world ? visible : shaded(i,settings,poses[i].fov,visible));
+                    // A recording build always draws the world on this
+                    // thread. It has no second world worker or panes.
+#ifdef GW2VR_HEAD_THREAD
+                    if(!world)
+#endif
+                        visible=shaded(i,settings,poses[i].fov,visible);
+                    materialEyes.lensCover(i,visible);
                     materialEyes.draw(ctx.Get(),rt,w,h,eye,i,nullptr,0,nullptr,nullptr,nullptr,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
                 } else
@@ -1060,8 +1064,7 @@ struct Runtime {
                 // transition or world hit. Physical hand coordinates are
                 // independent of the projected pixel used by the game.
                 if(!overlay.panel.halfWidth)
-                    overlay.panel=HudPlacement::fit(float(frame.info.width)/frame.info.height,
-                        settings.hudSize,settings.skillDrop,settings.hudCurve,settings.hudForward);
+                    overlay.panel=settings.hudPlacement(float(frame.info.width)/frame.info.height);
                 overlay.aim(frame.info,left,right);
                 if(rig.time && settings.gameHud)
                     rig.ui=PointerPanel::locate(overlay.panel,left,right,settings.worldScale);

@@ -38,7 +38,7 @@ class LightArchive {
         return std::hypot(p[0]-q[0],p[1]-q[1],p[2]-q[2]);
     }
     static bool compatible(const FrameInfo& f,const FrameInfo& old) {
-        return old.sequence && f.sequence>old.sequence && f.generation==old.generation &&
+        return old.sequence && f.sequence>old.sequence && f.generation==old.generation && f.map==old.map &&
             old.capturedMs && f.capturedMs>=old.capturedMs && f.capturedMs-old.capturedMs<3200 &&
             old.width==f.width && old.height==f.height && distance(f,old)<32.f;
     }

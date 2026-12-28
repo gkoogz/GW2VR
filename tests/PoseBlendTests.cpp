@@ -94,6 +94,53 @@ std::shared_ptr<AnimationFrame> packet(const World& w,unsigned scene,unsigned or
     }
     return f;
 }
+// The other lane contains both real motion and rigid scenery when GW2
+// does not turn enough to classify every ordinary draw. A measured clip
+// plane can differ from the game's by one bit. Fitting it on identity
+// would mutate an untouched row and invalidate its authored normal.
+void mixedStill() {
+    AnimationFeed feed;
+    feed.scene=1; feed.reference=clip;
+    feed.reference.zScale=std::nextafter(clip.zScale,2.f);
+    feed.selected[1]=feed.selected[2]=1;
+    const auto view=camera({.7f,1.3f,-4},.25f,-.25f);
+    const auto make=[&](unsigned stamp) {
+        auto f=std::make_shared<AnimationFrame>();
+        f->ordinal=stamp; f->scene=1; f->camera=view;
+        f->time=1000+stamp*33; f->clock=double(f->time);
+        f->player.valid=true;
+        float m[16];
+        project(at({9,0,6},.36f),view,m,false);
+        expect(f->place(1,reinterpret_cast<const uint8_t*>(m),sizeof m),"Fixed fixture");
+        const auto walking=constants({at({5+.08f*stamp,0,7}),.1f*stamp,7,true},view);
+        expect(f->place(2,walking.data(),UINT(walking.size())),"Moving fixture");
+        return f;
+    };
+    CameraDelta d{};
+    expect(relativeCamera(view,view,d) && PoseBlend::sameCamera(d),"Stationary camera delta");
+    PoseBlend blend;
+    for(unsigned j=1;j<=4;++j) {
+        auto f=make(j);
+        blend.step(feed,f,view,d,f->clock+13,nullptr);
+        if(j==1) continue;
+        expect(blend.between() && blend.report().blended==2,"Expected two interpolated rows");
+        auto gpu=f->data;
+        blend.write(gpu.data(),nullptr,1);
+        for(unsigned i=1;i<=2;++i) {
+            const auto& r=f->rows[i];
+            const auto* src=f->data.data()+r.first;
+            expect(blend.changes(i,src,r.bytes)==(i==2),"A moving neighbor contaminated the stationary comparison");
+            expect((std::memcmp(src,gpu.data()+r.first,r.bytes)!=0)==(i==2),"Unexpected bytes in stationary/moving pair");
+        }
+    }
+    d.translation[0]=.001f;
+    expect(!PoseBlend::sameCamera(d),"Translation mistaken for identity");
+    d.translation[0]=0;
+    d.rotation[1]=.0002f;
+    expect(!PoseBlend::sameCamera(d),"Rotation mistaken for identity");
+    d.rotation[1]=std::numeric_limits<float>::quiet_NaN();
+    expect(!PoseBlend::sameCamera(d),"Invalid camera mistaken for identity");
+}
 struct Meter {
     Point last{};bool have{};double speed{},worst{},sum{};unsigned n{};
     void add(Point p,double dt,double expected) {
@@ -134,7 +181,18 @@ void run(bool blended,double& bodyWobble,double& mountWobble,double& walker,doub
         WalkAvatar seat{};now.feet().write(seat.position);seat.valid=true;
         CameraDelta toBase;expect(relativeCamera(frame->camera,base,toBase),"Relative camera");
         gpu.assign(frame->data.begin(),frame->data.end());
-        if(blended && blend.step(*feed,frame,base,toBase,1000*t,&seat)) blend.write(gpu.data(),nullptr,scene);
+        if(blended && blend.step(*feed,frame,base,toBase,1000*t,&seat)) {
+            blend.write(gpu.data(),nullptr,scene);
+            for(unsigned i=1;i<=5;++i) {
+                const auto& row=frame->rows[i+shift];
+                const auto* source=frame->data.data()+row.first;
+                if(!blend.changes(i+shift,source,row.bytes))
+                    expect(!std::memcmp(source,gpu.data()+row.first,row.bytes),
+                           "An intermediate pose was reported as unchanged");
+            }
+            expect(blend.changes(0,nullptr,0) && blend.changes(~0u,frame->data.data(),32),
+                   "Missing input claimed to be a stationary row");
+        }
         auto place=[&](unsigned i,bool tr) {
             const auto slot=i+1+shift;
             const auto* c=blended?blend.camera(slot):nullptr;
@@ -867,6 +925,7 @@ void crossing() {
 }
 }
 int main() try {
+    mixedStill();
     fates();
     crossing();
     separate();

@@ -65,15 +65,26 @@ struct TransientImage {
     std::shared_ptr<LightTicket> light;
     std::shared_ptr<NormalTicket> normals;
     // Coordinates in one-shot page cells. Each cell is a 4x4 compressed
-    // block for materials or one original texel for displacement fields.
+    // block for BC material maps or one original texel for other formats.
     std::shared_ptr<BlockTicket> blocks;
     UINT blockX{},blockY{};
-    // Authored, successively smaller BC mips in the same one-shot page.
+    // Authored, successively smaller mips in the same one-shot page.
     // The published SRV is contiguous, with no uninitialized levels.
     struct MipOrigin {uint16_t x{},y{};};
     std::array<MipOrigin,5> blockTail{};
     UINT tailCount{};
+    bool fourByteColour() const noexcept {
+        // BC2/3/5 have the same row pitch, but one row covers four lines.
+        return format==DXGI_FORMAT_R8G8B8A8_UNORM || format==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB ||
+               format==DXGI_FORMAT_B8G8R8A8_UNORM || format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB;
+    }
     size_t blockBytes() const noexcept {
+        if(fourByteColour()) {
+            size_t bytes=size_t(pitch)*h;
+            for(UINT i=1;i<=tailCount && i<=blockTail.size();++i)
+                bytes+=size_t(w>>i)*(h>>i)*4;
+            return bytes;
+        }
         const size_t base=size_t(pitch)*(h/4);
         size_t bytes=base;
         for(UINT i=0;i<tailCount && i<blockTail.size();++i) bytes+=base>>(2*(i+1));

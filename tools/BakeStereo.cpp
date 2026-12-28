@@ -14,6 +14,30 @@
 #include <stdexcept>
 #include <string>
 
+// A cache lookup is one step of a longer draw. The rest of that draw
+// still needs its original pixel shader views and constant buffers.
+// Check the actual compiled entry points, including arrays and macros,
+// rather than relying on the register spelling in the source files.
+static void checkLightingBindings(const char* entry,ID3DBlob* code) {
+    using Cache=vr::scenery::SceneryLight;
+    Microsoft::WRL::ComPtr<ID3D11ShaderReflection> shader;
+    D3D11_SHADER_DESC desc{};
+    if(FAILED(D3DReflect(code->GetBufferPointer(),code->GetBufferSize(),IID_PPV_ARGS(&shader))) ||
+       FAILED(shader->GetDesc(&desc))) throw std::runtime_error("Cannot inspect eye lighting shader");
+    for(UINT i=0;i<desc.BoundResources;++i) {
+        D3D11_SHADER_INPUT_BIND_DESC b{};
+        if(FAILED(shader->GetResourceBindingDesc(i,&b))) throw std::runtime_error("Missing eye binding");
+        const bool view=b.Type==D3D_SIT_TEXTURE || b.Type==D3D_SIT_STRUCTURED ||
+                        b.Type==D3D_SIT_BYTEADDRESS || b.Type==D3D_SIT_TBUFFER;
+        const bool buffer=b.Type==D3D_SIT_CBUFFER;
+        if(!view && !buffer) continue;
+        const UINT start=view?Cache::firstView:Cache::bufferSlot;
+        const UINT count=view?Cache::viewCount:1u;
+        if(b.BindPoint<start+count && b.BindPoint+b.BindCount>start)
+            throw std::runtime_error(std::string(entry)+"."+b.Name+" overlaps private scenery lighting slots");
+    }
+}
+
 int main(int argc,char** argv) try {
     if(argc!=2) return 2;
     std::ofstream out(argv[1],std::ios::binary|std::ios::trunc);
@@ -36,6 +60,8 @@ int main(int argc,char** argv) try {
             auto blob=blobs[next++].get();
             if(!blob || !blob->GetBufferSize())
                 throw std::runtime_error(std::string("No bytecode for ")+group+"."+entry);
+            if(!std::strcmp(group,"lighting") && !std::strcmp(profile,"ps_5_0"))
+                checkLightingBindings(entry,blob.Get());
             out<<"if(!std::strcmp(name,\""<<entry<<"\") && !std::strcmp(profile,\""<<profile<<"\")) {\n"
                   "static constexpr unsigned char bytes[]={\n";
             auto bytes=static_cast<const unsigned char*>(blob->GetBufferPointer());
@@ -56,11 +82,14 @@ int main(int argc,char** argv) try {
     });
     pass("parity",vr::ledger::WorldParity::compile,{{"vs_5_0",{"seedVS"}},{"ps_5_0",{"seedPS","labelPS"}},{"cs_5_0",{"parity"}}});
     pass("bounds",vr::scenery::HistoryBounds::compile,{{"cs_5_0",{"reduce"}}});
+    pass("eyeBloom",vr::EyeBloom::compile,{
+        {"cs_5_0",{"gameLight","eyeLight","spreadLight","surveySpread","detectSpread"}}
+    });
     pass("lighting",vr::LitStereo::compile,{
         {"vs_5_0",{"vs","recoverVS","pointerVS","poseVS","lensVS"}},
         {"ps_5_0",{"ps","opaquePS","opaqueFirstPS","firstPS","opaqueHalfPS","halfPS","keepLight","gatherSky","skySolidity","measureGain","recoverPS","resolveCoverage","finishEye","pointerPS","posePS"}},
         {"cs_5_0",{"paintSky","reduceSky","scatter","separateSurface","linearEyeDepth",
-                   "mirrorEye","projectMirror","closeMirror","fitDisplay","measureResponse","reducePlanes","refinePlanes","settleLight","adjustShine","steadyPicture","markMixed","clearCount","clearResolve"}}
+                   "mirrorEye","projectMirror","closeMirror","fitDisplay","measureResponse","measureHalo","reducePlanes","refinePlanes","settleLight","adjustShine","steadyPicture","markMixed","clearCount","clearResolve"}}
     });
     pass("panorama",vr::PanoramaStereo::compile,{{"vs_5_0",{"vs"}},{"ps_5_0",{"ps","skyPS"}}});
     out<<"}\n";

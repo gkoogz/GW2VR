@@ -50,6 +50,7 @@ int wmain(int argc,wchar_t** argv) try {
     bake(nullptr,"pointerPS","ps_5_0",&ray);
     bake(argv[3],"shadowDepth","cs_5_0");
     bake(argv[3],"sunShadow","cs_5_0");
+    bake(argv[3],"lampPattern","cs_5_0");
     out<<"}\n";
     out.close();
     return 0;

@@ -10,6 +10,7 @@
 #include "View.h"
 #include "Material.h"
 #include "VertexMap.h"
+#include "ProjectionRows.h"
 #include "WorldLedger.h"
 namespace vr {
 // Optional replay of a bounded subset of the read-only scene depth pass.
@@ -51,6 +52,7 @@ struct Attribute {
 struct Program {
     std::vector<uint8_t> code;
     VertexRead vertex{};
+    ProjectionRows projection{};
 };
 struct Calibration {
     UINT width{}, height{};
@@ -65,6 +67,7 @@ struct ParticleTag {
     std::shared_ptr<const ParticleGroup> group;
     unsigned part{};
 };
+struct NormalDraw;
 struct Snapshot {
     std::shared_ptr<Program> vs;
     std::shared_ptr<const VertexSample> vertexSample;
@@ -101,6 +104,7 @@ struct Snapshot {
     UINT cascade{};      // zero for a camera draw, one-based atlas viewport otherwise
     bool extendedShadow{}; // lower priority, may never establish the camera fit
     ledger::Ticket witness{};
+    std::shared_ptr<NormalDraw> authored; // optional, from this scene's matching normal pass
     // The desktop depth fit, the eye draw and the secondary depth pass
     // must agree about the length and addressing of both vertex streams.
     bool validInputRows() const noexcept {

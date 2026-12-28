@@ -331,12 +331,20 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
         try {graphics().lightDump.draw(c,n,first,base,copies);} catch(...) {++captureErrors;}
 #endif
         if(pickupWindow()) graphics().batch.nextDraw(c);
+#ifdef GW2VR_LAB
+        // Retry can arm a new slot at the depth marker. Its normals belong
+        // to THIS frame, irrespective of when the preceding slot retires.
+        if((copies || vr::switches::ordinaryNormals.on()) &&
+           (phase==Phase::WaitingForDepth || (retry && phase==Phase::Off && !afterOpaque)))
+            graphics().batch.prelight(c,{n,first,base,copies,start},width,height);
+#endif
         if(retry && phase==Phase::Off && !afterOpaque && !copies && n==4 && linearDepth(c)) {
             const auto attempt=retry;
             retry=nullptr;
             try {
                 if(attempt(retryOwner)) {
 #ifdef GW2VR_LAB
+                    graphics().batch.acceptNormals();
                     graphics().batch.animation().poll(c);
 #endif
                     graphics().probe.poll(c);
@@ -360,6 +368,7 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
 #endif
             if(!copies && n==4 && linearDepth(c)) {
 #ifdef GW2VR_LAB
+                graphics().batch.acceptNormals();
                 // Off passes collect during AnimationCapture::start. On a
                 // full capture, collect the preceding pose at that same
                 // boundary so it need not wait through an entire new scene.

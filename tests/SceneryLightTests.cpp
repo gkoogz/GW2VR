@@ -37,6 +37,16 @@ struct Test {
     FrameInfo frame;
     Eye eyes[2];
     Target raw,lit,z,fill;
+    // The full eye shader runs immediately after a cache miss. Nothing
+    // rebinds its lamp patterns, normals or optical data in between.
+    Target eyeInputs[5];
+    void checkEyeInputs() {
+        for(UINT i=0;i<5;++i) {
+            ComPtr<ID3D11ShaderResourceView> bound;
+            ctx->PSGetShaderResources(48+i,1,&bound);
+            expect(bound.Get()==eyeInputs[i].view.Get(),"cache displaced a live eye lighting input");
+        }
+    }
     std::vector<Colour> plain=std::vector<Colour>(w*h,surface);
     std::vector<Colour> picture=std::vector<Colour>(w*h,red);
     std::vector<float> depth=std::vector<float>(w*h,wall);
@@ -129,6 +139,10 @@ struct Test {
         ID3D11ShaderResourceView* views[]{nullptr,nullptr,z.view.Get(),nullptr,fill.view.Get()};
         ctx->PSSetShaderResources(0,5,views);
         ctx->PSSetShaderResources(10,1,raw.view.GetAddressOf());
+        for(UINT i=0;i<5;++i) {
+            if(!eyeInputs[i].view) eyeInputs[i].init(device.Get(),rgb);
+            ctx->PSSetShaderResources(48+i,1,eyeInputs[i].view.GetAddressOf());
+        }
     }
     SceneryLight::Work plan(unsigned side) {
         return cache.plan(device.Get(),ctx.Get(),frame,eyes[side],side,cadence,w,h,rgb,1,up,true);
@@ -138,6 +152,7 @@ struct Test {
         inputs();
         ctx->UpdateSubresource(lit.image.Get(),0,nullptr,picture.data(),w*4,0);
         cache.record(ctx.Get(),work,lit.image.Get(),raw.image,raw.view,raw.output,false,[&]{ctx->Draw(3,0);});
+        checkEyeInputs();
     }
     std::vector<Colour> next(unsigned side) {
         auto work=plan(side);expect(work.plan.read(),"unexpected key replacement");
@@ -146,6 +161,7 @@ struct Test {
         ctx->ClearRenderTargetView(lit.output.Get(),black);
         ctx->OMSetRenderTargets(1,lit.output.GetAddressOf(),nullptr);
         cache.read(ctx.Get(),work,[&]{ctx->Draw(3,0);});
+        checkEyeInputs();
         return read(lit.image.Get());
     }
     void checkScene() {

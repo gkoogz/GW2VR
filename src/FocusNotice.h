@@ -109,13 +109,13 @@ public:
     void hang(const HudPlacement& hud) noexcept {
         if(!visible() || !(hud.halfWidth>0))return;
         const float v=.5f*HudPlacement::skillCenter;
-        const auto at=hud.point(.5f,v),above=hud.point(.5f,v-.01f),below=hud.point(.5f,v+.01f);
+        const auto at=hud.placed(.5f,v),above=hud.point(.5f,v-.01f),below=hud.point(.5f,v+.01f);
         float up[]{above.x-below.x,above.y-below.y,below.z-above.z};
         const float n=std::hypot(up[0],up[1],up[2]);
         if(!(n>0))return;
         const float size=.85f*HudPlacement::distance/distance;
         for(auto& a:up)a*=size/n;
-        const float centre[]{at.x,at.y,-(at.z+hud.forward)};
+        const float centre[]{at.x,at.y,-at.z};
         // The words are the middle of it, and not of the quad.
         for(int i=0;i<3;++i) {picture_.centre[i]=centre[i]+wordsBelow*up[i];picture_.up[i]=up[i];picture_.right[i]=i?0:size;}
         picture_.phase=0;

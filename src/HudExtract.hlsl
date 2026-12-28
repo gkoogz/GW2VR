@@ -372,8 +372,8 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
         // The bottom of a tall dialog may cross the skill area. Give
         // windows an independent strip so a tooltip never drags half
         // of its pixels down to the player's feet.
-        // Private aligned glyphs share the existing dispatch. Only the
-        // original name-pass mask authorizes a stereo sample.
+        // Save the aligned glyphs independently of the original mask.
+        // The eye tests a visible word against its own foreground depth.
         [branch] if(p.y<256 && p.x<(flags>>8)){
             float4 letterColor=lettering.Load(int3(p,0));
             if(letterColor.a>0)ink[p+uint2(0,2*size.y+extra)]=float4(letterColor.rgb*letterColor.a,letterColor.a);

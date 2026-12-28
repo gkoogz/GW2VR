@@ -103,6 +103,10 @@ struct World {
 } // namespace
 
 int main() try {
+#ifdef GW2VR_CAPTURE_ROOT
+    if(auto error=vr::audit::storage::begin(GW2VR_CAPTURE_ROOT,GW2VR_SIM_EYE_PAIRS))
+        throw std::runtime_error(error);
+#endif
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> ctx;
 #ifdef GW2VR_SIM_WALK

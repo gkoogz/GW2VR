@@ -136,6 +136,18 @@ public:
         }
         return found;
     }
+    // Compare only rigid, unmodified uploads from the other lane, at
+    // the original camera. Never use the GPU offset as a CPU offset.
+    const uint8_t* stationaryRows(unsigned slot,UINT size,const PoseContinuity::Binding& b) const noexcept {
+        if(!b || !feed_ || !slot || slot>AnimationFrame::maxSlots || b.retained || !b.camera ||
+           side(slot).lane!=Lane::Others || b.slice->vertexBytes) return nullptr;
+        if(!PoseBlend::sameCamera(*b.camera)) return nullptr;
+        const auto row=others_.find(feed_->scene,slot,size);
+        if(!row || row.retained || row.slice->vertexBytes) return nullptr;
+        const auto* data=PoseContinuity::bytes(*others_.frame,others_.kept.get(),row,slot);
+        if(others_.mixed && (!others_.blend || others_.blend->changes(slot,data,size))) return nullptr;
+        return data;
+    }
     // For the player's parts without a pose of their own on this pair.
     const CameraDelta* ride() const noexcept {return rides_?&ride_:nullptr;}
     // How far a part of the player ends up from the place they all share.

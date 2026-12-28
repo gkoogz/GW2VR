@@ -639,7 +639,9 @@ void persistence() {
     s.depthLayout={119.f,-9.5f,-.2f,68.f,125.f,false};
     s.gameHud=false;s.worldLabels=true;s.hudSize=83.f;s.skillDrop=54.f;s.hudCurve=47.f;s.nameSize=170.f;s.cursorSpeed=185.f;
     s.smoothMotion=false;s.keyboard=true;s.keyboardPlace={-.1f,.5f,.6f,.7f,.25f,.33f};
-    expect(!s.hudForward,"An older profile must keep its view");
+    expect(!s.hudForward && !s.hudLift && !s.hudBulge && !s.depthLayout.lift &&
+           !s.depthLayout.bulge,"An older profile must keep its view");
+    s.hudLift=.42f;s.hudBulge=76;s.depthLayout.lift=-.63f;s.depthLayout.bulge=41;
     s.hudForward=.75f;s.dynamicLevel=3;
     for(int pct=50;pct<=200;pct+=5) {
         s.renderScale=float(pct)/100;
@@ -666,9 +668,16 @@ void persistence() {
     auto broken=s;broken.monitorX=-.5f;broken.clamp();
     expect(broken.monitorX==-1 && broken.monitorY==-1,"A damaged monitor position must fall back beside the icon");
     expect(s.hudForward==.75f && s.dynamicLevel==3,"Alignment did not persist");
+    expect(s.hudLift==.42f && s.hudBulge==76 && s.depthLayout.lift==-.63f &&
+        s.depthLayout.bulge==41,"Independent height and bulge did not round trip");
     auto wild=s;
     wild.hudForward=50;wild.dynamicLevel=9;wild.clamp();
     expect(wild.hudForward==HudPlacement::farthest && wild.dynamicLevel==2,"Alignment limits");
+    wild.skillDrop=200;wild.hudLift=-9;wild.hudBulge=450;wild.depthLayout.lift=7;
+    wild.depthLayout.bulge=std::numeric_limits<float>::quiet_NaN();wild.clamp();
+    expect(wild.skillDrop==HudPlacement::maxDrop && wild.hudLift==-HudPlacement::liftLimit &&
+        wild.hudBulge==100 && wild.depthLayout.lift==HudPlacement::liftLimit && !wild.depthLayout.bulge,
+        "Damaged shape input was accepted");
     expect(!s.adaptiveWorld && s.cursorSpeed==185.f,"adaptive or cursor setting lost");
     const auto& depth=s.depthLayout;
     expect(depth.size==119 && depth.down==-9.5f && depth.forward==-.2f && depth.curve==68 &&

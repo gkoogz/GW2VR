@@ -76,6 +76,29 @@ void rays() {
 }
 
 void hudIsAPane() {
+    // Invert the same curved or planar geometry used by each eye. Include
+    // a leaning observer and the theater's different reference distance.
+    unsigned hits=0;
+    for(float curve:{0.f,1.f,40.f,81.f,100.f})for(float arch:{0.f,35.f,100.f})
+    for(float lift:{-1.25f,0.f,.67f,1.25f})for(float tilt:{0.f,32.f,51.5f,88.f})
+    for(int mode=0;mode<2;++mode){
+        const auto shape=mode?HudPlacement::shape(1.65f,.58f,(tilt-40)*rad,curve,.3f,2,false,lift,arch):
+                              HudPlacement::fit(16.f/9,100,tilt,curve,.3f,lift,arch);
+        const auto pane=Pane::hud(shape);
+        for(float u:{.001f,.25f,.5f,.84f,.999f})for(float v:{.001f,.23f,.50f,.945f,.999f}){
+            const auto p=shape.placed(u,v);
+            const auto drawn=pane.point(u,v);
+            require(std::hypot(p.x-drawn.x,p.y-drawn.y,p.z-drawn.z)<1e-5f,"Menu and HUD moved apart");
+            Sight s{{.035f,.04f,.09f}};
+            const Point ray{p.x-s.from.x,p.y-s.from.y,p.z-s.from.z};
+            direction(ray,s.yaw,s.pitch);
+            float a,b,d;
+            require(pane.meets(s,a,b,d) && std::abs(a-u)<.0001f && std::abs(b-v)<.0001f &&
+                    std::abs(d-length(ray))<.0002f,"Raised or bowed panel lost the ray");
+            ++hits;
+        }
+    }
+    std::printf("Raised or bowed panel contacts verified %u.\n",hits);
     for(int i=0;i<500;++i) {
         const auto shape=HudPlacement::fit(any(1,2.4f),any(70,130),any(32,67),any(0,100),any(-.6f,2));
         const auto pane=Pane::hud(shape);

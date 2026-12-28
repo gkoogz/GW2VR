@@ -3,6 +3,7 @@
 #include <d3dcompiler.h>
 #include <atomic>
 #include <cstring>
+#include <string>
 #include <stdexcept>
 #ifdef GW2VR_FIXED_SHADERS
 #include "FixedStereoShaders.h"
@@ -21,6 +22,12 @@ inline LightCounts lightCounts;
 
 class SceneryLight {
 public:
+    // This cache is nested inside eye lighting. A rejected pixel immediately
+    // runs the full shader without rebinding its patterns, directions or
+    // optical inputs. Keep this range private. BakeStereo checks the compiled
+    // eye programs as well as the cache programs against this contract.
+    static constexpr UINT firstView=60,viewCount=3,bufferSlot=12;
+    static_assert(firstView+viewCount<=D3D11_COMMONSHADER_INPUT_RESOURCE_SLOT_COUNT);
     struct Request {
         LightingRate rate=LightingRate::EveryFrame;
         uint64_t clock{},generation{};
@@ -39,8 +46,13 @@ public:
         static constexpr char shader[]=
 #include "SceneryLight.hlsli"
         ;
+        const auto slot=[](const char* kind,UINT n){return std::string(kind)+std::to_string(n);};
+        const auto colour=slot("t",firstView),depth=slot("t",firstView+1),plain=slot("t",firstView+2),
+                   constants=slot("b",bufferSlot);
+        const D3D_SHADER_MACRO bindings[]={{"OLD_COLOUR",colour.c_str()},{"OLD_RANGE",depth.c_str()},
+            {"OLD_PLAIN",plain.c_str()},{"SCENERY_BUFFER",constants.c_str()},{nullptr,nullptr}};
         ComPtr<ID3DBlob> bytes,error;
-        if(FAILED(D3DCompile(shader,sizeof(shader)-1,"SceneryLight",nullptr,nullptr,name,profile,
+        if(FAILED(D3DCompile(shader,sizeof(shader)-1,"SceneryLight",bindings,nullptr,name,profile,
                             D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&bytes,&error)))
             throw std::runtime_error(error?static_cast<const char*>(error->GetBufferPointer()):"Scenery light");
         return bytes;
@@ -207,18 +219,18 @@ public:
     }
     template<class Draw> void read(ID3D11DeviceContext* ctx,const Work& work,Draw&& draw) noexcept {
         const auto& s=sides_[work.side];
-        ID3D11ShaderResourceView* views[]{s.colour.view.Get(),s.depth.view.Get(),s.plain.view.Get()};
-        ctx->PSSetShaderResources(48,3,views);
-        ctx->PSSetConstantBuffers(12,1,constants_.GetAddressOf());
+        ID3D11ShaderResourceView* views[viewCount]{s.colour.view.Get(),s.depth.view.Get(),s.plain.view.Get()};
+        ctx->PSSetShaderResources(firstView,viewCount,views);
+        ctx->PSSetConstantBuffers(bufferSlot,1,constants_.GetAddressOf());
         ctx->PSSetShader(read_.Get(),nullptr,0);
         auto* query=work.side?nullptr:sample(ctx,work.key.clock);
         if(query) ctx->Begin(query);
         draw();
         if(query) ctx->End(query);
-        ID3D11ShaderResourceView* none[3]{};
+        ID3D11ShaderResourceView* none[viewCount]{};
         ID3D11Buffer* blank=nullptr;
-        ctx->PSSetShaderResources(48,3,none);
-        ctx->PSSetConstantBuffers(12,1,&blank);
+        ctx->PSSetShaderResources(firstView,viewCount,none);
+        ctx->PSSetConstantBuffers(bufferSlot,1,&blank);
         if(!work.side) ++lightCounts.reprojected;
     }
     template<class Draw> void record(ID3D11DeviceContext* ctx,const Work& work,ID3D11Resource* colour,
@@ -230,16 +242,16 @@ public:
         if(cropped) ctx->ClearRenderTargetView(s.depth.target.Get(),blank);
         ctx->OMSetRenderTargets(1,s.depth.target.GetAddressOf(),nullptr);
         ctx->CopySubresourceRegion(s.colour.texture.Get(),0,0,0,0,colour,0,nullptr);
-        ctx->PSSetShaderResources(48,1,s.colour.view.GetAddressOf());
+        ctx->PSSetShaderResources(firstView,1,s.colour.view.GetAddressOf());
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
-        ctx->PSSetConstantBuffers(12,1,constants_.GetAddressOf());
+        ctx->PSSetConstantBuffers(bufferSlot,1,constants_.GetAddressOf());
         ctx->PSSetShader(record_.Get(),nullptr,0);
         draw();
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         ID3D11Buffer* none=nullptr;
-        ctx->PSSetConstantBuffers(12,1,&none);
+        ctx->PSSetConstantBuffers(bufferSlot,1,&none);
         ID3D11ShaderResourceView* unbound=nullptr;
-        ctx->PSSetShaderResources(48,1,&unbound);
+        ctx->PSSetShaderResources(firstView,1,&unbound);
         // Donate the existing plain-material copy rather than reading or
         // duplicating it. t10 still points to that resource for pose repair.
         s.plain.texture.Swap(material);

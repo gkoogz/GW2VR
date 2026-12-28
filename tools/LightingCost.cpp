@@ -7,6 +7,10 @@
 // --all-sky first looks around, so the sky memory covers all directions.
 // --gpu-spaced isolates successive eyes by two seconds, including warmup.
 // Neither mode measures a complete game frame or headset FPS.
+// GW2VR_COST_OPTICS=1 isolates one fresh source separation and two
+// independent final resolves of the recorded left image. This omits
+// geometry and optional live coverage lists. Never treat it as a pair
+// of images observed in the headset.
 // Environment: GW2VR_SWITCH_OFF=<live switch> runs with that switch off,
 // GW2VR_COST_HASH=1 prints a hash of the last lit eye on stderr,
 // GW2VR_COST_DUMP=<file> also writes its pixels.
@@ -23,9 +27,17 @@
 // --level 1..3 shades only the circle of that dynamic resolution level
 // (DynamicLevels.h); its world size is given with --scale. --save writes the
 // last eye as shown in the headset, every fourth pixel, as a PPM file.
+// GW2VR_COST_FLOW=1 allows temporal reprojection between equal-pose timed
+// samples by advancing their capture times by 32 ms per source scene.
+// GW2VR_COST_INCIDENT=1 also binds the recorded G-buffer, lamps,
+// shadow atlas, previous exposures and surface directions. Report
+// separately from the original unlit-input benchmark. As before, each
+// column shades the recorded left view, to separate the cost of reuse.
+#define GW2VR_TEST_MIRROR_INPUTS
 #define GW2VR_COMPARE_LIGHTING
 #include "LitStereo.h"
 #include "DynamicLevels.h"
+#include "OcclusionTrial.h"
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -61,6 +73,7 @@ struct Cost {
     std::unique_ptr<LitStereo> general;
     LevelRim rim;
     unsigned level{};
+    bool occlusion{},optics{};
     std::string save;
     explicit Cost(bool hardware) {
         check(D3D11CreateDevice(nullptr,hardware?D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,nullptr,
@@ -182,6 +195,57 @@ struct Cost {
         constexpr auto rgb=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         constexpr auto zf=DXGI_FORMAT_R32_FLOAT;
         constexpr auto bits=DXGI_FORMAT_R32_TYPELESS;
+        if(optics) {
+            require(!occlusion && !world && !display && !compare && !allSky && !level && save.empty(),
+                    "Measure optics at original capture size on its own");
+            constexpr auto code=DXGI_FORMAT_R8G8B8A8_UNORM;
+            scene.separated=false;
+            auto source=[&](const char* file){return srv(color(file,s.width,s.height,code).Get(),code);};
+            scene.world=source("world.ppm");
+            scene.opaqueColor=source("before.ppm");
+            scene.surfaceColor=source("after.ppm");
+            scene.depth=srv(depth("depth.f32",s.width,s.height,zf).Get(),zf);
+            UINT w=0,h=0;
+            auto previous=srv(color("composed.ppm",w,h,rgb).Get(),rgb);
+            auto output=texture(w,h,rgb,D3D11_BIND_RENDER_TARGET);
+            ComPtr<ID3D11RenderTargetView> target;
+            check(device->CreateRenderTargetView(output.Get(),nullptr,&target),"Optics result");
+            for(unsigned step=0;step<count+2;step++) {
+                if(spaced) Sleep(2000);
+                Sample frame=scene;
+                frame.info.sequence+=step;
+                frame.info.capturedMs+=step*33;
+                finish();
+                const auto start=Clock::now();
+                if(interval) {ctx->Begin(interval.Get());ctx->End(stamp[0].Get());}
+                require(candidate.separate(ctx.Get(),frame) && frame.displayCurve,"Optical separation");
+                require(bool(frame.displayBloom)==switches::eyeBloom.on(),"Missing optical fit");
+                if(interval) ctx->End(stamp[1].Get());
+                for(unsigned j=0;j<2;++j) {
+                    candidate.resolveWorld(ctx.Get(),target.Get(),w,h,previous.Get(),w,h,frame.displayCurve.Get(),
+                                           frame.displayBloom.Get(),eye,s.lens);
+                    if(interval) ctx->End(stamp[2+j].Get());
+                }
+                if(interval) ctx->End(interval.Get());
+                finish();
+                if(step<2) continue;
+                if(!interval) {
+                    const auto ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+                    std::printf("%u,%u,%u,%u,%.4f\n",id,w,h,step-2,ms);
+                } else {
+                    D3D11_QUERY_DATA_TIMESTAMP_DISJOINT clock{};
+                    require(ctx->GetData(interval.Get(),&clock,sizeof clock,0)==S_OK && !clock.Disjoint && clock.Frequency,
+                            "Interrupted optical clock");
+                    UINT64 t[4]{};
+                    for(unsigned j=0;j<4;++j)
+                        require(ctx->GetData(stamp[j].Get(),&t[j],sizeof(t[j]),0)==S_OK && (!j || t[j]>=t[j-1]),
+                                "Unavailable optical stamp");
+                    const double k=1000./double(clock.Frequency);
+                    std::printf("%u,%u,%u,%u,%.4f,%.4f,%.4f\n",id,w,h,step-2,(t[1]-t[0])*k,(t[2]-t[1])*k,(t[3]-t[2])*k);
+                }
+            }
+            return;
+        }
         color("clean.ppm",s.width,s.height,DXGI_FORMAT_R8G8B8A8_TYPELESS);
         scene.depth=srv(depth("depth.f32",s.width,s.height,zf).Get(),zf);
         UINT w=0,h=0;
@@ -336,13 +400,43 @@ struct Cost {
             general->init(device.Get());
             general->useGeneralLighting=true;
         }
+        const bool incident=std::getenv("GW2VR_COST_INCIDENT")!=nullptr;
+        ShineInput inputs[2]{};
+        ComPtr<ID3D11ShaderResourceView> directions,refDirections;
+        if(incident) {
+            require(!world && !display && !allSky && !nativeThen,
+                    "incident timing requires an unscaled capture at the original pose");
+            constexpr auto normal=DXGI_FORMAT_R8G8B8A8_UNORM;
+            if(std::filesystem::exists(prefix+"eye-directions.ppm"))
+                directions=srv(color("eye-directions.ppm",w,h,normal).Get(),normal);
+            if(std::filesystem::exists(prefix+"reference-directions.ppm"))
+                refDirections=srv(color("reference-directions.ppm",w,h,normal).Get(),normal);
+            const auto sourceNormals=prefix+"normal-bgra.bgra";
+            auto load=[&](LitStereo& light,ShineInput& input) {
+                require(light.replayInputs.load(device.Get(),s,prefix+"incident.bin",input,
+                        std::filesystem::exists(sourceNormals)?sourceNormals:""),
+                        "incident file does not match this lighting capture");
+                if(!occlusion && std::filesystem::exists(prefix+"lights.bin"))
+                    require(light.replayLights.load(device.Get(),s,w,h,prefix+"lights.bin"),
+                            "history does not match this lighting capture");
+            };
+            load(candidate,inputs[0]);
+            if(compare) load(*general,inputs[1]);
+            if(inputs[0].normals) scene.observerLight=true;
+            std::fprintf(stderr,"incident inputs, lamps %d, eye/source/replayed directions %d/%d/%d, history %d\n",
+                         !!inputs[0].light,!!directions,!!inputs[0].normals,!!refDirections,
+                         !occlusion && std::filesystem::exists(prefix+"lights.bin"));
+        }
         auto measure=[&](LitStereo& light) {
             bool submitted=false;
             require(light.measureReference(ctx.Get(),target.Get(),w,h,scene,[&](auto* view,const auto&){
                 submitted=true;
                 ComPtr<ID3D11Resource> t;view->GetResource(&t);
-                ctx->CopyResource(t.Get(),ref.Get());return rz.Get();
-            }) && submitted,"missing or reused timing reference");
+                ctx->CopyResource(t.Get(),ref.Get());
+                return LitStereo::ReferenceBuffers(rz.Get(),refDirections.Get());
+            },inputs[&light==&candidate?0:1]) && submitted,"missing or reused timing reference");
+            if(incident && inputs[0].light && switches::trueLight.on())
+                require(light.usesTrueLight(),"measured light did not include recorded lamps");
         };
         if(!interval) {
             measure(candidate);
@@ -350,7 +444,8 @@ struct Cost {
         }
         // GW2VR_COST_COMBINED=1: the general program, as in a scene without water or glass.
         if(std::getenv("GW2VR_COST_COMBINED")) combined=true;
-        const auto layer=!combined && std::filesystem::exists(prefix+"refracted-depth.f32")
+        const auto layer=!combined && (incident?candidate.replayInputs.glass():
+                                                std::filesystem::exists(prefix+"refracted-depth.f32"))
             ?LitStereo::Layer::OpaqueBeforeRefraction:LitStereo::Layer::Combined;
         const unsigned choices=compare?2:1;
         if(allSky) {
@@ -377,8 +472,51 @@ struct Cost {
         const auto rate=scenery::lightingRate(parameter("GW2VR_COST_SCENERY",0));
         const unsigned age=parameter("GW2VR_COST_AGE",28);
         const bool repeat=std::getenv("GW2VR_COST_REPEAT")!=nullptr;
+        const bool continuous=std::getenv("GW2VR_COST_FLOW")!=nullptr;
         require(!nativeThen || (repeat && interval),"simulated motion needs a repeated pair and GPU timing");
         require(rate==scenery::LightingRate::EveryFrame || (interval && !compare),"scenery needs --gpu without --compare");
+        // Deliberately outside the profiler. Test in memory, without writing pictures.
+        if(occlusion) {
+            require(interval && incident && !nativeThen && w==h && !world && !display && !allSky && !level &&
+                    !compare && count>=3 && save.empty() && !repeat && rate==scenery::LightingRate::EveryFrame,
+                    "occlusion needs --gpu with original incident samples, continuous input and at least 3 steps");
+            auto& light=candidate;
+            light.replayInputs.useLiveHistory();
+            auto bytes=[&](ID3D11ShaderResourceView* view) {
+                ComPtr<ID3D11Resource> t;ComPtr<ID3D11Texture2D> tex;
+                view->GetResource(&t);check(t.As(&tex),"read original challenge input");
+                return image(tex.Get());
+            };
+            const auto original=bytes(scene.world.Get()),clearDepth=bytes(scene.depth.Get());
+            auto render=[&] {
+                ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
+                ++s.sequence;s.capturedMs+=32;
+                measure(light);
+                light.selectCover(0,nullptr);
+                require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
+                            depthTarget.Get(),true,0,layer,{}, {},directions.Get()),"challenge lighting");
+                ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                return image(rt.Get());
+            };
+            const auto reference=render(),eyeDepth=image(nz.Get());
+            // 0 is a static control, 5 is a slow crossing and 23 is a rapid one.
+            for(int delta:{0,5,23}) {
+                audit::OcclusionTrial trial(w,s.width,s.height);
+                trial.select(eye,s.lens,s.zFar,eyeDepth,clearDepth,reference);
+                ++s.generation;s.capturedMs+=5000;
+                for(unsigned n=0;n<count;++n) {
+                    auto pixels=original,distance=clearDepth;
+                    trial.mask(pixels,distance,s.zFar,delta);
+                    ComPtr<ID3D11UnorderedAccessView> uav;
+                    require(LitStereo::incidentTexture(device.Get(),s.width,s.height,scene.world,uav,pixels.data()),"challenge source");
+                    scene.depth=srv(texture(s.width,s.height,zf,D3D11_BIND_SHADER_RESOURCE,distance.data()).Get(),zf);
+                    trial.observe(render(),distance,s.zFar);
+                }
+                trial.report(id,delta);
+            }
+            return;
+        }
         auto& stats=scenery::lightCounts;
         stats.reprojected=stats.recorded=0;stats.probes=0;
         for(unsigned step=0;step<(count+2)*choices;++step) {
@@ -400,7 +538,10 @@ struct Cost {
                 // even with alternating A/B order and a paced workload.
                 // Separate temporal histories advance exactly once per
                 // iteration. Both receive the same source sequence.
-                if(!order) ++s.sequence;
+                if(!order) {
+                    ++s.sequence;
+                    if(continuous) s.capturedMs+=32;
+                }
                 ctx->Begin(interval.Get());
                 ctx->End(stamp[0].Get());
                 measure(light);
@@ -411,7 +552,7 @@ struct Cost {
                         ctx->CopyResource(rt.Get(),nativeThen.Get());ctx->CopyResource(z.Get(),nzThen.Get());
                     }
                     require(light.draw(ctx.Get(),target.Get(),w,h,earlier,scene,in.Get(),true,false,true,false,true,
-                        depthTarget.Get(),true,side,layer,{},{rate,beginTime}),"first pair of the scene");
+                        depthTarget.Get(),true,side,layer,{},{rate,beginTime},directions.Get()),"first pair of the scene");
                     ctx->OMSetRenderTargets(0,nullptr,nullptr);
                     ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
                 }
@@ -419,7 +560,7 @@ struct Cost {
             }
             light.selectCover(0,cover);
             require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
-                depthTarget.Get(),true,0,layer,{},current) && light.denseActive(),"timed shading");
+                depthTarget.Get(),true,0,layer,{},current,directions.Get()) && light.denseActive(),"timed shading");
             if(scaled)light.resolveWorld(ctx.Get(),output.Get(),display,display,lower.Get(),w,h,nullptr);
             if(interval) {
                 ctx->End(stamp[2].Get());
@@ -428,7 +569,7 @@ struct Cost {
                 ctx->End(stamp[4].Get()); // Exclude the tool's own two copies from the second eye.
                 light.selectCover(1,cover);
                 require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
-                    depthTarget.Get(),true,1,layer,{},current),"second eye");
+                    depthTarget.Get(),true,1,layer,{},current,directions.Get()),"second eye");
                 if(scaled)light.resolveWorld(ctx.Get(),output.Get(),display,display,lower.Get(),w,h,nullptr);
                 ctx->End(stamp[3].Get());
                 ctx->End(interval.Get());
@@ -519,7 +660,7 @@ struct Cost {
                 candidate.selectCover(0,cover);
                 ctx->Begin(counted.Get());
                 require(candidate.draw(ctx.Get(),target.Get(),w,h,eye,plain,in.Get(),true,false,true,false,true,
-                    depthTarget.Get(),true,0,layer),"counted shading, unseparated");
+                    depthTarget.Get(),true,0,layer,{},{},directions.Get()),"counted shading, unseparated");
                 ctx->End(counted.Get());
                 D3D11_QUERY_DATA_PIPELINE_STATISTICS n{};
                 while(ctx->GetData(counted.Get(),&n,sizeof n,0)!=S_OK) Sleep(1);
@@ -531,7 +672,7 @@ struct Cost {
             candidate.selectCover(0,cover);
             ctx->Begin(counted.Get());
             require(candidate.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
-                depthTarget.Get(),true,0,layer),"counted shading");
+                depthTarget.Get(),true,0,layer,{},{},directions.Get()),"counted shading");
             ctx->End(counted.Get());
             D3D11_QUERY_DATA_PIPELINE_STATISTICS n{};
             while(ctx->GetData(counted.Get(),&n,sizeof n,0)!=S_OK) Sleep(1);
@@ -559,6 +700,11 @@ int main(int argc,char** argv) try {
     const bool spaced=argc>1 && std::string(argv[1])=="--gpu-spaced";
     const bool hardware=spaced || (argc>1 && std::string(argv[1])=="--gpu");
     int start=hardware?2:1;
+    const bool occlusion=hardware && argc>start && std::string(argv[start])=="--occlusion";
+    if(occlusion) {
+        require(!spaced && std::getenv("GW2VR_COST_INCIDENT"),"occlusion needs --gpu and GW2VR_COST_INCIDENT=1");
+        ++start;
+    }
     const bool compare=argc>start && std::string(argv[start])=="--compare";
     if(compare) ++start;
     const bool combined=compare && argc>start && std::string(argv[start])=="--combined";
@@ -577,7 +723,7 @@ int main(int argc,char** argv) try {
         require(256<=world && world<=display && display<=4096,"Invalid square eye sizes");
         start+=3;
     }
-    if(argc<start+2) throw std::runtime_error("LightingCost [--gpu|--gpu-spaced] [--compare [--combined]] [--all-sky] [--level 0..3] [--save picture.ppm] [--scale worldSide displaySide] repeats pose [pose ...] in a capture folder");
+    if(argc<start+2) throw std::runtime_error("LightingCost [--gpu|--gpu-spaced] [--occlusion] [--compare [--combined]] [--all-sky] [--level 0..3] [--save picture.ppm] [--scale worldSide displaySide] repeats pose [pose ...] in a capture folder");
     DWORD_PTR mask{},all{};
     if(!hardware) require(GetProcessAffinityMask(GetCurrentProcess(),&mask,&all) && mask &&
                           SetProcessAffinityMask(GetCurrentProcess(),mask&(~mask+1)),"single worker");
@@ -588,13 +734,21 @@ int main(int argc,char** argv) try {
         std::istringstream names(off);
         for(std::string name;std::getline(names,name,',');) require(LiveSwitch::set(name.c_str(),false),"no live switch of that name");
     }
-    Cost app(hardware);
-    app.level=level;app.save=save;
+    std::unique_ptr<Cost> app;
+    const bool separate=std::getenv("GW2VR_COST_INCIDENT")!=nullptr;
+    const bool optics=std::getenv("GW2VR_COST_OPTICS")!=nullptr;
     if(compare) std::printf("variant,specialized,");
-    std::puts(hardware?"pose,width,height,repeat,reference_gpu_ms,eye_gpu_ms,second_eye_gpu_ms":"pose,width,height,repeat,ms");
+    if(occlusion)std::puts("pose,step,metres,samples,triples,pulses_per_10k,mean_pulse,max_pulse,total,mean_error,wrong_per_10k,hidden,hidden_error,hidden_wrong,clear,clear_error,clear_wrong,reveal,reveal_error,reveal_wrong,steps,mean_step,steps_per_10k,peak_step,slow_triples,slow_per_10k,mean_slow");
+    else if(optics && hardware) std::puts("pose,width,height,repeat,separation_gpu_ms,resolve_gpu_ms,repeat_resolve_gpu_ms");
+    else std::puts(hardware?"pose,width,height,repeat,reference_gpu_ms,eye_gpu_ms,second_eye_gpu_ms":"pose,width,height,repeat,ms");
     for(int i=start+1;i<argc;++i) {
         auto pose=std::stoul(argv[i]);require(pose<100,"pose");
-        app.run(pose,repeats,world,display,spaced,compare,combined,allSky);
+        // Each tape owns a single capture. Do not accidentally apply
+        // an earlier pose's lights, haze or screen-space observations.
+        if(separate || optics) app.reset();
+        if(!app) app=std::make_unique<Cost>(hardware);
+        app->level=level;app->save=save;app->occlusion=occlusion;app->optics=optics;
+        app->run(pose,repeats,world,display,spaced,compare,combined,allSky);
     }
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}

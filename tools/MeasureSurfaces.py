@@ -14,7 +14,7 @@ import numpy as np
 
 from MeasureJitter import frustum, load_trace
 from MeasureLandscape import eye_axes
-from MeasureStability import basis
+from MeasureStability import basis, capture_basis
 
 
 def load_surfaces(directory, pairs, shape):
@@ -42,7 +42,7 @@ def frames(pairs, lens, images, surfaces, eye):
     axes = eye_axes(pairs, lens, side)
     origins = np.column_stack([lens['cam'+c] for c in 'XYZ'])
     local = np.column_stack([lens[side+c] for c in 'xyz'])
-    origins += np.einsum('ni,nij->nj', local, basis(pairs['cy'], pairs['cp']))
+    origins += np.einsum('ni,nij->nj', local, capture_basis(pairs, lens))
     if not np.isfinite(origins).all():
         raise ValueError('Invalid eye origin')
     sel = np.flatnonzero(surfaces['eye'] == eye)

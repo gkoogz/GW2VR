@@ -2,7 +2,7 @@ R"hlsl(
 // A private cache of opaque lighting. z is the reversed .08 / axial
 // metres of this eye. Neither the game's z nor a previous eye supplies
 // the depth of the displayed picture.
-cbuffer Scenery : register(b12) {
+cbuffer Scenery : register(SCENERY_BUFFER) {
     float4 earlierX, earlierY, earlierZ;
     float4 currentLens;   // left, up, right-left, down-up
     float4 earlierUV;     // scales and offsets for the earlier eye
@@ -16,9 +16,9 @@ cbuffer Scenery : register(b12) {
 Texture2D<float> z : register(t2);
 Texture2D<uint> recovered : register(t4);
 Texture2D<float4> material : register(t10);
-Texture2D<float4> litThen : register(t48);
-Texture2D<float> rangeThen : register(t49);
-Texture2D<float4> plainThen : register(t50);
+Texture2D<float4> litThen : register(OLD_COLOUR);
+Texture2D<float> rangeThen : register(OLD_RANGE);
+Texture2D<float4> plainThen : register(OLD_PLAIN);
 SamplerState linearClamp : register(s0);
 
 float2 tangents(float2 uv) {return currentLens.xy+uv*currentLens.zw;}

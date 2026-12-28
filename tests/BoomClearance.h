@@ -129,6 +129,8 @@ class BoomContact {
     BoomRay path_{};
     uint64_t changed_{},last_{},sample_{},candidateAt_{};
     float candidate_{},held_{40.f};
+    unsigned openSamples_{},candidateSamples_{};
+    bool establishedOpen_{};
 
     bool samePath(const BoomRay& ray) const noexcept {
         if(!path_.length) return false;
@@ -161,15 +163,33 @@ public:
         // still be confirmed independently before it can persist.
         const bool initial=fresh && !sample_;
         if(fresh) {
+            const bool adjacent=sample-sample_<=320;
             sample_=sample;
-            if(!solid || hit>=held_-.08f) candidateAt_=0;
-            else if(candidateAt_ && sample-candidateAt_<=320 && std::abs(candidate_-hit)<=.35f) {
-                // The clearance already provides 70 cm of margin.
-                held_=std::min(candidate_,hit);
-                candidateAt_=0;
+            if(!solid || hit>=held_-.08f) {
+                candidateAt_=0;candidateSamples_=0;
+                if(hit>=ray.length && held_>=40.f) {
+                    if(!adjacent) openSamples_=0;
+                    if(openSamples_<4) ++openSamples_;
+                    if(!moving && openSamples_>=4) establishedOpen_=true;
+                } else openSamples_=0;
             } else {
-                candidate_=hit;
-                candidateAt_=sample;
+                openSamples_=0;
+                // At the near stop all distances inside the clearance band
+                // collapse to the same value. A passing object can therefore
+                // look like a stationary wall in several successive probes.
+                // After an established open path demand both elapsed time
+                // and distinct, consistent samples before latching a wall.
+                // This never delays the response during travel or zoom.
+                if(!candidateAt_ || !adjacent || std::abs(candidate_-hit)>.35f) {
+                    candidate_=hit;candidateAt_=sample;candidateSamples_=1;
+                } else {
+                    ++candidateSamples_;
+                    const bool sustained=candidateSamples_>=4 && sample-candidateAt_>=320;
+                    if(!establishedOpen_ || sustained) {
+                        held_=std::min(candidate_,hit);
+                        candidateAt_=0;candidateSamples_=0;establishedOpen_=false;
+                    }
+                }
             }
         }
         // During real travel, react immediately to walls. At rest,

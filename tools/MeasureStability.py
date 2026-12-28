@@ -57,6 +57,24 @@ def basis(yaw, pitch):
     return np.stack((right, np.cross(forward, right), -forward), axis=1)
 
 
+def capture_basis(pairs, frusta):
+    """Rebuild the recorded camera including roll. Old traces assumed level."""
+    level = basis(pairs['cy'], pairs['cp'])
+    fields = tuple('cUp' + c for c in 'XYZ')
+    names = frusta if isinstance(frusta, dict) else frusta.dtype.names
+    if not any(k in names for k in fields):
+        return level
+    up = np.column_stack([frusta[k] for k in fields])
+    forward = -level[:, 2]
+    right = np.cross(up, forward)
+    length = np.linalg.norm(right, axis=1)
+    if not (np.all(np.abs(length - 1) < .002) and
+            np.all(np.abs(np.sum(up*forward, axis=1)) < .002)):
+        raise ValueError('Invalid camera up vector')
+    right /= length[:, None]
+    return np.stack((right, np.cross(forward, right), -forward), axis=1)
+
+
 def registration(pairs, frusta, origin):
     """Reconstruct both eyes independently of the game's changing camera.
 
@@ -64,7 +82,7 @@ def registration(pairs, frusta, origin):
     the centre fixed. A game-camera angle includes steering lag and can
     differ substantially from the requested orientation.
     """
-    captured = basis(pairs['cy'], pairs['cp'])
+    captured = capture_basis(pairs, frusta)
     expected = -basis(pairs['yaw'] + pairs['desk'], pairs['pitch'])[:, 2]
     camera = np.column_stack([frusta['cam' + k] for k in 'XYZ'])
     if not np.all(np.isfinite([captured[:, 0], expected, camera])):

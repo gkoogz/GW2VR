@@ -516,6 +516,188 @@ void sharedSurfacePages(Renderer& r,const SurfaceMesh& mesh) {
 // Fold the eye matrix only into isolated position rows. Alternate those
 // draws with a regular VS + GS, keeping the same PS, input and constants
 // where possible. A stale range or a GS left on will break these panels.
+// Only the two distant cards have normal evidence. A different, nearer
+// draw wins where they overlap. Reversing submission order cannot paint
+// their normal onto the occluder. The next eye reuses the same target.
+void normalCards(Renderer& r,Snapshot cards) {
+    auto nearCard=cards;
+    nearCard.instances.resize(cards.instanceStride);
+    nearCard.instanceCount=1;
+    cards.instances.erase(cards.instances.begin(),cards.instances.begin()+cards.instanceStride);
+    cards.instanceCount=2;
+    cards.material=std::make_shared<Material>(*cards.material);
+    auto& m=*cards.material;
+    m.program=std::make_shared<PixelProgram>(*m.program);
+    m.program->code=compile(R"(
+        Texture2D<float4> bands:register(t0), light:register(t14);
+        SamplerState s:register(s0);
+        float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+            return bands.Sample(s,uv)*light.Load(int3(0,0,0));
+        })","ps_5_0");
+    m.program->textures|=1u<<14;
+    m.textures[14]=std::make_shared<TransientImage>(*m.textures[0]);
+    std::fill(m.textures[14]->pixels.begin(),m.textures[14]->pixels.end(),255);
+    auto& n=*(cards.authored=std::make_shared<NormalDraw>());
+    n.layout=std::make_shared<const std::vector<Attribute>>(cards.layout);
+    n.vertex=cards.vs;n.vs=cards.cb;
+    n.pixel=std::make_shared<PixelProgram>();
+    n.pixel->textures=n.pixel->samplers=n.pixel->constants=1;
+    n.pixel->code=compile(R"(
+        Texture2D<float4> bands:register(t0);
+        SamplerState s:register(s0);
+        cbuffer Directions:register(b0) { float4 left, right; };
+        float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+            return bands.Sample(s,uv).r>0?left:right;
+        })","ps_5_0");
+    const float axes[]{1,.5f,.5f,0, .5f,.5f,0,0};
+    n.ps=copyBytes(axes,sizeof(axes));
+    SurfaceMesh mesh;
+    for(UINT i=0;i<2;++i) {
+        mesh.parts.emplace_back();
+        mesh.parts.back().draw=i;
+        mesh.parts.back().source={{1,.6f},units,1,-units*.1f};
+    }
+    for(unsigned trial=0;trial<12;++trial) {
+        const bool reverse=(trial&1)!=0;
+        if(trial==4) {
+            // Same stream, different declaration. This coordinate is
+            // consumed as TANGENT in the prepass only. The colour
+            // declaration cannot satisfy the first program's signature.
+            auto layout=std::make_shared<std::vector<Attribute>>(cards.layout);
+            layout->back().semantic="TANGENT";layout->back().index=0;
+            n.layout=layout;
+            n.vertex=std::make_shared<Program>();
+            n.vertex->code=compile(R"(
+                cbuffer Camera:register(b0) { float4 rows[4]; };
+                struct V { float4 position:SV_Position; float2 uv:TEXCOORD0; };
+                V main(float2 p:POSITION,float3 a:TEXCOORD1,float2 b:TEXCOORD2,float2 uv:TANGENT) {
+                    V v;
+                    float4 q=float4(a+float3(p*b,0),1);
+                    v.position=float4(dot(q,rows[0]),dot(q,rows[1]),dot(q,rows[2]),dot(q,rows[3]));
+                    v.uv=uv;
+                    return v;
+                })","vs_5_0");
+        }
+        if(trial==2) {
+            // Only the normal program reads t1/s1. Use a different
+            // channel, so silently inheriting t0 cannot pass this test.
+            n.pixel=std::make_shared<PixelProgram>();
+            n.pixel->textures=n.pixel->samplers=2;n.pixel->constants=1;
+            n.pixel->code=compile(R"(
+                Texture2D<float4> bands:register(t1);
+                SamplerState s:register(s1);
+                cbuffer Directions:register(b0) { float4 left, right; };
+                float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+                    return bands.Sample(s,uv).b>0?left:right;
+                })","ps_5_0");
+            auto& extra=*(n.extra=std::make_shared<NormalDraw::Inputs>());
+            extra.maps[1]=std::make_shared<TransientImage>(*m.textures[0]);
+            const uint32_t swapped[]{blue,green,red};
+            extra.maps[1]->pixels=copyBytes(swapped,sizeof swapped);
+            extra.samplers=2;
+            extra.states[1]=m.samplers[0];
+        }
+        if(trial==10) {
+            // Repeat both draw orders on the highest supported binding.
+            n.pixel=std::make_shared<PixelProgram>();
+            n.pixel->textures=n.pixel->samplers=1u<<7;n.pixel->constants=1;
+            n.pixel->code=compile(R"(
+                Texture2D<float4> bands:register(t7);
+                SamplerState s:register(s7);
+                cbuffer Directions:register(b0) { float4 left, right; };
+                float4 main(float4 pos:SV_Position,float2 uv:TEXCOORD0):SV_Target {
+                    return bands.Sample(s,uv).b>0?left:right;
+                })","ps_5_0");
+            auto& extra=*n.extra;
+            extra.maps[7]=std::move(extra.maps[1]);
+            extra.states[7]=extra.states[1];
+            extra.samplers=1u<<7;
+        }
+        auto batch=std::vector<Snapshot>{nearCard,cards};
+        auto scene=mesh;
+        const bool separate=trial>=6;
+        if(separate) {
+            // Both draws share programs, layout, and index data. The
+            // right draw has different placements, normal map and pixel
+            // constants. Neither order may inherit the other draw's inputs.
+            batch[1].instances.resize(cards.instanceStride);
+            auto& right=batch.emplace_back(cards);
+            right.instances.erase(right.instances.begin(),right.instances.begin()+right.instanceStride);
+            batch[1].instanceCount=right.instanceCount=1;
+            auto& rdir=*(right.authored=std::make_shared<NormalDraw>(n));
+            auto& input=*(rdir.extra=std::make_shared<NormalDraw::Inputs>(*n.extra));
+            const UINT index=trial>=10?7:1;
+            input.maps[index]=std::make_shared<TransientImage>(*n.extra->maps[index]);
+            const uint32_t allBlue[]{blue,blue,blue};
+            input.maps[index]->pixels=copyBytes(allBlue,sizeof allBlue);
+            const float greenAxis[]{.5f,1,.5f,0, 1,.5f,.5f,0};
+            rdir.ps=copyBytes(greenAxis,sizeof greenAxis);
+            if(trial>=8) {
+                // The right-hand card is the very same geometry, but
+                // its placement is in the vertex stream. No slot 1,
+                // no DrawIndexedInstanced. Its normal and colour
+                // declarations still differ, and the other card still
+                // uses the instanced path. Check both draw orders.
+                std::vector<uint8_t> fixed;
+                for(UINT i=0;i<4;++i) {
+                    const auto* p=right.vb.data()+i*right.stride;
+                    fixed.insert(fixed.end(),p,p+right.stride);
+                    fixed.insert(fixed.end(),right.instances.begin(),right.instances.end());
+                }
+                auto flatten=[&](auto& layout) {
+                    for(auto& a:layout) if(a.slot==1) {
+                        a.offset+=right.stride;a.step=0;a.slot=0;
+                    }
+                };
+                flatten(right.layout);
+                auto fixedLayout=std::make_shared<std::vector<Attribute>>(*rdir.layout);
+                flatten(*fixedLayout);
+                rdir.layout=fixedLayout;rdir.ordinary=true;
+                right.stride+=right.instanceStride;right.vb=std::move(fixed);
+                right.instanceStride=0;right.instances.clear();
+            }
+            scene.parts.push_back(mesh.parts[1]);
+            scene.parts.back().draw=2;
+        }
+        if(reverse) std::reverse(batch.begin(),batch.end());
+        r.native.init(r.device.Get(),batch,scene,{},true);
+        expect(r.native.count()==batch.size() && !r.native.failed(),"Card with normals lost the colour draw");
+        for(int side:{1,-1,1}) {
+            Eye eye;
+            eye.up=.6f;eye.down=-.6f;eye.position[0]=side*.032f;
+            eye.left=-1;eye.right=1;
+            ID3D11ShaderResourceView* sampled=nullptr;
+            r.native.drawEye(r.ctx.Get(),r.target.Get(),width,height,eye,false,false,nullptr,{},&sampled);
+            expect(sampled,"Missing normal program for visible instances");
+            ComPtr<ID3D11Resource> image;
+            sampled->GetResource(&image);
+            r.ctx->CopyResource(r.staging.Get(),image.Get());
+            D3D11_MAPPED_SUBRESOURCE mapped{};
+            expect(SUCCEEDED(r.ctx->Map(r.staging.Get(),0,D3D11_MAP_READ,0,&mapped)),"Normal card scanline");
+            auto row=reinterpret_cast<const uint32_t*>(static_cast<const BYTE*>(mapped.pData)+mapped.RowPitch*(height/2));
+            unsigned errors=0;
+            for(int x=0;x<int(width);++x) {
+                const int nearX=x+4*side,farX=x+2*side;
+                const bool covered=nearX>=210 && nearX<290;
+                const uint32_t want=covered || farX<70 || farX>=430 ? 0 : farX<250 ? 0x008080ff :
+                                    separate?0x0080ff80:0x00008080;
+                errors+=row[x]!=want;
+            }
+            r.ctx->Unmap(r.staging.Get(),0);
+            expect(!errors,"Normals wrote through a nearer object or remained in the other eye");
+            r.verify(side);
+        }
+    }
+    // Never admit a draw from a different camera, even with identical mesh.
+    n.vs[3]^=1;
+    r.native.init(r.device.Get(),{cards,nearCard},mesh,{},true);
+    ID3D11ShaderResourceView* rejected=nullptr;
+    Eye eye;
+    eye.up=.6f;eye.down=-.6f;eye.left=-1;eye.right=1;
+    r.native.drawEye(r.ctx.Get(),r.target.Get(),width,height,eye,false,false,nullptr,{},&rejected);
+    expect(!rejected,"Mismatched camera rows were used for eye normals");
+    r.verify(1);
+}
 void directProjection(Renderer& r) {
     Snapshot regular=fixture(false),dot=regular;
     dot.vs=std::make_shared<Program>();
@@ -535,6 +717,7 @@ void directProjection(Renderer& r) {
     dot.cb=copyBytes(transposed,sizeof(transposed));
     expect(bool(ProjectionRows::inspect(dot.vs->code.data(),dot.vs->code.size())),"No isolated rows");
     expect(!ProjectionRows::inspect(regular.vs->code.data(),regular.vs->code.size()),"Misidentified VS");
+    normalCards(r,dot);
     for(bool first:{true,false}) {
         std::vector<Snapshot> batch;
         SurfaceMesh mesh;
@@ -757,6 +940,7 @@ int main(int argc,char** argv) try {
         Renderer gpu(D3D_DRIVER_TYPE_HARDWARE);
         if(!gpu.device) return 77;
         positionTextures(gpu);
+        directProjection(gpu);
         expect(gpu.device->GetDeviceRemovedReason()==S_OK,"Lost position map device");
         return 0;
     }

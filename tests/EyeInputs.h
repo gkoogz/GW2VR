@@ -1,4 +1,5 @@
 #pragma once
+#include "CaptureStorage.h"
 #ifdef GW2VR_EYE_AUDIT
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -12,6 +13,7 @@ class EyeInputs {
     using Texture=Microsoft::WRL::ComPtr<ID3D11Texture2D>;
     Texture planes[3];
     bool waiting{};
+    bool writeFailed{};
     unsigned attempts{};
     const bool enabled=GetFileAttributesA(GW2VR_AUDIT_DIR "inputs/go")!=INVALID_FILE_ATTRIBUTES &&
         GetFileAttributesA(GW2VR_AUDIT_DIR "inputs/complete")==INVALID_FILE_ATTRIBUTES;
@@ -60,7 +62,7 @@ public:
             if(FAILED(ctx->Map(planes[i].Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&image))) return;
             const char* paths[]={GW2VR_AUDIT_DIR "inputs/t10.ppm",GW2VR_AUDIT_DIR "inputs/t12.f32",GW2VR_AUDIT_DIR "inputs/t14.ppm"};
             FILE* fp=nullptr;
-            if(!fopen_s(&fp,paths[i],"wb") && fp) {
+            if(!writeFailed && vr::audit::storage::reserve(4096+4ull*d.Width*d.Height) && !fopen_s(&fp,paths[i],"wb") && fp) {
                 if(i!=1) std::fprintf(fp,"P6\n%u %u\n255\n",d.Width,d.Height);
                 for(unsigned y=0;y<d.Height;++y) {
                     auto* pixels=static_cast<const BYTE*>(image.pData)+y*image.RowPitch;
@@ -71,13 +73,15 @@ public:
                         std::fwrite(row.data(),row.size(),1,fp);
                     }
                 }
-                std::fclose(fp);
-            }
+                writeFailed=std::ferror(fp)!=0;
+                if(std::fclose(fp)) writeFailed=true;
+            } else writeFailed=true;
             ctx->Unmap(planes[i].Get(),0);
             planes[i].Reset();
         }
         waiting=false;
         attempts=3;
+        if(writeFailed || vr::audit::storage::stopped()) return;
         FILE* file=nullptr;
         if(!fopen_s(&file,GW2VR_AUDIT_DIR "inputs/complete","wb") && file) std::fclose(file);
     }

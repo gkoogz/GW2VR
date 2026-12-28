@@ -31,6 +31,11 @@ int main(int argc,char** argv) try {
                    "A trace displaced the baseline, missed its source, or exceeded its staging budget");
         }
     }
+    expect(MotionCheck::canProbe(5,4800) && MotionCheck::canProbe(8,8000) &&
+           MotionCheck::canProbe(10,12100) && !MotionCheck::canProbe(5,4100) &&
+           !MotionCheck::canProbe(5,5900) && !MotionCheck::canProbe(0,600) &&
+           !MotionCheck::canProbe(11,12900) && !MotionCheck::canProbe(~0u,0),
+           "A selected lighting sample must stay strictly between its neighbours");
     for(unsigned sample:{5u,10u}) for(int offset=-200;offset<=150;offset+=10) {
         const auto h=MotionCheck::canopy(unsigned(int(MotionCheck::times[sample])+offset));
         expect(std::abs(h.yaw)<.00001f && std::abs(h.pitch-.83f)<.00001f && !h.x,

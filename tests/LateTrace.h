@@ -1,4 +1,5 @@
 #pragma once
+#include "CaptureStorage.h"
 #ifdef GW2VR_FRAME_AUDIT
 #include "Material.h"
 #include <d3dcompiler.h>
@@ -132,7 +133,8 @@ public:
     void finish(ID3D11DeviceContext* ctx) {
         if(!active_) return;
         FILE* raw=nullptr;
-        if(fopen_s(&raw,(path_+".rgba").c_str(),"wbx") || !raw) return;
+        if(!vr::audit::storage::reserve(4096+4ull*width_*rows*samples_) ||
+           fopen_s(&raw,(path_+".rgba").c_str(),"wbx") || !raw) return;
         D3D11_MAPPED_SUBRESOURCE m{};
         bool ok=false;
         if(SUCCEEDED(ctx->Map(staging_.Get(),0,D3D11_MAP_READ,0,&m))) {

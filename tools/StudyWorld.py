@@ -1,26 +1,39 @@
 """Replay original pre-HUD captures in place into a separate bounded directory.
 
 Study files are private. This program writes new outputs only, never a source
-file. The WARP target runs one packet at a time. No GW2, headset, desktop, or
-game GPU is involved. Dependencies: Python 3.10+, built LitStereoTests.exe.
+file. WARP is the default. The optional --gpu-incident mode replays a measured
+lighting packet on hardware. Neither mode needs GW2 or a headset.
+Dependencies: Python 3.10+, built LitStereoTests.exe.
 """
 from __future__ import annotations
 import argparse
 from pathlib import Path
 import hashlib
 import json
+import os
 import re
 import shutil
+import struct
 import subprocess
 import time
 
-def poses(src,mirror=False):
+def has_light_packet(path):
+    # The first picture can be a legitimate warm-up without a lighting
+    # reference. It cannot test the shadow or lighting model. The C++
+    # reader also checks resource sizes, transforms and packet identity.
+    with path.open("rb") as f:
+        h=f.read(16)
+    return len(h)==16 and h[:4]==b'VLI1' and bool(struct.unpack_from('<I',h,12)[0] & 1)
+
+def poses(src,mirror=False,incident=False):
     directory=Path(src)
     if not (directory/"camera.tsv").is_file() or not (directory/"eyes.tsv").is_file(): return
     cameras={int(r[0]) for s in (directory/"camera.tsv").read_text().splitlines() if len(r:=s.split())>=8}
     required=("world.ppm","depth.f32","before.ppm","after.ppm","clean.ppm","native.ppm","native-depth.f32",
               "reference.ppm","reference-depth.f32")
     if mirror: required=("mirror-source.ppm","mirror-depth.f32","mirror.ppm","native-depth.f32","refracted-depth.f32")
+    if incident:
+        required=tuple(s for s in required if s not in ("before.ppm","after.ppm"))+("lights.bin","incident.bin")
     found=set()
     for line in (directory/"eyes.tsv").read_text().splitlines():
         r=line.split()
@@ -29,16 +42,18 @@ def poses(src,mirror=False):
         if pose<0 or pose>99 or pose not in cameras or pose in found: continue
         prefix=f"{pose:02d}-0-"
         if not all((directory/(prefix+k)).is_file() for k in required): continue
+        if incident and not has_light_packet(directory/(prefix+"incident.bin")): continue
         found.add(pose)
         yield pose
 
-def list_inputs(paths,mirror=False):
+def list_inputs(paths,mirror=False,incident=False,*,requested=None):
     # Collapse re-exports of the same input by comparing the actual pose,
     # original capture time and small distributed samples of opaque color.
     seen=set()
     for path in paths:
         p=Path(path).resolve()
-        for n in sorted(poses(p,mirror)):
+        for n in sorted(poses(p,mirror,incident)):
+            if requested is not None and (p,n) not in requested: continue
             key=hashlib.sha256()
             for name in ("eyes","camera"):
                 for line in (p/(name+".tsv")).read_bytes().splitlines():
@@ -47,8 +62,20 @@ def list_inputs(paths,mirror=False):
                         key.update(line); break
             samples=("world.ppm","native.ppm","native-depth.f32","clean.ppm","reference-depth.f32")
             if mirror: samples=("mirror-source.ppm","mirror-depth.f32","mirror.ppm","native-depth.f32","refracted-depth.f32")
+            if incident:
+                samples+=("lights.bin","incident.bin","depth.f32","reference.ppm")
+                for name in ("eye-directions.ppm","reference-directions.ppm","refracted-depth.f32"):
+                    if (p/f"{n:02d}-0-{name}").is_file():
+                        samples+=(name,)
             for name in samples:
                 with (p/f"{n:02d}-0-{name}").open("rb") as fp:
+                    if incident:
+                        # Even a few changed normals on a leaf, or a single
+                        # projector row, can distinguish two studies.
+                        key.update(name.encode('ascii'))
+                        while chunk:=fp.read(1<<20):
+                            key.update(chunk)
+                        continue
                     size=fp.seek(0,2)
                     for i in range(5):
                         fp.seek(max(0,(size-4096)*i//4));key.update(fp.read(4096))
@@ -56,6 +83,15 @@ def list_inputs(paths,mirror=False):
             if digest in seen: continue
             seen.add(digest)
             yield {"input":str(p),"pose":n,"id":digest[:20]}
+
+def verify_lighting(cases):
+    """A manifest is a snapshot. A recorder can reuse a folder or change only a lamp."""
+    requested={(Path(r["input"]),r["pose"]) for r in cases}
+    paths=dict.fromkeys(p for p,_ in requested)
+    checked={r["id"]:r for r in list_inputs(paths,incident=True,requested=requested)}
+    for row in cases:
+        if checked.get(row["id"])!=row:
+            raise ValueError(f'changed or missing lighting input {row["id"]}')
 
 def manifest_cases(path):
     rows=json.loads(path.read_text())["cases"]
@@ -86,12 +122,35 @@ def packets(cases,sequence):
         if len({r['pose'] for r in group})!=len(group): raise ValueError("duplicate poses")
         yield sorted(group,key=lambda r:r["pose"])
 
+def data_folder(path):
+    """Keep even study metadata and scratch images off the Windows disk."""
+    dest=Path(path).resolve()
+    if os.name=="nt":
+        parent=dest
+        while not parent.exists() and parent!=parent.parent:
+            parent=parent.parent
+        windows=Path(os.environ["SystemRoot"]).resolve(strict=True)
+        if not parent.is_dir() or parent.stat().st_dev==windows.stat().st_dev:
+            raise ValueError("Choose a study folder under GW2VR_CAPTURE_ROOT off the Windows drive")
+    return dest
+
+def check_storage(exe,folder,size):
+    # Share the recorder's volume checks, retained takes and free-space
+    # reserve. Also refuse an older executable without storage support.
+    exe=Path(exe).resolve(strict=True)
+    if exe.name.lower()!="litstereotests.exe" or size<0:
+        raise ValueError("use built LitStereoTests.exe and a nonnegative byte count")
+    result=subprocess.run([exe,"--check-storage",folder,str(size)],text=True,capture_output=True,errors="replace")
+    if result.returncode:
+        raise RuntimeError(result.stderr.strip() or "Storage preflight failed")
+
 def replay(exe,cases,dest,tag,mode,limit):
     exe=exe.resolve()
     if not exe.is_file() or exe.name.lower()!="litstereotests.exe": raise ValueError("use built LitStereoTests.exe")
     if not re.fullmatch("[A-Za-z0-9_]+",tag): raise ValueError("tag")
-    dest=dest.resolve()
+    dest=data_folder(dest)
     dest.mkdir(parents=True,exist_ok=True)
+    check_storage(exe,dest,0)
     meta=dest/f"study-{tag}.json"
     runs=dest/f"study-{tag}.jsonl"
     identity={"exe_sha256":hashlib.sha256(exe.read_bytes()).hexdigest(),"mode":mode,"cases":cases}
@@ -129,7 +188,7 @@ def replay(exe,cases,dest,tag,mode,limit):
             continue
         # A sequence is indivisible. Running the tail on its own would
         # silently remove the real temporal dependency under examination.
-        if total+expected>limit or shutil.disk_usage(dest).free<expected+2_000_000_000:
+        if total+expected>limit or shutil.disk_usage(dest).free<expected+(100<<30):
             raise RuntimeError(f"Storage budget reached after {index} cases")
         for files in products.values():
             files[0].parent.mkdir(exist_ok=True)
@@ -173,11 +232,16 @@ def main():
     mode.add_argument("--sequence",action="store_true",help="Retain measurements between linked poses at recorded times")
     mode.add_argument("--pair",action="store_true",help="Render both eyes using a single recorded lighting measurement")
     mode.add_argument("--mirror",action="store_true",help="Replay only the original reflection attachment and its exact saved guide")
+    mode.add_argument("--incident",action="store_true",help="Use the recorded lamps, shadow maps and lighting history on WARP")
+    mode.add_argument("--gpu-incident",action="store_true",help="Use the recorded lighting on the hardware adapter")
     ap.add_argument("--limit-gb",type=float,default=12)
     args=ap.parse_args()
     paths=args.folders
     if args.list: paths+=args.list.read_text(encoding="utf-8-sig").splitlines()
-    cases=manifest_cases(args.manifest) if args.manifest else list(list_inputs(paths,args.mirror))
+    incident=args.incident or args.gpu_incident
+    cases=manifest_cases(args.manifest) if args.manifest else list(list_inputs(paths,args.mirror,incident))
+    if args.manifest and incident:
+        verify_lighting(cases)
     if args.split:
         cases=[r for r in cases if all((Path(r["input"])/f'{r["pose"]:02d}-0-{name}.f32').is_file()
             for name in ("coverage","accepted")) and (Path(r["input"])/"coverage.tsv").is_file()]
@@ -189,6 +253,7 @@ def main():
     print(f"{len(cases)} distinct inputs",flush=True)
     command="--study-split" if args.split else "--study-sequence" if args.sequence else "--study-pair" if args.pair else "--study"
     if args.mirror: command="--study-mirror"
+    if incident: command="--gpu-study-incident" if args.gpu_incident else "--study-incident"
     replay(args.exe,cases,args.out,args.tag,command,int(args.limit_gb*1e9))
 if __name__=="__main__":
     main()

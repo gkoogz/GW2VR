@@ -5,6 +5,7 @@
 #include "CardWait.h"
 #ifdef GW2VR_EYE_AUDIT
 #include "AuditRun.h"
+#include "CaptureStorage.h"
 #include "MotionAudit.h"
 #endif
 #include <chrono>
@@ -584,6 +585,7 @@ XrResult XRAPI_CALL xrPollEvent(XrInstance instance, XrEventDataBuffer* out) {
     REQUIRE(active(instance) && out && out->type == XR_TYPE_EVENT_DATA_BUFFER);
 #ifdef GW2VR_EYE_AUDIT
     // This runs even if the game stops delivering world callbacks.
+    if(!vr::audit::storage::reserve(0)) auditRun.done=true;
 #ifdef GW2VR_BOUNDED_STUDY
     if(!vr::audit::StudyGuard::live()) auditRun.done=true;
 #endif

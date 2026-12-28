@@ -400,6 +400,82 @@ void lifetime(Device& eyes,Device& other) {
     }
     std::puts("PASS: 100 private light updates, six allocations, 94 reuses, five saved images exact after resize and reset.");
 }
+void projectedLight(Device& game,Device& eyes) {
+    LightPatterns patterns;
+    LightPublisher publish;
+    LightReader read;
+    D3D11_SAMPLER_DESC s{};
+    s.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;s.MaxAnisotropy=1;s.ComparisonFunc=D3D11_COMPARISON_NEVER;
+    s.AddressU=s.AddressV=s.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+    ComPtr<ID3D11SamplerState> linear,repeat;
+    check(game.gpu->CreateSamplerState(&s,&linear),"Lamp sampler");
+    s.AddressU=s.AddressV=D3D11_TEXTURE_ADDRESS_WRAP;
+    check(game.gpu->CreateSamplerState(&s,&repeat),"Repeat sampler");
+    expect(SunShadow::address(linear.Get())==SunShadow::Address::Clamp &&
+           SunShadow::address(repeat.Get())==SunShadow::Address::Wrap &&
+           SunShadow::address(nullptr)==SunShadow::Address::LitOutside,"Wrong world sampler mode");
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=d.Height=16;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.Format=DXGI_FORMAT_R8G8B8A8_UNORM;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    std::array<ComPtr<ID3D11ShaderResourceView>,LightPatterns::capacity+1> views;
+    std::array<UINT,16*16> texels{};
+    for(UINT i=0;i<views.size();++i) {
+        texels.fill(0xff000000u|((i+1)*0x030201u));
+        ComPtr<ID3D11Texture2D> t;
+        D3D11_SUBRESOURCE_DATA src{texels.data(),16*4,0};
+        check(game.gpu->CreateTexture2D(&d,&src,&t),"Projected lamp source");
+        check(game.gpu->CreateShaderResourceView(t.Get(),nullptr,&views[i]),"Lamp SRV");
+    }
+    expect(patterns.add(views[0].Get(),repeat.Get())==LightPatterns::invalid,"Repeat silently treated as clamp");
+    expect(!patterns.pack(game.ctx.Get()),"Empty set produced lights");
+    for(UINT n:{5u,1u}) {
+        for(UINT i=0;i<n;++i) for(int twice=0;twice<2;++twice)
+            expect(patterns.add(views[i].Get(),linear.Get())==i,"Duplicate or reordered light tile");
+        auto* sheet=patterns.pack(game.ctx.Get());
+        expect(sheet!=nullptr,"Lamp mask pack failed");
+        auto ticket=publish.publish(game.ctx.Get(),sheet,d.Format);
+        game.fence();
+        expect(ticket && read.open(eyes.gpu.Get(),ticket,LightPatterns::width,2*LightPatterns::side,d.Format) &&
+               read.copy(eyes.ctx.Get()),"Lamp masks failed to cross devices");
+        auto held=read.view();
+        expect(held && held->texture,"Missing imported patterns");
+        D3D11_TEXTURE2D_DESC desc{};held->texture->GetDesc(&desc);
+        desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> cpu;
+        check(eyes.gpu->CreateTexture2D(&desc,nullptr,&cpu),"Lamp readback");
+        eyes.ctx->CopyResource(cpu.Get(),held->texture.Get());
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(eyes.ctx->Map(cpu.Get(),0,D3D11_MAP_READ,0,&m),"Check lamp mask");
+        bool correct=true;
+        for(UINT y=0;y<desc.Height;++y) {
+            const auto* row=reinterpret_cast<const UINT*>(static_cast<const uint8_t*>(m.pData)+size_t(y)*m.RowPitch);
+            for(UINT x=0;x<desc.Width;++x) {
+                const UINT i=x/LightPatterns::side+y/LightPatterns::side*LightPatterns::columns;
+                correct=correct && row[x]==(i<n?(0xff000000u|(i+1)*0x030201u):0u);
+            }
+        }
+        eyes.ctx->Unmap(cpu.Get(),0);
+        expect(correct,"Wrong light or stale texture after a change of scene");
+        patterns.reset();
+        expect(!patterns.pack(game.ctx.Get()),"Empty packet leaked a previous lamp mask");
+    }
+    for(UINT i=0;i<views.size();++i)
+        expect(patterns.add(views[i].Get(),linear.Get())==(std::min)(i,LightPatterns::invalid),"Unbounded light storage");
+    expect(patterns.add(views[3].Get(),linear.Get())==3,"Lost existing mask when full");
+    LampPattern projection{};
+    float rows[12]{};
+    expect(!LightPatterns::describe(projection,0,LightPatterns::side,rows),"Singular projection accepted");
+    rows[11]=1;
+    expect(!LightPatterns::describe(projection,4,LightPatterns::side,rows),"Projection escaped the sheet");
+    std::vector<Lamp> lamps(4);std::vector<LampPattern> ids(4);
+    for(UINT i=0;i<4;++i) {lamps[i].position[0]=1000.f*(4-i);ids[i].tile[0]=float(i);}
+    const float origin[3]{};
+    nearestLamps(lamps,origin,2,&ids);
+    expect(lamps.size()==2 && ids.size()==2,"Projected lights dropped when trimming");
+    for(size_t i=0;i<2;++i)
+        expect(lamps[i].position[0]==1000.f*(4-ids[i].tile[0]),"Lamp was paired with a different image after trimming");
+    std::puts("PASS: projected light tiles, cross-device copy, reset, ordering and capacity.");
+}
 void exercise(Device& game,Device& eyes) {
     const char shader[]=R"(
         Texture2D<float4> light:register(t14);
@@ -528,6 +604,7 @@ int main(int argc,char** argv) try {
     timing(eyes,warp);
     neutralCache(eyes,game);
     lifetime(eyes,game);
+    projectedLight(game,eyes);
     exercise(game,eyes);
     mutableAtlas(game,eyes,773);
     mutableAtlas(game,eyes,2048);

@@ -39,7 +39,9 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("gameHud",&s.gameHud); at("worldLabels",&s.worldLabels); at("hudSize",&s.hudSize);
     at("skillDrop",&s.skillDrop); at("hudCurve",&s.hudCurve); at("nameSize",&s.nameSize);
     at("hudForward",&s.hudForward);
+    at("hudLift",&s.hudLift); at("hudBulge",&s.hudBulge);
     at("depth.size",&s.depthLayout.size); at("depth.down",&s.depthLayout.down);
+    at("depth.lift",&s.depthLayout.lift); at("depth.bulge",&s.depthLayout.bulge);
     at("depth.forward",&s.depthLayout.forward); at("depth.curve",&s.depthLayout.curve);
     at("depth.nameSize",&s.depthLayout.nameSize); at("depth.worldLabels",&s.depthLayout.worldLabels);
     at("worldCursor",&s.worldCursor); at("cursorSpeed",&s.cursorSpeed);
@@ -173,6 +175,8 @@ void Settings::clamp() {
     skillDrop=safe(skillDrop,HudPlacement::minDrop,HudPlacement::maxDrop,defaults.skillDrop);
     hudCurve=safe(hudCurve,0.f,100.f,defaults.hudCurve);
     hudForward=safe(hudForward,HudPlacement::nearest,HudPlacement::farthest,0.f);
+    hudLift=safe(hudLift,-HudPlacement::liftLimit,HudPlacement::liftLimit,0.f);
+    hudBulge=safe(hudBulge,0.f,100.f,0.f);
     nameSize=safe(nameSize,75.f,200.f,defaults.nameSize);
     auto& theater=depthLayout;
     const auto& initial=defaults.depthLayout;
@@ -180,6 +184,8 @@ void Settings::clamp() {
     theater.down=safe(theater.down,-DepthLayout::limit,DepthLayout::limit,initial.down);
     theater.forward=safe(theater.forward,HudPlacement::nearest,HudPlacement::farthest,initial.forward);
     theater.curve=safe(theater.curve,0.f,100.f,initial.curve);
+    theater.lift=safe(theater.lift,-HudPlacement::liftLimit,HudPlacement::liftLimit,initial.lift);
+    theater.bulge=safe(theater.bulge,0.f,100.f,initial.bulge);
     theater.nameSize=safe(theater.nameSize,75.f,200.f,initial.nameSize);
     strength = safe(strength, 0.f, 1.f, defaults.strength);
     focus = safe(focus, 1.f, 20.f, defaults.focus);

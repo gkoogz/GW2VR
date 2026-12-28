@@ -517,9 +517,9 @@ struct AnimationFeed {
         stats.absolute=unsigned(views.size());
         scenery::Rigid pose;
         if(Match::consensus(views,true,pose,stats.inliers)) {
-            metric.adjust(pose,reported,orbit,reference.unitsPerMeter,stats.travel.moving!=0);
+            const bool calibrated=metric.adjust(pose,reported,orbit,reference.unitsPerMeter,
+                                                stats.travel.moving!=0,stats.inliers);
             measured=pose;
-            const bool calibrated=metric.known(reference.unitsPerMeter);
             Match::apply(reported,pose,orbit,true,calibrated,stats,f.camera,step,&f.player.previous,true
 #ifdef GW2VR_RIG
                 ,f.player.way

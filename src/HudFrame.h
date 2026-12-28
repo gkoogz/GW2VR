@@ -10,10 +10,15 @@
 struct ID3D11Texture2D;
 namespace vr {
 namespace lab {
-// Which scenery hides a name. 0: only what the game's own camera saw.
-// 1: that and what stands in front of it for this eye. 2: only what this eye
-// sees, which also brings names back that the game's camera had covered.
-inline std::atomic<unsigned> nameCover{1};
+// Match coverEye.w in HudDraw.hlsl. Keep the existing laboratory
+// comparisons independent from the choice used for ordinary play.
+enum NameMask : unsigned {
+    gameMask,          // original camera
+    bothMasks,         // original camera intersected with the eye
+    eyeAllSubmitted,   // lab only, includes entirely unprinted draws
+    eyeVisibleWords    // each eye tests the artwork of already visible words
+};
+inline std::atomic<unsigned> nameCover{eyeVisibleWords};
 }
 // Every word owns one distance. A sky pixel behind the end of a name must
 // never stretch individual letters across the scene. Rectangles are

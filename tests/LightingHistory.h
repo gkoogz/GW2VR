@@ -19,7 +19,7 @@ class LightingHistory {
     static bool usable(const FrameInfo& f,const Observation& old) {
         const auto& b=old.info;
         return old.color && old.depth && b.sequence<f.sequence && b.capturedMs<=f.capturedMs &&
-            f.capturedMs-b.capturedMs<=750 && f.generation==b.generation &&
+            f.capturedMs-b.capturedMs<=750 && f.generation==b.generation && f.map==b.map &&
             f.width==b.width && f.height==b.height && distance(f,b)<6;
     }
 public:
@@ -36,7 +36,7 @@ public:
             *this={};return;
         }
         if(f.sequence!=current_.info.sequence || source.world!=current_.color || source.depth!=current_.depth ||
-           f.capturedMs!=current_.info.capturedMs || f.generation!=current_.info.generation) {
+           f.capturedMs!=current_.info.capturedMs || f.generation!=current_.info.generation || f.map!=current_.info.map) {
             if(!usable(f,current_)) *this={};
             if(!usable(f,baseline_) || (recent_.color &&
                distance(f,recent_.info)>distance(f,baseline_.info)+.1f)) baseline_=recent_;
