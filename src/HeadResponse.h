@@ -34,9 +34,10 @@ private:
     Anchor recent_{},next_{},slow_{},proof_{};
     float previous_{};
     uint64_t lastCommand_{};
-    bool watching_{};
+    bool watching_{},shortWindow_{};
     static constexpr uint64_t period=125;
 public:
+    bool shortWindow() const noexcept {return shortWindow_;}
     float bodyDegrees{};
     bool independent{},ambiguous{};
     void begin(float bodyRadians) noexcept {
@@ -52,7 +53,7 @@ public:
     bool coupled(uint64_t now,float cameraDegrees,float bodyRadians,double hand=0) noexcept {
         bodyDegrees+=std::remainder(bodyRadians-previous_,6.28318530718f)*57.2957795f;
         previous_=bodyRadians;
-        ambiguous=false;
+        ambiguous=shortWindow_=false;
         if(!watching_ || now<lastCommand_ || now-lastCommand_>250) {
             watching_=false;
             return false;
@@ -67,6 +68,7 @@ public:
         const auto quick=sample.since(recent_);
         if(quick.ms<=2*period && quick.linked()) {
             warning=quick;
+            shortWindow_=true;
             ambiguous=std::abs(quick.camera-quick.body)>4.f;
             return true;
         }
@@ -79,6 +81,38 @@ public:
         // actual yaw travelled without body movement, never a key request.
         if(std::abs(bodyDegrees-proof_.body)>1.f || std::abs(hand-proof_.hand)>1.) proof_=sample;
         else if(std::abs(cameraDegrees-proof_.camera)>=15.f) independent=true;
+        return false;
+    }
+};
+
+// A changing body heading can agree briefly with a head turn by chance.
+// In particular a mount turns in steps, even with the camera looking away.
+// Stop on every warning. A single short comparison under those conditions
+// warrants one normal reacquisition, not an immediate permanent lockout.
+// A clock can end the quiet period but can NEVER renew the retry.
+class FreeLookRecovery {
+    enum class State { Normal, Verifying, Stopped } state_{};
+    uint64_t quietUntil_{};
+public:
+    bool stopped() const noexcept {return state_==State::Stopped;}
+    bool verifying() const noexcept {return state_==State::Verifying;}
+    bool quiet(uint64_t now) const noexcept {return now<quietUntil_;}
+    uint64_t until() const noexcept {return quietUntil_;}
+    void nativeProof() noexcept {
+        // A real left drag gets one opportunity when the player releases.
+        state_=State::Verifying;
+    }
+    void measured(const FreeLookCheck& check) noexcept {
+        if(verifying() && check.independent) state_=State::Normal;
+    }
+    bool pause(uint64_t now,const FreeLookCheck& check,bool mounted) noexcept {
+        if(state_==State::Normal &&
+           (check.independent || check.ambiguous || (mounted && check.shortWindow()))) {
+            state_=State::Verifying;
+            quietUntil_=now+200;
+            return true;
+        }
+        state_=State::Stopped;
         return false;
     }
 };

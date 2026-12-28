@@ -42,6 +42,7 @@ public:
         int dx{},dy{};
         bool steering{},coupled{};
     };
+    const FreeLookCheck& check() const noexcept {return facing;}
     void interrupted() noexcept {camera.ready=false;speed=seconds=0;}
     Step sample(const Input& in,const HeadPoseSample& h,SceneClock::Sample packet,
                 StereoFraming::Offset offset) noexcept {

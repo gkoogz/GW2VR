@@ -74,6 +74,7 @@ struct World {
     bool ctrl{},keepCtrl{}; // Ctrl is down; a drag the game has goes on under it
     int rawX{},arrow{},keyPresses{};
     unsigned orbitMoves{},starts{};
+    unsigned leftId{},leftMoves{};
     unsigned droppedStarts{},silentStarts{};
     float response{},pending{},gain=.2394f;
     unsigned sent{},attempted{},buttonChecks{};
@@ -141,8 +142,13 @@ struct Fake {
     static bool focused(bool window) {return focusState(window)==vr::lab::HeadFocus::Ok;}
     static bool turning() {return w.held && !w.pointing;}
     static void leftConfirm(unsigned,bool,bool) {}
-    static unsigned leftRead(bool,int&) {return 0;}
-    static bool leftMove(bool,unsigned,int,int) {return false;}
+    static unsigned leftRead(bool,int& x) {x=0;return w.leftId;}
+    static bool leftMove(bool win,unsigned id,int x,int y) {
+        require(id && id==w.leftId && (x||y) && win && w.held && !w.right && w.hidden &&
+                w.focus && !w.capture && !w.orbiting,"Shared motion outside native left hold");
+        ++w.leftMoves;
+        return true; // The next frame supplies the observed camera response.
+    }
     static bool nativeFreeLook(bool) {return w.held && !w.right && w.hidden && !w.orbiting;}
     static bool shiftOnly(bool) {return w.shift && !w.right;}
     static bool hidden() {return w.hidden;}
@@ -613,8 +619,120 @@ void walkingTurns() {
     require(w.walked>80.f,"Motion simulation did not run");
     std::printf("PASS: 8 sustained moving turns, %.1f simulated metres, no headset commands during 1320 held frames.\n",w.walked);
 }
-void recheckSeparation(bool reallyLinked) {
+// The headset session reported the interval and net camera and body yaw
+// at each trip, not the intermediate frames. Recreate those endpoints
+// after capturing the game camera. Stress both directions and yaw wrap.
+void mountedTurnReports() {
+    struct Report {unsigned interval; float camera, body;};
+    constexpr Report seen[]={{187,-11.37f,-13.60f},{125,15.74f,13.60f},{47,9.35f,13.60f}};
+    unsigned failed{},cases{};
+    for(const auto& e:seen) for(float sign:{1.f,-1.f}) {
+        Run r;
+        w.nexus.IsMoving=true;
+        w.mount=7; w.type=9; w.ui=0x18;
+        const float d=std::copysign(1.f,sign*e.camera);
+        const float base=d*178.f;
+        w.camera=w.body=base;
+        r.input.automaticAim();r.input.splitSteering(true);r.input.heading(base*rad);
+        const auto frame=[&](float yaw,unsigned elapsed=16) {
+            if(r.input.needsPatch())r.input.patch(true);
+            w.ms+=elapsed;w.ms-=16;
+            r.frame(yaw);
+        };
+        for(int i=0;i<12;++i)frame(0);
+        for(int i=0;i<8 && !w.orbiting;++i)frame(d*40);
+        require(w.orbiting && !w.keyPresses,"No free camera before the mounted report");
+        frame(d*40); // confirmed capture and first relative command
+        const auto began=w.ms;
+        // Split a long interval into fresh ticks and supply the measured
+        // net movement at the endpoint. The camera lag is simulated.
+        while(w.ms+40<began+e.interval) {
+            w.camera=base;
+            frame(d*40,32);
+        }
+        w.camera=base+sign*e.camera;
+        w.body=base+sign*e.body;
+        frame(d*40,unsigned(began+e.interval-w.ms));
+        const auto moved=w.orbitMoves,started=w.starts;
+        require(!w.orbiting && !w.arrow && !r.input.tracking(),"Possible linked turn did not immediately pause");
+        // Changing movement mode cannot carry a queued motion through
+        // the pause. Exercise dismount on just one of the mirrored cases.
+        if(sign<0)w.mount=0;
+        for(int i=0;i<12;++i)frame(d*41);
+        require(w.orbitMoves==moved && !w.arrow,"Warning did not leave a quiet period");
+        for(int i=0;i<84;++i)frame(d*61);
+        const bool resumed=r.input.tracking() && w.orbiting && w.starts==started+1 &&
+            std::abs(w.camera-base-d*61)<1.f && w.body==base+sign*e.body && !w.keyPresses;
+        std::printf("%s: mount %u ms, camera %+.2f body %+.2f, restarts %u, final yaw error %.2f deg.\n",
+            resumed?"PASS":"FAIL",e.interval,sign*e.camera,sign*e.body,w.starts-started,
+            std::abs(w.camera-base-d*61));
+        failed+=!resumed;++cases;
+    }
+    require(!failed && cases==6,"A single mounted heading change disabled headset steering");
+}
+// The other route into the same guard is a real left drag. The player
+// must keep the button until release. Never restart inside that gesture.
+void mountedLeftHandoff() {
     Run r;
+    r.input.automaticAim();r.input.levelMouse(true);r.input.splitSteering(true);r.input.heading(0);
+    w.nexus.IsMoving=true;
+    auto frame=[&](float yaw) {
+        if(r.input.needsPatch())r.input.patch(true);
+        r.frame(yaw);
+    };
+    for(int i=0;i<24;++i)frame(0);
+    for(unsigned lap=1;lap<=12;++lap) {
+        float sign=(lap&1)?1.f:-1.f;
+        w.mount=7;
+        w.held=true;
+        frame(0);
+        w.hidden=true;
+        w.leftId=lap;
+        const auto moves=w.leftMoves,starts=w.starts;
+        for(unsigned i=0;i<6 && moves==w.leftMoves;++i)frame(sign*32);
+        require(w.leftMoves==moves+1,"No shared headset change on a new native drag");
+        w.body+=sign*13.6f;w.camera+=sign*11.37f;
+        frame(sign*32);
+        for(unsigned j=0;j<32;++j)frame(sign*48);
+        require(w.held && w.hidden && !w.orbiting && w.starts==starts && w.leftMoves==moves+1,
+                "A paused left drag continued to steer or reacquired the camera before release");
+        w.held=w.hidden=false;
+        if(lap%3==0)w.mount=0;
+        for(unsigned j=0;j<96;++j)frame(sign*69);
+        require(w.orbiting && w.starts==starts+1 && r.input.tracking() &&
+                std::abs(w.camera-sign*69)<1 && !w.keyPresses,
+                "Single mounted step under a native left drag prevented tracking on release");
+        for(unsigned j=0;j<80;++j)frame(0);
+        require(w.orbiting && std::abs(w.camera)<1,"Failed to return to the seated heading");
+    }
+    std::puts("PASS: 12 alternating native left holds with coincident mount steps, four releases on foot.");
+}
+void separationPolicy() {
+    vr::FreeLookCheck fast,slow;
+    fast.begin(0);fast.sentYaw(10,0);
+    require(fast.coupled(60,10,10*rad) && fast.shortWindow() && !fast.ambiguous,"Quick linked pair");
+    vr::FreeLookRecovery walking,riding,gradual;
+    require(!walking.pause(60,fast,false) && walking.stopped(),"A cold, linked turn on foot got a mount retry");
+    require(riding.pause(60,fast,true) && riding.quiet(259) && !riding.quiet(260),"Mounted quiet interval");
+    require(!riding.pause(9000,fast,true) && riding.stopped(),"Time refreshed a retry without new evidence");
+    slow.begin(0);slow.sentYaw(1,0);
+    for(unsigned i=1;i<=5;++i){
+        const unsigned now=i*100;
+        const float angle=1.75f*i;
+        const bool linked=slow.coupled(now,angle,angle*rad);
+        require(linked==(i==5),"Slow linked turn classification");
+        if(!linked)slow.sentYaw(now,angle);
+    }
+    require(!slow.shortWindow() && !gradual.pause(500,slow,true) && gradual.stopped(),
+            "Sustained linked motion incorrectly treated as one mount turn");
+    std::puts("PASS: no mount allowance for a sustained turn, on foot, or an unverified retry.");
+}
+void recheckSeparation(bool reallyLinked,bool mounted=false) {
+    Run r;
+    w.mount=mounted?3:0;
+    // Mounted: a nearly identical heading step, which used to stop for good.
+    // On foot: the older ambiguous step, over four degrees apart.
+    const float first=mounted?13.1f:6.3f;
     w.nexus.IsMoving=true;
     r.input.automaticAim();r.input.splitSteering(true);r.input.heading(0);
     auto frame=[&](float yaw) {
@@ -626,7 +744,7 @@ void recheckSeparation(bool reallyLinked) {
     for(int i=0;i<20;++i) frame(0);
     require(w.orbiting,"Recheck fixture failed to acquire camera");
     frame(22);
-    w.camera=6.3f;w.body=13.7f;frame(22);
+    w.camera=first;w.body=13.7f;frame(22);
     require(!w.orbiting && !w.arrow && !r.input.tracking(),"First coupling warning did not stop input");
     const auto moves=w.orbitMoves,starts=w.starts;
     for(int i=0;i<12;++i) {
@@ -635,7 +753,7 @@ void recheckSeparation(bool reallyLinked) {
         require(w.orbitMoves==moves && !w.arrow,"Movement during guarded pause");
     }
     for(int i=0;i<80;++i) {
-        if(reallyLinked) w.body=13.7f+w.camera-6.3f;
+        if(reallyLinked) w.body=13.7f+w.camera-first;
         frame(45);
     }
     require(!w.keyPresses && w.starts==starts+1,"Recheck retried or replayed turns");
@@ -682,7 +800,7 @@ void recheckSeparation(bool reallyLinked) {
         require(r.input.tracking() && std::abs(w.camera-75)<1 && w.starts==starts+2,
                 "Proven free look did not restore recovery");
     }
-    std::printf("PASS: guarded camera recheck, real coupling %d. No replayed steering.\n",int(reallyLinked));
+    std::printf("PASS: guarded camera recheck, mounted %d, real coupling %d. No replayed steering.\n",int(mounted),int(reallyLinked));
 }
 // Reconstruct the class of failure seen on arrival in Lion's Arch. The
 // recording contains totals, not a per-tick path. During a continuous drag
@@ -1466,7 +1584,12 @@ void delayedStart() {
 int main() try {
     storedGain();
     horizontal(); cameraPitch(); walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
-    recheckSeparation(false);recheckSeparation(true);movingDrag();skyRecovery();
+    mountedTurnReports();separationPolicy();mountedLeftHandoff();
+    for(bool mounted:{false,true}) {
+        recheckSeparation(false,mounted);
+        recheckSeparation(true,mounted);
+    }
+    movingDrag();skyRecovery();
     gripAfterFailure();straightStrafe(.34f);straightStrafe(.50f);straightStrafe(1.f);
     automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();restartAfterKey();tappedKey(false);tappedKey(true);ctrlHold(false);ctrlHold(true);
     for(int from:{99,0,1,2,4}) for(float blend:{.335f,.46f}) strayCalibration(from,blend);

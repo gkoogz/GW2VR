@@ -138,7 +138,7 @@ class HeadInputFor {
     StereoFraming::Aim framing{};
     StereoFraming::Sweep sweep{};
     bool sticky{},levelDrag{};
-    bool automatic{},needPatch{},clearPatch{},starting{},responding{},refused{};
+    bool automatic{},needPatch{},clearPatch{},starting{},responding{};
     bool poseOnly{}; // read-only XR samples for the pointer during a steering stop
     // Also recognize independent motion under a physical left drag.
     // This is observation only. No synthetic motion tests a stopped guard.
@@ -158,8 +158,7 @@ class HeadInputFor {
             return ++ticks>=3 && std::abs(std::remainder(camera-yaw,6.28318530718f))>=15.f*SplitTurn::rad;
         }
     } evidence;
-    bool checkingSeparation{};
-    uint64_t recheckAfter{};
+    FreeLookRecovery recovery;
     uint64_t retryStroke{},retryAfter{};
     uint64_t earliest{},sentAt{},nextPatch{},requestedAt{},settleUntil{},quietSince{};
     uint64_t ownedAt{}; // the last tick our own press still held the game's camera
@@ -266,7 +265,7 @@ class HeadInputFor {
     // any identity, world positions, input contents or player information.
     uint32_t sampleMap{},sampleUi{};
     struct Reading {
-        bool moving{};
+        bool moving{},mounted{};
         uint32_t tick{},map{},ui{};
         float yaw{},pitch{},body{},x{},z{};
         const char* reason="Waiting for fresh game camera data.";
@@ -298,6 +297,7 @@ class HeadInputFor {
             if(const char* why=MumbleUi::blocked(ui)) {reason=why;return false;}
             if(!automatic && (type!=5 || (ui&MumbleUi::competitive))) {reason="Headset calibration requires a public PvE map.";return false;}
             if(!automatic && (ui&MumbleUi::inCombat)) {reason="Headset calibration paused in combat.";return false;}
+            mounted=mount!=0;
             if(!automatic && mount) {reason="Headset calibration paused while mounted.";return false;}
             if(!tick || after!=tick || !map || pid!=Platform::pid() ||
                !(std::abs(std::hypot(f[0],f[1],f[2])-1.f)<.025f) || !(std::hypot(f[0],f[2])>.1f)) return false;
@@ -311,7 +311,7 @@ class HeadInputFor {
     bool sharingLeft{};
     template<class Window>
     bool shareLeft(const Reading& r,uint64_t now,unsigned age,SceneClock::Sample packet,Window window) {
-        if(!levelDrag || !armed || refused || map!=r.map ||
+        if(!levelDrag || !armed || recovery.stopped() || recovery.quiet(now) || map!=r.map ||
            uint32_t(r.tick-lastTick)>=0x80000000u || !Platform::nativeFreeLook(window)) return false;
         int raw=0;
         const auto press=Platform::leftRead(window,raw);
@@ -324,8 +324,14 @@ class HeadInputFor {
         const auto step=left.sample({press,raw,now,r.tick,Platform::seconds(),r.body,r.yaw,r.pitch,deskAxis,
             settledGain.x*SplitTurn::rad,dragDegrees*SplitTurn::rad,(invert?sy:-sy)*SplitTurn::rad,age,current},
             h,packet,offset);
-        if(step.coupled) {refused=true;return false;}
+        if(step.coupled) {
+            // The native gesture still belongs to the player. LeftTurn
+            // stops sharing it until release, including during a recheck.
+            recovery.pause(now,left.check(),r.mounted);
+            return false;
+        }
         if(!step.steering) return false;
+        if(current)recovery.measured(left.check());
         moveDesk(step.desk);
         Platform::leftConfirm(press,true,current);
         if((step.dx || step.dy) && !Platform::leftMove(window,press,step.dx,step.dy))
@@ -441,8 +447,8 @@ public:
         captures={};
         automatic=enabled=true;
         status="Automatic cone tracking ready.";
-        evidence={};checkingSeparation=false;recheckAfter=0;rightTravel=0;
-        earliest=nextPatch=settleUntil=0;misses=manualYields=resumed=ctrlHolds=0;wasUnderCtrl=false;manualTurn=refused=waitingTick=false;
+        evidence={};recovery={};rightTravel=0;
+        earliest=nextPatch=settleUntil=0;misses=manualYields=resumed=ctrlHolds=0;wasUnderCtrl=false;manualTurn=waitingTick=false;
     }
     void follow(AddonAPI_t* host,const char* blocked,ConeOverlap::Reading cone,unsigned age,
                 SceneClock::Sample packet={}) {
@@ -491,10 +497,9 @@ public:
         } else activity_=mouse ? Activity::Manual : Activity::Resuming;
         sampleMap=r.map;
         sampleUi=r.ui&127u;
-        if(pause || !refused || !mouse || !Platform::nativeFreeLook(window)) evidence={};
+        if(pause || !recovery.stopped() || !mouse || !Platform::nativeFreeLook(window)) evidence={};
         else if(evidence.seen(now,r.map,r.tick,r.yaw,r.body)) {
-            refused=false;
-            checkingSeparation=true;
+            recovery.nativeProof();
             evidence={};
             if(host && host->Log) host->Log(LOGL_INFO,"GW2 VR","Independent physical free look confirmed. Steering can resume on release.");
         }
@@ -508,7 +513,7 @@ public:
         }
         // The pointer also needs the observer's current pose. Bringing it
         // back after a focus or world change confers no input permission.
-        if(refused && !armed && !poseOnly) {
+        if(recovery.stopped() && !armed && !poseOnly) {
             headSample.enable(true);
             poseOnly=true;
         }
@@ -518,7 +523,7 @@ public:
             // GetAsyncKeyState can report the press before GW2 dequeues
             // WM_RBUTTONDOWN. A cursor burst or that early poll must not
             // revoke the admission of a genuine drag on the next message.
-            if(armed && splitEnabled && !refused && r.map==map) {
+            if(armed && splitEnabled && !recovery.stopped() && !recovery.quiet(now) && r.map==map) {
                 const auto sample=headSample.read();
                 if(sample.valid && sample.stamp<=now && now-sample.stamp<=85) Platform::permit(true);
             }
@@ -548,7 +553,7 @@ public:
             return;
         }
         if(sharingLeft) endLeft();
-        if(refused) {stopSplit();status="Game steering also turned character.";return;}
+        if(recovery.stopped()) {stopSplit();status="Game steering also turned character.";return;}
         if(now<earliest && !armed) return;
         if(!armed) {
             if(waitingTick && r.map==map && r.tick==lastTick) return;
@@ -622,7 +627,7 @@ public:
             split.halt();bodyTurning=wasGripping=false;
             return;
         }
-        if(now<recheckAfter) {
+        if(recovery.quiet(now)) {
             Platform::turn(0);
             Platform::motion(); // Never save up mouse intent during the safety pause.
             return;
@@ -824,27 +829,19 @@ public:
                 std::snprintf(msg,sizeof msg,
                     "Free look guard. Map %u, interval %llu ms, camera %+.2f, body %+.2f, physical right drag %+.2f deg, grip %u, independent %u, recheck %u.",
                     r.map,static_cast<unsigned long long>(d.ms),d.camera,d.body,d.hand,
-                    unsigned(gripping),unsigned(facing.independent),unsigned(checkingSeparation));
+                    unsigned(gripping),unsigned(facing.independent),unsigned(recovery.verifying()));
                 host->Log(LOGL_INFO,"GW2 VR",msg);
             }
-            // Stop on the first warning. When the measured angles disagree
-            // or this orbit already proved independent, permit exactly one
-            // clean reacquisition. Another warning before a fresh proof
-            // latches the guard. No test movement is issued to the player.
-            if(!checkingSeparation && (facing.ambiguous || facing.independent)) {
-                finishTrace(host);
+            finishTrace(host);
+            if(recovery.pause(now,facing,r.mounted)) {
                 split.halt();rightPan_=false;
-                checkingSeparation=true;
-                recheckAfter=now+200;
                 recoverCamera("Rechecking independent camera motion.",now,false);
-                settleUntil=nextPatch=earliest=recheckAfter;
+                settleUntil=nextPatch=earliest=recovery.until();
                 return;
             }
-            finishTrace(host);
-            refused=true;
             return disengage("Game steering also turned character.",true);
         }
-        if(facing.independent) checkingSeparation=false;
+        recovery.measured(facing);
         const auto motion=drive.update(h,now,r.tick,r.yaw,r.pitch,drive.origin,age,deskRate,seconds,packet,footprint);
         captures.foreign+=motion.foreign;
         if(motion.foreign) calibration.stray(stepYaw,stepPitch);
