@@ -732,6 +732,16 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
         out.changed|=slide("Screen height",s.height,-1.f,1.f,"%+.2f m","0 is at eye level.");
         out.changed|=check("Mark the mouse on the screen",s.cursor,nullptr);
     }
+#ifdef GW2VR_PLAYER_RELEASE
+    // Player-facing recovery is available without any reporting tools.
+    if(v.trueVr && group("Rendering")) {
+        out.changed|=check("Share data on the graphics card",s.shareGpu,"Faster. Turn it off if your driver has trouble with VR.");
+        ImGui::PushStyleVar(ImGuiStyleVar_Alpha,v.canRebuild?1.f:.45f);
+        if(ImGui::Button("Rebuild the view") && v.canRebuild) out.rebuild=true;
+        ImGui::PopStyleVar();
+        tip("Drops the saved scenery and starts True VR again. Takes a few seconds.");
+    }
+#else
     if(group("Help with problems")) {
         if(v.trueVr) {
             const float w=(ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*.5f;
@@ -774,6 +784,7 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
             if(ImGui::Button("Copy##frame")) ImGui::SetClipboardText(v.frameReport);
         }
     }
+#endif
     ImGui::Spacing();
     if(ImGui::Button("Restore defaults")) {
         s=restored(s);

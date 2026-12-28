@@ -472,11 +472,13 @@ struct Addon {
 #endif
     AddonAPI_t* api{};
     Session xr;
+#ifndef GW2VR_PLAYER_RELEASE
     Survey survey;
     ViewWatch watch;
+#endif
     Settings settings;
     std::filesystem::path file;
-#if defined(GW2VR_LAB) && !defined(GW2VR_RIG)
+#if defined(GW2VR_LAB) && !defined(GW2VR_RIG) && !defined(GW2VR_PLAYER_RELEASE)
     OrderTrial orderTrial;
 #endif
     good_render::Link link;
@@ -668,7 +670,7 @@ struct Addon {
         const bool inWorld=xr.capturing() && settings.immersive;
         const auto display=xr.status();
         const bool projected=inWorld && display.projected;
-#ifndef GW2VR_RIG
+#if !defined(GW2VR_RIG) && !defined(GW2VR_PLAYER_RELEASE)
         if(orderTrial.claim(projected && !lab::backgroundGame.load() && !display.head.active && !LateImage::failed() && labControl.currentPair())) {
             LateImage::trial(true);
             if(api->Log)api->Log(LOGL_INFO,title,"Image order comparison started for this session only.");
@@ -706,7 +708,9 @@ struct Addon {
         if(DXGI_SWAP_CHAIN_DESC desc{};api->SwapChain &&
            SUCCEEDED(static_cast<IDXGISwapChain*>(api->SwapChain)->GetDesc(&desc)))gameWindow=desc.OutputWindow;
         xr.gameWindow(gameWindow);
+#ifndef GW2VR_PLAYER_RELEASE
         axis::stepProbe(api,gameWindow,inWorld && labControl.walking() && !labControl.mapPaused,visible);
+#endif
         if(char line[200];focusReport.step(xr.focus(),GetTickCount64(),lab::shown,line,sizeof line) && api->Log)
             api->Log(LOGL_INFO,title,line);
         const unsigned returned=pane::hub.directReturns.load()+pane::hub.returnFailures.load();
@@ -793,11 +797,20 @@ struct Addon {
         }
         reportPanes(display.panes);
         const auto& windowStats=display.pacing;
+#ifndef GW2VR_PLAYER_RELEASE
         const auto posts=gamePostTiming.observe(projected?windowStats.serial:0,
                                                 projected?CameraTrack::now():0.);
+#endif
         if(!projected || !windowStats.serial) {lastStereoWindow=0;cardLedger.clear();sceneryFeedback={};}
         else if(api->Log && windowStats.serial!=lastStereoWindow) {
             lastStereoWindow=windowStats.serial;
+#ifdef GW2VR_PLAYER_RELEASE
+            // Retire the fixed-size timing buckets. The player menu needs
+            // scenery feedback, not the per-stage engineering reports.
+            scenePipeline.take();
+            drawsurvey::graphics().batch.animation().journal().take(CameraTrack::now());
+            cardLedger.clear();
+#else
             char line[640];
             std::snprintf(line,sizeof line,"Stereo window %u. Intervals %u, fresh %u, period %.2f to %.2f ms, changes %u, elapsed %.2f ms, p95 %.0f ms, peak %.2f ms, over two periods %u, with fresh %u, prediction gaps %u. World age mean %.1f peak %.1f ms, longest refresh %.1f ms. Fixed step %.3f m back, %.3f m up including zoom. Shortened %u, light reuses %u.",
                 windowStats.serial,windowStats.intervals,windowStats.fresh,windowStats.period,windowStats.maxPeriod,windowStats.periodChanges,windowStats.elapsedMs,windowStats.p95,windowStats.peak,windowStats.slow,windowStats.slowFresh,windowStats.predictionGaps,
@@ -869,6 +882,7 @@ struct Addon {
                     api->Log(LOGL_INFO,title,line);
                 }
             }
+#endif
             {
                 auto& use=scenery::lightCounts;
                 const unsigned records=use.recorded.exchange(0),reads=use.reprojected.exchange(0);
@@ -876,23 +890,30 @@ struct Addon {
                 const auto sample=use.probes.exchange(0);
                 // Include an unmodified baseline for comparisons. A missing
                 // report is never proof of a window with zero cache traffic.
+#ifdef GW2VR_PLAYER_RELEASE
+                (void)records; (void)paused; (void)blocked;
+#else
                 if(labControl.walking() || records || reads || blocked || paused || settings.sceneryLighting) {
                     std::snprintf(line,sizeof line,"Scenery light %u. Requested %u, active %u, first eyes recorded %u, reprojected %u, auto direct %u, bypassed %u, accepted per mille %d over %u probes, resident %u MiB.",
                         windowStats.serial,settings.sceneryLighting,unsigned(lab::lightingRate.load()),
                         records,reads,paused,blocked,use.coverage(sample),use.count(sample),use.residentMiB.load());
                     api->Log(LOGL_INFO,title,line);
                 }
+#endif
                 const auto c=labControl.pacing.take();
                 if(labControl.walking() && !labControl.mapPaused && display.worldReady) {
                     sceneryFeedback.select(settings.sceneryPace,settings.sceneryLighting);
                     sceneryFeedback.sample(GetTickCount64(),c.observed,c.deferred,reads,use.coverage(sample));
                 } else sceneryFeedback={};
+#ifndef GW2VR_PLAYER_RELEASE
                 if(c.observed) {
                     std::snprintf(line,sizeof line,"Quiet scenes %u. Rate %u, posts %u, settled %u, skips %u, interrupted %u, latest %u.",
                         windowStats.serial,unsigned(labControl.pace),c.observed,c.settled,c.deferred,c.interrupts,c.longestMs);
                     api->Log(LOGL_INFO,title,line);
                 }
+#endif
             }
+#ifndef GW2VR_PLAYER_RELEASE
             if(const auto& parts=display.gpuParts;parts.pairs) {
                 int n=std::snprintf(line,sizeof line,"GPU parts %u. Mean ms per pair over %u, priority %d.",windowStats.serial,parts.pairs,display.gpuPriority);
                 for(unsigned i=0;i<GpuParts::limit && n>0 && n<int(sizeof line)-32;++i) if(parts.ms[i]>=.02f)
@@ -1103,6 +1124,7 @@ struct Addon {
                     scenes.segment,scenes.previous,poses.segment,poses.previous,poses.withheld);
                 api->Log(LOGL_INFO,title,line);
             }
+#endif
         }
         if(api->Log && projected && (display.width!=reportedWidth || display.height!=reportedHeight)) {
             char msg[208];
@@ -1436,8 +1458,10 @@ struct Addon {
             }
         }
 #endif
+#ifndef GW2VR_PLAYER_RELEASE
         if (survey.armed()) survey.finish(static_cast<IDXGISwapChain*>(api->SwapChain));
         if (watch.active()) watch.post(GetTickCount64());
+#endif
         if (saveAfter && GetTickCount64() >= saveAfter) save();
         if (cleanup && !xr.active()) {
             xr.join();
@@ -1480,7 +1504,9 @@ struct Addon {
 #endif
 #if defined(GW2VR_LAB) && !defined(GW2VR_RIG)
             LateImage::trial(false);
+#ifndef GW2VR_PLAYER_RELEASE
             orderTrial.prepare(file);
+#endif
 #endif
             xr.start(adapter, settings);
             cleanup = true;
@@ -1783,8 +1809,10 @@ struct Addon {
         v.countdown=autoStart.countdown(GetTickCount64());
         v.perf=perf.view();
         v.saveError=saveError;
+#ifndef GW2VR_PLAYER_RELEASE
         v.watching=watch.active();v.surveying=survey.armed();
         v.cameraReport=watch.report().c_str();v.frameReport=survey.report().c_str();
+#endif
         v.copied=xr.bridge.copied.load();v.skipped=xr.bridge.skipped.load();
 #ifdef GW2VR_LAB
         v.scenerySupply=scenerySupply;
@@ -1797,7 +1825,9 @@ struct Addon {
                                             !canRecapture(labControl.captures));
         v.mouseFilter=axis::target && (!axis::gameWindow.load() || axis::messages);
         v.drift=lastDrift;
+#ifndef GW2VR_PLAYER_RELEASE
         v.probe=axis::probe.text();v.probing=axis::probe.busy();
+#endif
         v.altTab=pane::InputThread::altTab();
 #else
         v.trueVr=false;
@@ -1817,10 +1847,12 @@ struct Addon {
 #endif
     void serve(const MenuWish& w) {
 #ifdef GW2VR_LAB
+#ifndef GW2VR_PLAYER_RELEASE
         if(w.probe) {
             if(axis::probe.busy()) axis::probe.cancel();
             else {axis::probe.arm();visible=false;} // it refuses while the menu is open
         }
+#endif
         if(w.windows) toggleWindows();
 #endif
         if(w.restore) {
@@ -1835,10 +1867,14 @@ struct Addon {
         if(w.start) choose(Mode(settings.mode),true);
         if(w.stop) stopVr();
         if(w.recenter) recenter();
+#ifndef GW2VR_PLAYER_RELEASE
         if(w.watch) watch.start(GetTickCount64());
         if(w.survey) survey.arm();
+#endif
 #ifdef GW2VR_LAB
+#ifndef GW2VR_PLAYER_RELEASE
         if(w.learn) labControl.learnNext=true;
+#endif
         if(w.rebuild) {
             labControl.fullGeometry();
             if(!labControl.closed) labControl.end("Rebuilding the view.");
@@ -1996,7 +2032,9 @@ struct Addon {
         if(settings.panes) {
             pane::hub.lease.game=now;
             pane::hub.menuOpen=visible;
+#ifndef GW2VR_PLAYER_RELEASE
             pane::hub.probing=axis::probe.busy();
+#endif
             if(pressed(KeyAction::Windows)) toggleWindows();
         }
 #endif
@@ -2061,7 +2099,9 @@ void world(const good_render::Moment* moment) {
         a.mapOpen=moment->map->transition==good_render::MAP_OPEN ? 1.f : moment->map->progress;
 #endif
     try {
+#ifndef GW2VR_PLAYER_RELEASE
         if (a.survey.armed()) a.survey.observe(*moment);
+#endif
 #ifdef GW2VR_LAB
         if(moment->moment==good_render::MOMENT_AFTER_OPAQUE && a.xr.capturing()) {
             const auto actor=a.labControl.earlyAvatar(*moment);
@@ -2082,7 +2122,9 @@ void world(const good_render::Moment* moment) {
         a.measureDrag(*moment);
         if(moment->moment==good_render::MOMENT_WORLD_FINISHED) a.aimAvatar=WalkAvatar::read(*moment);
 #endif
+#ifndef GW2VR_PLAYER_RELEASE
         if (a.watch.active()) a.watch.observe(*moment);
+#endif
         if (moment->moment == good_render::MOMENT_WORLD_FINISHED &&
             a.settings.wantsDepth() && a.xr.capturing()) {
 #ifdef GW2VR_LAB
@@ -2250,12 +2292,14 @@ void load(AddonAPI_t* api) {
     } catch (...) { a.saveError = true; }
     a.link = good_render::open();
 #ifdef GW2VR_LAB
+#ifndef GW2VR_PLAYER_RELEASE
     if(ledger::configure(a.file.parent_path()) && api->Log)
         api->Log(LOGL_INFO,title,ledger::observer->recording ?
             "Local measurements and requested Geometry pairs enabled. No desktop or HUD capture." :
             ledger::observer->desktopEnabled() ?
             "Desktop and Geometry draw measurements enabled. Local counters only." :
             "Geometry draw measurements enabled. Local counters only.");
+#endif
     // Migrate the legacy flat-screen preset only once. Neither selecting
     // True VR Mode nor reconnecting the headset may lower a chosen scale.
     if(!a.settings.immersive) a.settings.renderScale=std::min(.65f,a.settings.renderScale);

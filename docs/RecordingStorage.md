@@ -2,6 +2,12 @@
 
 Recording is off by default. A developer build needs one explicitly configured data folder on a fixed local volume separate from Windows. Reuse that same root across build directories. Keep the archive outside the working root. Source, game files, installer and headset settings are independent of this option.
 
+## Player builds
+
+Starting with 0.9.51.18 the installer packages a separate player menu. The player DLL ignores old observation files and comparison requests. The developer reports, camera probes, frame inspection tools and detailed stereo timing reports are compiled out. This applies even when the developer window is enabled for a separate lab target in the same build. The regular performance display, Rebuild the view and rotating local application log remain available.
+
+Run the Standalone_shipped test against the installer input. It checks the DLL for developer menu strings and recording controls before exercising startup. Use a separate diagnostic target for the procedures below.
+
 ## Configure a data folder
 
 Here is a PowerShell example for a configured build and a separate data drive. The folders must already exist when the tools run.

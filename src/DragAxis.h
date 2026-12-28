@@ -103,7 +103,9 @@ namespace vr::axis {
 using Read=decltype(&GetRawInputData);
 inline Read original{};
 inline void* target{};
+#ifndef GW2VR_PLAYER_RELEASE
 inline BackgroundProbe probe; // idle until the player asks for it
+#endif
 inline uintptr_t first{},limit{};
 inline std::atomic<HWND> gameWindow{};
 inline std::atomic<POINT> startOffset{};
@@ -736,7 +738,9 @@ inline bool staleRestore(HWND w,int x,int y) noexcept {
 }
 inline BOOL WINAPI restorePosition(int x,int y) {
     const auto caller=reinterpret_cast<uintptr_t>(_ReturnAddress());
+#ifndef GW2VR_PLAYER_RELEASE
     if(caller>=first && caller<limit && probe.cursorMove(x,y))return FALSE;
+#endif
     if(caller>=first && caller<limit && (retainUntil.load() || hand.engaged() ||
        (actions.gameplay && orbitWindow.load()))) {
         const auto err=GetLastError();
@@ -1862,7 +1866,9 @@ inline CursorRead previousRead{};
 inline void* readTarget{};
 inline BOOL WINAPI gameCursor(LPPOINT point) {
     const auto caller=reinterpret_cast<uintptr_t>(_ReturnAddress());
+#ifndef GW2VR_PLAYER_RELEASE
     if(caller>=first && caller<limit && probe.cursorRead(point))return TRUE;
+#endif
     const BOOL result=previousRead(point);
     if(!result || !point || caller<first || caller>=limit || !worldPointer)return result;
     const auto w=gameWindow.load();
@@ -2307,7 +2313,9 @@ inline void keepCastPoint(HWND w,MSG& m) noexcept {
 inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
     if(code==HC_ACTION && remove==PM_REMOVE && data) {
         auto& msg=*reinterpret_cast<MSG*>(data);
+#ifndef GW2VR_PLAYER_RELEASE
         if(probe.message(msg))return CallNextHookEx(nullptr,code,remove,data);
+#endif
         const auto window=gameWindow.load(std::memory_order_relaxed);
         // Every release, also one that is queued or leaves below before the key path.
         if(msg.message==WM_KEYUP && window && msg.hwnd==window)keyTap.up(msg.wParam,GetTickCount64());
@@ -2550,7 +2558,9 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
 // the main executable so overlays and other add-ons keep their own input.
 inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,UINT headerSize) {
     const auto caller=reinterpret_cast<uintptr_t>(_ReturnAddress());
+#ifndef GW2VR_PLAYER_RELEASE
     if(UINT own{};caller>=first && caller<limit && probe.answer(raw,command,data,size,headerSize,own))return own;
+#endif
     const auto bytes=original(raw,command,data,size,headerSize);
     if(!data || command!=RID_INPUT || bytes==UINT(-1) || bytes<sizeof(RAWINPUTHEADER) ||
        caller<first || caller>=limit || headerSize!=sizeof(RAWINPUTHEADER)) return bytes;
@@ -2738,6 +2748,7 @@ inline void enableFor(HWND window,bool sheet=false) noexcept {
     if(window) validThrough=GetTickCount64()+400;
     gameWindow=window;
 }
+#ifndef GW2VR_PLAYER_RELEASE
 // Once per present. The probe needs all shared hooks for its safety.
 inline void stepProbe(AddonAPI_t* api,HWND window,bool live,bool menu) noexcept {
     auto look=BackgroundProbe::look(api,window,live);
@@ -2747,6 +2758,7 @@ inline void stepProbe(AddonAPI_t* api,HWND window,bool live,bool menu) noexcept 
     probe.step(api,look);
 }
 inline void watchProbe(uint64_t now) noexcept {probe.watch(now);}
+#endif
 inline void attach(AddonAPI_t* api) {
     grip.send=api->WndProc_SendToGameOnly;
     if(target || !api->MinHook_Create || !api->MinHook_Enable || !api->MinHook_Disable || !api->MinHook_Remove) return;
@@ -2772,8 +2784,10 @@ inline void attach(AddonAPI_t* api) {
         else api->MinHook_Remove(pos);
     }
     if(positionTarget) {pane::hub.hand.open(&handNow);pane::hub.park.open(&parkCursor);}
+#ifndef GW2VR_PLAYER_RELEASE
     if(readTarget)probe.bind(first,limit,previousRead);
     focusWatchdog=&watchProbe;
+#endif
 }
 inline void detach(AddonAPI_t* api) {
     focusWatchdog=nullptr;
@@ -2784,7 +2798,9 @@ inline void detach(AddonAPI_t* api) {
         GetModuleHandleExW(GET_MODULE_HANDLE_EX_FLAG_PIN|GET_MODULE_HANDLE_EX_FLAG_FROM_ADDRESS,
                            reinterpret_cast<LPCWSTR>(&parkCursor),&self);
     }
+#ifndef GW2VR_PLAYER_RELEASE
     probe.close(api);
+#endif
     enableFor(nullptr);grip.send=nullptr;
     if(messages) UnhookWindowsHookEx(messages);
     messages=nullptr;hookThread=0;

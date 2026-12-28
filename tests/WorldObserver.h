@@ -374,6 +374,11 @@ public:
         current={};
     }
 };
+#ifdef GW2VR_PLAYER_RELEASE
+// No configuration reader, I/O or worker. Fold draw-time checks away.
+inline constexpr Observer* observer=nullptr;
+inline void close() noexcept {}
+#else
 inline Observer* observer{}; // Serialized with hook installation/removal.
 inline bool configure(const fs::path& dir) noexcept {
     try {
@@ -393,4 +398,5 @@ inline bool configure(const fs::path& dir) noexcept {
     } catch(...) {return false;}
 }
 inline void close() noexcept {delete observer;observer=nullptr;}
+#endif
 } // namespace vr::ledger

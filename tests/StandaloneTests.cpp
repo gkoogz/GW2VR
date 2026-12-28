@@ -605,6 +605,23 @@ int wmain(int argc,wchar_t** argv) {
         ok&=play(f,"threads",as("dxgi.dll"));
         ok&=play(f,"threads-idle",as("dxgi.dll"));
     } else if(group==L"shipped") {
+        // Inspect the actual player DLL. Checking the global CMake flags
+        // alone would miss a menu linked from the wrong static library.
+        std::ifstream input(f.core,std::ios::binary);
+        NEED(input.good());
+        const std::string image{std::istreambuf_iterator<char>(input),{}};
+        NEED(image.find("Rebuild the view")!=std::string::npos);
+        for(const char* marker:{"Reports for the developer","Test the background camera",
+                "Watch the camera for 15 seconds","Examine one game picture","GW2 VR developer",
+                "observe-world.txt","Image order comparison started","Stereo window %u.",
+                "frame-audit","panel-eyes","run.once","pose-fit.tsv","panel-vr.tsv"}) {
+            std::string wide;
+            for(const char* p=marker;*p;++p) {wide.push_back(*p);wide.push_back('\0');}
+            if(image.find(marker)!=std::string::npos || image.find(wide)!=std::string::npos) {
+                std::fprintf(stderr,"Development feature in player DLL: %s\n",marker);
+                ok=false;
+            }
+        }
         ok&=play(f,"shipped",[&](auto& d){real(d,true);});
         ok&=play(f,"shipped-without",[&](auto& d){real(d,false);});
         ok&=play(f,"shipped-changed",[&](auto& d){
