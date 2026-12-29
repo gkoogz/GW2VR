@@ -279,8 +279,16 @@ public:
     template<class... Args> void sampleShadow(Args&&... args) {front_->sampleShadow(std::forward<Args>(args)...);}
 #endif
     void sample(ID3D11DeviceContext* c,ID3D11VertexShader* vs,UINT n,UINT first,INT base,UINT copies=0,UINT start=0,
-                OverlayBlend overlay=OverlayBlend::None,bool surfaceOnly=false,SurfaceBlend factors={},DrawShape shape={}) {
-        front_->sample(c,vs,n,first,base,copies,start,overlay,surfaceOnly,factors,shape);
+                OverlayBlend overlay=OverlayBlend::None,bool surfaceOnly=false,SurfaceBlend factors={},DrawShape shape={}
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+                ,DrawBindings::Invocation* checked=nullptr
+#endif
+                ) {
+        front_->sample(c,vs,n,first,base,copies,start,overlay,surfaceOnly,factors,shape
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+                       ,nullptr,false,checked
+#endif
+                       );
     }
 };
 } // namespace vr

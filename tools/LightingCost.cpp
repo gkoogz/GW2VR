@@ -36,6 +36,43 @@
 #define GW2VR_TEST_MIRROR_INPUTS
 #define GW2VR_COMPARE_LIGHTING
 #define GW2VR_SKY_AUDIT
+#if defined(GW2VR_TEST_SPARSE_LIGHT) && defined(GW2VR_FIXED_SHADERS)
+// The generated lighting table is private to this executable. Only for
+// --sparse-auto, the lens vertex shader fetches the same 64 rectangles
+// from a CS output instead of a CPU-created immutable constant buffer.
+// The reference path and every pixel and recovery program stay as baked.
+#include <d3d11.h>
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <cstring>
+#include <new>
+#include <stdexcept>
+#define lighting originalLighting
+#include "FixedStereoShaders.h"
+#undef lighting
+namespace vr::baked {
+inline bool automaticCover{};
+inline Microsoft::WRL::ComPtr<ID3DBlob> lighting(const char* name,const char* profile) {
+    if(!automaticCover || std::strcmp(name,"lensVS") || std::strcmp(profile,"vs_5_0"))
+        return originalLighting(name,profile);
+    static constexpr char source[]=R"hlsl(
+Texture2D<float4> bands:register(t8);
+float4 lensVS(uint id:SV_VertexID):SV_Position {
+    float4 r=bands.Load(int3(id/6,0,0));
+    uint tri=id%6,j=tri%3;
+    float2 st=float2(j&1,j>>1);
+    if(tri>=3)st=1-st;
+    return float4(lerp(r.xy,r.zw,st)*float2(2,-2)+float2(-1,1),0,1);
+}
+)hlsl";
+    Microsoft::WRL::ComPtr<ID3DBlob> code,errors;
+    if(FAILED(D3DCompile(source,sizeof(source)-1,"GPU cover",nullptr,nullptr,name,profile,
+                         D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors)))
+        throw std::runtime_error(errors?static_cast<const char*>(errors->GetBufferPointer()):"GPU cover VS");
+    return code;
+}
+}
+#endif
 #include "LitStereo.h"
 #include "DynamicLevels.h"
 #include "OcclusionTrial.h"
@@ -56,6 +93,15 @@ namespace {
 using namespace vr;
 using Clock=std::chrono::steady_clock;
 void require(bool ok,const char* reason) {if(!ok) throw std::runtime_error(reason);}
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+#include "SparseLight.h"
+#include "SparseLightRecover.h"
+#include "ResidualLight.h"
+#if __has_include("LightPartition.h")
+#include "LightPartition.h"
+#define GW2VR_COST_HAS_PARTITION
+#endif
+#endif
 std::istringstream row(const char* name,unsigned id,bool stereo) {
     std::ifstream f(name);
     for(std::string line;std::getline(f,line);) {
@@ -76,6 +122,9 @@ struct Cost {
     unsigned level{};
     const bool skyCheck=std::getenv("GW2VR_COST_SKY")!=nullptr;
     bool occlusion{},optics{};
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+    bool sparse{},sparseAuto{},sparseRecover{},sparseTaps{},residual{},partition{},sparseFailed{};
+#endif
     std::string save;
     explicit Cost(bool hardware) {
         check(D3D11CreateDevice(nullptr,hardware?D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,nullptr,
@@ -167,6 +216,9 @@ struct Cost {
         b>>s.camera.position[0]>>s.camera.position[2]>>s.capturedMs;
         require(a && b && mode>=4 && mode<=6 && s.capturedMs && s.sequence,"incomplete timed pose");
         const auto* cover=rim.select(DynamicLevel::of(level),eye.left,eye.right,eye.down,eye.up,nullptr);
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+        sparse_light::Pixels fixture; // original upload bytes, no GPU readback to construct the edits
+#endif
         std::fprintf(stderr,"level %u shades %.1f %% of the eye\n",level,cover?100*cover->fraction:100.f);
         auto color=[&](const char* file,UINT& w,UINT& h,DXGI_FORMAT fmt) {
             std::ifstream f(prefix+file,std::ios::binary);std::string magic;
@@ -186,6 +238,12 @@ struct Cost {
                 return ComPtr<ID3D11Texture2D>{};
             }
             selectCentres(rgba,w,h,world);
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+            if(sparseAuto) {
+                if(!std::strcmp(file,"native.ppm")) fixture.c=rgba;
+                if(!std::strcmp(file,"eye-directions.ppm")) fixture.n=rgba;
+            }
+#endif
             return texture(world?world:w,world?world:h,fmt,D3D11_BIND_SHADER_RESOURCE,rgba.data());
         };
         auto depth=[&](const char* file,UINT w,UINT h,DXGI_FORMAT fmt,unsigned select=0) {
@@ -193,6 +251,12 @@ struct Cost {
             std::vector<float> d(size_t(w)*h);
             require(bool(f.read(reinterpret_cast<char*>(d.data()),d.size()*sizeof(float))),"short depth");
             selectCentres(d,w,h,select);
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+            if(sparseAuto && !std::strcmp(file,"native-depth.f32")) {
+                fixture.z.resize(d.size());
+                std::memcpy(fixture.z.data(),d.data(),d.size()*sizeof(float));
+            }
+#endif
             return texture(select?select:w,select?select:h,fmt,D3D11_BIND_SHADER_RESOURCE,d.data());
         };
         constexpr auto rgb=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
@@ -481,6 +545,31 @@ struct Cost {
         const unsigned age=parameter("GW2VR_COST_AGE",28);
         const bool repeat=std::getenv("GW2VR_COST_REPEAT")!=nullptr;
         const bool continuous=std::getenv("GW2VR_COST_FLOW")!=nullptr;
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+        if(sparse) {
+            require(!occlusion && !compare && !allSky && !level && !scaled && !nativeThen && !repeat &&
+                    !continuous && !spaced && save.empty() && rate==scenery::LightingRate::EveryFrame &&
+                    !switches::lightMemory.on(),"sparse needs frozen inputs with direct lighting");
+            if(interval) measure(candidate);
+            const bool stress=parameter("GW2VR_SPARSE_STRESS",0)!=0;
+            if(residual) {
+                require(!world && !display && (!!directions==!fixture.n.empty()),"Use original residual attachments");
+#ifdef GW2VR_COST_HAS_PARTITION
+                if(partition)sparseFailed=!light_partition::run(*this,id,count,w,h,scene,eye,layer,fixture);
+                else
+#endif
+                sparseFailed=!residual_light::run(*this,id,count,w,h,scene,eye,layer,fixture);
+            } else if(sparseRecover) {
+                require(!world && !display && (!!directions==!fixture.n.empty()),"Use original recovered attachments");
+                sparseFailed=!sparse_light::recover::run(*this,id,count,w,h,scene,eye,layer,fixture,stress,sparseTaps);
+            } else {
+                sparseFailed=!sparse_light::run(*this,id,count,w,h,scene,eye,layer,native.Get(),nz.Get(),directions.Get(),
+                                               parameter("GW2VR_SPARSE_GUARD",64),parameter("GW2VR_SPARSE_HALO",32),
+                                               sparseAuto?&fixture:nullptr,stress);
+            }
+            return;
+        }
+#endif
         require(!nativeThen || (repeat && interval),"simulated motion needs a repeated pair and GPU timing");
         require(rate==scenery::LightingRate::EveryFrame || (interval && !compare),"scenery needs --gpu without --compare");
         // Deliberately outside the profiler. Test in memory, without writing pictures.
@@ -739,6 +828,24 @@ int main(int argc,char** argv) try {
     const bool spaced=argc>1 && std::string(argv[1])=="--gpu-spaced";
     const bool hardware=spaced || (argc>1 && std::string(argv[1])=="--gpu");
     int start=hardware?2:1;
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+    const bool partition=argc>start && std::string(argv[start])=="--partition";
+#ifndef GW2VR_COST_HAS_PARTITION
+    require(!partition,"Build with the LightPartition harness");
+#endif
+    const bool residual=partition || (argc>start && std::string(argv[start])=="--residual");
+    const bool sparseTaps=argc>start && std::string(argv[start])=="--sparse-taps";
+    const bool sparseRecover=sparseTaps || (argc>start && std::string(argv[start])=="--sparse-recover");
+    const bool sparseAuto=residual || sparseRecover || (argc>start && std::string(argv[start])=="--sparse-auto");
+    const bool sparse=sparseAuto || (argc>start && std::string(argv[start])=="--sparse");
+#ifdef GW2VR_FIXED_SHADERS
+    vr::baked::automaticCover=sparseAuto && !sparseRecover && !residual;
+#else
+    require(!sparseAuto,"GPU mask trial requires the fixed lighting table");
+#endif
+    bool sparseFailed=false;
+    if(sparse) ++start;
+#endif
     const bool occlusion=hardware && argc>start && std::string(argv[start])=="--occlusion";
     if(occlusion) {
         require(!spaced && std::getenv("GW2VR_COST_INCIDENT"),"occlusion needs --gpu and GW2VR_COST_INCIDENT=1");
@@ -777,18 +884,47 @@ int main(int argc,char** argv) try {
     std::unique_ptr<Cost> app;
     const bool separate=std::getenv("GW2VR_COST_INCIDENT")!=nullptr;
     const bool optics=std::getenv("GW2VR_COST_OPTICS")!=nullptr;
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+    if(sparse) {
+        require(!optics && !compare && !occlusion && !std::getenv("GW2VR_COST_LENS"),
+                "Use LightingCost [--gpu] --sparse|--sparse-auto|--sparse-recover|--sparse-taps|--residual|--partition repeats pose ...");
+#ifdef GW2VR_COST_HAS_PARTITION
+        if(partition)light_partition::header();
+        else
+#endif
+        if(residual)residual_light::header();
+        else if(sparseRecover)sparse_light::recover::header(sparseTaps);
+        else sparse_light::header(sparseAuto);
+    } else {
+#endif
     if(compare) std::printf("variant,specialized,");
     if(occlusion)std::puts("pose,step,metres,samples,triples,pulses_per_10k,mean_pulse,max_pulse,total,mean_error,wrong_per_10k,hidden,hidden_error,hidden_wrong,clear,clear_error,clear_wrong,reveal,reveal_error,reveal_wrong,steps,mean_step,steps_per_10k,peak_step,slow_triples,slow_per_10k,mean_slow");
     else if(optics && hardware) std::puts("pose,width,height,repeat,separation_gpu_ms,resolve_gpu_ms,repeat_resolve_gpu_ms");
     else std::puts(hardware?"pose,width,height,repeat,reference_gpu_ms,eye_gpu_ms,second_eye_gpu_ms":"pose,width,height,repeat,ms");
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+    }
+#endif
     for(int i=start+1;i<argc;++i) {
         auto pose=std::stoul(argv[i]);require(pose<100,"pose");
         // Each tape owns a single capture. Do not accidentally apply
         // an earlier pose's lights, haze or screen-space observations.
         if(separate || optics) app.reset();
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+        if(sparse) app.reset();
+#endif
         if(!app) app=std::make_unique<Cost>(hardware);
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+        app->sparse=sparse;app->sparseAuto=sparseAuto;app->sparseRecover=sparseRecover;app->sparseTaps=sparseTaps;
+        app->residual=residual;app->partition=partition;
+#endif
         app->level=level;app->save=save;app->occlusion=occlusion;app->optics=optics;
         app->run(pose,repeats,world,display,spaced,compare,combined,allSky);
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+        sparseFailed|=app->sparseFailed;
+#endif
     }
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+    if(sparseFailed) return 2;
+#endif
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}

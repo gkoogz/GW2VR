@@ -4,6 +4,7 @@
 #ifdef GW2VR_MOTION_AUDIT
 #include "MotionCoverage.h"
 #include "UpdateCost.h"
+#include "CollectionCost.h"
 #endif
 #include "DeviceDirectory.h"
 #include <cstring>
@@ -27,6 +28,9 @@
 #include "InputSurvey.h"
 #include "StagePool.h"
 #include "GeometryPages.h"
+#ifdef GW2VR_MOTION_AUDIT
+#include "RecipeAudit.h"
+#endif
 #include "CompletionSignal.h"
 #include "WarpReplay.h"
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))
@@ -406,6 +410,9 @@ class DrawBatch {
     bool allowFx_{};
     unsigned fxStart_{};
     double startMs_{},stageMs_{};
+#ifdef GW2VR_MOTION_AUDIT
+    audit::RecipeAudit recipe_;
+#endif
     double sealedAt_{};
     size_t stagedRows_{};
     double inputMs_{},imageMs_{};
@@ -1129,6 +1136,9 @@ class DrawBatch {
                 emptyScene_=!publish;
                 finishedDraws_=unsigned(frame->draws.size());
                 finishedParts_=unsigned(frame->mesh.parts.size());
+#ifdef GW2VR_MOTION_AUDIT
+                if(publish) recipe_.observe(frame->sequence,frame->draws,frame->mesh);
+#endif
                 completed_=true;
                 frame->publishedAt=monotonicMs();
 #ifdef GW2VR_TEST_DELAY
@@ -1287,6 +1297,9 @@ public:
         return true;
     }
     void prelight(NormalPrelude& lead,ID3D11DeviceContext* c,NormalMatch::Shape shape,UINT w,UINT h) {
+#ifdef GW2VR_MOTION_AUDIT
+        audit::CollectionCost::Timer timing(audit::CollectionCost::Prelight);
+#endif
         if(!switches::trueLight.on()) return;
         lead.matches.observe(c,shape,w,h,[&](ID3D11VertexShader* shader,ID3D11InputLayout* layout,
                                              UINT step,NormalDraw& draw) {
@@ -2062,7 +2075,15 @@ public:
     }
     void sample(ID3D11DeviceContext* c,ID3D11VertexShader* vs,UINT n,UINT first,INT base,UINT copies=0,UINT start=0,
                 OverlayBlend overlay=OverlayBlend::None,bool surfaceOnly=false,SurfaceBlend factors={},DrawShape shape={},
-                Interval* interval=nullptr,bool strict=false) {
+                Interval* interval=nullptr,bool strict=false
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+                ,DrawBindings::Invocation* checked=nullptr
+#endif
+                ) {
+#ifdef GW2VR_MOTION_AUDIT
+        using Cost=audit::CollectionCost;
+        Cost::Timer sampleCost(Cost::Reject);
+#endif
         auto& charge=interval?interval->usage:coverage_;
         auto& queue=interval?interval->work:work_;
         auto& staging=interval?interval->pool:pool_;
@@ -2313,11 +2334,24 @@ public:
         state.CullMode=D3D11_CULL_BACK; // D3D11 default when RS is null
         if(raster) raster->GetDesc(&state);
         Ptr<ID3D11RenderTargetView> target;
-        c->OMGetRenderTargets(1,&target,nullptr);
-        if(target) {
-            D3D11_RENDER_TARGET_VIEW_DESC view{};
-            target->GetDesc(&view);
-            p.draw.displayEncoded=view.Format==DXGI_FORMAT_B8G8R8A8_UNORM;
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+        // Only the depth-writing branch can carry a checked PS and RT
+        // format past eligibility. Surface, blend and interval paths
+        // keep their independent bindings.
+        const bool borrow=checked && !interval && !surfaceOnly && overlay==OverlayBlend::None &&
+                          checked->opaque(c);
+        if(borrow) {
+            ++checked->targets;
+            p.draw.displayEncoded=checked->format==DXGI_FORMAT_B8G8R8A8_UNORM;
+        } else
+#endif
+        {
+            c->OMGetRenderTargets(1,&target,nullptr);
+            if(target) {
+                D3D11_RENDER_TARGET_VIEW_DESC view{};
+                target->GetDesc(&view);
+                p.draw.displayEncoded=view.Format==DXGI_FORMAT_B8G8R8A8_UNORM;
+            }
         }
         p.draw.cull=state.CullMode;
         p.draw.frontCCW=state.FrontCounterClockwise!=FALSE;
@@ -2339,17 +2373,36 @@ public:
                     p.draw.sourceDepthBias=state.DepthBias*(1.f/16777216.f);
                     p.draw.overlay=overlay;
                     p.draw.factors=factors;
+#ifdef GW2VR_MOTION_AUDIT
+                    Cost::Timer materialCost(Cost::Material);
+#endif
                     if(interval) interval->materials.sample(c,p.material,true,true,&materials_);
                     else materials_.sample(c,p.material,true,true,nullptr,&pixelReadback_);
                 }
             }
-        } else materials_.sample(c,p.material,overlay!=OverlayBlend::None,false,nullptr,&pixelReadback_);
+        } else {
+#ifdef GW2VR_MOTION_AUDIT
+            Cost::Timer materialCost(p.draw.reuseMesh ? Cost::ResidentMat : Cost::Material);
+#endif
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+            if(checked && overlay==OverlayBlend::None) checked->material=true;
+            if(borrow) ++checked->pixels;
+            materials_.sample(c,p.material,overlay!=OverlayBlend::None,false,nullptr,&pixelReadback_,
+                              borrow ? std::addressof(checked->pixel) : nullptr);
+#else
+            materials_.sample(c,p.material,overlay!=OverlayBlend::None,false,nullptr,&pixelReadback_);
+#endif
+        }
         const bool ordinary=!explicitInstances && !copies && !p.draw.vertexSample &&
                             !p.draw.transientGeometry && switches::ordinaryNormals.on();
         if(!surfaceOnly && !interval && !shape.direct && !shape.strip && (ordinary || (explicitInstances && copies)) &&
            !p.draw.splitVertices && !p.draw.singlePlacement && overlay==OverlayBlend::None &&
-           p.material.data && p.material.data->program)
+           p.material.data && p.material.data->program) {
+#ifdef GW2VR_MOTION_AUDIT
+            Cost::Timer matchCost(Cost::Match);
+#endif
             p.shading=normals_.find(c,{n,first,base,copies,start},*p.draw.vs,*p.material.data->program);
+        }
 #ifdef GW2VR_LAB
         if(!surfaceOnly && !shape.direct && !shape.strip && !copies && !p.draw.vertexSample && overlay==OverlayBlend::None &&
            (inspectVertices || (v.Usage==D3D11_USAGE_IMMUTABLE && i.Usage==D3D11_USAGE_IMMUTABLE)) &&
@@ -2372,6 +2425,9 @@ public:
         if(!interval) bytes_+=vbSize+ibSize+b.ByteWidth+instanceBytes;
         p.draw.witness=ledger::current;
         queue.push_back(std::move(p));
+#ifdef GW2VR_MOTION_AUDIT
+        sampleCost.outcome(surfaceOnly ? Cost::Surface : queue.back().draw.reuseMesh ? Cost::Resident : Cost::Other);
+#endif
         const bool withColor=queue.back().draw.overlay!=OverlayBlend::None;
         ledger::mark(surfaceOnly ? (withColor?ledger::Surface:ledger::Position) :
             (withColor?ledger::Overlay:ledger::Mesh));
@@ -2458,6 +2514,9 @@ public:
         if(!ctx || pickup_!=Pickup::NextDraw) return false;
         pickup_=Pickup::None;
         if(!enabled_ || !waitingForGpu()) return false;
+#ifdef GW2VR_MOTION_AUDIT
+        audit::CollectionCost::Timer prior(audit::CollectionCost::Pickup);
+#endif
         post(ctx);
         return true;
     }
@@ -2476,6 +2535,9 @@ public:
         const auto now=monotonicMs();
         if(now<retryAt_) return;
         retryAt_=now+.5;
+#ifdef GW2VR_MOTION_AUDIT
+        audit::CollectionCost::Timer prior(audit::CollectionCost::Pickup);
+#endif
         post(ctx);
         if(delivered_) scenePipeline.exact();
     }

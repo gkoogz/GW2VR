@@ -105,6 +105,9 @@ public:
         uint64_t historyIndices{},outsideIndices{};
         unsigned leftOut{}; // kept scenery left out by a dynamic resolution level
         unsigned refreshed{},skinned{},skinUpdates{},poseOrdinal{},poseScene{};
+#ifdef GW2VR_MOTION_AUDIT
+        PoseBlend::ActorSlots actorSlots{};
+#endif
         uint64_t poseTime{};
         PlayerSubmission player;
         PoseCoverage::Mask moved;
@@ -1767,6 +1770,11 @@ public:
     const scenery::TravelEvidence& poseTravel() const noexcept {return animation_.travel();}
     PoseBlend::Report poseMotion() const noexcept {return animation_.motion();}
     const scenery::ShownEvidence& poseShown() const noexcept {return animation_.shown();}
+#ifdef GW2VR_MOTION_AUDIT
+    audit::ActorDelta actorDelta(const PoseBlend::ActorSlots& submitted,double period) const noexcept {
+        return animation_.actorDelta(submitted,period);
+    }
+#endif
     void animate(ID3D11DeviceContext* ctx,const good_render::Camera& base,const WalkAvatar& player,
                  uint64_t start,uint64_t now,double clock=0,const WalkAvatar* seat=nullptr,bool smooth=true) noexcept {
         animation_.select(ctx,base,player,start,now);
@@ -3239,6 +3247,11 @@ public:
                 }
                 else if(particle) ctx->DrawIndexed(particle->count,0,0);
                 else ctx->DrawIndexed(call.count,call.firstIndex,0);
+#ifdef GW2VR_MOTION_AUDIT
+                if(updated && !updated.retained && !particle && !depthOnly && call.count && submitted &&
+                   call.animationSlot && call.animationSlot<PoseBlend::slots)
+                    submission_.actorSlots[call.animationSlot]=true;
+#endif
                 const bool eligible=direct && !particle && call.authored;
 #ifdef GW2VR_FRAME_AUDIT
                 if(directions) {

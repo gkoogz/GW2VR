@@ -1,5 +1,11 @@
 #pragma once
 #include "ConstantReadback.h"
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+#include "DrawBindings.h"
+#endif
+#ifdef GW2VR_TEST_BOUND_RUNS
+#include "BoundRuns.h"
+#endif
 #include "DeviceDirectory.h"
 #include "Material.h"
 #include "SceneColorVersions.h"
@@ -41,6 +47,42 @@ inline std::atomic<unsigned> textureQuality{1};
 // GPU copies are ephemeral inputs of a separate renderer, never file data.
 class MaterialCapture {
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
+    // The ordinary path owns only the result of each individual query.
+    // Bind the returned ComPtr to a local const reference at the call site.
+    struct SingleInputs {
+        ID3D11DeviceContext* c;
+        Ptr<ID3D11PixelShader> shader() const {
+            Ptr<ID3D11PixelShader> ps;
+            c->PSGetShader(&ps,nullptr,nullptr);
+            return ps;
+        }
+        Ptr<ID3D11DeviceContext1> context(UINT mask) const {
+            Ptr<ID3D11DeviceContext1> newer;
+            if(mask) c->QueryInterface(IID_PPV_ARGS(&newer));
+            return newer;
+        }
+        Ptr<ID3D11Device> device() const {
+            Ptr<ID3D11Device> dev;
+            c->GetDevice(&dev);
+            return dev;
+        }
+        Ptr<ID3D11Buffer> buffer(ID3D11DeviceContext1* newer,UINT i,UINT,UINT& first,UINT& count) const {
+            Ptr<ID3D11Buffer> cb;
+            if(newer) newer->PSGetConstantBuffers1(i,1,&cb,&first,&count);
+            else c->PSGetConstantBuffers(i,1,&cb);
+            return cb;
+        }
+        Ptr<ID3D11SamplerState> sampler(UINT i,UINT) const {
+            Ptr<ID3D11SamplerState> sampler;
+            c->PSGetSamplers(i,1,&sampler);
+            return sampler;
+        }
+        Ptr<ID3D11ShaderResourceView> view(UINT i,UINT) const {
+            Ptr<ID3D11ShaderResourceView> v;
+            c->PSGetShaderResources(i,1,&v);
+            return v;
+        }
+    };
     struct Entry {
         std::shared_ptr<PixelProgram> program, surface;
         // Keep the original for the few programs changed by SceneMark.
@@ -823,6 +865,11 @@ public:
     // list. Recognise it by its actual colour/depth dependencies. Regular
     // opaque lighting also uses t14. A texture in t12 is often a small mask.
     static bool sceneReader(ID3D11DeviceContext* c,const PixelProgram& program) {
+        SingleInputs inputs{c};
+        return sceneReader(c,program,inputs);
+    }
+    template<class Inputs>
+    static bool sceneReader(ID3D11DeviceContext* c,const PixelProgram& program,Inputs& inputs) {
         constexpr unsigned scene=Material::softDepth|Material::background;
         if((program.screenSamples&scene)!=scene || (program.cubes&scene)) return false;
         D3D11_VIEWPORT vp{};
@@ -831,8 +878,7 @@ public:
         if(count!=1 || vp.TopLeftX || vp.TopLeftY || vp.Width<1 || vp.Height<1 ||
            vp.Width>4096 || vp.Height>4096) return false;
         for(UINT i:{12u,14u}) {
-            Ptr<ID3D11ShaderResourceView> v;
-            c->PSGetShaderResources(i,1,&v);
+            const auto& v=inputs.view(i,scene);
             if(!v) return false;
             D3D11_SHADER_RESOURCE_VIEW_DESC srv{};v->GetDesc(&srv);
             Ptr<ID3D11Resource> res;v->GetResource(&res);
@@ -966,22 +1012,64 @@ public:
     // shows the first texture as it is stored, and on dyed parts that is a
     // channel mask (mostly red). Use it only if an input can't be copied.
     void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay=false,bool surface=false,
-                MaterialCapture* programsFrom=nullptr,ConstantReadback* pages=nullptr) {
-        if(!overlay && !surface && polished(c)) {
+                MaterialCapture* programsFrom=nullptr,ConstantReadback* pages=nullptr
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+                ,const Ptr<ID3D11PixelShader>* checked=nullptr
+#endif
+                ) {
+        auto capture=[&](auto& inputs) {
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+            if(checked && *checked && !surface && !overlay && !programsFrom) {
+                DrawBindings::PixelInputs<std::remove_reference_t<decltype(inputs)>> borrowed{inputs,*checked};
+                return sampleMaterial(c,pending,overlay,surface,programsFrom,pages,borrowed);
+            }
+#endif
+            return sampleMaterial(c,pending,overlay,surface,programsFrom,pages,inputs);
+        };
+#ifdef GW2VR_TEST_BOUND_RUNS
+        if(boundRuns.split.load(std::memory_order_relaxed)) {
+            const bool grouped=BoundRuns::choose();
+            boundRuns.sample(grouped,surface,[&] {
+                if(grouped) {
+                    BoundInputs inputs(c);
+                    capture(inputs);
+                } else {
+                    SingleInputs inputs{c};
+                    capture(inputs);
+                }
+                return bool(pending.data);
+            });
+            return;
+        }
+        if(boundRuns.enabled.load(std::memory_order_relaxed)) {
+            BoundInputs inputs(c);
+            return capture(inputs);
+        }
+#endif
+        SingleInputs inputs{c};
+        capture(inputs);
+    }
+    template<class Inputs>
+    void sampleMaterial(ID3D11DeviceContext* c,Pending& pending,bool overlay,bool surface,
+                        MaterialCapture* programsFrom,ConstantReadback* pages,Inputs& inputs) {
+        if(!overlay && !surface && tryPolished(inputs)) {
             lastLost_=-1;
-            sample(c,pending,overlay,surface,programsFrom,pages,true);
-            polished(c,bool(pending.data));
+            sampleOnce(c,pending,overlay,surface,programsFrom,pages,true,inputs);
+            recordPolished(inputs,bool(pending.data));
             if(pending.data) {++polishedDraws_;return;}
             pending={};
             ++polishedMisses_;
             ++ownLost_[lastLost_<0 ? 16 : lastLost_];
         }
-        sample(c,pending,overlay,surface,programsFrom,pages,false);
+        sampleOnce(c,pending,overlay,surface,programsFrom,pages,false,inputs);
     }
     bool polished(ID3D11DeviceContext* c) {
+        SingleInputs inputs{c};
+        return tryPolished(inputs);
+    }
+    template<class Inputs> bool tryPolished(Inputs& inputs) {
         if(!own_) return false;
-        Ptr<ID3D11PixelShader> ps;
-        c->PSGetShader(&ps,nullptr,nullptr);
+        const auto& ps=inputs.shader();
         std::lock_guard guard(guard_);
         const auto it=programs_.find(ps.Get());
         // Nearly every solid material of the game reads the light of its view
@@ -1000,8 +1088,11 @@ public:
         return true;
     }
     void polished(ID3D11DeviceContext* c,bool kept) {
-        Ptr<ID3D11PixelShader> ps;
-        c->PSGetShader(&ps,nullptr,nullptr);
+        SingleInputs inputs{c};
+        recordPolished(inputs,kept);
+    }
+    template<class Inputs> void recordPolished(Inputs& inputs,bool kept) {
+        const auto& ps=inputs.shader();
         std::lock_guard guard(guard_);
         if(programs_.find(ps.Get())) {
             auto& e=directory_->trial(ps.Get());
@@ -1052,13 +1143,18 @@ public:
     }
     void sample(ID3D11DeviceContext* c,Pending& pending,bool overlay,bool surface,
                 MaterialCapture* programsFrom,ConstantReadback* pages,bool exact) {
+        SingleInputs inputs{c};
+        sampleOnce(c,pending,overlay,surface,programsFrom,pages,exact,inputs);
+    }
+    template<class Inputs>
+    void sampleOnce(ID3D11DeviceContext* c,Pending& pending,bool overlay,bool surface,
+                    MaterialCapture* programsFrom,ConstantReadback* pages,bool exact,Inputs& inputs) {
 #ifdef GW2VR_EYE_AUDIT
         if(surface) ++audit_.attempted;
 #endif
         if(!visited_) quality_=textureQuality.load(std::memory_order_relaxed);
         ++visited_;
-        Ptr<ID3D11PixelShader> ps;
-        c->PSGetShader(&ps,nullptr,nullptr);
+        const auto& ps=inputs.shader();
         std::shared_ptr<PixelProgram> program,opaque;
         {
             auto& owner=programsFrom?*programsFrom:*this;
@@ -1085,7 +1181,7 @@ public:
         }
         if(intervalLimit_ && (!surface || !overlay || program->cubes)) return;
         if(!surface && program->colorOnly) return;
-        const bool refractive=opaque && !opaque->needsDiffuse && sceneReader(c,*opaque);
+        const bool refractive=opaque && !opaque->needsDiffuse && sceneReader(c,*opaque,inputs);
         if(refractive) program=std::move(opaque);
         ++matched_;
         if(program->needsDiffuse) {
@@ -1097,19 +1193,15 @@ public:
         auto data=std::make_shared<Material>();
         data->program=program;
         data->refractive=refractive;
-        Ptr<ID3D11DeviceContext1> newer;
-        if(program->constants) c->QueryInterface(IID_PPV_ARGS(&newer));
+        const auto& newer=inputs.context(program->constants);
         for(UINT i=0;i<4;++i) if(program->constants&(1u<<i)) {
-            Ptr<ID3D11Buffer> cb;
             UINT first{},count{};
-            if(newer) newer->PSGetConstantBuffers1(i,1,&cb,&first,&count);
-            else c->PSGetConstantBuffers(i,1,&cb);
+            const auto& cb=inputs.buffer(newer.Get(),i,program->constants,first,count);
             if(!cb || first) return;
             D3D11_BUFFER_DESC d{};
             cb->GetDesc(&d);
             if(!d.ByteWidth || d.ByteWidth>65536 || d.MiscFlags || (count && count*16<d.ByteWidth)) return;
-            Ptr<ID3D11Device> dev;
-            c->GetDevice(&dev);
+            const auto& dev=inputs.device();
             if(intervalLimit_) {
                 if(bytes_+intervalConstants_+d.ByteWidth>intervalLimit_) return;
                 intervalConstants_+=d.ByteWidth;
@@ -1123,15 +1215,13 @@ public:
             // If t13 aliases t14, freeze the light under its primary slot.
             const UINT i=slotIndex==13 ? 14 : slotIndex==14 ? 13 : slotIndex;
             if(program->samplers&(1u<<i)) {
-                Ptr<ID3D11SamplerState> sampler;
-                c->PSGetSamplers(i,1,&sampler);
+                const auto& sampler=inputs.sampler(i,program->samplers);
                 if(!sampler) return;
                 sampler->GetDesc(&data->samplers[i]);
                 if(program->needsDiffuse && D3D11_DECODE_IS_COMPARISON_FILTER(data->samplers[i].Filter)) return;
             }
             if(program->textures&(1u<<i)) {
-                Ptr<ID3D11ShaderResourceView> v;
-                c->PSGetShaderResources(i,1,&v);
+                const auto& v=inputs.view(i,program->textures);
                 if(refractive && i==10 && v && !(program->cubes&Material::reflection)) {
                     Ptr<ID3D11Resource> res;
                     v->GetResource(&res);

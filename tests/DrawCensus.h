@@ -1,4 +1,7 @@
 #pragma once
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+#include "DrawBindings.h"
+#endif
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <array>
@@ -60,7 +63,11 @@ public:
         if (!vs || gs || hs || ds) return;
         ++simple;
         indices+=n;
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+        const bool ok=drawBindings.observe(c,vs.Get(),rt,z,accept);
+#else
         const bool ok = accept(vs.Get());
+#endif
         if(ok) ++linked;
         if(!details) return;
         Ptr<ID3D11Buffer> buf;

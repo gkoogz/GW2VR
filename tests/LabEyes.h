@@ -241,6 +241,12 @@ class Eyes {
     std::shared_ptr<MaterialLinkCache> programs_=std::make_shared<MaterialLinkCache>();
     std::future<std::unique_ptr<NativeStereo>> pending_;
     std::unique_ptr<NativeStereo> live_, spare_;
+#ifdef GW2VR_MOTION_AUDIT
+    PoseBlend::ActorSlots actorSlots_[2]{};
+#endif
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+    audit::motion::SiblingAudit sibling_;
+#endif
     Sample lighting_,nextLight_;
     study::Recorder record_;
     LitStereo lit_;
@@ -736,6 +742,9 @@ public:
         }
         resetShadows();
         record_.abort();
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+        sibling_.retire();
+#endif
         solid_.Reset();solidView_.Reset();clear_=false;
         live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};markImports_={};
         for(auto& picture:own_) picture={};
@@ -759,6 +768,11 @@ public:
         retired=true;
     }
     StereoPacing::Work::Import takeImport() noexcept {return std::exchange(lastImport_,{});}
+#ifdef GW2VR_MOTION_AUDIT
+    audit::ActorDelta actorDelta(double period) const noexcept {
+        return live_ ? live_->actorDelta(actorSlots_[0]&actorSlots_[1],period) : audit::ActorDelta{};
+    }
+#endif
     bool boomContact() const noexcept {return boomContact_;}
     unsigned lightReuses() const noexcept {
         size_t total=0;
@@ -794,6 +808,9 @@ public:
     }
     bool prepare(ID3D11Device* device,ID3D11DeviceContext* ctx,FrameInfo& fresh,Bridge& bridge,bool lockHeading=true,
                  unsigned cameraOrigin=0,bool preferSubmission=false,bool fullZoom=true) {
+#ifdef GW2VR_MOTION_AUDIT
+        for(auto& slots:actorSlots_) slots.reset();
+#endif
         presentation_.begin();
         panWindow_={};
         importedThisFrame_=replay_=false;
@@ -1362,6 +1379,15 @@ public:
             eye.position[1]+=advance_*(r[7]-.20f*r[4]);
             eye.position[2]-=advance_*(r[8]-.20f*r[5]);
         }
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+        auto* sibling=!displays && audit::motion::siblingLog.take.load()?&sibling_:nullptr;
+        if(sibling) {
+            sibling->begin(ctx,eye,index,w,h,sequence_,lightingGeneration_,pairTime_,lighting_,
+                           !delayed_ && !replay_ && !menuActive_ && mode_==solidSurfaces && hasLighting &&
+                           lighting_.separated && recover_ && dense_);
+            if(!mode_ || !hasLighting)sibling->finish(ctx,false);
+        }
+#endif
 #ifdef GW2VR_MOTION_AUDIT
         if(index==1)audit::motion::setReference(placed_[0],eye);
 #endif
@@ -1409,6 +1435,12 @@ public:
                     // Avoid replaying a second, differently sampled normal
                     // pass for the neutral camera. Keep it for older input.
                     shine.lamps && shine.light && !shine.normals && switches::lightRest.on()?&normals:nullptr);
+#ifdef GW2VR_TEST_SHADE_POOL
+                const auto& work=live_->submission();
+                audit::shadeStats.saves+=work.eyeCopiesSaved;
+                audit::shadeStats.copies+=work.eyeCopies;
+                audit::shadeStats.savedBytes+=4ull*w*h*work.eyeCopiesSaved;
+#endif
                 if(auto* log=ledger::observer)
                     parity_.submit(ctx,log->spatial,log->elapsed(),ledger::View::Desktop,lighting_.info,
                         camera,w,h,lighting_.depth.Get(),lighting_.world.Get(),sourceDepth);
@@ -1419,6 +1451,9 @@ public:
 #endif
                 return LitStereo::ReferenceBuffers(sourceDepth,normals);
             },shine,live_->hasPoseDraws());
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+            if(sibling && ready && captured)sibling->adapted(lighting_);
+#endif
             if(ready && captured && history_) live_->keepPrimaryDepth(lighting_.info.lens);
 #ifdef GW2VR_FRAME_AUDIT
             if(ready) audit_.observeLight(ctx,lit_,lighting_,w,h,shine,live_->refractiveInputs()!=0);
@@ -1472,6 +1507,9 @@ public:
             else if(audit_.cached() && lightingRequest_.rate!=scenery::LightingRate::EveryFrame)
                 lightingRequest_.rate=scenery::LightingRate::Scene;
 #endif
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+            if(sibling)lightingRequest_.rate=scenery::LightingRate::EveryFrame;
+#endif
             if(lightingRequest_.rate==scenery::LightingRate::Adaptive && scenery::LightSchedule::fits(w,h)) {
                 const auto& f=lighting_.info;
                 const auto choice=lightPacing_.begin({lightingRequest_.clock,f.sequence,f.capturedMs,
@@ -1486,6 +1524,7 @@ public:
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr,liveMask,
                        mode_ && hasLighting && lit_.usesTrueLight()?&directions:nullptr);
 #ifdef GW2VR_MOTION_AUDIT
+        actorSlots_[index]=live_->submission().actorSlots;
         const audit::motion::Layers layers{index?0u:audit::motion::Layers::requested.exchange(0)};
         layers.save(ctx,live_->depthView(),"mesh");
 #endif
@@ -1586,10 +1625,23 @@ public:
                                      audit::AvatarTrace::Direct,sequence_);
                 };
 #endif
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+            if(sibling) {
+                const auto& p=live_->submission();
+                sibling->native(ctx,rt,live_->depthView(),directions,p.poseOrdinal,p.refreshed,p.skinUpdates,p.groupMoved);
+            }
+#endif
             const bool keep=primary && lit_.draw(ctx,rt,w,h,eye,lighting_,live_->depthView(),fill,false,fill && soften_,aerial_,solid,
                                                 solid && recover_ ? live_->walkingDepth() : nullptr,dense_,index,layer,
                                                 actorCoverage,liveMask?lightingRequest_:scenery::SceneryLight::Request{},
-                                                directions);
+                                                directions
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+                                                ,sibling
+#endif
+                                                );
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+            if(sibling)sibling->finish(ctx,keep);
+#endif
             const bool full=keep && lit_.denseActive();
 #ifdef GW2VR_MOTION_AUDIT
             layers.save(ctx,live_->depthView(),"lit");

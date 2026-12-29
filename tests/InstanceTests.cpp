@@ -5,6 +5,7 @@
 #include "CalibrationCache.h"
 #include "LitStereo.h"
 #include "WorldSurface.h"
+#include "PlainView.h"
 #include <DirectXMath.h>
 #include "MaterialCapture.h"
 #include "WarpReplay.h"
@@ -748,16 +749,28 @@ void directProjection(Renderer& r) {
 struct Picture {
     ComPtr<ID3D11Texture2D> image,staging;
     ComPtr<ID3D11RenderTargetView> target;
-    Picture(ID3D11Device* device,bool open,UINT w,UINT h) {
+    ComPtr<ID3D11ShaderResourceView> source;
+    Picture()=default;
+    Picture(ID3D11Device* device,bool open,UINT w,UINT h,DXGI_FORMAT neutral=DXGI_FORMAT_UNKNOWN) {
         D3D11_TEXTURE2D_DESC d{};
         d.Width=w;d.Height=h;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
         d.Format=open?DXGI_FORMAT_R8G8B8A8_TYPELESS:DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
         d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
         D3D11_RENDER_TARGET_VIEW_DESC view{};
         view.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;view.ViewDimension=D3D11_RTV_DIMENSION_TEXTURE2D;
-        expect(SUCCEEDED(device->CreateTexture2D(&d,nullptr,&image)) &&
-               SUCCEEDED(device->CreateRenderTargetView(image.Get(),&view,&target)),"Headset picture");
-        d.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
+        if(neutral!=DXGI_FORMAT_UNKNOWN) {
+            const bool old=switches::plainReference.on();
+            expect(LiveSwitch::set("plain-reference",open),"Missing reference switch");
+            const bool ok=makeLightMaterial(device,w,h,neutral,image,source,target);
+            LiveSwitch::set("plain-reference",old);
+            expect(ok,"Lighting reference creation failed");
+            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};source->GetDesc(&srv);
+            target->GetDesc(&view);image->GetDesc(&d);
+            expect(srv.Format==neutral && view.Format==neutral && srv.Texture2D.MipLevels==1 &&
+                   d.Format==(open?withoutType(neutral):neutral),"Lighting reference conversion changed");
+        } else expect(SUCCEEDED(device->CreateTexture2D(&d,nullptr,&image)) &&
+                      SUCCEEDED(device->CreateRenderTargetView(image.Get(),&view,&target)),"Headset picture");
+        d.Format=view.Format;
         d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.BindFlags=0;
         expect(SUCCEEDED(device->CreateTexture2D(&d,nullptr,&staging)),"Headset picture readback");
     }
@@ -769,6 +782,18 @@ struct Picture {
         for(UINT y=0;y<h;++y) std::memcpy(out.data()+size_t(y)*w,static_cast<const BYTE*>(mapped.pData)+y*mapped.RowPitch,w*4);
         ctx->Unmap(staging.Get(),0);
         return out;
+    }
+    static std::vector<uint32_t> readZ(Renderer& r,ID3D11ShaderResourceView* z) {
+        expect(z!=nullptr,"Reference depth not produced");
+        ComPtr<ID3D11Resource> src;z->GetResource(&src);
+        Picture p;
+        expect(SUCCEEDED(src.As(&p.image)),"Reference depth resource");
+        D3D11_TEXTURE2D_DESC d{};p.image->GetDesc(&d);
+        expect(d.Format==DXGI_FORMAT_R32_TYPELESS || d.Format==DXGI_FORMAT_R32_FLOAT,
+               "Unexpected reference depth representation");
+        d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;d.BindFlags=d.MiscFlags=0;
+        expect(SUCCEEDED(r.device->CreateTexture2D(&d,nullptr,&p.staging)),"Reference depth staging");
+        return p.read(r.ctx.Get(),d.Width,d.Height);
     }
 };
 Eye plainEye() {
@@ -819,17 +844,41 @@ void plainTarget(Renderer& r,uint32_t centre) {
     expect(r.native.submission().eyeCopies==0 && r.native.submission().eyeCopiesSaved==1 &&
            open.read(r.ctx.Get(),width,height)==b,"The plain view did not come back");
 }
+void plainReference(Renderer& r,UINT w,UINT h) {
+    const auto eye=plainEye();
+    for(auto format:{DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,DXGI_FORMAT_B8G8R8A8_UNORM_SRGB}) {
+        Picture fixed(r.device.Get(),false,w,h,format),open(r.device.Get(),true,w,h,format);
+        std::vector<uint32_t> color,z;
+        for(int i=0;i<3;++i) {
+            Picture& p=i?open:fixed;
+            LiveSwitch::set("plain-view",i!=2);
+            auto* depth=r.native.drawReference(r.ctx.Get(),p.target.Get(),w,h,eye,nullptr);
+            LiveSwitch::set("plain-view",true);
+            const auto& stats=r.native.submission();
+            expect(stats.eyeCopies==unsigned(i!=1) && stats.eyeCopiesSaved==unsigned(i==1),"Unexpected reference copy count");
+            if(!i) {
+                color=p.read(r.ctx.Get(),w,h);z=Picture::readZ(r,depth);
+                expect(std::any_of(color.begin(),color.end(),[&](auto v){return v!=color.front();}) &&
+                       std::any_of(z.begin(),z.end(),[&](auto v){return v!=z.front();}),"Empty reference test");
+            } else {
+                expect(color==p.read(r.ctx.Get(),w,h),"Changed neutral material pixels");
+                expect(z==Picture::readZ(r,depth),"Changed reference depth");
+            }
+        }
+    }
+}
 // Real GPU, real size: what one pass of one eye costs either way. The
 // fixture has a single draw, so the difference is the copy and nothing else.
-void plainCost(Renderer& r) {
-    constexpr UINT side=3036;
+void plainCost(Renderer& r,UINT side=3036,bool reference=false) {
     auto draw=fixture(false);
     SurfaceMesh mesh;
     replaySnapshots({draw},&mesh);
     draw.displayEncoded=true;
     r.native.init(r.device.Get(),{draw},mesh);
     expect(r.native.count()==1 && !r.native.failed(),"Encoded material rejected");
-    Picture fixed(r.device.Get(),false,side,side),open(r.device.Get(),true,side,side);
+    if(reference)plainReference(r,side,side);
+    const auto format=reference?DXGI_FORMAT_R8G8B8A8_UNORM_SRGB:DXGI_FORMAT_UNKNOWN;
+    Picture fixed(r.device.Get(),false,side,side,format),open(r.device.Get(),true,side,side,format);
     ComPtr<ID3D11Query> clock,from,to;
     D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP_DISJOINT};
     expect(SUCCEEDED(r.device->CreateQuery(&q,&clock)),"GPU clock");
@@ -840,7 +889,10 @@ void plainCost(Renderer& r) {
     auto timed=[&](Picture& p) {
         r.ctx->Begin(clock.Get());
         r.ctx->End(from.Get());
-        for(unsigned i=0;i<passes;++i) r.native.draw(r.ctx.Get(),p.target.Get(),side,side,eye,false,true,false,true);
+        for(unsigned i=0;i<passes;++i) {
+            if(reference)r.native.drawReference(r.ctx.Get(),p.target.Get(),side,side,eye,nullptr);
+            else r.native.draw(r.ctx.Get(),p.target.Get(),side,side,eye,false,true,false,true);
+        }
         r.ctx->End(to.Get());
         r.ctx->End(clock.Get());
         r.ctx->Flush();
@@ -859,15 +911,16 @@ void plainCost(Renderer& r) {
     timed(fixed);timed(open); // first use
     std::vector<double> a,b;
     for(unsigned i=0;i<rounds;++i) {
-        const double x=timed(fixed),y=timed(open);
+        double x,y;
+        if(i%2){y=timed(open);x=timed(fixed);}else{x=timed(fixed);y=timed(open);}
         if(x>0 && y>0) {a.push_back(x);b.push_back(y);}
     }
     expect(a.size()>=3,"The GPU clock was interrupted too often");
     std::sort(a.begin(),a.end());std::sort(b.begin(),b.end());
     // Bytes in the two pictures after the last pass.
     const bool same=fixed.read(r.ctx.Get(),side,side)==open.read(r.ctx.Get(),side,side);
-    std::printf("One solid pass of one eye at %u px, GPU ms, median / cheapest of %u rounds. Scratch and copy %.3f / %.3f, "
-                "drawn into the picture %.3f / %.3f. Same bytes %s.\n",side,unsigned(a.size()),a[a.size()/2],a[0],
+    std::printf("%s at %u px, GPU ms, median / cheapest of %u rounds. Scratch and copy %.3f / %.3f, "
+                "drawn into the picture %.3f / %.3f. Same bytes %s.\n",reference?"Light reference":"One solid pass of one eye",side,unsigned(a.size()),a[a.size()/2],a[0],
                 b[b.size()/2],b[0],same?"yes":"NO");
     expect(same,"The two ways left different pictures");
 }
@@ -921,6 +974,7 @@ void replay(Renderer& r,bool nearLast) {
     r.verify(-1,false,mid);
     r.verify(1,false,mid);
     plainTarget(r,mid);
+    plainReference(r,width,height);
     refusedPicture(r);
     std::puts("PASS: a picture the card refused is asked for again after a while.");
     draw.instances.pop_back();
@@ -944,6 +998,13 @@ int main(int argc,char** argv) try {
         positionTextures(gpu);
         directProjection(gpu);
         expect(gpu.device->GetDeviceRemovedReason()==S_OK,"Lost position map device");
+        return 0;
+    }
+    if(argc==2 && !std::strcmp(argv[1],"--reference-hardware")) {
+        Renderer gpu(D3D_DRIVER_TYPE_HARDWARE);
+        if(!gpu.device)return 77;
+        for(UINT n:{1821u,3036u})plainCost(gpu,n,true);
+        expect(gpu.device->GetDeviceRemovedReason()==S_OK,"Lost reference device");
         return 0;
     }
     if(argc==2 && !std::strcmp(argv[1],"--plain-hardware")) {

@@ -1,0 +1,69 @@
+# Lighting only the changes
+
+The opportunity is an extra animation sample from an existing world. A new game scene still needs its own materials and lighting. A sibling uses the same source camera, stereo view and light data, and the newer actor pose. It keeps the regular depth and ownership tests and reruns particles, glass, overlays and final head tracking. Never reuse colors from the other eye.
+
+## Offline test
+
+`SparseLightCost --gpu --sparse-auto 18 0` uses a saved eye and makes synthetic changes to the input, including moving an occluder away from visible background. Enable `GW2VR_SPARSE_STRESS=1` to include distributed and full-screen damage. Both full and partial passes use the same shader programs, independent GPU timestamps and a pixel-by-pixel comparison of RGBA and D32. The GPU finds changes from the original and modified input. Rendering does not need CPU readback. The lab reads the result afterward to check correctness.
+
+At 1821 square pixels, with recorded incident light, across eight recorded views and eight edits each, 64/64 cases matched. Medians in milliseconds for a single lighting stage follow. These include parent copies, detection, selective shading, and resolve. The timings exclude geometry, transport and composition into a headset.
+
+| Change | Full | Partial | Median speed ratio |
+| --- | ---: | ---: | ---: |
+| None | 1.804 | 0.478 | 3.74 |
+| Crossing actor | 1.931 | 0.948 | 1.98 |
+| Crossing plus edits | 1.961 | 0.994 | 1.86 |
+| Distant edits | 1.877 | 1.018 | 1.78 |
+| 221 scattered changes | 1.891 | 2.317 | 0.82 |
+| Fast crossing | 1.997 | 1.358 | 1.45 |
+| Full surface | 1.913 | 2.321 | 0.82 |
+| Direction only | 1.898 | 0.578 | 3.29 |
+
+Two 3036-square captures had no matching incident-light file. Using their available light inputs gave another 14/14 exact cases, 1.43× for crossing, 0.68× for scattered changes. GPU detection took around 0.10 ms and 0.25 ms respectively at the two sizes. One early 24-pixel expansion experiment missed a one-code-value color difference in a single pixel. A 64-pixel expansion and a 32-pixel shading halo passed the recordings. Those margins still cannot bound a shader lookup that can read across the screen.
+
+
+## Did the animation trials give us enough reuse?
+
+[SiblingAudit](../tests/SiblingAudit.h) tested four live pans at 60%, 80 Hz and 1821 square. A repeated scene means the same captured world is available, even though the new pose and the camera can differ. Count the actual cases in which the camera still matches. Never change the view to increase the hit rate.
+
+* The GPU worker issued 4,324 stereo pairs. 1,219 repeated the scene. 617, or **14.27% of all pairs**, naturally had the same view as their parent.
+* Sampling every seventh scene gave 137 paired comparisons. Of these, 99 were natural and 38 were deliberate fixed-eye controls. The controls demonstrate what happens at one camera and do not count as opportunities in gameplay.
+* In natural samples, the median area touched by a tile neighborhood around the changed inputs after recovery was 4.12% of the picture, p95 13.03%. All differences in the checked images fell within that expansion. Only 64 pairs additionally had a changed pose, changed native inputs and identical supporting state. Quality gates can only reduce the available reuse.
+* These counters are gathered with direct lighting forced for validation. Use them only to establish eligibility under these test conditions.
+
+Use [SiblingTiming](../tools/SiblingTiming.py) to distinguish natural, forced, unavailable and incomplete samples, with paired ownership and light checks. Leave the camera control arm out of speed comparisons.
+
+## Remote reads matter
+
+A small local change can affect distant output through a rejected depth probe. The more conservative `--sparse-recover` trial performs complete recovery and includes every potentially affected residual tile. For a crossing actor, the median went from 1.902 to 2.432 ms. Over a million extra pixels were marked in these tests. Reject this route.
+
+A separate `--sparse-taps` trial records which distant bins the shader actually probes. The parent must collect its dependencies before knowing whether a matching follow-up frame will arrive. Compare both full parent and follow-up outputs against the original shader, including the changes in the dependency traces. The table charges the parent overhead once per two renders of a single eye. It excludes every non-lighting stage. All 78 cases passed the color, depth and trace gates. Values below are medians across the eight incident-light images at 1821 square.
+
+| Change | Full first (ms) | Traced first (ms) | Full follow-up (ms) | Partial follow-up (ms) | Combined speed ratio |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| None | 1.843 | 2.154 | 1.844 | 0.535 | 1.370 |
+| Crossing actor | 1.821 | 2.122 | 1.897 | 1.216 | 1.096 |
+| Crossing and edits | 1.832 | 2.137 | 1.909 | 1.373 | 1.064 |
+| Fast crossing | 1.845 | 2.133 | 1.940 | 1.487 | 1.024 |
+| Scattered edits | 1.830 | 2.130 | 1.837 | 1.846 | 0.926 |
+| Entire surface | 1.843 | 2.140 | 1.847 | 2.890 | 0.733 |
+
+In a simple cost model each processed view either pays 0.301 ms to record dependencies or saves 0.681 ms as a matched crossing update. The break-even match fraction is 0.301 / (0.301 + 0.681), about 31%. Even the unchanged case would need about 19%. The observed 14% does not meet either threshold. The measurements come from different scenes, so this model is limited to planning future experiments.
+
+Do not enable this technique globally. A viable future application needs to know at preparation time that a follow-up will actually use the same eye, camera, pose family and original lighting, and must preserve the correct displayed head pose. An alternative is a lower-cost way to identify dependencies without adding work on the first picture.
+
+## Reproducing the partial-lighting comparisons
+
+Use the standalone `SparseLightCost` target in a compatible private recording directory. It uses no live game inputs or player build settings. Use the storage preflight in [RecordingStorage](RecordingStorage.md) and retain only numeric output.
+
+```powershell
+$env:GW2VR_COST_INCIDENT="1"
+$env:GW2VR_SPARSE_STRESS="1"
+$env:GW2VR_SPARSE_GUARD="64"
+$env:GW2VR_SPARSE_HALO="32"
+& $program --gpu --sparse-auto 18 0
+& $program --gpu --sparse-recover 18 0
+& $program --gpu --sparse-taps 20 0
+```
+
+Remove the incident flag for captures with no matching incident record. Do not combine with a forced scaling, history or different camera. The experiments are offline only. A nonzero comparison count disqualifies that change even if timing improved.

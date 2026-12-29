@@ -29,6 +29,12 @@
 #include "SceneryLight.h"
 #include "HiddenJoin.h"
 #include "SkyEdge.h"
+#ifdef GW2VR_TEST_SHADE_POOL
+#include "ShadePool.h"
+#endif
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+#include "SiblingAudit.h"
+#endif
 #include <memory>
 #include <new>
 #include <algorithm>
@@ -167,7 +173,25 @@ private:
         LensBands mask;
     } cover_[2];
     unsigned activeCover_=2;
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+public:
+    // Private LightingCost probe, armed for one offline draw at a time.
+    static constexpr const char* sparseShaderSource() {return code_;}
+    struct SparseProbe {
+        virtual void recovered(ID3D11DeviceContext*,ID3D11ShaderResourceView*,bool,const void*,UINT)=0;
+        virtual bool shade(ID3D11DeviceContext*)=0;
+        virtual void lit(ID3D11DeviceContext*,ID3D11DepthStencilView*,UINT,bool)=0;
+    };
+    SparseProbe* sparseProbe{};
+private:
+#endif
     void shadeEye(ID3D11DeviceContext* ctx) const noexcept {
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+        if(sparseProbe && sparseProbe->shade(ctx)) {
+            ctx->VSSetShader(vs_.Get(),nullptr,0);
+            return;
+        }
+#endif
         if(activeCover_>1){ctx->Draw(3,0);return;}
         auto* data=cover_[activeCover_].gpu.Get();
         ctx->VSSetShader(lensVS_.Get(),nullptr,0);
@@ -259,6 +283,9 @@ private:
         ComPtr<ID3D11Buffer> constants;
         bool attempted{};
     } shine_;
+#ifdef GW2VR_TEST_SHADE_POOL
+    audit::ShadePool shadePool_;
+#endif
     ComPtr<ID3D11Texture2D> materialCopy_;
     bool cheapCorners_{}; // the far corners of this pair get the cheap light (CornerLight.h)
     ComPtr<ID3D11ShaderResourceView> materialSRV_,gainSRV_,ambientSRV_,receiverSRV_;
@@ -4093,12 +4120,9 @@ public:
     void retainNeutral() noexcept {
         if(neutralPair_.unavailable || !materialCopy_) return;
         if(!neutralPair_.image) {
-            D3D11_TEXTURE2D_DESC d{};
-            materialCopy_->GetDesc(&d);
             ComPtr<ID3D11Texture2D> other;
-            if(FAILED(device_->CreateTexture2D(&d,nullptr,&other)) ||
-               FAILED(device_->CreateShaderResourceView(other.Get(),nullptr,&neutralPair_.view)) ||
-               FAILED(device_->CreateRenderTargetView(other.Get(),nullptr,&neutralPair_.target))) {
+            if(!makeLightMaterial(device_.Get(),materialWidth_,materialHeight_,materialFormat_,
+                    other,neutralPair_.view,neutralPair_.target)) {
                 neutralPair_={};neutralPair_.unavailable=true;
                 return;
             }
@@ -4276,9 +4300,7 @@ public:
         ComPtr<ID3D11Texture2D> texture;
         ComPtr<ID3D11ShaderResourceView> material,view;
         ComPtr<ID3D11RenderTargetView> target,materialTarget;
-        if(FAILED(device_->CreateTexture2D(&d,nullptr,&texture)) ||
-           FAILED(device_->CreateRenderTargetView(texture.Get(),nullptr,&materialTarget)) ||
-           FAILED(device_->CreateShaderResourceView(texture.Get(),nullptr,&material))) return false;
+        if(!makeLightMaterial(device_.Get(),w,h,fmt,texture,material,materialTarget))return false;
         d.Width=(w+tileSize-1)/tileSize;d.Height=(h+tileSize-1)/tileSize;
         d.Format=DXGI_FORMAT_R16G16B16A16_FLOAT;
         ComPtr<ID3D11Texture2D> tiles,ambient,receiver;
@@ -4308,6 +4330,9 @@ public:
         ID3D11RenderTargetView* targets[]={gainRT_.Get(),ambientRT_.Get(),receiverRT_.Get()};
         ctx->OMSetRenderTargets(3,targets,nullptr);
         ctx->PSSetShader(gainPS_.Get(),nullptr,0);
+#ifdef GW2VR_TEST_GAIN_COST
+        audit::probeGain(ctx,code_);
+#endif
         ctx->Draw(3,0);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
     }
@@ -4641,7 +4666,14 @@ private:
         if(!shine_.adjust) return false;
         ComPtr<ID3D11ShaderResourceView> lit;
         ComPtr<ID3D11UnorderedAccessView> output;
+#ifdef GW2VR_TEST_SHADE_POOL
+        audit::ShadeStats::Clock allocate(audit::shadeStats.clock,audit::shadeStats.adaptUs);
+        if(!shadePool_.acquire(ctx,device_.Get(),f.width,f.height,audit::ShadePool::World,lit,output) &&
+           !incidentTexture(device_.Get(),f.width,f.height,lit,output)) return false;
+        allocate.stop();
+#else
         if(!incidentTexture(device_.Get(),f.width,f.height,lit,output)) return false;
+#endif
         const Model model{sample.field,sample.center};
         ctx->UpdateSubresource(shine_.constants.Get(),0,nullptr,&model,0,0);
         ctx->CSSetShader(shine_.adjust.Get(),nullptr,0);
@@ -5081,6 +5113,9 @@ public:
                     srgb.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;srgb.Texture2D.MipLevels=1;
                     srgb.Format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
                     device_->CreateShaderResourceView(image.Get(),&srgb,&reference_.decoded);
+#ifdef GW2VR_TEST_SHADE_POOL
+                    shadePool_.alias(image.Get(),reference_.decoded.Get());
+#endif
                 }
             }
         }
@@ -5358,7 +5393,13 @@ public:
         }
         ComPtr<ID3D11ShaderResourceView> result[4];
         ComPtr<ID3D11UnorderedAccessView> outputs[4];
+#ifdef GW2VR_TEST_SHADE_POOL
+        audit::ShadeStats::Clock allocate(audit::shadeStats.clock,audit::shadeStats.separateUs);
+#endif
         for(unsigned i=0;i<4;++i) {
+#ifdef GW2VR_TEST_SHADE_POOL
+            if(i<3 && shadePool_.acquire(ctx,device_.Get(),f.width,f.height,i,result[i],outputs[i]))continue;
+#endif
             if(!i && incidentTexture(device_.Get(),f.width,f.height,result[0],outputs[0])) continue;
             D3D11_TEXTURE2D_DESC d{};
             d.Width=f.width;d.Height=f.height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
@@ -5370,6 +5411,9 @@ public:
                FAILED(device_->CreateUnorderedAccessView(tex.Get(),nullptr,&outputs[i])) ||
                FAILED(device_->CreateShaderResourceView(tex.Get(),nullptr,&result[i]))) return false;
         }
+#ifdef GW2VR_TEST_SHADE_POOL
+        allocate.stop();
+#endif
         Constants data{{},{},f.zFar,{},{f.lens.tanX,f.lens.tanY},{},f.width,f.height,0,1,{},0};
         if(native) {
             if(!surface || format(native,f.width,f.height)!=DXGI_FORMAT_R32_FLOAT) return false;
@@ -6111,7 +6155,11 @@ public:
               bool shadeUnmatched=false,bool extendSky=false,bool aerial=false,bool holesOnly=false,
               ID3D11DepthStencilView* recover=nullptr,bool dense=true,unsigned eyeIndex=2,
               Layer layer=Layer::Combined,PoseCoverage actors={},scenery::SceneryLight::Request cadence={},
-              ID3D11ShaderResourceView* directions=nullptr) {
+              ID3D11ShaderResourceView* directions=nullptr
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+              ,audit::motion::SiblingAudit* sibling=nullptr
+#endif
+              ) {
 #ifdef GW2VR_FRAME_AUDIT
         lastLightAction=0;
 #endif
@@ -6292,6 +6340,13 @@ public:
             ctx->OMSetDepthStencilState(nullptr,0);
             recover=nullptr; // Use the older grid only as a fallback.
         }
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+        if(sibling)sibling->resolved(ctx,targetResource.Get(),eyeDepth,scatter?candidateView_.Get():nullptr);
+#endif
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+        if(sparseProbe)sparseProbe->recovered(ctx,scatter?candidateView_.Get():nullptr,
+                                              planes && reference_.trueLight,&data,sizeof(data));
+#endif
         lab::eyeMark(6+7*eyeIndex);
         ctx->PSSetShaderResources(0,3,input);
         if(dome_.active) {
@@ -6429,6 +6484,9 @@ public:
         // nearly the whole eye a second time.
         auto* const leading=!carryLight?nullptr:before?opaqueFirstPS_.Get():firstPS_.Get();
         const bool halves=!memory && carryLight && planes && eyeIndex<2 && prepareHalves(w,h);
+#if defined(GW2VR_TEST_SIBLING_AUDIT) || defined(GW2VR_TEST_SPARSE_LIGHT)
+        bool newHalf=false,readHalf=false,twoPass=false;
+#endif
         if(halves) {
             auto& side=halves_.side[eyeIndex];
             Memory::Constants kept{};
@@ -6451,6 +6509,9 @@ public:
                 estimateUse.count(scene,!fresh,2*57.29578f*std::acos(turned));
             }
             if(!fresh) {
+#if defined(GW2VR_TEST_SIBLING_AUDIT) || defined(GW2VR_TEST_SPARSE_LIGHT)
+                newHalf=true;
+#endif
                 auto& old=halves_.spare;
                 const bool guide=switches::surfaceGuide.on() && old.depth && side.prior && side.layer==layer &&
                                    side.eye.left==eye.left && side.eye.right==eye.right &&
@@ -6487,6 +6548,9 @@ public:
                 side.layer=layer;side.eye=eye;side.info=f;side.known=true;
             }
             if(recall(f,side,halves_.across(),halves_.down(),kept)) {
+#if defined(GW2VR_TEST_SIBLING_AUDIT) || defined(GW2VR_TEST_SPARSE_LIGHT)
+                readHalf=true;
+#endif
                 kept.reuse=1;kept.spare[2]=float(halves_.step);
                 ctx->UpdateSubresource(halves_.constants.Get(),0,nullptr,&kept,0,0);
                 ctx->PSSetConstantBuffers(1,1,halves_.constants.GetAddressOf());
@@ -6499,6 +6563,9 @@ public:
         }
         scenery::SceneryLight::Work sceneryWork;
         if(auto* rest=restFor(rt,leading)) {
+#if defined(GW2VR_TEST_SIBLING_AUDIT) || defined(GW2VR_TEST_SPARSE_LIGHT)
+            twoPass=true;
+#endif
             if(cadence.rate!=scenery::LightingRate::EveryFrame && !memory && planes && !recover && linear_ &&
                !steady && !mask && !borrowed && !shadeUnmatched && eyeIndex<2) {
                 const unsigned path=(before?1u:0u)|(scatter?2u:0u)|(soften?4u:0u)|(lamps?8u:0u)|
@@ -6529,6 +6596,24 @@ public:
         } else {sceneryLight_.invalidate();shadeEye(ctx);}
 #ifdef GW2VR_FRAME_AUDIT
         lastLightAction=unsigned(sceneryWork.plan.action);
+#endif
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+        if(sibling) {
+            const UINT path=(before?1u:0u)|(lamps?2u:0u)|(halves?4u:0u)|(tagged?8u:0u)|
+                            (steady?16u:0u)|(marks?32u:0u)|(readHalf?64u:0u)|(twoPass?128u:0u);
+            sibling->lit(ctx,targetResource.Get(),data,path,
+                         carryLight && scatter && planes && !memory && activeCover_>=2 &&
+                         !sceneryWork.plan.read() && !sceneryWork.record(),newHalf);
+        }
+#endif
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+        if(sparseProbe) {
+            const UINT path=(before?1u:0u)|(lamps?2u:0u)|(halves?4u:0u)|(tagged?8u:0u)|
+                            (steady?16u:0u)|(marks?32u:0u)|(readHalf?64u:0u)|(twoPass?128u:0u);
+            sparseProbe->lit(ctx,twoPass?restDepth_.Get():nullptr,path,
+                             carryLight && scatter && planes && !memory && !newHalf && !tagged &&
+                             activeCover_>=2 && !sceneryWork.plan.read() && !sceneryWork.record());
+        }
 #endif
         if(sceneryWork.record()) {
             // Before pose lighting, sky repair, refraction, effects, UI,

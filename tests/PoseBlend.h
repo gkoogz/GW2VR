@@ -3,6 +3,9 @@
 #include "Stride.h"
 #include "PoseContinuity.h"
 #include "LiveSwitch.h"
+#ifdef GW2VR_MOTION_AUDIT
+#include "ActorDelta.h"
+#endif
 #include <bitset>
 #include <cmath>
 
@@ -345,6 +348,69 @@ public:
         return true;
     }
     bool between() const noexcept {return blending() && shown_<1;}
+#ifdef GW2VR_MOTION_AUDIT
+    using ActorSlots=std::bitset<slots>;
+    // Advance the existing endpoints on paper. Do not step the real blend,
+    // acquire a new sample, touch the seat, or duplicate the pose buffers.
+    void actorDelta(audit::ActorDelta& out,unsigned slot,const AnimationFrame& frame,unsigned base,
+                    const Slice& placed,double clock,double period) const noexcept {
+        if(goal_.get()!=&frame || scene_!=base || !between() || !slot || slot>=slots) return;
+        const auto& p=parts_[slot];
+        if(!p.blend || p.row<0 || 16u*unsigned(p.row)+64>p.bytes ||
+           placed.bytes!=p.bytes || uint64_t(p.first)+p.bytes>from_.size()) return;
+        const auto& row=source(frame,base,slot);
+        if(!row.valid(frame.data.size(),p.bytes)) return;
+        const auto piece=pieceOf_[slot];
+        if(p.vertexBytes && (!piece || piece>layouts_.size() || row.vertexBytes!=p.vertexBytes ||
+           placed.vertexBytes!=p.vertexBytes || !row.verticesFit(frame.vertices.size()) ||
+           uint64_t(p.vertexFirst)+p.vertexBytes>vertices_.size())) return;
+        ++out.gliding;
+        const float t[]{shown_,progress(clock+period),progress(clock+2*period)};
+        if(!(t[2]>t[0])) return;
+        // Bit i means different output bytes on interval i. Jumping to the
+        // exact goal at t=1 follows AnimationPair::upload. Packed flags that
+        // always take the newest value do not count as movement.
+        const unsigned possible=(t[1]>t[0]?1u:0u)|(t[2]>t[1]?2u:0u);
+        const auto compare=[&](const uint8_t* a,const uint8_t* b,size_t n,bool xyz) noexcept {
+            if(!std::memcmp(a,b,n)) return 0u;
+            uint8_t samples[3][64];
+            for(unsigned k=0;k<3;++k) {
+                if(t[k]>=1) std::memcpy(samples[k],b,n);
+                else if(xyz) mixVertices(samples[k],a,b,12,{12,0},t[k]);
+                else mix(samples[k],a,b,n,t[k]);
+            }
+            unsigned changed=0;
+            for(unsigned k=0;k<2;++k) if(t[k+1]>t[k] && std::memcmp(samples[k],samples[k+1],n))
+                changed|=1u<<k;
+            return changed;
+        };
+        const auto* a=from_.data()+p.first;
+        const auto* b=frame.data.data()+row.first;
+        const size_t clip=16u*unsigned(p.row);
+        const auto constants=[&](size_t start,size_t end,unsigned changed) noexcept {
+            for(size_t i=start;i<end && changed!=possible;i+=64)
+                changed|=compare(a+i,b+i,std::min<size_t>(64,end-i),false);
+            return changed;
+        };
+        const unsigned nonClip=constants(clip+64,p.bytes,constants(0,clip,0));
+        unsigned xyz=0;
+        if(p.vertexBytes) {
+            const auto [stride,offset]=layouts_[piece-1];
+            if(stride>=12 && offset<=stride-12)
+                for(size_t v=offset;v+12<=p.vertexBytes && xyz!=possible;v+=stride)
+                    xyz|=compare(vertices_.data()+p.vertexFirst+v,
+                                 frame.vertices.data()+row.vertexOffset+v,12,true);
+        }
+        const unsigned changed=constants(clip,clip+64,nonClip|xyz);
+        for(unsigned k=0;k<2;++k) if(changed&(1u<<k)) {
+            auto& step=out.step[k];
+            if(lane_==AnimationFeed::Lane::Player) ++step.player;
+            else ++step.other;
+            step.nonClip+=(nonClip>>k)&1u;
+            step.xyz+=(xyz>>k)&1u;
+        }
+    }
+#endif
     // "between" applies to an entire feed. Many slots do not have a
     // previous pose at all, or have the very same bytes at both ends.
     bool changes(unsigned slot,const uint8_t* latest,UINT bytes) const noexcept {

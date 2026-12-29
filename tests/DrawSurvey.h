@@ -18,6 +18,7 @@
 #include "WorldObserver.h"
 #ifdef GW2VR_MOTION_AUDIT
 #include "MotionCoverage.h"
+#include "CollectionCost.h"
 #endif
 #include "HudQuads.h"
 #include "PanelCapture.h"
@@ -178,6 +179,7 @@ struct Command {
     vr::ledger::Observer* sink{};
 #ifdef GW2VR_MOTION_AUDIT
     ID3D11DeviceContext* probe{};
+    vr::audit::CollectionCost::Timer time;
     ~Command() {
         if(probe) {Drawing scope;vr::audit::motion::coverageSeries.current().submitted(probe);}
     }
@@ -185,6 +187,9 @@ struct Command {
     Command(ID3D11DeviceContext* c,UINT n,bool indexed,bool instanced) noexcept {
         auto* log=vr::ledger::observer;
 #ifdef GW2VR_MOTION_AUDIT
+        using Cost=vr::audit::CollectionCost;
+        if(Cost::sampling() && n && !inDraw && c==arming.load() && GetCurrentThreadId()==renderThread)
+            time.command(phase==Phase::Color ? Cost::Color : phase==Phase::WaitingForDepth ? Cost::Wait : Cost::Idle);
         if(!log && n && !inDraw && phase==Phase::Color &&
            c==arming.load() && GetCurrentThreadId()==renderThread) {
             Drawing scope;
@@ -204,14 +209,23 @@ struct Command {
         id=log->classify(c,indexed,instanced,sampled);
         if(id) sink=log;
     }
-    void finish() noexcept {if(sink) sink->record(id,sampled);}
+    void finish() noexcept {
+#ifdef GW2VR_MOTION_AUDIT
+        time.finish();
+#endif
+        if(sink) sink->record(id,sampled);
+    }
 #else
     Command(ID3D11DeviceContext*,UINT,bool,bool) noexcept {}
     void finish() noexcept {}
 #endif
 };
 // DrawCensus already checks the full viewport, RT0, DSV and vertex stages.
-inline bool eligibleSceneDraw(ID3D11DeviceContext* c,vr::OverlayBlend& overlay) noexcept {
+inline bool eligibleSceneDraw(ID3D11DeviceContext* c,vr::OverlayBlend& overlay
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+                              ,vr::DrawBindings::Invocation* checked=nullptr
+#endif
+                              ) noexcept {
     overlay=vr::OverlayBlend::None;
     auto& gate=graphics().batch.overlays();
     ComPtr<ID3D11DepthStencilState> depth;
@@ -223,9 +237,20 @@ inline bool eligibleSceneDraw(ID3D11DeviceContext* c,vr::OverlayBlend& overlay) 
         depth->GetDesc(&state);
         if(!state.DepthEnable || (!gate.enabled && state.DepthWriteMask!=D3D11_DEPTH_WRITE_MASK_ALL)) return false;
     } // The default state enables depth testing and writes.
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+    ComPtr<ID3D11RenderTargetView> heldTarget;
+    ComPtr<ID3D11DepthStencilView> heldDepth;
+    const bool borrow=checked && checked->current(c);
+    if(borrow) ++checked->targets;
+    else c->OMGetRenderTargets(1,&heldTarget,gate.enabled ? heldDepth.GetAddressOf() : nullptr);
+    const auto& rt=borrow ? checked->target : heldTarget;
+    // Gate disabled used to request only RT0. Do not reveal a DSV then.
+    const auto& z=borrow && gate.enabled ? checked->depth : heldDepth;
+#else
     ComPtr<ID3D11RenderTargetView> rt;
     ComPtr<ID3D11DepthStencilView> z;
     c->OMGetRenderTargets(1,&rt,gate.enabled ? z.GetAddressOf() : nullptr);
+#endif
     if(!rt) return false;
     D3D11_RENDER_TARGET_VIEW_DESC view{};
     rt->GetDesc(&view);
@@ -234,6 +259,12 @@ inline bool eligibleSceneDraw(ID3D11DeviceContext* c,vr::OverlayBlend& overlay) 
     c->PSGetShader(&ps,nullptr,nullptr);
     if(!ps) return false;
     if(state.DepthWriteMask==D3D11_DEPTH_WRITE_MASK_ALL) {
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+        if(borrow) {
+            checked->pixel=std::move(ps);
+            checked->format=view.Format;
+        }
+#endif
         gate.observe(rt.Get(),z.Get());
 #ifdef GW2VR_LAB
         if(z) graphics().batch.observeOpaque(rt.Get());
@@ -421,14 +452,27 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
 #endif
         bool strip=false;
         constexpr bool descriptors=surveyDescriptors;
-        graphics().probe.inspect(c,n,first,base,[&](ID3D11VertexShader* vs){
+        graphics().probe.inspect(c,n,first,base,[&](ID3D11VertexShader* vs
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+                ,vr::DrawBindings::Invocation* checked
+#endif
+                ){
             vr::OverlayBlend overlay{};
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+            if(!eligibleSceneDraw(c,overlay,checked)) { ++rejectedState; return false; }
+            if(checked) checked->admitted=true;
+#else
             if(!eligibleSceneDraw(c,overlay)) { ++rejectedState; return false; }
+#endif
             ++eligible;
             if(copies) ++eligibleInstanced;
             if(afterOpaque) ++late;
             const auto before=graphics().batch.overlays().staged;
-            try { graphics().batch.sample(c,vs,n,first,base,copies,start,overlay,false,{},{direct,strip}); }
+            try { graphics().batch.sample(c,vs,n,first,base,copies,start,overlay,false,{},{direct,strip}
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+                    ,checked
+#endif
+                    ); }
             catch(...) { ++captureErrors; }
             staged=graphics().batch.overlays().staged!=before;
             // A verified depth writer cannot also enter the read-only
@@ -651,6 +695,9 @@ inline bool start(ID3D11Device* dev, IDXGISwapChain* swap,bool requireCalibratio
     height=h;
     phase=Phase::Pending;
     arming.store(ctx.Get());
+#ifdef GW2VR_MOTION_AUDIT
+    vr::audit::CollectionCost::resetWindow();
+#endif
 #ifdef GW2VR_TEST_WRITES
     vr::texture::start(ctx.Get());
 #endif
@@ -702,6 +749,9 @@ inline void poll() {
         // next PostRender still disarms the marker and all state inspection.
         phase=phase==Phase::Pending?Phase::WaitingForDepth:Phase::Off;
         if(phase==Phase::WaitingForDepth) ++intervals;
+#ifdef GW2VR_MOTION_AUDIT
+        vr::audit::collectionCost.nextPost();
+#endif
     }
 }
 inline void stop(bool unloading=true) {

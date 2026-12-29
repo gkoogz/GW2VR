@@ -11,6 +11,9 @@
 #include "WorldBudget.h"
 #include "WorldStereo.h"
 #include "WorldPace.h"
+#ifdef GW2VR_MOTION_AUDIT
+#include "PairRoom.h"
+#endif
 #include "host/SystemD3D.h"
 #include <atomic>
 #include <chrono>
@@ -70,6 +73,9 @@ struct WorldPair {
     double started{};
     double captured{};    // when a live scene was captured, on the clock of started
     StereoPacing::Work::Import packet{}; // measurements of exactly this pair
+#ifdef GW2VR_MOTION_AUDIT
+    audit::ActorDelta actorDelta{};
+#endif
 };
 
 class WorldThread {
@@ -322,6 +328,7 @@ private:
         WorldPace pace;
 #ifdef GW2VR_MOTION_AUDIT
         FreshPace fresh;
+        audit::PairRoom timing;
         bool extended=false;
 #endif
         struct Finish {
@@ -360,6 +367,9 @@ private:
                 const auto hr=ctx->GetData(done.Get(),&yes,sizeof yes,D3D11_ASYNC_GETDATA_DONOTFLUSH);
                 if(FAILED(hr))check(hr,"Finish world pair");
                 if(hr==S_OK) {
+#ifdef GW2VR_MOTION_AUDIT
+                    timing.complete(now);
+#endif
                     const float took=float(now-started);
                     latency=latency?latency*.8f+took*.2f:took;
                     pairs.ready(unsigned(flying));
@@ -381,19 +391,30 @@ private:
 #ifdef GW2VR_MOTION_AUDIT
             // Recheck on every wake, including pressure or a zone change
             // between scheduling a pair and the builder finishing it.
-            if(!audit::motion::freshPace || !early || lab::failed)fresh.reset();
+            if(!early || lab::failed)fresh.reset();
             if(extended && !fresh.valid(now,q.info.generation,q.periodMs)) {
                 extended=false;first=due;
             }
+            bool shifted=false;
 #endif
             const auto turn=WorldPace::turn(now,first,due,wanted && q.tick!=used && flying<0,early,
-                [&]{return eyes.packetReady();});
+                [&] {
+                    if(eyes.packetReady())return true;
+#ifdef GW2VR_MOTION_AUDIT
+                    shifted=audit::pairTotals.head && !lab::failed &&
+                        timing.eligible(now,q.info.generation,q.periodMs,q.stereo.eyes[0]);
+                    return shifted;
+#else
+                    return false;
+#endif
+                });
             if(turn==WorldPace::Turn::Draw) {
                 const int index=pairs.begin();
                 if(index>=0) {
                     used=q.tick;
 #ifdef GW2VR_MOTION_AUDIT
                     const auto previous=eyes.pictureSequence();
+                    audit::issuing={now};
 #endif
                     if(draw(device.Get(),ctx.Get(),eyes,budget,gpu,warp,q,serial,pairs[unsigned(index)],now)) {
 #ifdef GW2VR_TEST_HANDOFF
@@ -403,11 +424,16 @@ private:
                             testLongestDelayMs=std::max(testLongestDelayMs.load(),ms);
                         }
 #endif
+#ifdef GW2VR_MOTION_AUDIT
+                        audit::issuing[audit::PairIssue::Finalized]=CameraTrack::now();
+#endif
                         ctx->End(done.Get());
 #ifdef GW2VR_MOTION_AUDIT
                         if(wake.flush(ctx.Get(),!audit::motion::pollPairs))
                             ++audit::motion::eventPairs;
                         const bool live=!pairs[unsigned(index)].held;
+                        timing.finish(now,q.info.generation,q.periodMs,q.stereo.eyes[0],
+                            early && live && !lab::failed,eyes.pictureSequence()!=previous,shifted);
                         if(extended && now<due && live && eyes.pictureSequence()!=previous)
                             ++audit::motion::freshStarts;
 #else
@@ -417,6 +443,11 @@ private:
                         // materials. Keep that cost in the measured latency,
                         // but the completion fence only exists from here on.
                         submitted=CameraTrack::now();
+#ifdef GW2VR_MOTION_AUDIT
+                        audit::issuing[audit::PairIssue::Flushed]=submitted;
+                        if(live && !lab::failed)
+                            audit::pairTotals.issue.finish(audit::issuing,eyes.pictureSequence()!=previous);
+#endif
                         pairs.sent(unsigned(index));
                         if(started>0 && now-started<500)interval=interval?interval*.8f+float(now-started)*.2f:float(now-started);
                         started=now;flying=index;++drawn;
@@ -434,12 +465,17 @@ private:
                         due=started+pace.interval(cost,refresh,ease);
                         first=measured>0 ? started+pace.readyInterval(cost,refresh,ease) : due;
 #ifdef GW2VR_MOTION_AUDIT
-                        // Only advance the ready-packet window. Head motion
-                        // still gets the ordinary draw if no packet arrives.
-                        extended=fresh.carry(started,q.info.generation,q.periodMs,gpu.counts().submitted,measured,
-                            audit::motion::freshPace && early && live && !ease && lab::ownLoad && !lab::discard &&
-                            !lab::failed && (!gpu.tag() || gpu.tag()==budget.revision()));
-                        if(extended)first=started+pace.readyInterval(cost,refresh,ease);
+                        // Compute the same possible gain for every arm. Only
+                        // advance the deadline under an explicit marker.
+                        const bool valid=early && live && !ease && lab::ownLoad && !lab::discard &&
+                            !lab::failed && (!gpu.tag() || gpu.tag()==budget.revision());
+                        const bool carry=fresh.carry(started,q.info.generation,q.periodMs,
+                            gpu.counts().submitted,measured,valid);
+                        const double potential=carry ? started+pace.readyInterval(cost,refresh,ease) : first;
+                        extended=carry && audit::motion::freshPace;
+                        if(extended)first=potential;
+                        timing.begin(started,submitted,potential,due,q.info.generation,q.periodMs,
+                            q.stereo.eyes[0],valid);
 #endif
                         std::lock_guard guard(lock_);
                         status_.pairs=drawn;status_.gpuMs=cost;status_.latencyMs=latency;status_.intervalMs=interval;
@@ -451,7 +487,7 @@ private:
                         pairs.drop(unsigned(index));
                         first=due=now+4;
 #ifdef GW2VR_MOTION_AUDIT
-                        extended=false;fresh.reset();
+                        extended=false;fresh.reset();timing.reset();
 #endif
                     }
                 }
@@ -502,6 +538,9 @@ private:
             eyes.frameTurn(q.leadMs);
             if(eyes.orbiting())eyes.locateOrbit(q.stereo.eyes[0],q.stereo.eyes[1]);
         } else if(!q.hold || !eyes.hold(q.stereo.eyes[0],q.stereo.eyes[1]))return false;
+#ifdef GW2VR_MOTION_AUDIT
+        audit::issuing[audit::PairIssue::Prepared]=CameraTrack::now();
+#endif
         const auto tick=GetTickCount64();
         const bool adaptive=s.adaptiveWorld && eyes.canResolveWorld();
         budget.configure(q.output,q.limits,adaptive,q.info.generation,tick,s.leastWorld(),budgetShare(s.level()));
@@ -511,6 +550,9 @@ private:
         pair.held=!live;pair.started=now;pair.heading=false;
         if(live)gpu.start(ctx,q.info.generation,budget.revision(),adaptive?tick:0);
         StereoGpuTime::split(ctx);
+#ifdef GW2VR_MOTION_AUDIT
+        audit::issuing[audit::PairIssue::Images]=CameraTrack::now();
+#endif
         for(unsigned i=0;i<2;++i) {
             pair.seats[i]=wider(q.stereo.eyes[i]);
             auto eye=pair.seats[i];
@@ -518,6 +560,9 @@ private:
             else if(live)eyes.unlockHeading();
             eyes.lensCover(i,nullptr);
             draw(device,ctx,eyes,warp,pair,i,eye,q.stereo.offset(i),s);
+#ifdef GW2VR_MOTION_AUDIT
+            audit::issuing[audit::PairIssue::Left+i]=CameraTrack::now();
+#endif
         }
         StereoGpuTime::split(nullptr);
         if(live)gpu.finish(ctx);
@@ -525,6 +570,11 @@ private:
         // The map can retire late work without replacing this picture.
         pair.sequence=eyes.pictureSequence();
         pair.packet=eyes.takeImport();
+#ifdef GW2VR_MOTION_AUDIT
+        const bool actors=live && audit::actorProbe.load(std::memory_order_relaxed);
+        pair.actorDelta=actors ? eyes.actorDelta(q.periodMs) : audit::ActorDelta{};
+        pair.actorDelta.tick=actors ? q.tick : 0;
+#endif
         {
             std::lock_guard guard(lock_);
             // Bound the history even if the consumer pauses during a map change.

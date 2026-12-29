@@ -6,10 +6,24 @@
 #include "CameraObservation.h"
 #include "MotionLayers.h"
 #include "MotionCoverage.h"
+#ifdef GW2VR_TEST_SHADE_POOL
+#include "ShadePool.h"
+#endif
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+#include "SiblingAudit.h"
+#endif
 #include "CaptureStorage.h"
 #include "LiveSwitch.h"
 #include "BlockCounts.h"
 #include "UpdateCost.h"
+#include "CollectionCost.h"
+#include "RecipeAudit.h"
+#include "PairRoom.h"
+#include "ActorDelta.h"
+#include "BoundRuns.h"
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+#include "DrawBindings.h"
+#endif
 #ifdef GW2VR_TEST_PIXEL_DELTA
 #include "PixelDelta.h"
 #endif
@@ -32,13 +46,16 @@ inline bool timedOut() noexcept {
     return seconds>=duration || (cameraTest && cameraObservation.failed());
 }
 inline void close() noexcept {
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+    siblingLog.close();
+#endif
     cameraObservation.close();
     if(stream) {std::fclose(stream);stream=nullptr;}
 }
 inline bool begin() noexcept {
     close();
     first=seconds=0;
-    if(!storage::reserve(6*1024*1024)) return false;
+    if(!storage::reserve(12*1024*1024)) return false;
     char path[MAX_PATH]{};
     if(sprintf_s(path,GW2VR_AUDIT_DIR "pace-%02u.tsv",++take)<0 ||
        fopen_s(&stream,path,"wx") || !stream) return false;
@@ -46,6 +63,16 @@ inline bool begin() noexcept {
     const auto marker=[&](const char* what) {
         return sprintf_s(path,GW2VR_AUDIT_DIR "%s-%02u",what,take)>0 && GetFileAttributesA(path)!=INVALID_FILE_ATTRIBUTES;
     };
+#ifdef GW2VR_TEST_SIBLING_AUDIT
+    if(marker("sibling")) {
+        const bool fixed=marker("freeze");
+        if(GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES ||
+           marker("camera") || marker("reference") || marker("sight") || marker("depth") ||
+           !storage::reserve(12*1024*1024+SiblingLog::budget) ||
+           sprintf_s(path,GW2VR_AUDIT_DIR "sibling-%02u.tsv",take)<0 ||
+           !siblingLog.begin(path,take,fixed)) {close();return false;}
+    }
+#endif
     if(marker("camera")) {
         // Numeric only. The eye placement being measured runs on the
         // threaded True VR path. Reject conflicting motion experiments.
@@ -62,7 +89,23 @@ inline bool begin() noexcept {
     pollPairs=marker("poll");
     testStalls=marker("stall")?2:0;
     referenceRecovery=testStalls && marker("slow");
-    freshPace=marker("ready");
+    pairTotals.head=marker("eager");
+    freshPace=marker("ready") || pairTotals.head;
+    actorProbe=marker("actors");
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+    drawBindings.enabled=marker("bindings");
+    drawBindings.split=marker("bindsplit");
+#endif
+    recipeAudit.enabled=marker("recipe");
+#ifdef GW2VR_TEST_SHADE_POOL
+    shadeStats.enabled=marker("shade");
+    LiveSwitch::set("plain-reference",marker("witnessplain"));
+    shadeStats.clock=shadeStats.enabled || marker("shadeclock");
+#endif
+#ifdef GW2VR_TEST_BOUND_RUNS
+    boundRuns.enabled=marker("bound");
+    boundRuns.split=marker("split");
+#endif
 #ifdef GW2VR_TEST_PIXEL_DELTA
     pixelDelta.enabled=marker("uniform");
 #endif
@@ -101,6 +144,20 @@ inline bool begin() noexcept {
 #endif
                         );
     UpdateCost::header(stream);
+    CollectionCost::header(stream);
+    recipeAudit.header(stream);
+#ifdef GW2VR_TEST_SHADE_POOL
+    shadeStats.header(stream);
+#endif
+    pairTotals.header(stream);
+    ActorDelta::header(stream);
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+    drawBindings.header(stream);
+#endif
+#ifdef GW2VR_TEST_BOUND_RUNS
+    std::fputs(" boundDraws boundRequests boundCalls boundSlots"
+               " plainDraws plainNs plainGood plainSurface groupDraws groupNs groupGood groupSurface",stream);
+#endif
 #ifdef GW2VR_TEST_PIXEL_DELTA
     std::fputs(" psOffered psRepeated psSaved psSkipped psPacked",stream);
 #endif
@@ -110,7 +167,8 @@ inline bool begin() noexcept {
 template<class W>
 inline void record(double submitted,const W& work,bool projected,bool staged,bool geometry,bool threaded,
                    unsigned scene,uint64_t source,uint64_t pair,double age,bool fresh,float warp,unsigned ease,
-                   bool failed,unsigned w,unsigned h,double turn,double move,unsigned outside,unsigned interior,float lead,double dwell) noexcept {
+                   bool failed,unsigned w,unsigned h,double turn,double move,unsigned outside,unsigned interior,float lead,double dwell,
+                   const ActorDelta& actorDelta={}) noexcept {
     if(!stream) return;
     if(depthTest && seconds>=6.) {
         depthTest=false;Layers::requested=take;
@@ -165,6 +223,22 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
 #endif
                  );
     updateCost.record(stream);
+    collectionCost.record(stream);
+    recipeAudit.record(stream);
+#ifdef GW2VR_TEST_SHADE_POOL
+    shadeStats.record(stream);
+#endif
+    pairTotals.record(stream);
+    actorDelta.record(stream);
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+    drawBindings.record(stream);
+#endif
+#ifdef GW2VR_TEST_BOUND_RUNS
+    std::fprintf(stream," %llu %llu %llu %llu",boundRuns.draws.load(),boundRuns.requests.load(),
+                 boundRuns.calls.load(),boundRuns.slots.load());
+    for(const auto* arm:{&boundRuns.control,&boundRuns.pilot})
+        std::fprintf(stream," %llu %llu %llu %llu",arm->draws.load(),arm->ns.load(),arm->good.load(),arm->surface.load());
+#endif
 #ifdef GW2VR_TEST_PIXEL_DELTA
     std::fprintf(stream," %llu %llu %llu %llu %llu",pixelDelta.offered.load(),pixelDelta.repeated.load(),
                  pixelDelta.savedBytes.load(),pixelDelta.skipped.load(),pixelDelta.packedHits.load());

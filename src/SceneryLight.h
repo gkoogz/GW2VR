@@ -1,5 +1,6 @@
 #pragma once
 #include "SceneryTime.h"
+#include "PlainView.h"
 #include <d3dcompiler.h>
 #include <atomic>
 #include <cstring>
@@ -70,6 +71,8 @@ private:
         ComPtr<ID3D11ShaderResourceView> view;
         ComPtr<ID3D11RenderTargetView> target;
         bool make(ID3D11Device* device,UINT w,UINT h,DXGI_FORMAT fmt,bool write) noexcept {
+            if(write && (fmt==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB || fmt==DXGI_FORMAT_R8G8B8A8_UNORM_SRGB))
+                return makeLightMaterial(device,w,h,fmt,texture,view,target);
             D3D11_TEXTURE2D_DESC d{};
             d.Width=w;d.Height=h;d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;d.Format=fmt;
             d.BindFlags=D3D11_BIND_SHADER_RESOURCE|(write?D3D11_BIND_RENDER_TARGET:0);

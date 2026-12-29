@@ -66,6 +66,9 @@ class AnimationPair {
     // The moment the last pair showed, to measure how evenly he moves.
     scenery::ShownEvidence shown_{};
     double content_{},pairClock_{};
+#ifdef GW2VR_MOTION_AUDIT
+    double glideClock_{};
+#endif
     void measure(double clock,bool smooth) noexcept {
         shown_={};
         if(!(clock>0) || !feed_) return;
@@ -183,7 +186,23 @@ public:
     void glide(ID3D11DeviceContext* ctx,const good_render::Camera& base,double clock,const WalkAvatar* seat,bool smooth=true) noexcept {
         place(ctx,base,clock,seat,smooth);
         measure(clock,smooth);
+#ifdef GW2VR_MOTION_AUDIT
+        glideClock_=clock;
+#endif
     }
+#ifdef GW2VR_MOTION_AUDIT
+    audit::ActorDelta actorDelta(const PoseBlend::ActorSlots& submitted,double period) const noexcept {
+        audit::ActorDelta out{};
+        out.bound=unsigned(submitted.count());
+        if(!out.bound || !feed_ || !active() || !(glideClock_>0 && period>0 && std::isfinite(period))) return out;
+        for(unsigned i=1;i<PoseBlend::slots;++i) if(submitted[i]) {
+            const auto& s=side(i);
+            if(s.enabled && s.mixed && !s.pending && s.blend && s.frame)
+                s.blend->actorDelta(out,i,*s.frame,feed_->scene,placedRows_[i],glideClock_,period);
+        }
+        return out;
+    }
+#endif
 private:
     void place(ID3D11DeviceContext* ctx,const good_render::Camera& base,double clock,const WalkAvatar* seat,bool smooth) noexcept {
         rides_=placed_=refused_=false;

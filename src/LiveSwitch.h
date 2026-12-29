@@ -52,6 +52,9 @@ inline LiveSwitch cardTime{"card-time"};
 // Commit fda7c03: display-encoded materials drawn through a second view of
 // the eye picture. Off: a scratch target and a copy of the whole eye per pass.
 inline LiveSwitch plainView{"plain-view"};
+// A reference surface can host both the original sRGB shader view and
+// a plain render target. Read only when constructing a new surface.
+inline LiveSwitch plainReference{"plain-reference",false};
 // Commit 8c57bc9: a world of full size drawn into the add-on's own picture.
 // Off: the last pass copies the headset picture and writes it back.
 inline LiveSwitch ownPicture{"own-picture"};
