@@ -42,3 +42,14 @@ At the same spot, one verification take ran first and another last. Across the s
 Two interleaved pairs compared delivery alone against delivery with the pixel-constant cache. Of 52 seconds, 46 matched the earlier thresholds. The cache found 611–666 identical bindings out of 707–763 per scene, avoiding only 76–83 KiB of CPU copies. Game posts/s fell from 35.61 to 34.77. New scenes/s rose from 24.97 to 27.66, but new pairs/s fell from 38.28 to 36.59 and pair age p95 rose from 51.88 to 55.26 ms. Scene complexity still varied. Leave the cache disabled.
 
 [UpdateTiming](../tools/UpdateTiming.py) differences cumulative counters over the selected interval. It uses the number of scans, builds, eye passes or new pairs relevant to each quantity. In this trial the successful draw collection spans alone used about 5 ms per scan. Issuing native draws used about 1.4–1.6 ms of CPU time per new pair. Several clocks overlap and some are nested. Adding the columns does not give frame time.
+
+### Check motion separately
+
+Quiet scenery settings deliberately space updates when the camera settles. The adjacent capture path can also turn off during a take. To keep that change from creating a false win, repeat the comparison with `--start 10 --end 26 --adjacent-points 5 --pose-points 10 --tile-tolerance 0.15`. The start and end select the moving portion of this particular pan. Each retained second has similar coverage of adjacent capture in both arms.
+
+| Comparison, control → trial | Seconds retained | Posts/s | Fresh scenes/s | Pairs/s | Scene age p95 (ms) |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| Full → revision | 27/32 | 33.27 → 32.88 | 27.26 → 28.22 | 34.87 → 35.88 | 153.92 → 141.43 |
+| Revision → revision + constant cache | 20/32 | 34.47 → 33.68 | 30.50 → 30.54 | 36.53 → 35.92 | 119.17 → 120.28 |
+
+The apparent gain from the constant cache almost vanishes under this control. These two comparisons ran in different sessions. Compare within each row only.

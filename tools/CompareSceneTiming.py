@@ -14,8 +14,14 @@ fields = ("draws", "game", "pairs", "scenes", "age50", "age95",
 
 
 def windows(data, start=4, end=30):
+    if not 0 <= start < end:
+        raise ValueError("Expected an increasing nonnegative interval")
     signature = report(data, start, end)[:3]
     rows = [measure(data, t, t + 1) for t in range(start, end)]
+    if data and "adjacent" in data[0]:
+        for t, row in enumerate(rows, start):
+            samples = [r["adjacent"] for r in data if t <= r["s"] < t + 1 and r["projected"]]
+            row["adjacentPct"] = 100 * fmean(samples)
     return signature, rows
 
 
@@ -25,7 +31,7 @@ def means(rows):
             for key in fields}
 
 
-def match(candidate, controls, tolerance=.10, tile_tolerance=None, pose_points=None):
+def match(candidate, controls, tolerance=.10, tile_tolerance=None, pose_points=None, adjacent_points=None):
     if not controls or not 0 <= tolerance <= 1:
         raise ValueError("Expected at least one control and a tolerance in [0, 1]")
     signature, trial = candidate
@@ -43,6 +49,12 @@ def match(candidate, controls, tolerance=.10, tile_tolerance=None, pose_points=N
         for _, rows in [candidate, *controls]:
             if any(row.get("poseCoverage") is None or not 0 <= row["poseCoverage"] <= 100 for row in rows):
                 raise ValueError("All samples need valid pose coverage")
+    if adjacent_points is not None:
+        if not 0 <= adjacent_points <= 100:
+            raise ValueError("Expected adjacent capture tolerance in [0, 100]")
+        for _, rows in [candidate, *controls]:
+            if any(not 0 <= row.get("adjacentPct", -1) <= 100 for row in rows):
+                raise ValueError("All samples need adjacent capture coverage")
     matched = []
     for i, row in enumerate(trial):
         ref = [rows[i] for _, rows in controls
@@ -50,7 +62,9 @@ def match(candidate, controls, tolerance=.10, tile_tolerance=None, pose_points=N
                and (tile_tolerance is None or
                     abs(rows[i]["tileMiB"] - row["tileMiB"]) <= tile_tolerance * row["tileMiB"])
                and (pose_points is None or
-                    abs(rows[i]["poseCoverage"] - row["poseCoverage"]) <= pose_points)]
+                   abs(rows[i]["poseCoverage"] - row["poseCoverage"]) <= pose_points)
+               and (adjacent_points is None or
+                    abs(rows[i]["adjacentPct"] - row["adjacentPct"]) <= adjacent_points)]
         if ref:
             matched.append((means(ref), row))
     return matched
@@ -61,6 +75,10 @@ if __name__ == "__main__":
     parser.add_argument("--pair", type=Path, action="append", nargs="+", required=True,
                         help="One candidate followed by its control take(s). Repeat for other paths.")
     parser.add_argument("--tolerance", type=float, default=.10)
+    parser.add_argument("--start", type=int, default=4)
+    parser.add_argument("--end", type=int, default=30)
+    parser.add_argument("--adjacent-points", type=float,
+                        help="Also match the share of frames with adjacent capture in percentage points")
     parser.add_argument("--tile-tolerance", type=float,
                         help="Also match the logical material payload, before any texture skips")
     parser.add_argument("--pose-points", type=float,
@@ -70,8 +88,8 @@ if __name__ == "__main__":
     total = 0
     for paths in args.pair:
         try:
-            trial, *controls = (windows(read(path)) for path in paths)
-            matches = match(trial, controls, args.tolerance, args.tile_tolerance, args.pose_points)
+            trial, *controls = (windows(read(path), args.start, args.end) for path in paths)
+            matches = match(trial, controls, args.tolerance, args.tile_tolerance, args.pose_points, args.adjacent_points)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
         total += len(trial[1])

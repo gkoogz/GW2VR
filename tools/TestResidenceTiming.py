@@ -6,6 +6,17 @@ from CompareSceneTiming import match
 
 
 class ResidenceTest(unittest.TestCase):
+    def test_adjacent_capture_is_an_independent_control(self):
+        def visit(pct):
+            return ("same", [dict(draws=820, adjacentPct=pct)])
+        self.assertFalse(match(visit(100), [visit(92)], adjacent_points=5))
+        self.assertEqual(match(visit(100), [visit(95), visit(0)], adjacent_points=5)[0][0]["draws"], 820)
+        for invalid in (-1, 102):
+            with self.assertRaises(ValueError):
+                match(visit(0), [visit(100)], adjacent_points=invalid)
+        with self.assertRaises(ValueError):
+            match(("same", [dict(draws=800)]), [visit(10)], adjacent_points=10)
+
     def test_pose_coverage_is_in_percentage_points(self):
         def visit(pct):
             return ("same", [dict(draws=800, poseCoverage=pct)])

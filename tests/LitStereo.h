@@ -221,6 +221,27 @@ private:
 #ifdef GW2VR_COMPARE_LIGHTING
 public:
     bool useGeneralLighting{},usedOpaqueLighting{};
+#ifdef GW2VR_SKY_AUDIT
+    unsigned gathers{},fields{};
+    void serialSkyControl(ID3D11Device* device) {
+        ComPtr<ID3DBlob> code,errors;
+        const D3D_SHADER_MACRO macros[]={{"SERIAL_SKY_CONTROL","1"},{nullptr,nullptr}};
+        auto hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",macros,nullptr,"skySolidity","ps_5_0",
+            D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
+        if(FAILED(hr))throw std::runtime_error(errors?static_cast<const char*>(errors->GetBufferPointer()):"skySolidity");
+        check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,
+              solidPS_.ReleaseAndGetAddressOf()),"serial sky control");
+    }
+    template<class Append>
+    void appendSkyHistory(Append append) const {
+        if(gathers)append(bands_.Get(),bandRows);
+        if(dome_.active) {
+            if(dome_.tinted)append(dome_.lastTintView.Get(),1u);
+            for(unsigned r=0;r<2;++r)if(dome_.looseKnown[r])
+                for(auto& view:dome_.looseViews[r])append(view.Get(),bandRows);
+        }
+    }
+#endif
 private:
 #endif
     // Material scratch is reused after the source pass. Only the light
@@ -2055,7 +2076,19 @@ float skySolidity(float4 p:SV_Position):SV_Target {
         if(at.x>0) return 0;
         if(flags&16777216u) return 1;
         uint hits=0;
+#ifdef SERIAL_SKY_CONTROL
         [loop] for(uint i=0;i<48*27;++i) hits+=farSample(readZ((float2(i%48,i/48)+.5)/float2(48,27)))?1:0;
+#else
+        // This reduction runs in one lane. Issue small batches of
+        // independent depth reads. Keep the same 1296 UVs and integer
+        // count, with no rounding or changed sample pattern.
+        [loop] for(uint start=0;start<48*27;start+=16) {
+            [unroll] for(uint b=0;b<16;++b) {
+                uint i=start+b;
+                hits+=farSample(readZ((float2(i%48,i/48)+.5)/float2(48,27)))?1:0;
+            }
+        }
+#endif
         return smoothstep(.04,.25,hits/float(48*27));
     }
     float2 n=at.x<40?float2(40,24):float2(48,24);
@@ -6299,6 +6332,10 @@ public:
                 // Which samples of the picture lie in sky of one piece: asked
                 // here once, not eight depths for each sample of each pixel.
                 const D3D11_VIEWPORT lattice{0,0,40+48,25,0,1};
+#ifdef GW2VR_SKY_AUDIT
+                ++gathers;
+                if((data.flags&2052u)==2052u)++fields;
+#endif
                 ctx->RSSetViewports(1,&lattice);
                 ctx->OMSetRenderTargets(1,solidRT_.GetAddressOf(),nullptr);
                 ctx->PSSetShader(solidPS_.Get(),nullptr,0);

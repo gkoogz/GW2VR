@@ -35,6 +35,7 @@
 // column shades the recorded left view, to separate the cost of reuse.
 #define GW2VR_TEST_MIRROR_INPUTS
 #define GW2VR_COMPARE_LIGHTING
+#define GW2VR_SKY_AUDIT
 #include "LitStereo.h"
 #include "DynamicLevels.h"
 #include "OcclusionTrial.h"
@@ -73,6 +74,7 @@ struct Cost {
     std::unique_ptr<LitStereo> general;
     LevelRim rim;
     unsigned level{};
+    const bool skyCheck=std::getenv("GW2VR_COST_SKY")!=nullptr;
     bool occlusion{},optics{};
     std::string save;
     explicit Cost(bool hardware) {
@@ -136,13 +138,14 @@ struct Cost {
         d.BindFlags=d.MiscFlags=0;
         ComPtr<ID3D11Texture2D> copy;
         check(device->CreateTexture2D(&d,nullptr,&copy),"comparison surface");
-        std::vector<uint32_t> data(size_t(d.Width)*d.Height);
+        const size_t words=d.Format==DXGI_FORMAT_R32G32B32A32_FLOAT?4:1;
+        std::vector<uint32_t> data(size_t(d.Width)*d.Height*words);
         ctx->CopyResource(copy.Get(),source);
         finish();
         D3D11_MAPPED_SUBRESOURCE m{};
         check(ctx->Map(copy.Get(),0,D3D11_MAP_READ,0,&m),"comparison read");
         for(UINT y=0;y<d.Height;++y)
-            std::memcpy(data.data()+y*d.Width,static_cast<const uint8_t*>(m.pData)+size_t(y)*m.RowPitch,d.Width*4);
+            std::memcpy(data.data()+y*d.Width*words,static_cast<const uint8_t*>(m.pData)+size_t(y)*m.RowPitch,d.Width*4*words);
         ctx->Unmap(copy.Get(),0);
         return data;
     }
@@ -398,7 +401,8 @@ struct Cost {
         if(compare && !general) {
             general=std::make_unique<LitStereo>();
             general->init(device.Get());
-            general->useGeneralLighting=true;
+            general->useGeneralLighting=!skyCheck;
+            if(skyCheck)general->serialSkyControl(device.Get());
         }
         const bool incident=std::getenv("GW2VR_COST_INCIDENT")!=nullptr;
         ShineInput inputs[2]{};
@@ -457,14 +461,18 @@ struct Cost {
                 s.camera.front[0]=std::sin(a[0])*c;s.camera.front[1]=t;s.camera.front[2]=std::cos(a[0])*c;
                 s.camera.up[0]=-std::sin(a[0])*t;s.camera.up[1]=c;s.camera.up[2]=-std::cos(a[0])*t;
                 ++s.sequence;s.capturedMs+=100;
-                ctx->CopyResource(z.Get(),nz.Get());
-                require(candidate.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
-                    depthTarget.Get(),true,0,layer),"look around");
-                finish();
+                for(unsigned q=0;q<choices;++q) {
+                    auto& light=q?*general:candidate;
+                    ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                    ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
+                    require(light.draw(ctx.Get(),target.Get(),w,h,eye,scene,in.Get(),true,false,true,false,true,
+                        depthTarget.Get(),true,0,layer),"look around");
+                    finish();
+                }
             }
             s.camera=game;s.capturedMs+=2000;
         }
-        std::vector<uint32_t> colorControl,depthControl;
+        std::vector<uint32_t> colorControl,depthControl,skyControl;
         const auto parameter=[](const char* key,unsigned fallback) {
             const char* value=std::getenv(key);
             return value?unsigned(std::stoul(value)):fallback;
@@ -577,8 +585,39 @@ struct Cost {
             finish();
             double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
             if(compare) {
-                const bool expected=!control && layer==LitStereo::Layer::OpaqueBeforeRefraction;
+                const bool expected=(!control || skyCheck) && layer==LitStereo::Layer::OpaqueBeforeRefraction;
                 require(light.usedOpaqueLighting==expected,"unexpected lighting program");
+                if(skyCheck) {
+                    std::vector<uint32_t> v;
+                    light.appendSkyHistory([&](ID3D11ShaderResourceView* view,unsigned rows) {
+                        ComPtr<ID3D11Resource> r;
+                        ComPtr<ID3D11Texture2D> t;
+                        view->GetResource(&r);
+                        check(r.As(&t),"sky readback");
+                        D3D11_TEXTURE2D_DESC d{};
+                        t->GetDesc(&d);
+                        require(d.Format==DXGI_FORMAT_R32G32B32A32_FLOAT && rows<=d.Height,"sky layout");
+                        auto data=image(t.Get());
+                        v.insert(v.end(),data.begin(),data.begin()+size_t(d.Width)*rows*4);
+                    });
+                    if(!order)skyControl=std::move(v);
+                    else {
+                        size_t changed=0,first=v.size();
+                        require(v.size()==skyControl.size(),"sky history shape mismatch");
+                        for(size_t k=0;k<v.size();++k) if(v[k]!=skyControl[k]) {
+                            if(!changed)first=k;
+                            ++changed;
+                        }
+                        if(changed)std::fprintf(stderr,"sample %u sky mismatch %zu/%zu first=%zu hex=%08x/%08x\n",
+                            i,changed,v.size(),first,v[first],skyControl[first]);
+                        require(!changed,"sky data mismatch");
+                        if(i==count+1) {
+                            std::fprintf(stderr,"sky comparison, %u gathers, %u angular fields, %zu words identical\n",
+                                         light.gathers,light.fields,v.size());
+                            require(light.fields && v.size(),"no angular sky tested");
+                        }
+                    }
+                }
                 if(!i || i==count+1) {
                     auto c=image(rt.Get()),depths=image(z.Get());
                     if(scaled) {
@@ -709,7 +748,8 @@ int main(int argc,char** argv) try {
     if(compare) ++start;
     const bool combined=compare && argc>start && std::string(argv[start])=="--combined";
     if(combined) ++start;
-    const bool allSky=!compare && argc>start && std::string(argv[start])=="--all-sky";
+    if(std::getenv("GW2VR_COST_SKY"))require(hardware && compare,"sky comparison needs --gpu --compare");
+    const bool allSky=(!compare || std::getenv("GW2VR_COST_SKY")) && argc>start && std::string(argv[start])=="--all-sky";
     if(allSky) ++start;
     unsigned world=0,display=0,level=0;
     std::string save;
