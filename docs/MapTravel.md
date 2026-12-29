@@ -1,6 +1,6 @@
 # True VR Mode after map travel
 
-## Character select, maps and travel in 0.9.51.22
+## Character select, maps and travel in 0.9.51.24
 
 Keep **3D pointer with golden beam** enabled to use the same pointer from character select to the world. The beam can reach [other windows](Windows.md) even while the game is loading. The game still owns the buttons and decides when they accept input.
 
@@ -20,7 +20,9 @@ If the headset stays on the painting while the game is playable on the monitor, 
 
 [PanelCapture](../src/PanelCapture.h) takes GPU copies between the game's drawing passes. It recognizes the order of the painting, character, map and UI draws on full-size targets. It checks which texture feeds the next pass. It does not need a list of waypoint icons or a copy of each backdrop. The character menu uses groups of painted cards, so particles in a group move together.
 
-[PortraitStereo](../src/PortraitStereo.cpp) uses the preview's depth prepass to estimate a common convergence plane near the torso. It draws the animated triangles again for each eye with the live material and separate depth buffers. The [eye positions](../src/PortraitView.h) come from a tracked pair in seated coordinates. The preview doubles the stereo shift around the torso and the parallax from sideways or vertical leans. It limits the common lean to 14.5 cm before applying the multiplier. The gameplay stereo setting is independent of the preview. Larger movement still moves the viewer relative to the menu. The painting and its particles keep their own camera. Text and controls come from the difference between the game's finished image and its matching image before UI.
+[PortraitStereo](../src/PortraitStereo.cpp) uses the preview's depth prepass to estimate a common convergence plane near the torso. It draws the animated triangles again for each eye with the live material and separate depth buffers. The [eye positions](../src/PortraitView.h) come from a tracked pair in seated coordinates. The model and its lighting use a 1.4× multiplier for stereo shift and lean parallax. This reduces both by 30% from 2.0× while keeping the torso centered. The painting and controls retain their 2.0× layer separation. The gameplay stereo setting is independent of the preview.
+
+The renderer limits the common lean to 14.5 cm before applying the multiplier. Larger movement still moves the viewer relative to the menu. The painting and its particles keep their own camera. Text and controls come from the difference between the game's finished image and its matching image before UI.
 
 [PortraitLighting](../src/PortraitLighting.cpp) draws the surface response, depth resolve and light for each eye while the corresponding GW2 inputs are bound. Materials that read the resulting light texture get the matching eye's copy. The link is the resource GW2 actually sampled, independent of character, outfit and texture slot. Moving just the final mesh left the center camera's shading across the eyes, beard and clothing.
 

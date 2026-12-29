@@ -1,5 +1,4 @@
 #include "PortraitStereo.h"
-#include "PanelSurface.h"
 #include <algorithm>
 #include <cmath>
 
@@ -166,9 +165,11 @@ bool PortraitStereo::build(ID3D11DeviceContext* c,PortraitView pose,ID3D11Shader
     // Multiply the off-axis shift about the measured convergence plane.
     // Apply once, after the physical lean limit, to both axes of both
     // eyes. The projection at the focus depth stays exactly stationary.
-    constexpr float k=PanelSurface::depthGain;
+    // Share this factor between the model and its lighting, independently
+    // of the painting, controls, and in-world camera.
+    constexpr float modelDepth=1.4f;
     const struct { PortraitView eyes;float mode,aspect,pad[2]; } preview{
-        {pose.lx*k,pose.ly*k,pose.rx*k,pose.ry*k},float(lens),float(w_)/h_,{}};
+        {pose.lx*modelDepth,pose.ly*modelDepth,pose.rx*modelDepth,pose.ry*modelDepth},float(lens),float(w_)/h_,{}};
     static_assert(sizeof(preview)==32);
     c->UpdateSubresource(observer_.Get(),0,nullptr,&preview,0,0);
     ID3D11UnorderedAccessView* outputs[]{eyes_[0].output.Get(),eyes_[1].output.Get(),focus_.Get()};

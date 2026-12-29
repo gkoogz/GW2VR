@@ -28,7 +28,7 @@ struct PanelSurface {
         default:return 1;
         }
     }
-    // One strength for the painted layers and the live character.
+    // Painted layers and controls only. PortraitStereo handles the live model.
     // World stereo, HUD placement and tracked eye positions stay physical.
     static constexpr float depthGain=2.f;
 

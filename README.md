@@ -1,10 +1,12 @@
 # GW2VR
 
+**0.9.51.24 test build.** The [character-select model](docs/MapTravel.md) has 30% less stereo depth. Its lighting and the shift you see when you lean follow the same 1.4× scale. The background, portraits, controls, map, loading screens and gameplay keep their previous depth.
+
 **0.9.51.23 test build.** In the standalone install, [head turns keep steering GW2](docs/Desk.md#aim-the-game-camera-with-your-head) while you use VR Settings in Fixed or Orbit. **Picture → World** shows the [combined effect of World size and Stereo depth](docs/StereoDepth.md). Both apply as you drag. Leave World size at **1.00×** and compare **100%** with **120%** while looking past a nearby object. The view stays at the same zoom.
 
 **0.9.51.22.** Character select lights the model separately for each eye, including while you tilt your head. Stereo depth is shared between Fixed and Orbit. Depth Mode remembers a separate value.
 
-**0.9.51.21 test build.** [Character select, loading screens and the world map](docs/MapTravel.md) have twice the layer separation. Supported character previews also have twice the stereo depth. That change left gameplay and HUD depth alone.
+**0.9.51.21.** [Character select, loading screens and the world map](docs/MapTravel.md) gained twice the layer separation. The character model has its own depth setting in the renderer as of 0.9.51.24.
 
 **0.9.51.20 test build.** Fixed Mode now [zooms out with GW2](docs/Desk.md#camera-position-and-pointer). Under **Interface → Aspect ratio**, use [GW2's own narrower layouts](docs/Interface.md#bring-the-corners-closer) to see chat and the minimap with less head turning. This build also fixes [ground effects flashing on alternate captures](docs/GroundEffects.md) and a brief blank scene when the world map opens. See [Windows and display checks](docs/DisplayCompatibility.md) for the tested configurations and remaining limits.
 

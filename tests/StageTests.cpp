@@ -591,11 +591,11 @@ void test(Gpu& gpu) {
     const float l=center(row(3),2),r=center(row(5),2);
     const float a=center(row(3),1),b=center(row(5),1);
     std::printf("Portrait source px. Red L/R %.2f %.2f, uncovered green L/R %.2f %.2f\n",l,r,a,b);
-    // At the original strength the nearer red plate spanned 10 pixels
-    // of disparity. Keep the feature centred and reveal the far plate
-    // on opposite sides, including on the first frame before tracking.
-    expect(std::abs((l-r)-20.f)<=1.f && std::abs(l+r-w)<1.f,
-           "Preview disparity did not double about its original centre");
+    // The same plate spans 10 px at 1x and 20 px at the painted layers'
+    // 2x. The model alone now uses 1.4x, even before tracking starts.
+    constexpr float expectedDisparity=14.f;
+    expect(std::abs((l-r)-expectedDisparity)<=1.f && std::abs(l+r-w)<1.f,
+           "Preview disparity did not scale to 1.4x about its original centre");
     expect(l>w*.5f+2 && r<w*.5f-2 && a>0 && a<w*.5f-10 && b>w*.5f+10,
            "No occlusion change, wrong eye, or wrong focal plane");
     const auto plane=PanelSurface::flat(float(w)/h,3.f,1.80f,0);
@@ -605,7 +605,9 @@ void test(Gpu& gpu) {
     run(true,lean);
     const auto angled=gpu.read(panel.pixels());
     const float ll=center(angled.data()+size_t(3*h+h/2)*w,2),rr=center(angled.data()+size_t(5*h+h/2)*w,2);
-    expect(rr>0 && ll>rr && ll<w*.5f-16 && std::abs((ll-rr)-(l-r))<1.1,"Stereo collapsed during a lean");
+    const float expectedLean=expectedDisparity*(.12f/.064f);
+    expect(rr>0 && ll>rr && std::abs((ll-rr)-(l-r))<1.1f,"Stereo collapsed during a lean");
+    expect(std::abs((w-ll-rr)*.5f-expectedLean)<1.f,"Preview lean did not follow model depth");
     // Rolling the eye line rotates disparity. Eye 0 below the other
     // must expose the bottom side, leaving the near object higher.
     auto low=eye(0,0),high=eye(0,0);
