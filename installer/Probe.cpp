@@ -74,6 +74,10 @@ bool identity(const fs::path& path,BY_HANDLE_FILE_INFORMATION& info) {
     Handle file(CreateFileW(path.c_str(),0,FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,FILE_FLAG_BACKUP_SEMANTICS,nullptr));
     return file && GetFileInformationByHandle(file.h,&info);
 }
+bool sameId(const BY_HANDLE_FILE_INFORMATION& x,const BY_HANDLE_FILE_INFORMATION& y) {
+    return x.dwVolumeSerialNumber==y.dwVolumeSerialNumber &&
+        x.nFileIndexHigh==y.nFileIndexHigh && x.nFileIndexLow==y.nFileIndexLow;
+}
 }
 std::string sha256(const void* data,size_t size) { Hasher h; h.add(data,size); return h.text(); }
 std::string hashFile(const fs::path& path) {
@@ -228,8 +232,7 @@ Snapshot look(const fs::path& root,const std::vector<Payload>& payloads) {
 
 bool sameFile(const fs::path& a,const fs::path& b) {
     BY_HANDLE_FILE_INFORMATION x{},y{};
-    return identity(a,x) && identity(b,y) && x.dwVolumeSerialNumber==y.dwVolumeSerialNumber &&
-        x.nFileIndexHigh==y.nFileIndexHigh && x.nFileIndexLow==y.nFileIndexLow;
+    return identity(a,x) && identity(b,y) && sameId(x,y);
 }
 bool isGame(const fs::path& root) {
     std::error_code e;
@@ -246,18 +249,31 @@ bool isGame(const fs::path& root) {
     memcpy(&nt,head+dos.e_lfanew,sizeof nt);
     return nt.Signature==IMAGE_NT_SIGNATURE && nt.FileHeader.Machine==IMAGE_FILE_MACHINE_AMD64;
 }
-bool gameRunning(const fs::path& root) {
+namespace {
+// A handoff must come directly from the live game. Any uncertainty about
+// other copies of the game blocks an unattended update.
+bool processBusy(const fs::path& root,bool strict,DWORD parent=0) {
     Handle list(CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0));
+    if(!list) return strict;
+    bool direct=!parent;
     PROCESSENTRY32W entry{sizeof entry};
-    if(list) for(BOOL more=Process32FirstW(list.h,&entry);more;more=Process32NextW(list.h,&entry)) {
-        if(!same(entry.szExeFile,L"Gw2-64.exe")) continue;
-        Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION,FALSE,entry.th32ProcessID));
+    for(BOOL more=Process32FirstW(list.h,&entry);more;more=Process32NextW(list.h,&entry)) {
+        if(parent && entry.th32ProcessID==GetCurrentProcessId()) direct=entry.th32ParentProcessID==parent;
+        if(entry.th32ProcessID==parent || !same(entry.szExeFile,L"Gw2-64.exe")) continue;
+        Handle process(OpenProcess(PROCESS_QUERY_LIMITED_INFORMATION|(strict?SYNCHRONIZE:0),FALSE,entry.th32ProcessID));
         wchar_t path[32768];
         DWORD size=DWORD(std::size(path));
         // A game we cannot look at may be the one in this folder.
         if(!process) { if(GetLastError()==ERROR_INVALID_PARAMETER) continue; return true; }
-        if(!QueryFullProcessImageNameW(process.h,0,path,&size) || sameFile(path,root/L"Gw2-64.exe")) return true;
+        if(strict && WaitForSingleObject(process.h,0)==WAIT_OBJECT_0) continue;
+        if(!QueryFullProcessImageNameW(process.h,0,path,&size)) return true;
+        BY_HANDLE_FILE_INFORMATION a{},b{};
+        if(!identity(path,a) || !identity(root/L"Gw2-64.exe",b)) { if(strict) return true; }
+        else if(sameId(a,b)) return true;
     }
+    return !direct || (strict && GetLastError()!=ERROR_NO_MORE_FILES);
+}
+bool filesInUse(const fs::path& root) {
     // Windows lets a loaded DLL be renamed, but not be opened for writing.
     for(const auto& path:{fs::path(slots[0]),fs::path(slots[1]),fs::path(slots[2]),fs::path(corePath)}) {
         if(GetFileAttributesW((root/path).c_str())==INVALID_FILE_ATTRIBUTES) continue;
@@ -265,6 +281,77 @@ bool gameRunning(const fs::path& root) {
         if(!file && GetLastError()==ERROR_SHARING_VIOLATION) return true;
     }
     return false;
+}
+bool created(HANDLE process,FILETIME& stamp) {
+    FILETIME end{},kernel{},user{};
+    return GetProcessTimes(process,&stamp,&end,&kernel,&user)!=FALSE;
+}
+bool acknowledge(HANDLE parent) {
+    // Main requires this private environment entry for all shipped helpers.
+    // Handle values are inherited through a two-entry process attribute list.
+    wchar_t text[64]{};
+    const DWORD length=GetEnvironmentVariableW(L"GW2VR_UPDATE_HANDOFF",text,DWORD(std::size(text)));
+    if(!length) return GetLastError()==ERROR_ENVVAR_NOT_FOUND;
+    if(length>=std::size(text)) return false;
+    size_t at{};
+    const auto event=[&](wchar_t delimiter)->HANDLE {
+        uintptr_t value{};
+        while(at<length && text[at]>=L'0' && text[at]<=L'9') {
+            const auto n=uintptr_t(text[at++]-L'0');
+            if(value>(UINTPTR_MAX-n)/10) return nullptr;
+            value=value*10+n;
+        }
+        if(!value || text[at++]!=delimiter) return nullptr;
+        const auto handle=reinterpret_cast<HANDLE>(value);
+        DWORD flags{};
+        return GetHandleInformation(handle,&flags) && (flags&HANDLE_FLAG_INHERIT) &&
+               WaitForSingleObject(handle,0)==WAIT_TIMEOUT?handle:nullptr;
+    };
+    const auto ready=event(L':');
+    if(!ready) return false;
+    const auto accepted=event(L'\0');
+    if(!accepted || accepted==ready) return false;
+    const Handle first(ready),second(accepted);
+    const HANDLE signals[]={accepted,parent};
+    // A host timeout, an early parent exit or a lost acknowledgment cancels
+    // the update rather than leaving a helper that may later change files.
+    return SetEvent(ready) && WaitForMultipleObjects(2,signals,FALSE,10000)==WAIT_OBJECT_0;
+}
+}
+bool gameRunning(const fs::path& root) {
+    return processBusy(root,false) || filesInUse(root);
+}
+GameExit::~GameExit() { if(image_!=INVALID_HANDLE_VALUE) CloseHandle(image_); }
+bool GameExit::wait(const fs::path& root,DWORD parent) {
+    if(!parent || parent==GetCurrentProcessId() || image_!=INVALID_HANDLE_VALUE) return false;
+    Handle process(OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,parent));
+    FILETIME game{},started{};
+    if(!process || !created(process.h,game) || !created(GetCurrentProcess(),started) ||
+       CompareFileTime(&game,&started)>=0) return false;
+    std::wstring path(32768,L'\0');
+    DWORD size=DWORD(path.size());
+    if(!QueryFullProcessImageNameW(process.h,0,path.data(),&size)) return false;
+    path.resize(size);
+    const fs::path actual(path),expected=root/L"Gw2-64.exe";
+    BY_HANDLE_FILE_INFORMATION folder{},file{};
+    if(!same(actual.filename().wstring(),L"Gw2-64.exe") || !identity(actual.parent_path(),folder_) ||
+       !identity(root,folder) || !sameId(folder_,folder) || !identity(actual,file_) ||
+       !identity(expected,file) || !sameId(file_,file) || processBusy(root,true,parent)) return false;
+    // A PID is reusable. Only the exact pre-existing, still-live parent
+    // process may signal this wait. Never terminate it or wait by image name.
+    if(WaitForSingleObject(process.h,0)!=WAIT_TIMEOUT || !acknowledge(process.h) ||
+       WaitForSingleObject(process.h,INFINITE)!=WAIT_OBJECT_0 || !isGame(root)) return false;
+    // All reads of the game header are done. Briefly deny another open of
+    // this executable while installing. Setup only needs metadata from now on.
+    image_=CreateFileW(expected.c_str(),GENERIC_READ,0,nullptr,OPEN_EXISTING,FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+    return image_!=INVALID_HANDLE_VALUE && GetFileInformationByHandle(image_,&file) &&
+        !(file.dwFileAttributes&FILE_ATTRIBUTE_REPARSE_POINT) && sameId(file_,file) && !busy(root);
+}
+bool GameExit::busy(const fs::path& root) const {
+    BY_HANDLE_FILE_INFORMATION folder{},file{};
+    return image_==INVALID_HANDLE_VALUE || !identity(root,folder) || !sameId(folder_,folder) ||
+        !identity(root/L"Gw2-64.exe",file) || !sameId(file_,file) ||
+        processBusy(root,true) || filesInUse(root);
 }
 DWORD writeError(const fs::path& root) {
     for(const auto& dir:{root,root/addons,root/home,root/setupDir}) {

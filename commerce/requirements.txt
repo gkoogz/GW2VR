@@ -1,0 +1,2 @@
+stripe==17.2.0
+cryptography==51.0.1

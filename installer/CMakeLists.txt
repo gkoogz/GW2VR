@@ -45,6 +45,7 @@ function(gw2vr_setup name version standin defines)
     file(GENERATE OUTPUT "${dir}/items.txt" CONTENT "${rows}\n")
     add_custom_command(OUTPUT "${dir}/PayloadTable.h" "${dir}/Payload.rc"
         COMMAND ${CMAKE_COMMAND} "-DITEMS=${dir}/items.txt" "-DOUT=${dir}" "-DVERSION=${version}" "-DSTANDIN=${standin}"
+            "-DBUILD_CONFIG=$<CONFIG>"
             "-DICON=${CMAKE_CURRENT_SOURCE_DIR}/setup.ico" "-DMANIFEST=${CMAKE_CURRENT_SOURCE_DIR}/setup.manifest"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/Embed.cmake"
         DEPENDS Embed.cmake setup.ico setup.manifest "${dir}/items.txt" ${files} ${arg_DEPENDS} VERBATIM)
@@ -113,7 +114,7 @@ if(BUILD_TESTING)
     gw2vr_setup(SetupTestB 1.1.0.0 1 GW2VR_SETUP_TEST=1
         ITEMS "|$<TARGET_FILE:TestProxyB>" "addons/GW2VR/GW2VR.dll|$<TARGET_FILE:TestCoreB>" ${shared}
         DEPENDS TestProxyB TestCoreB TestRender)
-    # Stands in for Gw2-64.exe. It only sleeps.
+    # Stands in for Gw2-64.exe, including the handoff to SetupTestB.
     add_executable(FakeGame EXCLUDE_FROM_ALL ../tests/FakeGame.cpp)
     target_compile_options(FakeGame PRIVATE /W4)
 
@@ -132,7 +133,7 @@ if(BUILD_TESTING)
         add_test(NAME Installer-${part} COMMAND InstallerTests ${part} "${CMAKE_CURRENT_BINARY_DIR}/games/${part}" "$<TARGET_FILE:FakeGame>")
         list(APPEND installer_tests Installer-${part})
     endforeach()
-    foreach(part rounds crash guard windows shipped)
+    foreach(part rounds crash guard waitpid windows shipped)
         add_test(NAME InstallerE2E-${part} COMMAND InstallerE2E ${part} "${CMAKE_CURRENT_BINARY_DIR}/games/e2e-${part}"
             "$<TARGET_FILE:FakeGame>" "$<TARGET_FILE:SetupTestA>" "$<TARGET_FILE:SetupTestB>" "$<TARGET_FILE:GW2VR-Setup>")
         list(APPEND installer_tests InstallerE2E-${part})

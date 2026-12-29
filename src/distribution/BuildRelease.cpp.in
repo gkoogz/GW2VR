@@ -1,0 +1,10 @@
+#include "distribution/Service.h"
+#cmakedefine01 GW2VR_COMMERCIAL_APPROVED
+
+// Generated from public build inputs. No local file, network response or
+// environment variable can switch on offers or supply a different signer.
+vr::dist::Release vr::dist::buildRelease() noexcept {
+    return {{@PROJECT_VERSION_MAJOR@,@PROJECT_VERSION_MINOR@,@PROJECT_VERSION_PATCH@,@PROJECT_VERSION_TWEAK@},
+            {"@GW2VR_LICENSE_PIN@"},{"@GW2VR_UPDATE_PIN@"},L"@GW2VR_CHECKOUT@",
+            GW2VR_COMMERCIAL_APPROVED!=0};
+}

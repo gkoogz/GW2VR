@@ -130,6 +130,33 @@ int quiet(Job& job) {
     if(continueFromTemp(job.options,job.root)) return Done;
     Watch watch;
     watch.log=[](const std::wstring& s){journal.line(s);};
+    GameExit handoff;
+    if(job.options.waitPid) {
+        // Check the install's scope and existing directory permissions without
+        // creating probe files while GW2 runs. The transaction repeats its
+        // authoritative checks under the setup mutex after the game closes.
+        if(GetFileAttributesW((job.root/work).c_str())!=INVALID_FILE_ATTRIBUTES) return Failed;
+        for(const auto& dir:{job.root,job.root/addons,job.root/home,job.root/runtimeDir,job.root/setupDir}) {
+            const auto h=CreateFileW(dir.c_str(),FILE_ADD_FILE|FILE_ADD_SUBDIRECTORY,
+                FILE_SHARE_READ|FILE_SHARE_WRITE|FILE_SHARE_DELETE,nullptr,OPEN_EXISTING,
+                FILE_FLAG_BACKUP_SEMANTICS|FILE_FLAG_OPEN_REPARSE_POINT,nullptr);
+            if(h==INVALID_HANDLE_VALUE) {
+                const auto error=GetLastError();
+                if(dir!=job.root && (error==ERROR_FILE_NOT_FOUND || error==ERROR_PATH_NOT_FOUND))continue;
+                return error==ERROR_ACCESS_DENIED?NeedsAdmin:Failed;
+            }
+            CloseHandle(h);
+        }
+        const auto plan=preview(job);
+        if(plan.block)return Failed;
+        if(plan.machine && job.options.registerApp && !job.options.choices.elevated)return NeedsAdmin;
+        if(!handoff.wait(job.root,job.options.waitPid)) {
+            journal.line(L"Update cancelled. The game process or folder could not be confirmed, or the game reopened.");
+            return GameRunning;
+        }
+        // Check again under the setup mutex and immediately before committing.
+        watch.running=[&]{return handoff.busy(job.root);};
+    }
     const auto out=carryOut(job,watch);
     const auto m=explain(out,job.options.mode);
     journal.line(m.title+L" (code "+std::to_wstring(out.code)+L")");
@@ -245,21 +272,30 @@ int interactive(Job& job) {
 int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     // Load system files from Windows only, never from the downloads folder.
     SetDefaultDllDirectories(LOAD_LIBRARY_SEARCH_SYSTEM32);
-    CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE);
     int count{};
     const auto raw=CommandLineToArgvW(GetCommandLineW(),&count);
     const std::vector<std::wstring> args(raw?raw+1:nullptr,raw?raw+count:nullptr);
     std::wstring wrong;
     const auto options=parseArgs(args,GW2VR_SETUP_TEST!=0,wrong);
     if(!options) { print(L"Unknown or incomplete option: "+wrong); return BadCommand; }
+    if(options->waitPid) {
+        if(!fs::path(options->dir).is_absolute()) return BadCommand;
+#if !GW2VR_SETUP_TEST
+        // Production handoffs always require the game's two private signals.
+        // The isolated fixture can also exercise the PID guard on its own.
+        if(!GetEnvironmentVariableW(L"GW2VR_UPDATE_HANDOFF",nullptr,0)) return BadCommand;
+#endif
+    } else CoInitializeEx(nullptr,COINIT_APARTMENTTHREADED|COINIT_DISABLE_OLE1DDE);
     Job job;
     job.options=*options;
     job.options.choices.elevated=elevated();
     std::error_code e;
     if(!job.options.dir.empty()) job.root=fs::absolute(job.options.dir,e).lexically_normal();
+    if(job.options.waitPid && (e || job.root.empty())) return BadCommand;
     if(!job.root.empty() && !job.root.has_filename()) job.root=job.root.parent_path();
     if(!job.options.log.empty()) job.options.log=fs::absolute(job.options.log,e).wstring();
-    journal.open(job.options.log);
+    // An automatic update must not create or truncate a shared temp log.
+    if(!job.options.waitPid)journal.open(job.options.log);
     // Stay out of the folder that may have to be removed.
     wchar_t windows[MAX_PATH]{};
     if(GetSystemDirectoryW(windows,DWORD(std::size(windows)))) SetCurrentDirectoryW(windows);
@@ -285,7 +321,7 @@ int WINAPI wWinMain(HINSTANCE,HINSTANCE,PWSTR,int) {
     if(!package) return refuse(Damaged);
     if(job.options.licences) { openLicences(*package); return Done; }
     journal.line(L"GW2VR setup "+package->version);
-    removeOldCopies();
+    if(!job.options.waitPid) removeOldCopies();
     if(!job.root.empty() && !isGame(job.root)) {
         journal.line(L"No Guild Wars 2 in the chosen folder.");
         if(job.options.quiet) { print(L"No Guild Wars 2 in that folder"); return NoGame; }

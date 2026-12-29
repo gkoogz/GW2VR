@@ -447,6 +447,26 @@ Plan makePlan(const Snapshot& s,const std::vector<Payload>& payloads,const std::
 
 std::optional<Options> parseArgs(const std::vector<std::wstring>& args,bool testBuild,std::wstring& error) {
     Options o;
+    // The unattended updater only ever installs into an explicit folder. Do
+    // not combine it with the GUI, uninstaller, elevation or consent switches.
+    if(std::any_of(args.begin(),args.end(),[](const auto& s){return same(s,L"/waitpid");})) {
+        error=L"/waitpid";
+        if(args.size()!=5 || !same(args[0],L"/quiet") || !same(args[1],L"/dir") ||
+           args[2].empty() || !same(args[3],L"/waitpid")) return {};
+        const auto& pid=args[4];
+        if(pid.empty() || pid.size()>10 || pid.front()==L'0') return {};
+        uint64_t id{};
+        for(const wchar_t c:pid) {
+            if(c<L'0' || c>L'9') return {};
+            id=id*10+uint64_t(c-L'0');
+        }
+        if(id>UINT32_MAX) return {};
+        o.waitPid=uint32_t(id);
+        o.quiet=true;
+        o.dir=args[2];
+        error.clear();
+        return o;
+    }
     for(size_t i=0;i<args.size();++i) {
         auto name=lower(args[i]);
         if(name.size()>2 && name.compare(0,2,L"--")==0) name=L"/"+name.substr(2);

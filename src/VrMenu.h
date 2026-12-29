@@ -4,6 +4,7 @@
 #include "Hotkeys.h"
 #include "IconPlace.h"
 #include "PerfMonitor.h"
+#include "ProMode.h"
 #include "SceneryFeedback.h"
 #include "Session.h"
 #include <string>
@@ -42,12 +43,14 @@ struct MenuView {
     bool probing{};
     pane::AltTab altTab{};   // can our Alt+Tab work at the moment
     uint64_t copied{},skipped{};
+    pro::View pro{};
 };
 struct MenuWish {
     int mode{-1};   // switch to this Mode and start VR
     int prefer{-1}; // only remember this Mode
     bool start{},stop{},recenter{},changed{},rebuild{},learn{},watch{},survey{},restore{},toggle{},probe{};
     bool windows{}; // open the row of desktop windows and close this menu
+    pro::Action pro{pro::Action::None};
 };
 
 class VrMenu {
@@ -60,6 +63,7 @@ public:
     // Under the icon. Never takes the keyboard.
     void quick(const IconRect&,const Settings&,const MenuView&,MenuWish&);
     void monitor(const IconRect&,const PerfView&,Settings&,MenuWish&);
+    void reminder(const MenuView&,MenuWish&); // only in a safe frame outside Settings
     // The bar of another add-on host that shares our ImGui. Unknown when it
     // has none here: it is absent, or it draws with its own copy.
     enum class Bar { Unknown, Hidden, Shown };
@@ -74,13 +78,13 @@ private:
     void picture(Settings&,const MenuView&,MenuWish&);
     void hudPage(Settings&,const MenuView&,MenuWish&);
     void mouse(Settings&,const MenuView&,MenuWish&);
-    void keys(Settings&,Hotkeys&,MenuWish&);
+    void keys(Settings&,Hotkeys&,MenuWish&,bool allowWindows);
     void advanced(Settings&,const MenuView&,MenuWish&);
     void performance(Settings&,const MenuView&,MenuWish&);
     EyeResolutionControl resolution_;
     float footerHeight_{},monitorGrabX_{},monitorGrabY_{};
-    float pageHeights_[6]{};
-    bool quickClosed_{},dragged_{};
+    float pageHeights_[7]{};
+    bool quickClosed_{},dragged_{},openPro_{};
     int waiting_{-1}; // KeyAction that listens for a key
     uint64_t waitUntil_{};
     int clash_{-1};   // the action whose new key is taken by another one

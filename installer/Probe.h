@@ -25,6 +25,19 @@ Snapshot look(const fs::path& root,const std::vector<Payload>&);
 bool isGame(const fs::path& root);
 bool sameFile(const fs::path& a,const fs::path& b);
 bool gameRunning(const fs::path& root);
+// Used only for the explicit install-on-exit handoff. After a successful
+// wait, keep this alive until all changes and possible rollback are done.
+class GameExit {
+    HANDLE image_{INVALID_HANDLE_VALUE};
+    BY_HANDLE_FILE_INFORMATION folder_{},file_{};
+public:
+    GameExit()=default;
+    GameExit(const GameExit&)=delete;
+    GameExit& operator=(const GameExit&)=delete;
+    ~GameExit();
+    bool wait(const fs::path& root,DWORD parent);
+    bool busy(const fs::path& root) const;
+};
 DWORD writeError(const fs::path& root);  // 0 when setup may change the folder
 bool elevated();
 std::vector<fs::path> findGames(const std::wstring& uninstallKey);

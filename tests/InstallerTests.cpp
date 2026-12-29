@@ -110,6 +110,16 @@ void planTests(const fs::path& root) {
     CHECK(o && o->mode==Mode::Uninstall && o->quiet && o->dir==L"D:\\My Games" && o->choices.deleteSettings);
     CHECK(!parseArgs({L"/install",L"/uninstall"},false,wrong) && !parseArgs({L"/dir"},false,wrong) && !parseArgs({L"D:\\x"},false,wrong));
     CHECK(!parseArgs({L"/dieat",L"3"},false,wrong) && parseArgs({L"/dieat",L"3"},true,wrong));
+    const auto update=parseArgs({L"/quiet",L"/dir",L"D:\\My Games",L"/waitpid",L"12345"},false,wrong);
+    CHECK(update && update->quiet && update->mode==Mode::Install && update->waitPid==12345 &&
+          !update->after && !update->choices.downgrade && update->dir==L"D:\\My Games");
+    for(const auto* pid:{L"",L"0",L"01",L"+4",L"-4",L"4 ",L"1x",L"4294967296",L"99999999999"})
+        CHECK(!parseArgs({L"/quiet",L"/dir",L"D:\\x",L"/waitpid",pid},false,wrong));
+    for(const auto* extra:{L"/uninstall",L"/go",L"/verify",L"/allowdowngrade",L"/chain",L"/quiet"})
+        CHECK(!parseArgs({L"/quiet",L"/dir",L"D:\\x",L"/waitpid",L"1",extra},false,wrong));
+    CHECK(!parseArgs({L"/dir",L"D:\\x",L"/waitpid",L"1"},false,wrong));
+    CHECK(!parseArgs({L"/quiet",L"/waitpid",L"1"},false,wrong));
+    CHECK(!parseArgs({L"/quiet",L"/dir",L"D:\\x",L"/waitpid",L"1",L"/after",L"2"},false,wrong));
     for(const std::wstring s:{L"D:\\a b\\",L"x\"y",L"\\\\s\\\"",L""}) {
         int n{};
         const auto parts=CommandLineToArgvW((L"x.exe "+quoteArg(s)).c_str(),&n);

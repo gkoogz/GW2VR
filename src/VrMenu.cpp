@@ -114,6 +114,76 @@ bool stopButton(bool stopping,ImVec2 size) {
     return tinted("Stop VR",size,{.70f,.15f,.15f,1.f},{1.f,1.f,1.f,1.f});
 }
 bool recenterButton(ImVec2 size) {return tinted("Recenter",size,{.87f,.68f,.16f,1.f},{.10f,.08f,.02f,1.f});}
+
+void updatePage(const pro::View& v,MenuWish& out) {
+    using pro::Action;
+    using pro::Update;
+    section("GW2VR updates",true);
+    const auto installed=v.installed,latest=v.latest;
+    if(installed.valid())
+        ImGui::Text("Installed version %u.%u.%u.%u",installed.major,installed.minor,installed.patch,installed.build);
+    else note("Installed version unavailable.");
+    switch(v.update) {
+    case Update::Manual:break;
+    case Update::Checking:note(latest.newerThan(installed)?"Preparing the verified update...":"Checking for updates...");break;
+    case Update::Current:note("You're up to date.",mint);break;
+    case Update::Available:
+        if(latest.newerThan(installed))
+            ImGui::TextColored(mint,"Update available   %u.%u.%u.%u",latest.major,latest.minor,latest.patch,latest.build);
+        else note("Could not confirm a newer version.",amber);
+        break;
+    case Update::Scheduled:note("Update scheduled. Close Guild Wars 2 and let setup finish before restarting. Check the installed version here when you return.",mint);break;
+    case Update::Unconfirmed:note("Setup couldn't confirm it was ready. Close Guild Wars 2 and run the new GW2VR-Setup.exe manually.",amber);break;
+    case Update::Failed:note("Could not complete the update. Your installed copy is unchanged.",amber);break;
+    case Update::Unverified:note("The update signature could not be verified. Installation is blocked.",amber);break;
+    }
+    if(v.allows(Action::InstallOnExit)) {
+        if(ImGui::Button("Install when I exit GW2"))out.pro=Action::InstallOnExit;
+    } else if(v.allows(Action::CheckUpdate)) {
+        if(ImGui::Button("Check for updates"))out.pro=Action::CheckUpdate;
+    } else if(v.update==Update::Manual || v.update==Update::Available)
+        note("To update manually, close Guild Wars 2 and run a newer GW2VR-Setup.exe.");
+
+    if(!v.preview && !v.enabled())return;
+    section("Pro Mode");
+    ImGui::TextWrapped("VR is free with unlimited play.");
+    if(v.access==pro::Access::ProForever) {
+        note("Pro Forever is active. You have Alt+Tab multitasking in VR.",mint);
+    } else if(v.access==pro::Access::Existing) {
+        note("You already have Alt+Tab multitasking in VR. No purchase is needed.",mint);
+    } else if(v.preview) {
+        note("Multitasking is included in this build. Purchases aren't available yet.");
+        note("Pro Forever is planned as a one-time $9.99 purchase for Alt+Tab multitasking and every future GW2VR feature.");
+    } else if(v.access==pro::Access::Free) {
+        note("You're using the free version.");
+        if(v.offer()) {
+            ImGui::TextWrapped("Pro Forever includes every current and future GW2VR feature for $9.99 once. No subscription or license expiry.");
+            note("Get Alt+Tab multitasking in VR. Stripe handles checkout and your license key goes to your checkout email.");
+            if(v.purchaseFailed)note("Could not open checkout. You can try again.",amber);
+            if(v.allows(Action::Purchase) && ImGui::Button("Get Pro Forever"))out.pro=Action::Purchase;
+        } else if(!v.canPurchase)note("Purchases are unavailable.");
+    } else if(v.activation==pro::Activation::Idle)
+        note("License status unavailable. You can keep playing.",amber);
+    if(v.access==pro::Access::ProForever)note("Your license covers every current and future GW2VR feature forever.");
+    if(v.owned())note("Find your windows under Interface > Desktop windows.");
+
+    if(v.activation!=pro::Activation::Idle || v.allows(Action::Activate)) {
+        section("Activation");
+        switch(v.activation) {
+        case pro::Activation::Idle:break;
+        case pro::Activation::Checking:note("Checking the license file...");break;
+        case pro::Activation::Unsigned:note("This license file is unsigned. Your access hasn't changed.",amber);break;
+        case pro::Activation::Invalid:note("This license could not be verified. Your access hasn't changed.",amber);break;
+        case pro::Activation::Unavailable:note("Activation is unavailable. Please try again later.",amber);break;
+        case pro::Activation::ReadError:note("Could not read the selected file. Try saving it locally first.",amber);break;
+        }
+        if(v.allows(Action::Activate)) {
+            note("Already own Pro Forever? Select the .gw2vrlicense file from your email.");
+            if(ImGui::Button("Activate from file..."))out.pro=Action::Activate;
+        }
+    }
+}
+
 bool wide(const char* label,bool on,ImVec2 size,bool marked=false) {
     ImGui::PushStyleColor(ImGuiCol_Button,on ? ImVec4(.04f,.43f,.36f,1.f) : ImVec4(.13f,.17f,.22f,1.f));
     ImGui::PushStyleColor(ImGuiCol_ButtonHovered,on ? ImVec4(.06f,.49f,.41f,1.f) : ImVec4(.17f,.27f,.31f,1.f));
@@ -257,7 +327,9 @@ void VrMenu::window(bool& open,Settings& s,const MenuView& v,Hotkeys& hot,MenuWi
     const float em=ImGui::GetFontSize();
     const auto screen=ImGui::GetIO().DisplaySize;
     const float edge=std::min(12.f,em);
-    const float width=std::max(1.f,std::min(em*33.f,screen.x-2*edge));
+    const char* updates=v.pro.preview || v.pro.enabled()?"Update / Pro Mode":"Update";
+    const float extra=v.trueVr && v.pro.visible()?ImGui::CalcTextSize(updates).x+em:0.f;
+    const float width=std::max(1.f,std::min(em*33.f+extra,screen.x-2*edge));
     const float height=std::max(1.f,screen.y-2*edge);
     ImGui::SetNextWindowPos({60.f,90.f},ImGuiCond_FirstUseEver);
     ImGui::SetNextWindowSizeConstraints({width,0},{width,height});
@@ -276,10 +348,10 @@ void VrMenu::window(bool& open,Settings& s,const MenuView& v,Hotkeys& hot,MenuWi
         if(tabs) {
             bool keysShown=false;
             unsigned index=0;
-            const auto page=[&](const char* name,auto&& body) {
+            const auto page=[&](const char* name,auto&& body,bool select=false) {
                 auto& previous=pageHeights_[index++];
                 ImGui::PushStyleVar(ImGuiStyleVar_FramePadding,tight);
-                const bool shown=ImGui::BeginTabItem(name);
+                const bool shown=ImGui::BeginTabItem(name,nullptr,select?ImGuiTabItemFlags_SetSelected:0);
                 ImGui::PopStyleVar();
                 if(!shown) return;
                 ImGui::Spacing();
@@ -314,14 +386,40 @@ void VrMenu::window(bool& open,Settings& s,const MenuView& v,Hotkeys& hot,MenuWi
                 page("Interface",[&]{hudPage(s,v,out);});
                 page("Mouse",[&]{mouse(s,v,out);});
             }
-            page("Keys",[&]{keysShown=true;keys(s,hot,out);});
+            page("Keys",[&]{keysShown=true;keys(s,hot,out,v.pro.windowsAllowed());});
             page("Advanced",[&]{advanced(s,v,out);});
+            if(v.pro.visible())page(updates,[&]{openPro_=false;updatePage(v.pro,out);},openPro_);
+            else openPro_=false;
             ImGui::EndTabBar();
             if(!keysShown) closed(hot);
         }
     }
     ImGui::End();
     if(!open) closed(hot);
+}
+
+void VrMenu::reminder(const MenuView& v,MenuWish& out) {
+    using pro::Action;
+    if(!v.pro.allows(Action::Dismiss) || out.pro!=Action::None)return;
+    const Look look;
+    const auto screen=ImGui::GetIO().DisplaySize;
+    const float em=ImGui::GetFontSize(),edge=em;
+    if(screen.x<22*em || screen.y<12*em)return;
+    const float width=std::min(24*em,screen.x-2*edge);
+    ImGui::SetNextWindowPos({screen.x-width-edge,edge});
+    ImGui::SetNextWindowSizeConstraints({width,0},{width,screen.y-2*edge});
+    if(ImGui::Begin("##GW2VRPro",nullptr,quiet|ImGuiWindowFlags_AlwaysAutoResize)) {
+        ImGui::TextColored(mint,"Keep playing VR for free");
+        ImGui::TextWrapped("Pro Forever adds Alt+Tab multitasking in VR for $9.99 once.");
+        const float half=std::floor((ImGui::GetContentRegionAvail().x-ImGui::GetStyle().ItemSpacing.x)*.5f);
+        if(wide("Dismiss",true,{half,0}))out.pro=Action::Dismiss;
+        ImGui::SameLine();
+        if(ImGui::Button("Details",{-1,0})) {
+            openPro_=true;
+            out.pro=Action::Details;
+        }
+    }
+    ImGui::End();
 }
 
 void VrMenu::start(Settings& s,const MenuView& v,MenuWish& out) {
@@ -524,9 +622,12 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
     out.changed|=check("Show the VR notice on the monitor",s.flatNotice,
         "A card in the middle of the monitor with a button to exit VR. The headset never shows it.");
     section("Desktop windows");
-    out.changed|=check("Windows in VR",s.panes,
+    if(!v.pro.windowsAllowed()) {
+        if(v.pro.activation==pro::Activation::Checking)note("Checking your Pro Forever license...");
+        else note("Alt+Tab multitasking in VR is part of Pro Forever. See Update / Pro Mode. Windows shortcuts still work as usual.");
+    } else out.changed|=check("Windows in VR",s.panes,
         "Place and use desktop windows beside the game, even on the map, at character select and during loading.");
-    if(s.panes) {
+    if(s.panes && v.pro.windowsAllowed()) {
         const auto& key=s.keys[size_t(KeyAction::Windows)];
         const bool available=v.busy && !v.stopping && !s.demo;
         if(v.state.panes.failed) note((std::string("Off until VR starts again. ")+(v.state.panes.reason?v.state.panes.reason:"")).c_str(),amber);
@@ -637,13 +738,13 @@ void VrMenu::mouse(Settings& s,const MenuView& v,MenuWish& out) {
         "For GW2's Normal ground targeting, where the key shows a ring and a click places it. The game camera rests for up to three seconds after any letter or number key except W A S D Q E F V, so the edge of your view fills in later.");
 }
 
-void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out) {
+void VrMenu::keys(Settings& s,Hotkeys& hot,MenuWish& out,bool allowWindows) {
     const float em=ImGui::GetFontSize();
     note("Click a key, then press the new one. Middle and side mouse buttons work too.");
     ImGui::Spacing();
     const auto now=GetTickCount64();
     // The key of a feature that is off neither shows nor stands in the way.
-    const int rows=int(Hotkeys::count)-(s.panes?0:1);
+    const int rows=int(Hotkeys::count)-(s.panes && allowWindows?0:1);
     static_assert(size_t(KeyAction::Windows)+1==Hotkeys::count);
     const auto put=[&](int action,const KeyChord& key) {
         s.keys[size_t(action)]=key;

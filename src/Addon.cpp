@@ -56,6 +56,9 @@
 #include <exception>
 #include <memory>
 #include <system_error>
+#ifdef GW2VR_DISTRIBUTION
+#include "distribution/Service.h"
+#endif
 #ifdef GW2VR_FRAME_AUDIT
 #include "MenuTurnAudit.h"
 #endif
@@ -172,8 +175,8 @@ struct Addon {
                                          settings.depthLayout.worldLabels || !settings.hud);
         const bool theater=shown && !labControl.wantsGeometry();
         pane::Menus boxes;
-        if((settings.panes && !settings.demo) || theater)VrMenu::boxes(boxes);
-        if(settings.panes) {
+        if((windowsEnabled() && !settings.demo) || theater)VrMenu::boxes(boxes);
+        if(windowsEnabled()) {
             // Exposed menu pixels own their clicks. A desktop window over
             // the menu takes precedence in both the picture and hit test.
             boxes.time=GetTickCount64();
@@ -492,6 +495,24 @@ struct Addon {
     ViewWatch watch;
 #endif
     Settings settings;
+#ifdef GW2VR_DISTRIBUTION
+    dist::Service distribution;
+    std::atomic<bool> windowAccess{true};
+#endif
+    bool windowsEnabled() const noexcept {
+#ifdef GW2VR_DISTRIBUTION
+        return settings.panes && windowAccess.load(std::memory_order_relaxed);
+#else
+        return settings.panes;
+#endif
+    }
+    // Keep the player's saved window preferences across license changes.
+    // Both the XR session and the shortcut handler see the same permissions.
+    Settings effectiveSettings() const {
+        Settings use=settings;
+        use.panes=windowsEnabled();
+        return use;
+    }
     std::filesystem::path file;
 #if defined(GW2VR_LAB) && !defined(GW2VR_RIG) && !defined(GW2VR_PLAYER_RELEASE)
     OrderTrial orderTrial;
@@ -543,7 +564,7 @@ struct Addon {
         lab::sceneSlots=settings.sceneSlots;
         xr.selectGeometry(labControl.wantsGeometry());
 #endif
-        xr.configure(settings);
+        xr.configure(effectiveSettings());
         bindKeys();
         saveAfter = GetTickCount64() + 450;
     }
@@ -552,7 +573,7 @@ struct Addon {
         // Without windows in VR their key stays with the game.
         bool windows=false;
 #ifdef GW2VR_LAB
-        windows=settings.panes;
+        windows=windowsEnabled();
         std::wstring name;
         if(const auto& key=settings.keys[size_t(KeyAction::Windows)]) {
             const auto text=Hotkeys::name(key);
@@ -1273,7 +1294,7 @@ struct Addon {
         // temporarily missing avatar must not release the game pitch lock.
         const auto& mouseIO=ImGui::GetIO();
         const bool menuMouse=visible || mouseIO.WantCaptureMouse || mouseIO.WantTextInput;
-        const bool overMenu=menuMouse && settings.panes && settings.worldCursor && projected && labControl.currentPair();
+        const bool overMenu=menuMouse && windowsEnabled() && settings.worldCursor && projected && labControl.currentPair();
         if((settings.horizontal || head.handsFree() || overMenu) && inWorld && labControl.walking() && lab::followAvatar &&
            !labControl.mapPaused && (!mouseIO.WantTextInput || overMenu) &&
            api->SwapChain && GetTickCount64()-labControl.lastWorld<400) {
@@ -1285,7 +1306,7 @@ struct Addon {
         // without arming the game's steering or its terrain targeting.
         bool sheet=false;
 #ifndef GW2VR_EYE_AUDIT
-        sheet=gameWindow && xr.capturing() && !settings.demo && settings.panes && settings.worldCursor &&
+        sheet=gameWindow && xr.capturing() && !settings.demo && windowsEnabled() && settings.worldCursor &&
             (display.stage || (!labControl.wantsGeometry() && projected) || phase.phase()==Phase::Map ||
              panelCapture.layers()!=PanelLayers::None);
         if(sheet)axisWindow=gameWindow;
@@ -1624,7 +1645,7 @@ struct Addon {
             orderTrial.prepare(file);
 #endif
 #endif
-            xr.start(adapter, settings);
+            xr.start(adapter, effectiveSettings());
             cleanup = true;
             return;
         }
@@ -1922,6 +1943,9 @@ struct Addon {
     }
     MenuView view() {
         MenuView v;
+#ifdef GW2VR_DISTRIBUTION
+        v.pro=distribution.view();
+#endif
         v.state=current;
         v.busy=xr.active() || start;
         v.stopping=stopping;
@@ -1961,13 +1985,17 @@ struct Addon {
     // Dismiss Settings when explicitly opening the row of cards. Already
     // open windows can be used with Settings left on the screen.
     void toggleWindows() {
-        if(!settings.panes || !xr.capturing()) return;
+        if(!windowsEnabled() || !xr.capturing()) return;
         visible=false;
         pane::hub.menuOpen=false;
         pane::hub.panelAsked=true;
     }
 #endif
     void serve(const MenuWish& w) {
+#ifdef GW2VR_DISTRIBUTION
+        if(w.pro!=pro::Action::None && distribution.request(w.pro) && w.pro==pro::Action::Details)
+            visible=true;
+#endif
 #ifdef GW2VR_LAB
 #ifndef GW2VR_PLAYER_RELEASE
         if(w.probe) {
@@ -2052,6 +2080,9 @@ struct Addon {
             if(panelCapture.layers()==PanelLayers::Loading)quick=false;
 #endif
             if(v.countdown>0 || quick) menu.quick(at,settings,v,wish);
+#ifdef GW2VR_DISTRIBUTION
+            else if(!visible && v.pro.reminder)menu.reminder(v,wish);
+#endif
             if(settings.performance && xr.capturing() && where!=Phase::CharacterSelect) menu.monitor(at,v.perf,settings,wish);
         }
         if(visible) menu.window(visible,settings,v,hotkeys,wish);
@@ -2166,6 +2197,25 @@ struct Addon {
         HWND window{};
         DXGI_SWAP_CHAIN_DESC desc{};
         if(api->SwapChain && SUCCEEDED(static_cast<IDXGISwapChain*>(api->SwapChain)->GetDesc(&desc))) window=desc.OutputWindow;
+#ifdef GW2VR_DISTRIBUTION
+        const auto& client=distribution.view();
+        const bool inGame=client.offer() && where==Phase::World && phase.tickAge()<=300 &&
+            game.pid==GetCurrentProcessId() && xr.capturing() && !current.asleep && !settings.demo &&
+            game.map && (game.ui&MumbleUi::focused) && !(game.ui&MumbleUi::mapOpen) &&
+            window && GetForegroundWindow()==window;
+        // Don't open during a drag. Once shown, leave the buttons available
+        // through the press and release that selects one of them.
+        const auto& menuIO=ImGui::GetIO();
+        const bool quiet=inGame && !visible && !stopping && !menuIO.WantTextInput &&
+            !pane::hub.live.load(std::memory_order_relaxed) &&
+            (client.reminder || (!menuIO.MouseDown[0] && !menuIO.MouseDown[1])) &&
+            !(game.ui&(MumbleUi::inCombat|MumbleUi::competitive|MumbleUi::textEntry));
+        if(distribution.tick(now,inGame,quiet)) {
+            windowAccess.store(distribution.view().windowsAllowed(),std::memory_order_relaxed);
+            xr.configure(effectiveSettings());
+            bindKeys();
+        }
+#endif
         clientWidth=desc.BufferDesc.Width;clientHeight=desc.BufferDesc.Height;
 #ifdef GW2VR_LAB
         if(window && api->WndProc_Register && api->WndProc_Deregister) {
@@ -2222,7 +2272,7 @@ struct Addon {
         const auto pressed=[&](KeyAction k) {return (keys&Hotkeys::bit(k))!=0;};
         if(pressed(KeyAction::Recenter)) recenter();
 #ifdef GW2VR_LAB
-        if(settings.panes) {
+        if(windowsEnabled()) {
             pane::hub.lease.game=now;
             pane::hub.menuOpen=visible;
 #ifndef GW2VR_PLAYER_RELEASE
@@ -2487,6 +2537,10 @@ void load(AddonAPI_t* api) {
             }
         }
     } catch (...) { a.saveError = true; }
+#ifdef GW2VR_DISTRIBUTION
+    a.distribution.start();
+    a.windowAccess.store(a.distribution.view().windowsAllowed(),std::memory_order_relaxed);
+#endif
     a.link = good_render::open();
 #ifdef GW2VR_LAB
 #ifndef GW2VR_PLAYER_RELEASE
@@ -2592,6 +2646,9 @@ void unload() {
     api->GUI_Deregister(draw);
     api->GUI_Deregister(options);
     api->GUI_Deregister(post);
+#ifdef GW2VR_DISTRIBUTION
+    a.distribution.stop();
+#endif
     if (api->GUI_DeregisterCloseOnEscape) api->GUI_DeregisterCloseOnEscape(title);
     if (a.slot) good_render::unsubscribe(*a.slot);
     good_render::close(a.link);

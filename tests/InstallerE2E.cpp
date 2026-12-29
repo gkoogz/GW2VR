@@ -9,6 +9,10 @@ fs::path setupA,setupB,shipped;
 const std::wstring testKey=L"Software\\GW2VR-Test\\e2e-"+std::to_wstring(GetCurrentProcessId());
 struct Program {
     PROCESS_INFORMATION p{};
+    explicit Program(DWORD pid) {
+        p.hProcess=OpenProcess(SYNCHRONIZE|PROCESS_QUERY_LIMITED_INFORMATION,FALSE,pid);
+        CHECK(p.hProcess);
+    }
     Program(const fs::path& exe,const std::wstring& args,const wchar_t* desktop=nullptr) {
         auto line=quoteArg(exe.wstring())+L" "+args;
         STARTUPINFOW start{sizeof start};
@@ -22,7 +26,7 @@ struct Program {
         return int(code);
     }
     void stop() { TerminateProcess(p.hProcess,0); WaitForSingleObject(p.hProcess,5000); }
-    ~Program() { CloseHandle(p.hThread); CloseHandle(p.hProcess); }
+    ~Program() { if(p.hThread) CloseHandle(p.hThread); if(p.hProcess) CloseHandle(p.hProcess); }
 };
 fs::path logFile;
 int runSetup(const fs::path& exe,const fs::path& root,const std::wstring& args) {
@@ -142,6 +146,58 @@ void guard(const fs::path& root) {
     const auto both=digest(root);
     CHECK(runSetup(setupA,root,L"/install")==NeedsChain && equal(both,digest(root),"consent"));
 }
+// Only SetupTestA/B and the synthetic game participate. No Windows app
+// registration, no real game, no forced shutdown and no interactive setup.
+void waitPid(const fs::path& root) {
+    const auto other=root.parent_path()/L"other waitpid game";
+    makeGame(root,{false,false,false,false,true});
+    makeGame(other,{});
+    const auto clean=digest(root),untouched=digest(other);
+    CHECK(runSetup(setupA,root,L"/install")==Done);
+    const auto installed=digest(root);
+    const auto request=[&](DWORD pid) {
+        return Program(setupB,L"/quiet /dir "+quoteArg(root.wstring())+L" /waitpid "+std::to_wstring(pid)).wait();
+    };
+    CHECK(Program(setupB,L"/quiet /dir relative /waitpid 42").wait()==BadCommand);
+    CHECK(request(GetCurrentProcessId())==GameRunning); // wrong executable
+    {
+        Program unrelated(root/L"Gw2-64.exe",L"1000");
+        CHECK(request(unrelated.p.dwProcessId)==GameRunning); // correct image, wrong parent
+        CHECK(unrelated.wait()==0);
+        CHECK(request(unrelated.p.dwProcessId)==GameRunning); // stale PID
+    }
+    const auto direct=[&](const fs::path& target,bool relaunch) {
+        Program game(root/L"Gw2-64.exe",L"--test-update "+quoteArg(setupB.wstring())+L" "+quoteArg(target.wstring()));
+        const auto ready=root.parent_path()/(L"handoff-"+std::to_wstring(game.p.dwProcessId)+L".pid");
+        DWORD id{};
+        for(int i=0;i<200 && !id;++i) {
+            Sleep(25);
+            std::ifstream(ready)>>id;
+        }
+        CHECK(id);
+        if(!id) { CHECK(game.wait()==0); return; }
+        Program updater(id);
+        if(target==root) CHECK(WaitForSingleObject(updater.p.hProcess,750)==WAIT_TIMEOUT);
+        CHECK(equal(installed,digest(root),"while waiting"));
+        if(relaunch) {
+            Program second(root/L"Gw2-64.exe",L"2000");
+            CHECK(fs::remove(ready) && game.wait()==0);
+            CHECK(updater.wait()==GameRunning);
+            CHECK(second.wait()==0);
+        } else {
+            if(target!=root) CHECK(updater.wait()==GameRunning); // live parent, different folder
+            CHECK(fs::remove(ready) && game.wait()==0);
+            if(target==root) CHECK(updater.wait()==Done);
+        }
+    };
+    direct(other,false);
+    direct(root,true);
+    CHECK(equal(installed,digest(root),"aborted updates") && equal(untouched,digest(other),"other game"));
+    direct(root,false);
+    CHECK(inspect(root/corePath).version==L"1.1.0.0" && !fs::exists(root/work));
+    CHECK(runSetup(setupB,root,L"/uninstall")==Done && equal(clean,digest(root),"update on game exit"));
+    wipe(other);
+}
 // The windows, from the first page to the last, on a desktop nobody sees.
 void windows(const fs::path& root) {
     const wchar_t name[]=L"GW2VR-Setup-Windows";
@@ -207,6 +263,7 @@ int wmain(int argc,wchar_t** argv) {
     if(part==L"rounds") rounds(root);
     else if(part==L"crash") crash(root);
     else if(part==L"guard") guard(root);
+    else if(part==L"waitpid") waitPid(root);
     else if(part==L"windows") windows(root);
     else if(part==L"shipped") shippedTest(root);
     else return 2;

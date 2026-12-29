@@ -1,0 +1,10 @@
+*.pem
+*.key
+*.pfx
+*.p12
+*.gw2vrlicense
+*.eml
+*.sqlite*
+*.db*
+.env*
+secrets/

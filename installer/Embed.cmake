@@ -4,6 +4,10 @@ file(STRINGS "${ITEMS}" rows ENCODING UTF-8)
 string(REPLACE "." "," numbers "${VERSION}")
 set(table "")
 set(resources "")
+set(kind "nonproduction")
+if("${STANDIN}" STREQUAL "0" AND "${BUILD_CONFIG}" STREQUAL "Release")
+    set(kind "production")
+endif()
 set(id 101)
 foreach(row IN LISTS rows)
     string(REGEX MATCH "^([^|]*)\\|(.+)$" ok "${row}")
@@ -40,6 +44,7 @@ BEGIN
   VALUE \"FileDescription\",\"GW2VR Setup\"
   VALUE \"CompanyName\",\"GW2VR\"
   VALUE \"OriginalFilename\",\"GW2VR-Setup.exe\"
+  VALUE \"GW2VRSetupKind\",\"${kind}\"
   VALUE \"FileVersion\",\"${VERSION}\"
   VALUE \"ProductVersion\",\"${VERSION}\"
  END END

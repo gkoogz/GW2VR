@@ -108,7 +108,8 @@ Plan makePlan(const Snapshot&,const std::vector<Payload>&,const std::wstring& ve
 struct Options {
     Mode mode{Mode::Install};
     bool modeGiven{},quiet{},registerApp{true},licences{},verify{},go{};
-    int after{};                         // wait for this process to end first
+    int after{};                         // internal handoff to the temporary uninstaller
+    uint32_t waitPid{};                  // only an update launched directly by this game
     Choices choices;
     std::wstring dir,log;
     std::wstring testRegistry;           // test builds only
