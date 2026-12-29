@@ -1283,24 +1283,37 @@ public:
         auto data=std::make_shared<Material>();
         data->program=program;
         data->refractive=refractive;
-        const auto& newer=inputs.context(program->constants);
-        for(UINT i=0;i<4;++i) if(program->constants&(1u<<i)) {
-            UINT first{},count{};
-            const auto& cb=inputs.buffer(newer.Get(),i,program->constants,first,count);
-            if(!cb || first) return;
-            D3D11_BUFFER_DESC d{};
-            cb->GetDesc(&d);
-            if(!d.ByteWidth || d.ByteWidth>65536 || d.MiscFlags || (count && count*16<d.ByteWidth)) return;
-            const auto& dev=inputs.device();
-            if(intervalLimit_) {
-                if(bytes_+intervalConstants_+d.ByteWidth>intervalLimit_) return;
-                intervalConstants_+=d.ByteWidth;
+        auto captureConstants=[&](auto& bindings) {
+            const auto& newer=bindings.context(program->constants);
+            for(UINT i=0;i<4;++i) if(program->constants&(1u<<i)) {
+                UINT first{},count{};
+                const auto& cb=bindings.buffer(newer.Get(),i,program->constants,first,count);
+                if(!cb || first) return false;
+                D3D11_BUFFER_DESC d{};
+#ifdef GW2VR_TEST_CB_FACTS
+                ConstantFacts::describe(bindings,cb.Get(),i,first,count,d);
+#else
+                cb->GetDesc(&d);
+#endif
+                if(!d.ByteWidth || d.ByteWidth>65536 || d.MiscFlags || (count && count*16<d.ByteWidth)) return false;
+                const auto& dev=bindings.device();
+                if(intervalLimit_) {
+                    if(bytes_+intervalConstants_+d.ByteWidth>intervalLimit_) return false;
+                    intervalConstants_+=d.ByteWidth;
+                }
+                if(!pages || !pages->copy(dev.Get(),c,cb.Get(),d.ByteWidth,pending.ranges[i])) {
+                    if(!pool_.buffer(dev.Get(),d.ByteWidth,pending.buffers[i])) return false;
+                    c->CopyResource(pending.buffers[i].Get(),cb.Get());
+                }
             }
-            if(!pages || !pages->copy(dev.Get(),c,cb.Get(),d.ByteWidth,pending.ranges[i])) {
-                if(!pool_.buffer(dev.Get(),d.ByteWidth,pending.buffers[i])) return;
-                c->CopyResource(pending.buffers[i].Get(),cb.Get());
-            }
-        }
+            return true;
+        };
+#ifdef GW2VR_TEST_CB_FACTS
+        if(pages && program->constants && !programsFrom && !intervalLimit_) {
+            if(!pages->facts.run(c,inputs,captureConstants))return;
+        } else
+#endif
+        if(!captureConstants(inputs))return;
         for(UINT slotIndex=0;slotIndex<16;++slotIndex) {
             // If t13 aliases t14, freeze the light under its primary slot.
             const UINT i=slotIndex==13 ? 14 : slotIndex==14 ? 13 : slotIndex;

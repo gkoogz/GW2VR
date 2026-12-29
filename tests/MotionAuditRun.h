@@ -8,6 +8,9 @@
 #ifdef GW2VR_TEST_MAT_CACHE
 #include "MatCache.h"
 #endif
+#ifdef GW2VR_TEST_CB_FACTS
+#include "ConstantFacts.h"
+#endif
 #ifdef GW2VR_TEST_POST_COST
 #include "PostCost.h"
 #endif
@@ -58,6 +61,9 @@ inline void close() noexcept {
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.arm(false);
 #endif
+#ifdef GW2VR_TEST_CB_FACTS
+    cbFacts.arm(false);
+#endif
 #ifdef GW2VR_TEST_SIBLING_AUDIT
     siblingLog.close();
 #endif
@@ -106,6 +112,9 @@ inline bool begin() noexcept {
     actorProbe=marker("actors");
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.arm(marker("matcache"),marker("matsplit"),marker("matverify"));
+#endif
+#ifdef GW2VR_TEST_CB_FACTS
+    cbFacts.arm(marker("cbfacts"),marker("cbsplit"),marker("cbverify"));
 #endif
 #ifdef GW2VR_TEST_DRAW_BINDINGS
     drawBindings.enabled=marker("bindings");
@@ -188,6 +197,9 @@ inline bool begin() noexcept {
     intake.header(stream);
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.header(stream);
+#endif
+#ifdef GW2VR_TEST_CB_FACTS
+    cbFacts.header(stream);
 #endif
 #ifdef GW2VR_TEST_POST_COST
     postCost.header(stream);
@@ -280,6 +292,9 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     intake.record(stream);
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.record(stream);
+#endif
+#ifdef GW2VR_TEST_CB_FACTS
+    cbFacts.record(stream);
 #endif
 #ifdef GW2VR_TEST_POST_COST
     postCost.record(stream);

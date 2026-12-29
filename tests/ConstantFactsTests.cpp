@@ -1,0 +1,167 @@
+// WARP only. Validate the bytes actually copied from each draw and the
+// current D3D11.1 range, even when the buffer object's address is unchanged.
+#ifndef GW2VR_TEST_CB_FACTS
+#define GW2VR_TEST_CB_FACTS
+#endif
+#include "MaterialCapture.h"
+#include "TestDevice.h"
+#include <algorithm>
+#include <cstdio>
+#include <stdexcept>
+
+namespace vr {
+struct ConstantFactsFixture {
+    static void stale(ConstantFacts& facts) {
+        facts.cell_[0].desc.ByteWidth=65536; // exercise fail-closed verification
+    }
+};
+}
+namespace {
+using namespace vr;
+using Microsoft::WRL::ComPtr;
+
+void expect(bool test,const char* reason) {if(!test)throw std::runtime_error(reason);}
+void fixture() {
+    ComPtr<ID3D11Device> gpu;
+    ComPtr<ID3D11DeviceContext> ctx;
+    ComPtr<ID3D11DeviceContext1> one;
+    expect(test::create(true,nullptr,0,&gpu,&ctx) && SUCCEEDED(ctx.As(&one)),"WARP context");
+    D3D11_FEATURE_DATA_D3D11_OPTIONS options{};
+    expect(SUCCEEDED(gpu->CheckFeatureSupport(D3D11_FEATURE_D3D11_OPTIONS,&options,sizeof options)) &&
+           options.ConstantBufferOffsetting,"D3D11.1 range bindings");
+    auto material=std::make_unique<MaterialCapture>();
+    const char source[]=R"(
+        cbuffer A:register(b0) {float4 tint;}
+        cbuffer B:register(b2) {float4 offset;}
+        Texture2D<float4> image:register(t0);
+        float4 main(float2 uv:TEXCOORD0):SV_Target {
+            return image.Load(int3(uv,0))*tint+offset;
+        }
+    )";
+    ComPtr<ID3DBlob> code;
+    ComPtr<ID3D11PixelShader> ps;
+    expect(SUCCEEDED(D3DCompile(source,sizeof(source)-1,"fixture",nullptr,nullptr,"main","ps_5_0",0,0,&code,nullptr)) &&
+           SUCCEEDED(gpu->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ps)),
+           "two-slot shader");
+    material->program(ps.Get(),code->GetBufferPointer(),code->GetBufferSize());
+    ctx->PSSetShader(ps.Get(),nullptr,0);
+    D3D11_TEXTURE2D_DESC desc{};
+    desc.Width=desc.Height=16;desc.MipLevels=2;desc.ArraySize=desc.SampleDesc.Count=1;
+    desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    ComPtr<ID3D11Texture2D> image;
+    ComPtr<ID3D11ShaderResourceView> view;
+    expect(SUCCEEDED(gpu->CreateTexture2D(&desc,nullptr,&image)) &&
+           SUCCEEDED(gpu->CreateShaderResourceView(image.Get(),nullptr,&view)),"pixel input");
+    ctx->PSSetShaderResources(0,1,view.GetAddressOf());
+
+    auto make=[&](UINT size) {
+        D3D11_BUFFER_DESC d{};
+        d.ByteWidth=size;d.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        d.Usage=D3D11_USAGE_DYNAMIC;d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        ComPtr<ID3D11Buffer> b;
+        expect(SUCCEEDED(gpu->CreateBuffer(&d,nullptr,&b)),"dynamic buffer");
+        return b;
+    };
+    auto overwrite=[&](ID3D11Buffer* b,int value) {
+        D3D11_BUFFER_DESC d{};b->GetDesc(&d);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        expect(SUCCEEDED(ctx->Map(b,0,D3D11_MAP_WRITE_DISCARD,0,&mapped)),"discard");
+        std::memset(mapped.pData,value,d.ByteWidth);
+        ctx->Unmap(b,0);
+    };
+    auto contents=[&](const ConstantReadback::Range& r,UINT n,uint8_t value) {
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        expect(r.page && r.bytes==n && !(r.offset%256) &&
+               SUCCEEDED(ctx->Map(r.page,0,D3D11_MAP_READ,0,&mapped)),"staged range");
+        const auto* data=static_cast<const uint8_t*>(mapped.pData)+r.offset;
+        const bool good=std::all_of(data,data+n,[&](uint8_t x){return x==value;});
+        ctx->Unmap(r.page,0);
+        expect(good,"wrong constant bytes");
+    };
+    auto a=make(1024),b=make(2048);
+    overwrite(a.Get(),0x11);overwrite(b.Get(),0x66);
+    auto alias=[&] {
+        ctx->PSSetConstantBuffers(0,1,a.GetAddressOf());
+        ctx->PSSetConstantBuffers(2,1,a.GetAddressOf());
+    };
+    alias();
+    ConstantReadback pages;
+    auto collect=[&] {
+        MaterialCapture::Pending pending;
+        material->sample(ctx.Get(),pending,false,false,nullptr,&pages);
+        return pending;
+    };
+    auto draw=[&] {
+        auto owners=pages.facts.borrow(ctx.Get(),one,gpu);
+        return collect();
+    };
+    cbFacts.arm(false);
+    auto baseline=draw();
+    expect(baseline.data && !cbFacts.pilot.draws && !cbFacts.control.draws,"unarmed path");
+    cbFacts.arm(false,false,true);
+    auto earlier=draw();
+    overwrite(a.Get(),0x22);
+    auto newer=draw();
+    expect(earlier.data && newer.data && earlier.ranges[0].offset!=earlier.ranges[2].offset &&
+           cbFacts.hits==2 && cbFacts.descriptors==4 && cbFacts.checked==6 && !cbFacts.wrong,
+           "verified descriptor hits");
+    contents(earlier.ranges[0],1024,0x11);contents(earlier.ranges[2],1024,0x11);
+    contents(newer.ranges[0],1024,0x22);contents(newer.ranges[2],1024,0x22);
+    const auto tries=cbFacts.pilot.draws.load();
+    expect(collect().data!=nullptr,"no owner fallback");
+    {
+        ComPtr<ID3D11DeviceContext1> none;
+        auto owners=pages.facts.borrow(ctx.Get(),none,gpu);
+        expect(collect().data!=nullptr,"missing context1 fallback");
+    }
+    expect(cbFacts.pilot.draws==tries,"stale invocation");
+
+    cbFacts.arm(true);
+    UINT first=16,count=16;
+    one->PSSetConstantBuffers1(0,1,a.GetAddressOf(),&first,&count);
+    expect(!draw().data,"accepted a nonzero start");
+    first=0;
+    one->PSSetConstantBuffers1(0,1,a.GetAddressOf(),&first,&count);
+    expect(!draw().data,"accepted a short range");
+    count=64;
+    one->PSSetConstantBuffers1(0,1,a.GetAddressOf(),&first,&count);
+    ctx->PSSetConstantBuffers(2,1,b.GetAddressOf());
+    auto wider=draw();
+    expect(wider.data!=nullptr,"failed full range");
+    contents(wider.ranges[0],1024,0x22);contents(wider.ranges[2],2048,0x66);
+    ID3D11Buffer* missing=nullptr;
+    ctx->PSSetConstantBuffers(2,1,&missing);
+    expect(!draw().data,"accepted a missing second buffer");
+    alias();
+    cbFacts.arm(false,true);
+    const auto prior=cbFacts.pilot.draws.load();
+    for(unsigned i=0;i<512;++i)expect(draw().data!=nullptr,"split changed acceptance");
+    expect(cbFacts.control.draws>160 && cbFacts.pilot.draws>prior+160 &&
+           cbFacts.pilot.draws+cbFacts.control.draws==prior+512 && !cbFacts.wrong && pages.count()>1,
+           "split arms or page rollover");
+    const auto latest=draw();
+    contents(latest.ranges[2],1024,0x22);
+    auto refs=[](ID3D11Buffer* p){p->AddRef();return p->Release();};
+    const auto pinned=refs(a.Get());
+    pages.reset();
+    expect(refs(a.Get())+2==pinned,"descriptor pins outlived the page");
+    cbFacts.arm(false,false,true);
+    const auto hits=cbFacts.hits.load();
+    expect(draw().data && cbFacts.hits==hits,"stale cache after reset");
+    ConstantFactsFixture::stale(pages.facts);
+    auto actual=draw();
+    expect(actual.data && cbFacts.wrong==1 && !cbFacts.mode,"stale descriptor did not fail closed");
+    contents(actual.ranges[0],1024,0x22);
+    pages.clear();ctx->ClearState();
+    expect(SUCCEEDED(gpu->GetDeviceRemovedReason()),"WARP device lost");
+}
+} // namespace
+
+int main() try {
+    fixture();
+    std::puts("Constant binding checks passed, including alias, discard, ranges, lifetime and rejection.");
+    return 0;
+} catch(const std::exception& e) {
+    std::fprintf(stderr,"ConstantFactsTests: %s\n",e.what());
+    return 1;
+}

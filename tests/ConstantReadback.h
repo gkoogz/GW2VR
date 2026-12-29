@@ -1,4 +1,7 @@
 #pragma once
+#ifdef GW2VR_TEST_CB_FACTS
+#include "ConstantFacts.h"
+#endif
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <cstdint>
@@ -18,16 +21,27 @@ class ConstantReadback {
     ID3D11Device* owner_{};
     UINT count_{},used_{};
 public:
+#ifdef GW2VR_TEST_CB_FACTS
+    ConstantFacts facts;
+#endif
     struct Range {
         ID3D11Buffer* page{};
         UINT offset{},bytes{};
     };
     // Drop unused high water pages after the next, smaller capture.
     void reset() noexcept {
+#ifdef GW2VR_TEST_CB_FACTS
+        facts.reset();
+#endif
         if(pages_.size()>count_)pages_.resize(count_);
         used_=count_=0;
     }
-    void clear() noexcept {pages_.clear();owner_=nullptr;used_=count_=0;}
+    void clear() noexcept {
+#ifdef GW2VR_TEST_CB_FACTS
+        facts.reset();
+#endif
+        pages_.clear();owner_=nullptr;used_=count_=0;
+    }
     UINT count() const noexcept {return count_;}
     // The caller has read the exact byte width from the bound buffer.
     bool copy(ID3D11Device* device,ID3D11DeviceContext* ctx,ID3D11Buffer* source,

@@ -2398,6 +2398,9 @@ public:
         }
         p.draw.cull=state.CullMode;
         p.draw.frontCCW=state.FrontCounterClockwise!=FALSE;
+#ifdef GW2VR_TEST_CB_FACTS
+        auto cbOwners=pixelReadback_.facts.borrow(c,newer,device);
+#endif
         if(surfaceOnly) {
             ++charge.count;
             charge.elements+=UINT(expanded);
