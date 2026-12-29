@@ -121,6 +121,29 @@ struct Control {
     static constexpr int walkingHz=60;
     int refreshHz=6;
     ULONGLONG earliest{};
+#ifdef GW2VR_MOTION_AUDIT
+    double nextSceneMs{};
+#endif
+    void nextScene(ULONGLONG now) noexcept {
+        earliest=now+1000/std::max(1,refreshHz);
+#ifdef GW2VR_MOTION_AUDIT
+        nextSceneMs=monotonicMs()+1000./std::max(1,refreshHz);
+#endif
+    }
+    bool sceneDue(ULONGLONG now) const noexcept {
+        const bool due=now>=earliest;
+#ifdef GW2VR_MOTION_AUDIT
+        // Change only the clock used to measure the 60 Hz limit, keeping
+        // the ordinary approval from each capture lane and the import gate.
+        if(earliest && nextSceneMs && refreshHz==walkingHz && walking()) {
+            const bool precise=monotonicMs()>=nextSceneMs;
+            if(precise && !due)++audit::motion::timeGain;
+            if(!precise && due)++audit::motion::timeHold;
+            if(audit::motion::fineClock)return precise;
+        }
+#endif
+        return due;
+    }
     ULONGLONG deadline{}, lastWorld{};
     const char* reason{};
     bool walking() const {return captures && !closed && !merge && autoRefresh && !walkPacket && show && continuous;}
@@ -486,8 +509,9 @@ struct Control {
         // With overlapping captures the next scene may start while the last
         // one is still on its way. Only in plain walking mode, never around
         // a map, a learning scan or shadow recovery.
+        const bool due=sceneDue(now);
         const bool overlap=waiting && walking() && show && sourceReady && !parked && !learnNext && !shadowScenery &&
-            !scanning() && now>=earliest && drawsurvey::graphics().batch.canOverlap();
+            !scanning() && due && drawsurvey::graphics().batch.canOverlap();
         bool skip=false;
         if(pace!=scenery::SceneryCadence::Rate::Unrestricted) {
             const auto h=headSample.read();
@@ -504,9 +528,9 @@ struct Control {
             v.busy=!link || link->IsMoving || drawsurvey::graphics().batch.needsEffectFrame() ||
                 (v.ready && manualTravel());
             pacing.observe(pace,v);
-            if((!waiting || overlap) && now>=earliest && !request) skip=pacing.defer(now);
+            if((!waiting || overlap) && due && !request) skip=pacing.defer(now);
         } else pacing.clear();
-        if(!skip && captures && (!waiting || overlap) && autoRefresh && show && sourceReady && now>=earliest && (!merge || atStart)) request=true;
+        if(!skip && captures && (!waiting || overlap) && autoRefresh && show && sourceReady && due && (!merge || atStart)) request=true;
         if(captures && !waiting && merge && !liveFront && !mergeFull && sweepEnabled && show && sourceReady &&
            captures<5 && sweep.ready && now-sweep.last<180) request=true;
         if(request && (!waiting || overlap)) {
@@ -534,7 +558,7 @@ struct Control {
             drawsurvey::graphics().batch.allowEffects(startup.beginLayer(captures,surfaceReport.load().id));
             waiting=true;
             deadline=now+timeout();
-            earliest=now+1000/std::max(1,refreshHz);
+            nextScene(now);
         }
         drawsurvey::poll();
         if(waiting && captures==1 && (drawsurvey::graphics().batch.missingCalibration() ||
@@ -550,7 +574,7 @@ struct Control {
             drawsurvey::schedule([](void* owner) {
                 auto& c=*static_cast<Control*>(owner);
                 const auto at=GetTickCount64();
-                if(at<c.earliest || c.request || !show || failed || !continuous || drawsurvey::graphics().batch.needsShadowFrame() ||
+                if(!c.sceneDue(at) || c.request || !show || failed || !continuous || drawsurvey::graphics().batch.needsShadowFrame() ||
                    !c.autoRefresh || (c.merge && !c.atStart) || c.closed || !canRecapture(c.captures) ||
                    c.deferLate(at) || !drawsurvey::refresh()) return false;
                 ++c.captures;
@@ -558,7 +582,7 @@ struct Control {
                 drawsurvey::graphics().batch.allowEffects(c.startup.beginLayer(c.captures,surfaceReport.load().id));
                 c.waiting=true;
                 c.deadline=at+c.timeout();
-                c.earliest=at+1000/std::max(1,c.refreshHz);
+                c.nextScene(at);
                 return true;
             },this);
         // The runtime can ask us to stop submitting images temporarily.

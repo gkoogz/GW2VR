@@ -13,6 +13,9 @@
 #include "SharedBlocks.h"
 #include "GpuStreams.h"
 #include "MeshResidency.h"
+#ifdef GW2VR_TEST_INDEX_PAGES
+#include "ResidentIndices.h"
+#endif
 #include "VertexInput.h"
 #include "ProjectionRows.h"
 #include "ViewHistory.h"
@@ -88,6 +91,9 @@ public:
         // calls and one transform upload per draw, excluding raster changes
         // and fixed target/viewport setup and cleanup.
         unsigned draws{},transformUploads{},bindingCalls{},textureSlots{},samplerSlots{},supplemental{},merged{},neutralBinds{};
+#ifdef GW2VR_TEST_INDEX_PAGES
+        unsigned indexBinds{};
+#endif
         unsigned backgroundCopies{},direct{};
         // Whole eye pictures moved to or from the scratch target, and those
         // a picture without a fixed type made unnecessary.
@@ -201,6 +207,10 @@ private:
         Ptr<ID3D11PixelShader> ps;
         Ptr<ID3D11InputLayout> layout;
         Buffer vb,ib,cb,perInstance;
+#ifdef GW2VR_TEST_INDEX_PAGES
+        ResidentIndices::Lease indexPage;
+        Buffer stillIndex;
+#endif
         PlacementPage::Key rows;
         Ranges ranges;
         ProjectionPage::Range projected;
@@ -511,6 +521,10 @@ private:
         std::weak_ptr<const VerifiedIndices> verified;
     };
     std::unordered_multimap<uint64_t,BufferEntry> buffers_;
+#ifdef GW2VR_TEST_INDEX_PAGES
+    std::unique_ptr<ResidentIndices> resident_;
+    ResidentIndices::Report indexReport_;
+#endif
     std::vector<uint8_t> constantScratch_;
     std::vector<uint8_t>* scratch() noexcept {
         return switches::reuseConstants.on()?&constantScratch_:nullptr;
@@ -601,6 +615,9 @@ private:
     struct BatchCache {
         BatchPrograms<Vertex> vertices;
         BatchPrograms<Pixel> pixels;
+#ifdef GW2VR_TEST_INDEX_PAGES
+        ResidentIndices::Batch indices;
+#endif
         VertexMapCache vertexMaps;
         PlacementPage placements;
         Buffer vb;
@@ -719,7 +736,7 @@ private:
         check(device_->CreateBuffer(&d,data?&src:nullptr,&b));
         if(data) {
             ++bufferCreates_;
-            if(bufferCacheBytes_+bytes<=64ull*1024*1024 && buffers_.size()<4096) {
+            if(cachedBufferBytes()+bytes<=64ull*1024*1024 && bufferCount()<4096) {
                 buffers_.emplace(key,BufferEntry{flags,std::vector<uint8_t>(srcBytes,srcBytes+bytes),b,serial_,indices});
                 bufferCacheBytes_+=bytes;
             }
@@ -1153,6 +1170,16 @@ private:
             d.vb=page->vertices;d.vbOffset=row->vertices;
         } else d.vb=buffer(D3D11_BIND_VERTEX_BUFFER,s.vb.size(),s.vb.data());
         if(row) {d.ib=page->indices;d.firstIndex=row->indices;}
+#ifdef GW2VR_TEST_INDEX_PAGES
+        else if(resident_ && resident_->bind(cache.indices,drawIndex,s,d.ib,d.firstIndex,d.indexPage,indexReport_)) {
+            // Stationary objects can move to an individually priced shelf.
+            // Preserve their original immutable identity and charge. Other
+            // objects can bypass the per-draw index cache entirely.
+            if(d.stationary && d.retainable)
+                d.stillIndex=buffer(D3D11_BIND_INDEX_BUFFER,faces.size()*sizeof(UINT),faces.data(),s.borrowed);
+            else payload_+=faces.size()*sizeof(UINT);
+        }
+#endif
         else d.ib=buffer(D3D11_BIND_INDEX_BUFFER,faces.size()*4,faces.data(),s.borrowed);
         const bool matrixRows=instanced && !s.splitVertices && !skeletal && s.overlay==OverlayBlend::None &&
                               (s.instanceStride==48 || s.instanceStride==64);
@@ -1472,6 +1499,18 @@ public:
         } else if(!links_) links_=std::make_shared<MaterialLinkCache>();
         images_=0;
         BatchCache cache;
+#ifdef GW2VR_TEST_INDEX_PAGES
+        indexReport_={};
+        const bool resident=allowPacking && switches::residentIndices.on();
+        if(resident || resident_) {
+            const auto start=Clock::now();
+            if(!resident_) try {resident_=std::make_unique<ResidentIndices>();} catch(const std::bad_alloc&) {}
+            if(resident_) resident_->prepare(device,batch,mesh,resident,(64ull<<20)-bufferCacheBytes_,
+                                              4096-buffers_.size(),cache.indices,indexReport_);
+            bufferCreates_+=indexReport_.uploads;
+            bufferMs_+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+        }
+#endif
         if(lights.ticket && lights.vb) {
             Ptr<ID3D11Device> owner;
             lights.vb->GetDevice(&owner);
@@ -1811,6 +1850,9 @@ public:
         if(spare.device_.Get()!=device_.Get() || !spare.raster_.back())
             spare.init(device_.Get(),{},{});
         spare.buffers_=std::move(buffers_);
+#ifdef GW2VR_TEST_INDEX_PAGES
+        spare.resident_=std::move(resident_);
+#endif
         spare.constantScratch_=std::move(constantScratch_);
         spare.vertices_=std::move(vertices_);
         spare.links_=std::move(links_);
@@ -2430,9 +2472,15 @@ public:
     unsigned hits() const {return hits_;}
     unsigned bufferHits() const {return bufferHits_;}
     size_t constantCapacity() const {return constantScratch_.capacity();}
+    unsigned bufferCreates() const {return bufferCreates_;}
+#ifdef GW2VR_TEST_INDEX_PAGES
+    size_t bufferCount() const {return buffers_.size()+indexReport_.pages;}
+    size_t cachedBufferBytes() const {return bufferCacheBytes_+indexReport_.retainedBytes;}
+    const ResidentIndices::Report& residentIndices() const noexcept {return indexReport_;}
+#else
     size_t bufferCount() const {return buffers_.size();}
     size_t cachedBufferBytes() const {return bufferCacheBytes_;}
-    unsigned bufferCreates() const {return bufferCreates_;}
+#endif
     size_t packedDraws() const {return packedDraws_+saved_.packedDraws;}
     size_t placementRows() const {return placementRows_;}
     size_t placementBytes() const {return placementBytes_;}
@@ -3007,6 +3055,9 @@ public:
                 }
                 if(particle) ctx->IASetIndexBuffer(particles_.buffer(),DXGI_FORMAT_R16_UINT,particle->index);
                 else if(c.index || priorParticle) ctx->IASetIndexBuffer(call.ib.Get(),DXGI_FORMAT_R32_UINT,0);
+#ifdef GW2VR_TEST_INDEX_PAGES
+                submission_.indexBinds+=particle || c.index || priorParticle;
+#endif
                 if(c.layout) ctx->IASetInputLayout(call.layout.Get());
                 if(c.vs) ctx->VSSetShader(call.vs.Get(),nullptr,0);
                 if(call.vertexMap.texture || boundMap) {

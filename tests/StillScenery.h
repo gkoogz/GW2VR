@@ -236,6 +236,15 @@ private:
             if(kept.draws.size()>=limit.calls || indices+d.count>limit.indices) break;
             indices+=d.count;
             auto& copy=kept.draws.emplace_back(d);
+#ifdef GW2VR_TEST_INDEX_PAGES
+            // A small shelf must not pin or pay for a whole index page.
+            // Restore the original per-mesh buffer before counting owners.
+            if(copy.stillIndex) {
+                copy.ib=std::move(copy.stillIndex);
+                copy.firstIndex=0;
+                copy.indexPage.reset();
+            }
+#endif
             // The renderer replaces the light of an old picture. Keeping it
             // would tie up a full-screen texture for every shelf.
             if(copy.lightW) copy.textures[14].Reset();

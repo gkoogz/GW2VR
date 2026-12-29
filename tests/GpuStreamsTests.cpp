@@ -47,6 +47,46 @@ struct Device {
         expect(good,"mismatch in shared buffer");
     }
 };
+#ifdef GW2VR_TEST_STREAM_CANCEL
+void prebuild(Device& game,Device& xr) {
+    auto handle=std::make_shared<StreamHandle>();
+    handle->capacity=2*tiled::rowBytes;
+    auto source=[&] {
+        auto ticket=std::make_shared<StreamTicket>();
+        ticket->handle=handle;
+        ticket->bytes=123456;
+        ticket->state=StreamTicket::fresh;
+        return ticket;
+    };
+    auto a=source(),b=source();
+    StreamPrebuild slot;
+    using Request=StreamPrebuild::Request;
+    const Request expired(source());
+    expect(expired.ticket.expired(),"prebuild extended source lifetime");
+    slot.prepare(xr.dev.Get(),expired);
+    a->state=StreamTicket::reading;
+    expect(!Request(a).bytes,"claimed ticket allowed");
+    a->state=StreamTicket::fresh;
+    a->bytes=handle->capacity+4;
+    expect(!Request(a).bytes,"oversize prebuild allowed");
+    a->bytes=b->bytes;
+    std::thread([&slot,device=xr.dev.Get(),request=Request(a)]{slot.prepare(device,request);}).join();
+    expect(!slot.take(game.dev.Get(),a) && !slot.take(xr.dev.Get(),b),"wrong device or ticket matched");
+    a->bytes+=4;
+    expect(!slot.take(xr.dev.Get(),a),"wrong byte count matched");
+    a->bytes=b->bytes;
+    auto blank=slot.take(xr.dev.Get(),a);
+    expect(blank && !slot.take(xr.dev.Get(),a),"prebuild missing or consumed twice");
+    D3D11_BUFFER_DESC d{};
+    blank->GetDesc(&d);
+    expect(d.ByteWidth==a->bytes && d.BindFlags==D3D11_BIND_VERTEX_BUFFER &&
+           d.Usage==D3D11_USAGE_DEFAULT && !d.MiscFlags && !d.CPUAccessFlags,"prebuilt VB descriptor");
+    slot.prepare(xr.dev.Get(),Request(a));
+    slot.prepare(xr.dev.Get(),Request(b));
+    expect(!slot.take(xr.dev.Get(),a) && slot.take(xr.dev.Get(),b),"new request failed to replace old slot");
+    std::puts("PASS: speculative VB identity, lifetime, descriptor, replacement and one-shot handoff.");
+}
+#endif
 void restart(Device& game,Device& xr) {
     constexpr UINT mib=1024u*1024;
     static_assert(!tiled::validCapacity(mib));
@@ -213,6 +253,9 @@ int main(int argc,char** argv) try {
     check(game.dev.As(&dxgi),"DXGI device");
     check(dxgi->GetAdapter(&adapter),"DXGI adapter");
     expect(xr.create(warp,adapter.Get()),"second device creation failed");
+#ifdef GW2VR_TEST_STREAM_CANCEL
+    prebuild(game,xr);
+#endif
     if(!StreamPublisher::supported(game.dev.Get()) || !StreamPublisher::supported(xr.dev.Get())) {
         std::puts("SKIP: no D3D11.2 tiled resources");
         return 77;
@@ -245,6 +288,10 @@ int main(int argc,char** argv) try {
 #endif
     StreamReader reader;
     ComPtr<ID3D11Buffer> previous;
+#ifdef GW2VR_TEST_STREAM_CANCEL
+    StreamPrebuild slot;
+    reader.prebuild=&slot;
+#endif
     std::vector<UINT> old;
     for(UINT k=0;k<100;++k) {
         expect(publisher.begin(game.ctx.Get(),extent),"begin keyed tile transport");
@@ -263,8 +310,15 @@ int main(int argc,char** argv) try {
         expect(ticket && ticket->bytes==b+1424484,"shared texture publication");
         game.fence();
         expect(!publisher.begin(game.ctx.Get(),extent),"overwrote unconsumed ticket");
+#ifdef GW2VR_TEST_STREAM_CANCEL
+        if(k%2) slot.prepare(xr.dev.Get(),StreamPrebuild::Request(ticket));
+#endif
         auto acquired=reader.copy(xr.dev.Get(),xr.ctx.Get(),ticket);
         expect(acquired.Get()!=nullptr,"failed private import");
+#ifdef GW2VR_TEST_STREAM_CANCEL
+        expect(reader.cost.requested && reader.cost.hit==bool(k%2) && (!reader.cost.hit || !reader.cost.createUs),
+               "wrong allocation path in alternating prebuild and fallback");
+#endif
         expect(!reader.copy(xr.dev.Get(),xr.ctx.Get(),ticket),"one-shot import repeated");
         xr.verify(acquired.Get(),first,a);
         xr.verify(acquired.Get(),second,b);

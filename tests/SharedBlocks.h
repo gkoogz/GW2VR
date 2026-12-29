@@ -1,6 +1,9 @@
 #pragma once
 #include "SharedLight.h"
 #include "BlockTicket.h"
+#ifdef GW2VR_TEST_BLOCK_DELTA
+#include "BlockDelta.h"
+#endif
 #include "../src/TransferBudget.h"
 #include "Material.h"
 #include <algorithm>
@@ -69,6 +72,9 @@ class BlockPublisher {
         ComPtr<IDXGIKeyedMutex> mutex;
         std::shared_ptr<LightHandle> handle;
         std::shared_ptr<BlockTicket> active;
+#ifdef GW2VR_TEST_BLOCK_DELTA
+        ImmutableBlocks fixed;
+#endif
         struct Shelf {UINT x{},y{};};
         std::array<Shelf,513> shelves{};
         std::array<Shelf,65> normals{};
@@ -78,6 +84,9 @@ class BlockPublisher {
         ~Page() { cancel(); }
         void cancel() noexcept {
             if(!held) return;
+#ifdef GW2VR_TEST_BLOCK_DELTA
+            fixed.clear();
+#endif
             held=false;
             if(mutex->ReleaseSync(0)!=S_OK) disabled=true;
             active->state.store(BlockTicket::failed);
@@ -87,6 +96,9 @@ class BlockPublisher {
             if(!held) return;
             held=false;
             const bool ok=mutex->ReleaseSync(1)==S_OK;
+#ifdef GW2VR_TEST_BLOCK_DELTA
+            fixed.seal(ok);
+#endif
             active->state.store(ok?BlockTicket::ready:BlockTicket::failed);
             if(!ok) disabled=true;
         }
@@ -104,7 +116,12 @@ class BlockPublisher {
             UINT64 key=0;
             if(active) {
                 auto state=active->state.load();
-                if(state==BlockTicket::failed) disabled=true;
+                if(state==BlockTicket::failed) {
+                    disabled=true;
+#ifdef GW2VR_TEST_BLOCK_DELTA
+                    fixed.clear();
+#endif
+                }
                 if(disabled || state==BlockTicket::reading) return false;
                 if(state==BlockTicket::ready) {
                     if(active.use_count()!=1) return false;
@@ -114,6 +131,9 @@ class BlockPublisher {
             ComPtr<ID3D11Device> owner;
             if(atlas) atlas->GetDevice(&owner);
             if(owner.Get()!=device || !handle || handle->format!=ticket->format()) {
+#ifdef GW2VR_TEST_BLOCK_DELTA
+                fixed.clear();
+#endif
                 auto address=std::make_shared<LightHandle>();
                 try { address->adapter=adapterId(device); } catch(...) { disabled=true;return false; }
                 D3D11_TEXTURE2D_DESC d{};
@@ -134,7 +154,12 @@ class BlockPublisher {
                 active.reset();
                 key=0;
             }
-            if(mutex->AcquireSync(key,0)!=S_OK) return false;
+            if(mutex->AcquireSync(key,0)!=S_OK) {
+#ifdef GW2VR_TEST_BLOCK_DELTA
+                fixed.clear();
+#endif
+                return false;
+            }
             ticket->handle=handle;
             active=std::move(ticket);
             nextY=mipCopies=fieldX=fieldY=0;shelves={};
@@ -201,12 +226,36 @@ class BlockPublisher {
             }
             // Source is a whole, aligned BC mip. Destination coordinates
             // count UINT texels, one for each source block.
-            ctx->CopySubresourceRegion(atlas.Get(),0,row.x,row.y,0,source,level+mip,nullptr);
+            if(ctx)ctx->CopySubresourceRegion(atlas.Get(),0,row.x,row.y,0,source,level+mip,nullptr);
             row.x+=w;
             return true;
         }
     };
     std::array<Page,2> pages_;
+#ifdef GW2VR_TEST_BLOCK_DELTA
+    std::array<BlockDelta,2> delta_;
+    std::array<std::unique_ptr<Page>,2> prior_;
+    // On entry the last published atlas has just been reacquired, untouched.
+    // Keep it under the producer key while writing the other one. Packing
+    // forecasts stay on the logical page. A missing key is never waited on.
+    void rotate(size_t i,ID3D11Device* device,UINT stride) noexcept {
+        auto& old=prior_[i];
+        auto& page=pages_[i];
+        if(switches::compareBlocks.on() && bcDelta.pair.load())try {
+            if(!old) { delta_[i].clear();old=std::make_unique<Page>(); }
+            old->attempted=false;
+            if(old->enter(device,stride)) {
+                std::swap(old->atlas,page.atlas);
+                std::swap(old->mutex,page.mutex);
+                std::swap(old->handle,page.handle);
+                std::swap(old->active,page.active);
+                old->fixed.swap(page.fixed);
+                return;
+            }
+        } catch(...) {}
+        if(old) {old.reset();delta_[i].clear();}
+    }
+#endif
     std::array<std::unique_ptr<Page>,BlockTicket::texelPages> fields_;
     size_t fieldCount_{},fieldBytes_{};
     size_t count_{},bytes_{},fallback_{};
@@ -308,29 +357,67 @@ private:
         if(owner.Get()!=device.Get()) return false;
         auto& page=pages_[stride==8?0:1];
         if(!normal) page.detail.observe(image.w/4,image.h/4);
+#ifdef GW2VR_TEST_BLOCK_DELTA
+        const bool first=!page.held;
+#endif
         if(count_>=BlockTicket::maxBlocks || !page.enter(device.Get(),stride)) {
             ++fallback_; return false;
         }
+        auto* writer=ctx;
+#ifdef GW2VR_TEST_BLOCK_DELTA
+        if(first)rotate(stride==8?0:1,device.Get(),stride);
+        BlockCopyPredicate copies(ctx,true);
+        // Plan all the levels before checking the previous coordinates.
+        if(copies.safe() && d.Usage==D3D11_USAGE_IMMUTABLE &&
+           bcDelta.immutable.load(std::memory_order_relaxed))writer=nullptr;
+#endif
         page.sharpen(d,quality,level,image);
-        if(!page.append(ctx,source,level,image,0,normal)) {++fallback_;return false;}
+        if(!page.append(writer,source,level,image,0,normal)) {++fallback_;return false;}
         // Keep the game's own prefiltered colours and masks. Mips below
         // the SRV, or with a partial BC block, are never copied. Under
         // pressure a shorter chain is valid and leaves the base intact.
         for(UINT mip=1;mip<=maxTail && mip<=image.blockTail.size() && level+mip<std::min(viewEnd,d.MipLevels) &&
                          (normal || page.mipCopies<(late?416u:384u));++mip) {
             const UINT w=image.w>>mip,h=image.h>>mip;
-            if(!w || !h || (w|h)&3u || !page.append(ctx,source,level,image,mip,normal)) break;
+            if(!w || !h || (w|h)&3u || !page.append(writer,source,level,image,mip,normal)) break;
         }
         ++count_;
+#ifdef GW2VR_TEST_BLOCK_DELTA
+        if(!writer && !page.fixed.reuse(source,d,level,stride,image)) {
+            ctx->CopySubresourceRegion(page.atlas.Get(),0,image.blockX,image.blockY,0,source,level,nullptr);
+            for(UINT i=0;i<image.tailCount;++i) {
+                const auto b=image.blockTail[i];
+                ctx->CopySubresourceRegion(page.atlas.Get(),0,b.x,b.y,0,source,level+i+1,nullptr);
+            }
+        }
+        if(copies.safe())delta_[stride==8?0:1].record(source,level,image);
+#endif
         bytes_+=image.blockBytes();
         return true;
     }
 public:
-    void seal() {
+    void resolveDeltas([[maybe_unused]] ID3D11DeviceContext* ctx) noexcept {
+#ifdef GW2VR_TEST_BLOCK_DELTA
+        for(auto& d:delta_)d.resolve(ctx);
+#endif
+    }
+    void seal([[maybe_unused]] ID3D11DeviceContext* ctx=nullptr) {
+#ifdef GW2VR_TEST_BLOCK_DELTA
+        for(size_t i=0;i<pages_.size();++i) {
+            auto& p=pages_[i];
+            if(p.held)delta_[i].seal(ctx,p.atlas.Get(),*p.active,prior_[i]?prior_[i]->atlas.Get():nullptr);
+        }
+#endif
         for(auto& page:pages_) page.seal();
         for(auto& page:fields_) if(page) page->seal();
     }
     void cancel() noexcept {
+#ifdef GW2VR_TEST_BLOCK_DELTA
+        for(size_t i=0;i<pages_.size();++i)if(pages_[i].held) {
+            if(switches::compareBlocks.on())++bcDelta.cancelled;
+            delta_[i].clear();prior_[i].reset();
+        }
+#endif
         for(auto& page:pages_) page.cancel();
         for(auto& page:fields_) if(page) page->cancel();
     }
@@ -343,6 +430,10 @@ public:
     }
     void clear() {
         cancel();
+#ifdef GW2VR_TEST_BLOCK_DELTA
+        for(auto& d:delta_)d.clear();
+        prior_={};
+#endif
         next();
         for(auto& page:pages_) page={};
         fields_={};
@@ -365,6 +456,10 @@ struct BlockViews {
     struct Record {
         std::shared_ptr<const TransientImage> image;
         std::shared_ptr<BlockTexture> texture;
+#ifdef GW2VR_TEST_BLOCK_DELTA
+        uint64_t version{};
+        bool resident{};
+#endif
     };
     std::vector<Record> tiles;
     size_t bytes{},reuses{},failures{};
@@ -401,6 +496,12 @@ class BlockReader {
     // Private surfaces recycle only after every draw list and pending
     // worker releases its lease. All GPU work uses the same XR context.
     using Tile=std::shared_ptr<BlockTexture>;
+#ifdef GW2VR_TEST_BLOCK_DELTA
+    // One imported generation per lane. The producer never holds an
+    // eye-device COM object. Missing or skipped versions are full copies.
+    std::unordered_map<uint64_t,Tile> resident_,next_;
+    std::array<Page,2> alternate_;
+#endif
     std::vector<Tile> pool_;
     // Index plus one, zero ends the list. A separate vector per format
     // and size used to grow from scratch for every single import.
@@ -409,6 +510,11 @@ class BlockReader {
     size_t limit_{};
     unsigned serial_{};
     void begin(ID3D11Device* device) {
+#ifdef GW2VR_TEST_BLOCK_DELTA
+        next_.clear();
+        if(device_.Get()!=device || !bcDelta.pair.load())alternate_={};
+        if(device_.Get()!=device || !switches::compareBlocks.on()) resident_.clear();
+#endif
         if(device_.Get()!=device) { pages_={};pool_.clear();retained_=fieldRetained_=0;device_=device; }
         ++serial_;
         const bool extra=TransferBudget::extra.load(std::memory_order_relaxed);
@@ -519,9 +625,23 @@ public:
             auto& group=tickets[field?ticket->page+2:stride==8?0:1];
             if(!group) group=ticket;
             if(group!=ticket || ticket->state.load()!=BlockTicket::ready) {++views.failures;continue;}
+#ifdef GW2VR_TEST_BLOCK_DELTA
+            const auto version=BlockMarks::version(t);
+            if(version) {
+                auto previous=resident_.find(version);
+                if(previous!=resident_.end()) {
+                    views.tiles.push_back({image,previous->second,version,true});
+                    ++views.reuses;
+                    continue;
+                }
+            }
+#endif
             auto tile=allocate(t,views.reuses);
             if(!tile) {++views.failures;continue;}
             views.tiles.push_back({image,std::move(tile)});
+#ifdef GW2VR_TEST_BLOCK_DELTA
+            views.tiles.back().version=version;
+#endif
         }
         for(unsigned i=0;i<tickets.size();++i) if(tickets[i]) {
             auto& ticket=*tickets[i];
@@ -531,10 +651,21 @@ public:
                 continue;
             }
             auto& page=pages_[i];
+#ifdef GW2VR_TEST_BLOCK_DELTA
+            if(i<alternate_.size() && bcDelta.pair.load() && page.opened!=ticket.handle)
+                std::swap(page,alternate_[i]);
+#endif
             bool ok=page.acquire(device,ticket);
             if(ok) {
-                for(const auto& record:views.tiles) if(record.image->blocks==tickets[i]) {
+#ifdef GW2VR_TEST_BLOCK_DELTA
+                BlockCopyPredicate copies(i<2?ctx:nullptr,false);
+#endif
+                for(auto& record:views.tiles) if(record.image->blocks==tickets[i]) {
                     const auto& t=*record.image;
+#ifdef GW2VR_TEST_BLOCK_DELTA
+                    if(!copies.safe())record.version=0;
+                    if(record.resident)continue;
+#endif
                     const UINT scale=ticket.field!=DXGI_FORMAT_UNKNOWN ? 1:4;
                     const D3D11_BOX box{t.blockX,t.blockY,0,t.blockX+t.w/scale,t.blockY+t.h/scale,1};
                     ctx->CopySubresourceRegion(record.texture->surface.Get(),0,0,0,0,page.atlas.Get(),0,&box);
@@ -549,6 +680,15 @@ public:
             if(!ok) for(auto& record:views.tiles) if(record.image->blocks==tickets[i]) record.texture.reset();
             ticket.state.store(ok?BlockTicket::done:BlockTicket::failed);
         }
+#ifdef GW2VR_TEST_BLOCK_DELTA
+        unsigned long long hits=0,saved=0,copies=0;
+        for(const auto& r:views.tiles)if(r.texture && r.version) {
+            if(r.resident) {++hits;saved+=r.texture->size;copies+=1+r.image->tailCount;}
+            next_.emplace(r.version,r.texture);
+        }
+        resident_.swap(next_);next_.clear();
+        bcDelta.hits+=hits;bcDelta.saved+=saved;bcDelta.copies+=copies;
+#endif
         for(const auto& r:views.tiles) {
             if(r.texture) views.bytes+=r.texture->size;
             else ++views.failures;

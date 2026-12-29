@@ -1296,7 +1296,7 @@ public:
         }
         if(!image.light)c->CopyResource(fallback.Get(),comparisonDepth_.original());
     }
-    void sealGpu() { blocks_.seal(); }
+    void sealGpu(ID3D11DeviceContext* ctx=nullptr) { blocks_.seal(ctx); }
     void cancelGpu() noexcept { comparisonFallback_.Reset();blocks_.cancel();normals_.reset(); }
     // A map's unavailable inputs say nothing about the next camera.
     // Call only after both lanes and the XR reader have retired.
@@ -1342,6 +1342,9 @@ public:
             const auto& image=*p.result;
             if(!image.light && !image.blocks && !p.mapped.pData && !p.busy) tryMap(reader,p);
         }
+        // Give the asynchronous comparison the other staging reads'
+        // duration to finish. Never wait solely for an optional delta.
+        blocks_.resolveDeltas(c);
     }
     // An event can finish slightly before a staging texture is mappable.
     // The primary scene can continue at a subsequent host callback.

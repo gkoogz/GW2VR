@@ -3,6 +3,10 @@
 #include <d3d11_2.h>
 #include <dxgi1_2.h>
 #include <stdexcept>
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_STREAM_CANCEL)
+#include <chrono>
+#include <mutex>
+#endif
 
 namespace vr {
 inline std::atomic<bool> streamTransferEnabled{true};
@@ -244,6 +248,61 @@ public:
     }
 };
 
+inline ComPtr<ID3D11Buffer> streamDestination(ID3D11Device* dev,UINT bytes) {
+    D3D11_BUFFER_DESC d{};
+    d.ByteWidth=bytes;
+    d.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+    ComPtr<ID3D11Buffer> result;
+    if(FAILED(dev->CreateBuffer(&d,nullptr,&result))) return {};
+    return result;
+}
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_STREAM_CANCEL)
+// One speculative, empty VB. The helper never owns a ticket, opens a shared
+// handle, touches a context or takes a key. A late allocation is expendable.
+class StreamPrebuild {
+public:
+    struct Request {
+        std::weak_ptr<StreamTicket> ticket;
+        UINT bytes{};
+        explicit Request(const std::shared_ptr<StreamTicket>& source={}) {
+            if(!source || source->state!=StreamTicket::fresh || !source->handle ||
+               !tiled::validCapacity(source->handle->capacity) || !source->bytes ||
+               source->bytes>source->handle->capacity) return;
+            ticket=source;
+            bytes=source->bytes;
+        }
+    };
+private:
+    std::mutex lock_;
+    Request ready_;
+    ID3D11Device* device_{};
+    ComPtr<ID3D11Buffer> buffer_;
+public:
+    // Single producer. Release any stale allocation before creating another.
+    void prepare(ID3D11Device* dev,const Request& request) {
+        if(!dev || !request.bytes || request.ticket.expired()) return;
+        ComPtr<ID3D11Buffer> stale;
+        {
+            std::lock_guard guard(lock_);
+            stale=std::move(buffer_);
+        }
+        stale.Reset();
+        auto blank=streamDestination(dev,request.bytes);
+        if(!blank || request.ticket.expired()) return;
+        std::lock_guard guard(lock_);
+        ready_=request;
+        device_=dev;
+        buffer_=std::move(blank);
+    }
+    // Never wait for preparation. Only the original ticket can use its VB.
+    ComPtr<ID3D11Buffer> take(ID3D11Device* dev,const std::shared_ptr<StreamTicket>& ticket) {
+        std::unique_lock guard(lock_,std::try_to_lock);
+        if(!guard || !buffer_ || device_!=dev || !ticket || ready_.bytes!=ticket->bytes ||
+           ready_.ticket.owner_before(ticket) || ticket.owner_before(ready_.ticket)) return {};
+        return std::move(buffer_);
+    }
+};
+#endif
 class StreamReader {
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11Texture2D> shared_;
@@ -283,6 +342,10 @@ class StreamReader {
         return true;
     }
 public:
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_STREAM_CANCEL)
+    StreamPrebuild* prebuild{};
+    struct { bool requested{},hit{}; unsigned long long createUs{}; } cost;
+#endif
     // XR immediate context only. The single private VB survives later
     // publications and binds using offsets validated against ticket->bytes.
     ComPtr<ID3D11Buffer> copy(ID3D11Device* dev,ID3D11DeviceContext* ctx,
@@ -299,11 +362,22 @@ public:
         if(!ticket->bytes || ticket->bytes>capacity || !tiled::validCapacity(capacity) ||
            owner.Get()!=dev || FAILED(ctx->QueryInterface(IID_PPV_ARGS(&newer))) ||
            !open(dev,newer.Get(),ticket->handle)) return fail();
-        D3D11_BUFFER_DESC d{};
-        d.ByteWidth=ticket->bytes;
-        d.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_STREAM_CANCEL)
+        cost={};
+        cost.requested=true;
         ComPtr<ID3D11Buffer> result;
-        if(FAILED(dev->CreateBuffer(&d,nullptr,&result)) || mutex_->AcquireSync(1,0)!=S_OK) return fail();
+        if(prebuild) result=prebuild->take(dev,ticket);
+        cost.hit=bool(result);
+        if(!result) {
+            const auto start=std::chrono::steady_clock::now();
+            result=streamDestination(dev,ticket->bytes);
+            cost.createUs=std::chrono::duration_cast<std::chrono::microseconds>(
+                std::chrono::steady_clock::now()-start).count();
+        }
+#else
+        auto result=streamDestination(dev,ticket->bytes);
+#endif
+        if(!result || mutex_->AcquireSync(1,0)!=S_OK) return fail();
         // Keep the linear CopyTiles destination for the lifetime of the
         // import. Decoding straight into newly allocated VBs returned zeros
         // on repeated uploads on the test adapter. Freeze only the used span.

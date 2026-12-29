@@ -55,7 +55,7 @@ class SceneOpportunity {
     bool open_{};
 public:
     template<class Head>
-    bool observe(double now,bool live,float period,const Head& head) noexcept {
+    bool observe(double now,bool live,float period,const Head& head,bool wider=false) noexcept {
         if(!live || !head.active || head.failed || head.ease || !head.serial ||
            !(period>=4 && period<=50 && head.shown*period>=950 && head.world>=24) ||
            !std::isfinite(now)) {
@@ -75,7 +75,8 @@ public:
             // Begin after a clean window with enough headroom for the
             // extra recording work. Back off below 30 game frames per
             // second, or when the producer already outruns two lanes.
-            open_=hz>=(open_?30.:36.) && hz<(open_?2.:1.8)*head.world && !game.gaps100;
+            const double minimum=wider?(open_?24.:28.):(open_?30.:36.);
+            open_=hz>=minimum && hz<(open_?2.:1.8)*head.world && !game.gaps100;
         }
         return open_;
     }

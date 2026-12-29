@@ -129,6 +129,64 @@ bool worldWakes() {
     return turn(1021.)==Turn::Draw && turn(1022.,false)==Turn::Idle &&
            turn(1023.,true,false)==Turn::Draw && queries==4;
 }
+bool freshPace() {
+    using Pace=vr::WorldPace;
+    using Turn=Pace::Turn;
+    Pace pace;
+    vr::GpuParts parts;
+    parts.pairs=16;parts.ms[9]=10;parts.quiet[9]=4;
+    for(unsigned i=0;i<8;++i)pace.window(parts);
+    const float ordinary=pace.interval(10,10,0),early=pace.readyInterval(10,10,0);
+    if(ordinary!=18.5f || early!=12.5f)return false;
+    vr::FreshPace timing;
+    vr::StereoSampleInterval queries;
+    unsigned submitted=0,extra=0;
+    bool pending=false;
+    for(unsigned i=0;i<=8;++i) {
+        const auto now=1000+20*i;
+        const float measured=pending?10.f:0.f;
+        pending=queries.begin(now,false);
+        if(pending)++submitted;
+        const bool carry=timing.carry(now,1,10,submitted,measured,true);
+        if(carry)++extra;
+        if(carry && measured>0)return false;
+        const auto first=now+(carry || measured>0?early:ordinary),due=now+ordinary;
+        const auto turn=[&](float at,bool available,bool ready) {
+            return Pace::turn(at,first,due,available,true,[&]{return ready;});
+        };
+        // Startup has no measurement. After that, every ready packet
+        // may use the same budget, never while a GPU pair is in flight.
+        if(turn(now+early,false,true)!=Turn::Idle || turn(now+early-.1f,true,true)!=Turn::Idle ||
+           turn(now+early,true,true)!=(i?Turn::Draw:Turn::Idle) ||
+           turn(now+early,true,false)!=(i?Turn::Builder:Turn::Idle) ||
+           turn(due,true,false)!=Turn::Draw)return false;
+    }
+    if(extra!=6 || submitted!=3)return false;
+    // No result for the pending query, then a late delivery. Neither
+    // should earn early starts on the following untimed pairs.
+    if(timing.carry(1180,1,10,3,0,true) || timing.carry(1200,1,10,3,10,true) ||
+       timing.carry(1220,1,10,3,0,true))return false;
+    const auto sample=[](float ms=10) {
+        vr::FreshPace p;
+        p.carry(1000,7,10,1,0,true);
+        p.carry(1020,7,10,1,ms,true);
+        return p;
+    };
+    // Measure expiry from issue, including time spent waiting for a
+    // newer packet. Recheck generation and period when it wakes us.
+    auto p=sample();
+    if(!p.valid(1179.9,7,10) || p.valid(1180,7,10) || p.valid(999,7,10) ||
+       p.valid(1040,8,10) || p.valid(1040,7,11) || p.valid(NAN,7,10))return false;
+    for(unsigned i=0;i<3;++i)if(!p.carry(1040+20*i,7,10,1,0,true))return false;
+    if(p.carry(1100,7,10,1,0,true))return false;
+    p=sample();
+    if(p.carry(1040,7,10,1,0,false) || p.carry(1060,7,10,1,0,true))return false;
+    p=sample();
+    if(p.carry(1040,8,10,1,0,true) || p.carry(1060,7,10,1,0,true))return false;
+    p=sample();p.reset();
+    return !p.carry(1040,7,10,1,0,true) && !sample(NAN).carry(1040,7,10,1,0,true) &&
+           !sample(0).carry(1040,7,10,1,0,true) && !sample().carry(1180,7,10,1,0,true);
+}
 bool gamePostTiming() {
     vr::GamePostTiming timer;
     if(timer.observe(0,90).intervals || timer.observe(1,100).intervals ||
@@ -147,9 +205,10 @@ bool gamePostTiming() {
 }
 bool sceneOpportunity() {
     vr::SceneOpportunity flow;
+    bool wider=false;
     struct Head {bool active=true,failed=false;unsigned ease{},serial=1;float shown=90,world=40;} h;
     double t=1000;
-    const auto post=[&] {return flow.observe(t,true,1000.f/90,h);};
+    const auto post=[&] {return flow.observe(t,true,1000.f/90,h,wider);};
     const auto window=[&](unsigned frames) {
         for(unsigned i=0;i<frames;++i) {post();t+=2000./frames;}
         ++h.serial;
@@ -173,6 +232,11 @@ bool sceneOpportunity() {
     if(window(80))return false;
     h.world=40;
     if(!window(80))return false;
+    wider=true;
+    if(!window(54) || window(44) || window(52) || !window(64))return false;
+    h.ease=1;
+    if(post())return false;
+    h.ease=0;
     h.active=false;
     return !post();
 }
@@ -525,7 +589,11 @@ bool liveSwitches() {
     bool allOn=true;
     // Everything ships switched on, but for what the game has not shown yet. A new
     // name here is a decision, not a way around this test.
-    const auto unproven=[](const char* name){return !std::strcmp(name,"late-image") || !std::strcmp(name,"double-report-poses");};
+    const auto unproven=[](const char* name) {
+        return !std::strcmp(name,"late-image") || !std::strcmp(name,"double-report-poses") ||
+               !std::strcmp(name,"compare-blocks") || !std::strcmp(name,"resident-indices");
+    };
+    if(vr::switches::compareBlocks.on() || vr::switches::residentIndices.on())return false;
     vr::LiveSwitch::each([&](const char* name,bool on){names+=name;names+=' ';if(!on && !unproven(name)) {allOn=false;std::printf("Switch %s starts off.\n",name);}});
     if(!allOn || names.find("early-flush ")==std::string::npos) return false;
     // The cheap light of the far corners is a switch of its own header and starts as before: full.
@@ -700,6 +768,7 @@ int main() {
     if(!motionCosts())return 53;
     if(!worldPace())return 37;
     if(!worldWakes())return 79;
+    if(!freshPace())return 80;
     if(!viewPrediction())return 78;
     if(!importTiming())return 31;
     if(!boundedWait())return 35;

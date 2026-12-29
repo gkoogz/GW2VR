@@ -15,8 +15,14 @@
 namespace vr::audit::motion {
 inline std::atomic<int> reference{-1};
 inline std::atomic<bool> wide{},swivel{},spaced{},overlap{};
-inline std::atomic<bool> pollPairs{};
-inline std::atomic<unsigned> eventPairs{},eventWakes{};
+inline std::atomic<bool> pollPairs{},freshPace{};
+inline std::atomic<unsigned> eventPairs{},eventWakes{},freshStarts{};
+inline std::atomic<bool> prebuildStreams{};
+inline std::atomic<bool> fineClock{};
+inline std::atomic<bool> importFirst{};
+inline std::atomic<bool> widerSupply{};
+inline std::atomic<unsigned long long> timeGain{}, timeHold{};
+inline std::atomic<unsigned long long> streamRequests{},streamHits{},streamCreateUs{};
 // Measurement only. For one synthetic session draw two known viewpoints
 // of the very same game packet. Their relative position is chosen to cover
 // the measured turn residuals (Fixed, then larger Orbit translations).
@@ -54,6 +60,7 @@ struct ImportCosts {
     std::atomic<float> programs{},buffers{},images{},blocks{},waiting{},joining{};
     std::atomic<double> finished{};
     std::atomic<unsigned> draws{},creates{},tiles{},recycled{},failedTiles{},tileBytes{};
+    std::atomic<unsigned> ixEligible{},ixHits{},ixPacked{},ixUploads{},ixFallback{},ixPages{},ixBytes{},ixKept{};
     template<class Native>
     void sample(const Native& picture) noexcept {
         programs=float(picture.programMs());buffers=float(picture.bufferMs());
@@ -61,6 +68,10 @@ struct ImportCosts {
         draws=unsigned(picture.count());creates=picture.bufferCreates();
         tiles=unsigned(picture.blockImports());recycled=unsigned(picture.blockReuses());
         failedTiles=unsigned(picture.blockFailures());tileBytes=unsigned(picture.blockBytes());
+        const auto& r=picture.residentIndices();
+        ixEligible=unsigned(r.eligible);ixHits=unsigned(r.hits);ixPacked=unsigned(r.packed);
+        ixUploads=unsigned(r.uploads);ixFallback=unsigned(r.fallback);ixPages=unsigned(r.pages);
+        ixBytes=unsigned(r.uploadBytes);ixKept=unsigned(r.retainedBytes);
     }
 };
 inline ImportCosts costs;

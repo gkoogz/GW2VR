@@ -167,6 +167,58 @@ public:
 #endif
 private:
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
+#ifdef GW2VR_MOTION_AUDIT
+    // Inspect only the front publication, before takeBatch can move its
+    // snapshots. Carry a byte count and weak identity out of batchMutex.
+    // The world thread still consumes every packet and owns all copies.
+    struct StreamLookahead {
+        StreamPrebuild slot;
+        bool stopping{}; // under batchMutex
+        std::thread worker;
+        void run(ID3D11Device* device) {
+            std::weak_ptr<CapturedBatch> seen;
+            for(;;) {
+                StreamPrebuild::Request request;
+                {
+                    std::unique_lock guard(batchMutex);
+                    batchChanged.wait(guard,[&] {
+                        if(stopping) return true;
+                        const auto batch=std::atomic_load(&queuedBatch);
+                        if(!batch || (!seen.owner_before(batch) && !batch.owner_before(seen))) return false;
+                        seen=batch;
+                        // Same ticket selection as NativeStereo::acquireLights.
+                        for(const auto* draws:{&batch->draws,&batch->surfaces})
+                            for(const auto& draw:*draws) if(draw.streamedVB) {
+                                request=StreamPrebuild::Request(draw.streamedVB);
+                                return request.bytes!=0;
+                            }
+                        return false;
+                    });
+                    if(stopping) return;
+                }
+                slot.prepare(device,request);
+            }
+        }
+        bool start(ID3D11Device* device) {
+            if(device->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED) return false;
+            try {
+                worker=std::thread([this,device] {
+                    try {run(device);} catch(...) {} // best effort, normal import remains available
+                });
+                return true;
+            } catch(...) {return false;}
+        }
+        ~StreamLookahead() {
+            if(!worker.joinable()) return;
+            {
+                std::lock_guard guard(batchMutex);
+                stopping=true;
+            }
+            batchChanged.notify_all();
+            worker.join();
+        }
+    };
+#endif
     struct Commands {bool recenter{},missing{},screen{},lock{};} commands_;
     Bridge& bridge_;
     Ptr<IDXGIAdapter> adapter_;
@@ -268,10 +320,18 @@ private:
         WorldBudget budget;
         StereoGpuTime gpu;
         WorldPace pace;
+#ifdef GW2VR_MOTION_AUDIT
+        FreshPace fresh;
+        bool extended=false;
+#endif
         struct Finish {
             ID3D11DeviceContext* c;
             ~Finish(){StereoGpuTime::split(nullptr);c->ClearState();c->Flush();}
         } finish{ctx.Get()};
+#ifdef GW2VR_MOTION_AUDIT
+        StreamLookahead streams;
+        if(audit::motion::prebuildStreams && streams.start(device.Get())) eyes.streamPrebuild=&streams.slot;
+#endif
         int flying=-1;
         double started=0,submitted=0,due=0,first=0;
         uint64_t used=0;
@@ -317,13 +377,24 @@ private:
                 std::lock_guard guard(lock_);
                 status_.live=false;status_.canHold=eyes.canHold();status_.serial=serial;status_.at=now;
             }
-            const auto turn=WorldPace::turn(now,first,due,wanted && q.tick!=used && flying<0,
-                q.prepare && q.geometry && !ease_.load() && lab::ownLoad && !lab::discard,
+            const bool early=q.prepare && q.geometry && !ease_.load() && lab::ownLoad && !lab::discard;
+#ifdef GW2VR_MOTION_AUDIT
+            // Recheck on every wake, including pressure or a zone change
+            // between scheduling a pair and the builder finishing it.
+            if(!audit::motion::freshPace || !early || lab::failed)fresh.reset();
+            if(extended && !fresh.valid(now,q.info.generation,q.periodMs)) {
+                extended=false;first=due;
+            }
+#endif
+            const auto turn=WorldPace::turn(now,first,due,wanted && q.tick!=used && flying<0,early,
                 [&]{return eyes.packetReady();});
             if(turn==WorldPace::Turn::Draw) {
                 const int index=pairs.begin();
                 if(index>=0) {
                     used=q.tick;
+#ifdef GW2VR_MOTION_AUDIT
+                    const auto previous=eyes.pictureSequence();
+#endif
                     if(draw(device.Get(),ctx.Get(),eyes,budget,gpu,warp,q,serial,pairs[unsigned(index)],now)) {
 #ifdef GW2VR_TEST_HANDOFF
                         if(testFailAt && drawn+1>=testFailAt)throw std::runtime_error("Test failure");
@@ -336,6 +407,9 @@ private:
 #ifdef GW2VR_MOTION_AUDIT
                         if(wake.flush(ctx.Get(),!audit::motion::pollPairs))
                             ++audit::motion::eventPairs;
+                        const bool live=!pairs[unsigned(index)].held;
+                        if(extended && now<due && live && eyes.pictureSequence()!=previous)
+                            ++audit::motion::freshStarts;
 #else
                         wake.flush(ctx.Get());
 #endif
@@ -359,6 +433,14 @@ private:
                         const auto ease=ease_.load();
                         due=started+pace.interval(cost,refresh,ease);
                         first=measured>0 ? started+pace.readyInterval(cost,refresh,ease) : due;
+#ifdef GW2VR_MOTION_AUDIT
+                        // Only advance the ready-packet window. Head motion
+                        // still gets the ordinary draw if no packet arrives.
+                        extended=fresh.carry(started,q.info.generation,q.periodMs,gpu.counts().submitted,measured,
+                            audit::motion::freshPace && early && live && !ease && lab::ownLoad && !lab::discard &&
+                            !lab::failed && (!gpu.tag() || gpu.tag()==budget.revision()));
+                        if(extended)first=started+pace.readyInterval(cost,refresh,ease);
+#endif
                         std::lock_guard guard(lock_);
                         status_.pairs=drawn;status_.gpuMs=cost;status_.latencyMs=latency;status_.intervalMs=interval;
                         status_.queries=gpu.counts();status_.priority=priority;
@@ -368,6 +450,9 @@ private:
                     } else {
                         pairs.drop(unsigned(index));
                         first=due=now+4;
+#ifdef GW2VR_MOTION_AUDIT
+                        extended=false;fresh.reset();
+#endif
                     }
                 }
             }

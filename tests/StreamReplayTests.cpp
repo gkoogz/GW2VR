@@ -175,6 +175,7 @@ struct Target {
 #include "PackingTests.inl"
 #include "SceneryBudgetTests.inl"
 #include "HistoryDrawCost.inl"
+#include "ResidentIndexTests.inl"
 
 // A narrow source misses the red post after only 63 cm of camera travel.
 // An independent wider view can still see it. A blue live actor crosses
@@ -1484,6 +1485,14 @@ void compareSubmission(Device& eyes,Target& target,const Scene& source) {
 int main(int argc,char** argv) try {
     using namespace vr;
     Device game,eyes;
+    if(argc==2 && (std::string_view(argv[1])=="--resident-indices" || std::string_view(argv[1])=="--resident-warp")) {
+        const bool warp=std::string_view(argv[1])=="--resident-warp";
+        if(warp) check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,
+                                      &eyes.dev,nullptr,&eyes.ctx),"resident WARP device");
+        else if(!eyes.create()) {std::puts("SKIP: hardware D3D11 unavailable");return 77;}
+        residentIndexTrial(eyes,warp);
+        return 0;
+    }
     if(!game.create()) {std::puts("SKIP: hardware D3D11 unavailable");return 77;}
     if(argc==2 && std::string_view(argv[1])=="--history-cost") return historyCost(game);
     if(argc==2 && std::string_view(argv[1])=="--scenery-cost") return sceneryCost(game);

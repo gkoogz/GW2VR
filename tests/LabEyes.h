@@ -444,9 +444,23 @@ class Eyes {
         try {
             stage(10);
             const auto lane=batch->lane&1;
+#ifdef GW2VR_MOTION_AUDIT
+            auto& stream=streams_[lane];
+            stream.prebuild=streamPrebuild;
+            stream.cost={};
+#endif
             auto lights=NativeStereo::acquireLights(device,ctx,batch->draws,&lightReader_[lane],&blocks_[lane],&streams_[lane],
                 &batch->surfaces,&reflectionReader_[lane],&atlasReader_[lane],&normalReader_[lane],&comparisonReader_[lane],
                 &sunReader_[lane],&patternReader_[lane]);
+#ifdef GW2VR_MOTION_AUDIT
+            if(stream.cost.requested) {
+                ++audit::motion::streamRequests;
+                if(stream.cost.hit) ++audit::motion::streamHits;
+                audit::motion::streamCreateUs+=stream.cost.createUs;
+            }
+            // takeBatch may have advanced the front to a following packet.
+            if(streamPrebuild && std::atomic_load(&queuedBatch)) batchChanged.notify_all();
+#endif
             stage(11);
 #ifdef GW2VR_EYE_AUDIT
             if((building_%9)==0) {
@@ -628,6 +642,9 @@ class Eyes {
         return true;
     }
 public:
+#ifdef GW2VR_MOTION_AUDIT
+    StreamPrebuild* streamPrebuild{};
+#endif
     void submitted(bool projected) noexcept {
         presentedPick.store(presentation_.take(projected));
     }
@@ -1033,6 +1050,9 @@ public:
         // One missed end callback (tracking loss, reset, etc.) restores
         // the normal import path so a queued packet can never starve.
         const bool defer=preferSubmission && !deferredToEnd_ && !pending_.valid() &&
+#ifdef GW2VR_MOTION_AUDIT
+            !audit::motion::importFirst &&
+#endif
             live_ && show && sequence_>mapEnd && !failed && !discard &&
             continuous && rememberTurns && followAvatar && !menuActive_ && !panorama &&
             !liveFront && GetTickCount64()-liveTime_<=staleAfterMs.load();

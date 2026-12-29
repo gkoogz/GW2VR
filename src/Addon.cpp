@@ -612,6 +612,24 @@ struct Addon {
 #ifdef GW2VR_MOTION_AUDIT
     unsigned samples{};
     ULONGLONG nextCheck{},inGame{};
+    // Count actual posts at the same place with and without stereo work.
+    // No headset activity, draws, or simulated input in the idle arm.
+    ULONGLONG rateStart{};
+    unsigned ratePosts{},rateWorld{};
+    bool rateActive{};
+    void measureSupply(bool active,bool world,ULONGLONG now) {
+        if(!phase.playing() || !api->Log || audit::storage::stopped()) {rateStart=0;return;}
+        if(!rateStart || rateActive!=active || now-rateStart>6000) {
+            rateActive=active;rateStart=now;ratePosts=rateWorld=0;return;
+        }
+        ++ratePosts;rateWorld+=unsigned(world);
+        if(now-rateStart<5000)return;
+        char line[176];
+        snprintf(line,sizeof line,"Source supply %s. %u posts, %u world, %llu ms, %.2f world/s.",
+                 active?"active":"idle",ratePosts,rateWorld,now-rateStart,1000.*rateWorld/double(now-rateStart));
+        api->Log(LOGL_INFO,title,line);
+        rateStart=now;ratePosts=rateWorld=0;
+    }
     void motionTrial() {
         // This build never starts from a hotkey or the menu. A fresh claim is
         // needed for every new worker. Never switch a running worker's role.
@@ -720,7 +738,11 @@ struct Addon {
         if(auto* graphics=drawsurvey::Graphics::active()) {
             const bool walking=projected && !display.stage && settings.sceneSlots && !display.asleep &&
                 !lab::backgroundGame.load() && labControl.wantsGeometry() && !labControl.mapPaused;
-            bool allowed=sceneOpportunity.observe(walking?CameraTrack::now():0.,walking,display.displayMs,display.head);
+            bool wider=false;
+#ifdef GW2VR_MOTION_AUDIT
+            wider=audit::motion::widerSupply.load();
+#endif
+            bool allowed=sceneOpportunity.observe(walking?CameraTrack::now():0.,walking,display.displayMs,display.head,wider);
 #ifdef GW2VR_MOTION_AUDIT
             allowed=allowed && !audit::motion::spaced.load();
             audit::motion::overlap=allowed;
@@ -2122,6 +2144,9 @@ struct Addon {
         const bool served=slot && good_render::served(*link.block);
         const bool world=sawWorld.exchange(false),ui=sawUi.exchange(false);
         const auto before=phase.phase(),where=phase.update(now,game,GetCurrentProcessId(),world,ui,served);
+#ifdef GW2VR_MOTION_AUDIT
+        measureSupply(active,world,now);
+#endif
 #ifdef GW2VR_FRAME_AUDIT
         panelAudit.present(static_cast<IDXGISwapChain*>(api->SwapChain),unsigned(where),world,ui,phase.playing(),game.map,
                            panelCapture.pixels(),unsigned(panelCapture.layers()));

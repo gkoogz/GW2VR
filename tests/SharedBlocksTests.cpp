@@ -86,6 +86,166 @@ struct Source {
         game.ctx->UpdateSubresource(texture.Get(),level,nullptr,bytes.data(),info.pitch,0);
     }
 };
+// Hold an older draw throughout, change the atlas ordering, skip the
+// import of a changed version and mutate a tile at the same address.
+void deltas(Device& game,Device& eyes) {
+    expect(LiveSwitch::set("compare-blocks",true),"Enable exact block deltas");
+    BlockPublisher publisher;
+    BlockReader reader;
+    Source a(game,DXGI_FORMAT_BC1_UNORM,DXGI_FORMAT_BC1_TYPELESS,256,256,0);
+    Source b(game,DXGI_FORMAT_BC1_UNORM,DXGI_FORMAT_BC1_TYPELESS,128,256,0);
+    Source c(game,DXGI_FORMAT_BC5_SNORM,DXGI_FORMAT_BC5_TYPELESS,128,128,0);
+    const auto send=[&](bool rotate,bool receive=true) {
+        publisher.next();
+        std::vector<std::shared_ptr<TransientImage>> images;
+        for(auto* item: {rotate?&b:&a,rotate?&a:&b,&c}) {
+            auto image=std::make_shared<TransientImage>(item->info);
+            expect(publisher.stage(game.ctx.Get(),item->texture.Get(),item->level,*image),"Delta capture");
+            images.push_back(image);
+        }
+        publisher.seal(game.ctx.Get());
+        game.fence();
+        // The fixture wants a positive hit, even on drivers that make a
+        // staging allocation available slightly later than its fence.
+        Sleep(3);
+        publisher.resolveDeltas(game.ctx.Get());
+        if(!receive)return BlockViews{};
+        auto views=reader.read(eyes.gpu.Get(),eyes.ctx.Get(),images);
+        expect(!views.failures && views.tiles.size()==3,"Delta import");
+        eyes.verify(views.tiles[rotate?1:0],a.bytes);
+        eyes.verify(views.tiles[rotate?0:1],b.bytes);
+        eyes.verify(views.tiles[2],c.bytes);
+        return views;
+    };
+    const auto original=a.bytes;
+    auto old=send(false);
+    auto same=send(true);
+    expect(same.tiles[1].resident && same.tiles[1].texture==old.tiles[0].texture &&
+           same.tiles[0].resident && same.tiles[2].resident,"Relocation reuploaded identical BC blocks");
+    a.write(game,17);c.write(game,19);
+    auto changed=send(false);
+    expect(!changed.tiles[0].resident && changed.tiles[1].resident && !changed.tiles[2].resident,
+           "A mutable binding kept stale data or an untouched neighbor was lost");
+    a.write(game,20);
+    send(true,false);
+    auto skipped=send(false);
+    expect(!skipped.tiles[0].resident,"Skipped upload was not recovered");
+    eyes.verify(old.tiles[0],original);
+    publisher.clear();
+    auto reset=send(false);
+    expect(!reset.tiles[0].resident && !reset.tiles[1].resident && !reset.tiles[2].resident,
+           "A reset revived a past version");
+    LiveSwitch::set("compare-blocks",false);
+    auto off=send(true);
+    expect(!off.tiles[1].resident,"Deltas remained active");
+}
+void immutableBlocks(Device& game,Device& eyes,bool paired) {
+    BlockPublisher publisher;
+    bcDelta.pair=paired;
+    bcDelta.immutable=true;
+    LiveSwitch::set("compare-blocks",paired);
+    const auto format=DXGI_FORMAT_BC1_UNORM;
+    Source wide(game,format,format,32,32,0),narrow(game,format,format,16,32,0);
+    Source moving(game,format,format,64,64,0);
+    // Changing the width of a short preceding tile moves only the tail.
+    // A new reader forces an actual transfer from this physical atlas.
+    auto frozen=[&](BYTE value) {
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=d.Height=64;d.MipLevels=2;d.ArraySize=d.SampleDesc.Count=1;
+        d.Format=format;d.Usage=D3D11_USAGE_IMMUTABLE;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        std::vector<BYTE> base(2048,value),mip(512,BYTE(value+1));
+        const D3D11_SUBRESOURCE_DATA data[]{{base.data(),128,0},{mip.data(),64,0}};
+        ComPtr<ID3D11Texture2D> tex;
+        check(game.gpu->CreateTexture2D(&d,data,&tex),"Immutable BC source");
+        return tex;
+    };
+    auto a=frozen(41),b=frozen(86);
+    const auto send=[&](Source& pad,ID3D11Texture2D* tex,bool hit) {
+        publisher.next();
+        auto first=pad.info;
+        expect(publisher.stage(game.ctx.Get(),pad.texture.Get(),0,first),"Padding");
+        auto t=std::make_shared<TransientImage>(moving.info);
+        const bool fixed=tex!=moving.texture.Get() && bcDelta.immutable.load();
+        const auto n=bcDelta.immutableTiles.load(),hits=bcDelta.immutableHits.load();
+        const auto bytes=bcDelta.immutableBytes.load(),saved=bcDelta.immutableSaved.load();
+        expect(publisher.stage(game.ctx.Get(),tex,0,*t,0,2),"BC placement");
+        expect(bcDelta.immutableTiles==n+fixed && bcDelta.immutableHits==hits+hit &&
+               bcDelta.immutableBytes==bytes+fixed*t->blockBytes() &&
+               bcDelta.immutableSaved==saved+hit*t->blockBytes(),"Incorrect physical reuse");
+        publisher.seal(game.ctx.Get());game.fence();publisher.resolveDeltas(game.ctx.Get());
+        BlockReader reader;
+        auto got=reader.read(eyes.gpu.Get(),eyes.ctx.Get(),{t});
+        expect(!got.failures && got.tiles.size()==1 && !got.tiles[0].resident,"Fresh reader");
+        if(tex==moving.texture.Get()) {eyes.verify(got.tiles[0],moving.bytes);return;}
+        expect(t->tailCount==1,"Lost immutable tail");
+        for(UINT i=0;i<2;++i) {
+            TransientImage slice{};
+            slice.w=slice.h=64u>>i;slice.format=format;slice.pitch=128u>>i;
+            auto stage=eyes.staging(slice);
+            eyes.ctx->CopySubresourceRegion(stage.Get(),0,0,0,0,got.tiles[0].texture->surface.Get(),i,nullptr);
+            eyes.fence();
+            std::vector<BYTE> actual(slice.pitch*slice.h/4);
+            eyes.read(stage.Get(),slice,actual.data());
+            expect(actual==std::vector<BYTE>(actual.size(),BYTE((tex==a.Get()?41:86)+i)),"Stale BC mip");
+        }
+    };
+    send(wide,a.Get(),false);
+    if(paired)send(wide,b.Get(),false);
+    send(wide,a.Get(),true);
+    if(paired)send(wide,b.Get(),true);
+    send(narrow,a.Get(),false);
+    if(paired)send(wide,b.Get(),true);
+    send(narrow,a.Get(),true);
+    moving.write(game,17);
+    send(narrow,moving.texture.Get(),false);
+    if(paired)send(narrow,a.Get(),true);
+    send(narrow,a.Get(),false); // overwritten by the mutable texture
+    publisher.clear();
+    send(narrow,a.Get(),false);
+    bcDelta.immutable=false;
+    send(narrow,a.Get(),false);
+    bcDelta.pair=false;
+    LiveSwitch::set("compare-blocks",false);
+}
+void guardedCopies(Device& game,Device& eyes) {
+    auto suppress=[](Device& dev) {
+        ComPtr<ID3D11Predicate> p;
+        const D3D11_QUERY_DESC q{D3D11_QUERY_OCCLUSION_PREDICATE,0};
+        check(dev.gpu->CreatePredicate(&q,&p),"Occlusion predicate");
+        dev.ctx->Begin(p.Get());dev.ctx->End(p.Get());dev.fence();
+        BOOL visible=TRUE;
+        expect(dev.ctx->GetData(p.Get(),&visible,sizeof visible,0)==S_OK && !visible,"Empty occlusion");
+        return p;
+    };
+    const auto restored=[](Device& dev,ID3D11Predicate* expected) {
+        ComPtr<ID3D11Predicate> p;
+        BOOL value=TRUE;dev.ctx->GetPredication(&p,&value);
+        expect(p.Get()==expected && !value,"Caller predicate lost");
+        dev.ctx->SetPredication(nullptr,FALSE);
+    };
+    auto producer=suppress(game),consumer=suppress(eyes);
+    Source src(game,DXGI_FORMAT_BC3_UNORM,DXGI_FORMAT_BC3_TYPELESS,128,128,0);
+    BlockPublisher publisher;
+    BlockReader reader;
+    bcDelta.unpredicate=true;
+    LiveSwitch::set("compare-blocks",true);
+    for(unsigned i=0;i<3;++i) {
+        if(i==1)src.write(game,71);
+        publisher.next();
+        auto tile=std::make_shared<TransientImage>(src.info);
+        if(i==1)game.ctx->SetPredication(producer.Get(),FALSE);
+        expect(publisher.stage(game.ctx.Get(),src.texture.Get(),0,*tile),"Predicated export");
+        if(i==1)restored(game,producer.Get());
+        publisher.seal(game.ctx.Get());game.fence();Sleep(3);publisher.resolveDeltas(game.ctx.Get());
+        if(i==1)eyes.ctx->SetPredication(consumer.Get(),FALSE);
+        auto views=reader.read(eyes.gpu.Get(),eyes.ctx.Get(),{tile});
+        if(i==1)restored(eyes,consumer.Get());
+        expect(!views.failures && views.tiles.size()==1 && views.tiles[0].resident==(i==2),"Predicate visibility");
+        eyes.verify(views.tiles[0],src.bytes);
+    }
+    LiveSwitch::set("compare-blocks",false);
+    bcDelta.unpredicate=false;
+}
 void exercise(Device& game,Device& eyes) {
     static_assert(!TransferBudget::allow(false,-1,0,9000,0,8000));
     static_assert(!TransferBudget::allow(false,9000,4000,9000,0,8000));
@@ -674,6 +834,14 @@ int main() try {
     vr::check(dx->GetAdapter(&adapter),"Game adapter");
     expect(eyes.create(adapter.Get()) && game.gpu.Get()!=eyes.gpu.Get(),"Private eye device");
     exercise(game,eyes);
+    deltas(game,eyes);
+    bcDelta.pair=true;
+    deltas(game,eyes);
+    expect(bcDelta.paired.load()>=10,"Paired path not exercised");
+    bcDelta.pair=false;
+    immutableBlocks(game,eyes,false);
+    immutableBlocks(game,eyes,true);
+    guardedCopies(game,eyes);
     mutableFields(game,eyes);
     fullColourAtlas(game,eyes);
     filtered(game,eyes);

@@ -2,7 +2,7 @@
 
 ## Decision
 
-Prototype a persistent GPU scene with a fresh, ordered draw list from each game frame. Measure the ceiling before changing the renderer. The [performance candidate](Performance5126.md) keeps reusable geometry and storage, but still captures and builds each scene. The architecture below is a proposal. It is absent from the player DLL.
+The [performance candidate](Performance5126.md) keeps reusable geometry and storage, but still captures and builds each scene. The [GPU residency trials](ResidentWorld.md) now test exact texture deltas, index pages, parallel preparation and scene scheduling in a separate motion host. The complete architecture proposed below is absent from the player DLL.
 
 The first proposal included sharing shading between eyes. The independent review found two obstacles. It saves too little by itself, and a surface shared by both eyes usually falls on different sample positions. The follow-up stereo check below tests the second concern. Preserve two projections, depth buffers and independently shaded eyes. Start with exact reuse of work upstream of those pixels.
 

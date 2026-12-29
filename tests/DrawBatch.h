@@ -2477,7 +2477,7 @@ public:
             const auto publishBegin=monotonicMs();
             pages_.sealGpu(ctx);
             materials_.finishComparison(ctx,live && !recalibrate_ && matched_.color && matched_.depth);
-            materials_.sealGpu();
+            materials_.sealGpu(ctx);
             stageMs_+=monotonicMs()-publishBegin;
             ctx->End(fence_.Get());
             sealedAt_=monotonicMs();

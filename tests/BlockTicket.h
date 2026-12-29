@@ -5,7 +5,11 @@
 
 namespace vr {
 struct LightHandle;
+struct BlockMarks;
 struct BlockTicket {
+#ifdef GW2VR_TEST_BLOCK_DELTA
+    std::shared_ptr<BlockMarks> marks;
+#endif
     enum State { writing,ready,reading,done,failed };
     std::atomic<State> state{writing};
     std::shared_ptr<const LightHandle> handle;

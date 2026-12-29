@@ -1,6 +1,7 @@
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace vr {
 // When the world thread may start its next pair. The time between the first
@@ -62,6 +63,43 @@ public:
     float interval(float spanMs,float refreshMs,unsigned ease) const noexcept {
         const float own=own_+(1-own_)*float(std::min(ease,2u))*.5f;
         return std::max(float(2+ease)*refreshMs-1.5f,std::min(spanMs*own/share,100.f));
+    }
+};
+
+// Motion-host trial. StereoSampleInterval times one pair in four. Keep
+// the measured GPU budget for the intervening three, only while the
+// display is healthy. Age the sample from the start of the timed draw,
+// not the later draw that collected it. A late, lost or disjoint query
+// must not extend the previous sample's life.
+class FreshPace {
+    double pending_{},sample_{};
+    unsigned submitted_{},left_{};
+    uint64_t generation_{};
+    float period_{};
+    bool same(uint64_t generation,float period) const noexcept {
+        return generation==generation_ && std::abs(period-period_)<=.05f*period;
+    }
+public:
+    void reset() noexcept {pending_=sample_=0;left_=0;}
+    bool valid(double now,uint64_t generation,float period) const noexcept {
+        return sample_>0 && now>=sample_ && now-sample_<180 && same(generation,period);
+    }
+    // Once per successful draw. True only on a gap where the ordinary
+    // policy would have no early deadline. No additional GPU queries.
+    bool carry(double now,uint64_t generation,float period,unsigned submitted,float measured,bool healthy) noexcept {
+        const bool issued=submitted!=submitted_;
+        submitted_=submitted;
+        if(!healthy || !generation || !(period>0) || !(now>0)) {reset();return false;}
+        if(!same(generation,period))reset();
+        if(pending_ || measured!=0) {
+            sample_=measured>0 && std::isfinite(measured) ? pending_ : 0;
+            left_=3;
+        }
+        pending_=issued?now:0;
+        if(issued) {generation_=generation;period_=period;}
+        if(measured!=0 || !left_ || !valid(now,generation,period))return false;
+        --left_;
+        return true;
     }
 };
 

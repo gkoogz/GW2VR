@@ -7,6 +7,8 @@
 #include "MotionLayers.h"
 #include "MotionCoverage.h"
 #include "CaptureStorage.h"
+#include "LiveSwitch.h"
+#include "BlockCounts.h"
 #include <cstdio>
 #include <cstdint>
 
@@ -49,14 +51,28 @@ inline bool begin() noexcept {
     deskTrial.start(marker("pan"),marker("plain"));
     spaced=marker("spaced");
     pollPairs=marker("poll");
-    eventPairs=0;eventWakes=0;
+    freshPace=marker("ready");
+    LiveSwitch::set("resident-indices",marker("resident"));
+    LiveSwitch::set("compare-blocks",marker("delta"));
+    bcDelta.pair=marker("pair");
+    prebuildStreams=marker("prebuild");
+    fineClock=marker("clock");
+    importFirst=marker("intake");
+    widerSupply=marker("supply");
+    bcDelta.immutable=bcDelta.unpredicate=marker("keep");
+    eventPairs=0;eventWakes=0;freshStarts=0;
     fast=marker("fast");
     hertz=marker("eighty")?80:90;
     depthTest=marker("depth") && storage::reserve(Layers::budget);
     std::fprintf(stream,"s submit predict projected stage geometry thread scene source pair pairAge "
                         "sceneAge fresh gpu warp wait begin prepare eyes flush acquire end ease failed w h turnDeg moveMM outside interior lead dwell pose joints reversals mixed "
                         "draw fence gpuDone pickup decode queue upload build adopt programs buffers images blocks calls creates eligible reused saved waiting joining adjacent panTarget panNative panShown requestedHz "
-                        "tiles recycled failedTiles tileBytes eventPairs eventWakes\n");
+                        "tiles recycled failedTiles tileBytes eventPairs eventWakes freshStarts "
+                        "ixEligible ixHits ixPacked ixUploads ixFallback ixPages ixBytes ixKept "
+                        "compared unchanged cachedBC skippedBC checkedBytes cachedBytes lateDiff "
+                        "predicated rejected submitFailed seeds cancelled paired recorded submittedBC "
+                        "streamRequests streamHits streamCreateUs immutableTiles immutableHits immutableBytes immutableSaved "
+                        "timeGain timeHold\n");
     return true;
 }
 template<class W>
@@ -73,7 +89,9 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
         deskTrial.startClock();
     }
     std::fprintf(stream,"%.5f %.4f %.4f %d %d %d %d %u %llu %llu %.3f %u %d %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u %d %u %u %.4f %.4f %u %u %.4f %.4f "
-                 "%llu %u %u %u %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u %u %u %u %u %.4f %.4f %u %.7f %.7f %.7f %u %u %u %u %u %u %u\n",
+                 "%llu %u %u %u %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u %u %u %u %u %.4f %.4f %u %.7f %.7f %.7f %u %u %u %u %u %u %u "
+                 "%u %u %u %u %u %u %u %u %u %llu %llu %llu %llu %llu %llu %llu "
+                 "%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n",
                  first?seconds:-1.,submitted,work.prediction,int(projected),int(staged),int(geometry),int(threaded),
                  scene,(unsigned long long)source,(unsigned long long)pair,age,work.age,int(fresh),
                  work.gpu,warp,work.wait,work.begin,work.prepare,work.eyes,work.flush,work.acquire,
@@ -86,6 +104,14 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
                  costs.draws.load(),costs.creates.load(),Coverage::eligible.load(),Coverage::reused.load(),Coverage::saved.load(),
                  costs.waiting.load(),costs.joining.load(),unsigned(overlap.load()),deskTrial.wanted,deskTrial.drawn,deskTrial.shown,hertz,
                  costs.tiles.load(),costs.recycled.load(),costs.failedTiles.load(),costs.tileBytes.load(),
-                 eventPairs.load(),eventWakes.load());
+                 eventPairs.load(),eventWakes.load(),freshStarts.load(),costs.ixEligible.load(),costs.ixHits.load(),
+                 costs.ixPacked.load(),costs.ixUploads.load(),costs.ixFallback.load(),costs.ixPages.load(),
+                 costs.ixBytes.load(),costs.ixKept.load(),bcDelta.compared.load(),bcDelta.unchanged.load(),
+                 bcDelta.hits.load(),bcDelta.copies.load(),bcDelta.checkedBytes.load(),bcDelta.saved.load(),bcDelta.late.load(),
+                 bcDelta.predicated.load(),bcDelta.rejected.load(),bcDelta.submitFailed.load(),bcDelta.seeds.load(),
+                 bcDelta.cancelled.load(),bcDelta.paired.load(),bcDelta.recorded.load(),bcDelta.submitted.load(),
+                 streamRequests.load(),streamHits.load(),streamCreateUs.load(),bcDelta.immutableTiles.load(),
+                 bcDelta.immutableHits.load(),bcDelta.immutableBytes.load(),bcDelta.immutableSaved.load(),
+                 timeGain.load(),timeHold.load());
 }
 } // namespace vr::audit::motion

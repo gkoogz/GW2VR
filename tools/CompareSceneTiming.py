@@ -24,16 +24,24 @@ def means(rows):
             for key in fields}
 
 
-def match(candidate, controls, tolerance=.10):
+def match(candidate, controls, tolerance=.10, tile_tolerance=None):
     if not controls or not 0 <= tolerance <= 1:
         raise ValueError("Expected at least one control and a tolerance in [0, 1]")
     signature, trial = candidate
     if any(sig != signature or len(rows) != len(trial) for sig, rows in controls):
         raise ValueError("Use the same mode, eye size, refresh rate and duration")
+    if tile_tolerance is not None:
+        if not 0 <= tile_tolerance <= 1:
+            raise ValueError("Tile tolerance must be in [0, 1]")
+        for _, rows in [candidate, *controls]:
+            if any(row.get("tileMiB") is None for row in rows):
+                raise ValueError("All samples need tile counters")
     matched = []
     for i, row in enumerate(trial):
         ref = [rows[i] for _, rows in controls
-               if abs(rows[i]["draws"] - row["draws"]) <= tolerance * row["draws"]]
+               if abs(rows[i]["draws"] - row["draws"]) <= tolerance * row["draws"]
+               and (tile_tolerance is None or
+                    abs(rows[i]["tileMiB"] - row["tileMiB"]) <= tile_tolerance * row["tileMiB"])]
         if ref:
             matched.append((means(ref), row))
     return matched
@@ -44,13 +52,15 @@ if __name__ == "__main__":
     parser.add_argument("--pair", type=Path, action="append", nargs="+", required=True,
                         help="One candidate followed by its control take(s). Repeat for other paths.")
     parser.add_argument("--tolerance", type=float, default=.10)
+    parser.add_argument("--tile-tolerance", type=float,
+                        help="Also match the logical material payload, before any texture skips")
     args = parser.parse_args()
     results = []
     total = 0
     for paths in args.pair:
         try:
             trial, *controls = (windows(read(path)) for path in paths)
-            matches = match(trial, controls, args.tolerance)
+            matches = match(trial, controls, args.tolerance, args.tile_tolerance)
         except (OSError, ValueError) as exc:
             parser.error(str(exc))
         total += len(trial[1])
