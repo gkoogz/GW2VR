@@ -12,6 +12,7 @@
 #include "LightTape.h"
 #endif
 #include "LightField.h"
+#include "LampInsert.h"
 #if defined(GW2VR_TEST_MIRROR_INPUTS) || defined(GW2VR_FRAME_AUDIT)
 #include "LightInputs.h"
 #endif
@@ -4765,30 +4766,13 @@ private:
         c.atlas[2]=atlas?float(t.shadowHeight-SunShadow::farSide):0;
         c.atlas[3]=world?static_cast<float>(t.worldAddress):0;
         c.spread[2]=close?cascades:0;c.spread[3]=shadows?1.f:0.f;
-        std::fill(true_.masks.begin(),true_.masks.end(),std::array<uint32_t,4>{});
         for(int g=0;g<2;++g) {
             const float size=g?640.f:160.f,half[]{16*size,16*size,8*size};
             for(int i=0;i<3;++i) c.grid[g][i]=(std::floor(c.camera[i]/size))*size-half[i];
             c.grid[g][3]=size;
-            for(size_t l=0;l<t.lamps.size();++l) {
-                const auto& lamp=t.lamps[l];
-                int lo[3],hi[3];
-                constexpr int sides[]{32,32,16};
-                for(int i=0;i<3;++i) {
-                    lo[i]=int(std::clamp(std::floor((lamp.position[i]-lamp.reach-c.grid[g][i])/size),0.f,float(sides[i])));
-                    hi[i]=int(std::clamp(std::floor((lamp.position[i]+lamp.reach-c.grid[g][i])/size),-1.f,float(sides[i]-1)));
-                }
-                for(int z=lo[2];z<=hi[2];++z) for(int y=lo[1];y<=hi[1];++y) for(int x=lo[0];x<=hi[0];++x) {
-                    const int at[]{x,y,z};
-                    float away=0;
-                    for(int i=0;i<3;++i) {
-                        const float a=c.grid[g][i]+at[i]*size,d=std::max({a-lamp.position[i],lamp.position[i]-a-size,0.f});
-                        away+=d*d;
-                    }
-                    if(away<lamp.reach*lamp.reach)
-                        true_.masks[g*TrueLight::cells+x+32*(y+32*z)][l>>5]|=1u<<(l&31);
-                }
-            }
+            auto* cells=true_.masks.data()+g*TrueLight::cells;
+            std::memset(cells,0,TrueLight::cells*sizeof(*cells));
+            for(unsigned l=0;l<t.lamps.size();++l)insertLamp(cells,c.grid[g],t.lamps[l],l);
         }
         ctx->UpdateSubresource(true_.constants.Get(),0,nullptr,&c,0,0);
         ctx->UpdateSubresource(true_.cellBuffer.Get(),0,nullptr,true_.masks.data(),0,0);
