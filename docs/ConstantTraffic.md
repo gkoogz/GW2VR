@@ -33,3 +33,18 @@ No skipped observations, no identical whole pages and no pages with 10% or fewer
 | 100% | Scattered | 1,597,440 | 126.45 | 174.70 | 2.64 | 68.84 |
 
 These controls already have two same-sized pages and a resident predecessor. Any live version would also have to handle growth, cold starts, retirement and synchronization across builders and eyes. Only consider that work if a future organization of the data produces sustained sparse changes.
+
+## CPU index cost
+
+The part worth changing for every scene was the index used to find repeated constants during packing. [ConstantIndex](../tests/ConstantIndex.h) keeps the same SSE2 hash, exact size and full byte comparison (or an identical shared constant lease). It stores entries together and follows indices within one page. It holds no draw pointers or offsets across scenes. Uploads, alignment and draw order are unchanged.
+
+[ConstantIndexTests](../tests/ConstantIndexTests.cpp) checks collisions, lease release, NaN payloads, signed zero, padding, exhaustion and repeated lookup on a full page. Its optional `--bench 120` varies call sizes and duplicate frequency with aggregate byte counts and unique range counts based on the two live recordings. Individual payloads and repeat counts are synthetic. These times include lookup, packing and index cleanup. They omit the graphics driver and headset.
+
+| Synthetic calls matching recorded page volumes | Original median µs | Page-local median µs | Original p90 µs | Page-local p90 µs |
+| --- | ---: | ---: | ---: | ---: |
+| 550 unique | 104.50 | 75.15 | 135.60 | 92.10 |
+| 580 unique | 133.35 | 101.80 | 159.90 | 125.90 |
+| 550 unique and 550 repeats | 201.80 | 164.25 | 268.70 | 213.40 |
+| 580 unique and 580 repeats | 302.90 | 258.50 | 368.00 | 300.40 |
+
+Reusing index allocations across packets saved an additional 6–9 µs in these cases. The page-local version keeps ownership simpler. None of these timings implies a measurable frame-rate increase on its own.

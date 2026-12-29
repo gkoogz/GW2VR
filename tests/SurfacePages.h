@@ -1,6 +1,7 @@
 #pragma once
 #include "Snapshot.h"
 #include "SurfaceMesh.h"
+#include "ConstantIndex.h"
 #ifdef GW2VR_MOTION_AUDIT
 #include "PageTraffic.h"
 #endif
@@ -9,7 +10,6 @@
 #include <algorithm>
 #include <cstring>
 #include <emmintrin.h>
-#include <unordered_map>
 
 namespace vr {
 // Keep position and material constants together. D3D11.1 offsets are in
@@ -27,7 +27,7 @@ class ConstantPage {
 #ifdef GW2VR_TEST_PIXEL_DELTA
     size_t packedHits_{};
 #endif
-    std::unordered_multimap<uint64_t,Entry> locations_;
+    ConstantIndex<Entry> locations_;
     std::vector<uint8_t> store_;
     size_t limit_;
     std::vector<uint8_t>* scratch_{};
@@ -98,19 +98,18 @@ public:
 #else
         const auto key=keyFor(data.data(),n);
 #endif
-        auto range=locations_.equal_range(key);
-        for(auto it=range.first;it!=range.second;++it) {
-            auto& e=it->second;
-            if(e.bytes!=n) continue;
+        auto* match=locations_.find(key,[&](const Entry& e) {
+            if(e.bytes!=n) return false;
 #ifdef GW2VR_TEST_PIXEL_DELTA
-            if(proof && proof==e.proof) ++packedHits_;
-            else
+            if(proof && proof==e.proof) {++packedHits_;return true;}
 #endif
-            if(std::memcmp(store_.data()+e.offset,data.data(),n)) continue;
+            return !std::memcmp(store_.data()+e.offset,data.data(),n);
+        });
+        if(match) {
 #ifdef GW2VR_TEST_PIXEL_DELTA
-            if(proof && !e.proof) e.proof=proof;
+            if(proof && !match->proof) match->proof=proof;
 #endif
-            row.first[slot]=UINT(e.offset/16);
+            row.first[slot]=UINT(match->offset/16);
             row.count[slot]=UINT(padded/16);
             return true;
         }
