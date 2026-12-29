@@ -12,6 +12,7 @@ class HudTiles {
     using Row=std::bitset<maxSide/blockX>;
     std::array<Row,maxSide/blockY> blocks_{};
 public:
+    bool operator==(const HudTiles& other) const noexcept {return blocks_==other.blocks_;}
     void mark(unsigned cellX,unsigned cellY) noexcept {
         if(cellX<maxSide/4 && cellY<maxSide/4)
             blocks_[cellY/(blockY/4)][cellX/(blockX/4)]=true;

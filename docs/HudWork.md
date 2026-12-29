@@ -1,0 +1,18 @@
+# Same-frame HUD extraction
+
+The candidate reads all the same cells, including those needed for input. Sixteen 4 × 4 cells at a time fit the extraction mask for one 64-pixel-wide artwork tile. Use integer SIMD for aligned-size groups, a scalar tail for an incomplete group, and separate masks for pigment, unclaimed ink and possible cards. Components grow in horizontal spans. Neighbours one cell beyond both ends preserve diagonal connections. Mutable ownership is always tested at consumption.
+
+The reference and trial both read a single completed layout. The trial compares the ordered captions, their tracking state, contact points, coverage used by the pointer, window and skill geometry and occupied artwork tiles. Verification keeps the ordinary layout for display. The speed check uses independent per-layout draws of the old and new algorithms. Full-camera-motion trials then test the faster path alone.
+
+## December 29, The Wizard's Tower
+
+The same conditions as [the world tests](WorldWork.md) apply. The two hardware and software HUD fixtures, all 65,536 four-by-four binary masks, odd pitches and widths, 1080p, 1440p and 4K synthetic layouts passed. In the live simulator verification take, 973 paired layouts, 24,438 captions and 224,179,200 coverage cells matched with zero layout disagreements. The separate pixel-constant experiment saw 1,263,628 checks with zero mismatches by the final sample. It uses owner references already held by the same call, still obtains fresh bindings and still copies every accepted buffer.
+
+| Stage | Ordinary mean | Trial mean | Estimated saving per game post |
+|---|---:|---:|---:|
+| Layout extraction, 269 and 260 samples | 2.037 ms | 0.681 ms | 1.321 ms |
+| Constant capture, 184,395 and 184,452 samples | 250 ns | 203 ns | 0.032 ms |
+
+The other four takes bracketed two trials of the HUD change alone. HUD time per post was 1.943, 0.706, 0.681 and 2.020 ms respectively. Only 23 of 32 candidate seconds matched the normal criteria. Game posts rose from 32.18 to 32.83 per second but new scenes fell from 30.66 to 29.84 and fresh pairs from 38.23 to 36.10. Mean queue time rose from 5.96 to 8.19 ms. We cannot infer that a shorter HUD stage reliably increases stereo delivery. Repeat under other scheduling policies and keep the scanner experimental until it benefits overall delivery.
+
+Use `tools/SplitCost.py` for the within-take costs, `tools/PostTiming.py` for per-post times and the comparison parameters in [lighting continuation](LightingContinuation.md) for active seconds. All control markers live only in the simulator.

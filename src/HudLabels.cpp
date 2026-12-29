@@ -1,5 +1,10 @@
 #include "HudLabels.h"
 #include "HudTrack.h"
+#ifdef GW2VR_TEST_HUD_SCAN
+#include "HudCells.h"
+#include "HudFlood.h"
+#include "../tests/HudScanTrial.h"
+#endif
 #include "Observer.h"
 #include <algorithm>
 #include <array>
@@ -28,6 +33,9 @@ struct Grid {
     const Cell* cells;unsigned pitch;
     int w,h;
     const uint8_t* ownership;
+#ifdef GW2VR_TEST_HUD_SCAN
+    const hud::Cells& index;
+#endif
     bool detached(int x,int y) const {return (ownership[size_t(y)*w+x]&0x80)!=0;}
     bool reserved(int x,int y) const {return (ownership[size_t(y)*w+x]&0xa0)!=0;}
     Cell operator()(int x,int y) const {return cells[size_t(y)*pitch+x];}
@@ -222,7 +230,13 @@ std::vector<Box> words(const Grid& g){
                 Cell a=g(i,y);
                 return pigment(a)>0 && !(a&window) && !g.reserved(i,y);
             };
+#ifdef GW2VR_TEST_HUD_SCAN
+            // Pigment and the window bit are immutable. Ownership is not.
+            x=g.index.next(x,y,&hud::Cells::Candidates::pigment);
+            while(x<g.w && g.reserved(x,y))x=g.index.next(x+1,y,&hud::Cells::Candidates::pigment);
+#else
             while(x<g.w && !core(x))++x;
+#endif
             if(x==g.w)break;
             const auto start=x;
             int end=x+1;
@@ -530,6 +544,16 @@ template<class Occupied>
 bool component(int x,int y,const Grid& g,std::vector<uint8_t>& seen,int most,Occupied&& occupied,Box& out) {
     // Walk all of it, even when it is far too large. A remainder must not
     // look like a smaller piece of its own.
+#ifdef GW2VR_TEST_HUD_SCAN
+    static thread_local std::vector<hud::FloodSpan> stack;
+    out={x,y,x+1,y+1};
+    hud::flood(x,y,g.w,g.h,stack,
+        [&](int i,int j){return !seen[size_t(j)*g.w+i] && occupied(i,j);},
+        [&](int l,int r,int j){
+            std::fill_n(seen.data()+size_t(j)*g.w+l,r-l,uint8_t(1));
+            out.extend({l,j,r,j+1});
+        });
+#else
     static thread_local std::vector<std::pair<short,short>> stack;
     stack.assign(1,{short(x),short(y)});
     seen[size_t(y)*g.w+x]=1;
@@ -544,6 +568,7 @@ bool component(int x,int y,const Grid& g,std::vector<uint8_t>& seen,int most,Occ
             stack.push_back({short(u),short(v)});
         }
     }
+#endif
     return out.width()<=most && out.height()<=most;
 }
 void emblems(HudFrame& f,const Grid& g,const Cell* mask) {
@@ -584,6 +609,10 @@ void emblems(HudFrame& f,const Grid& g,const Cell* mask) {
         const auto loose=[&](int x,int y){return (mask[size_t(y)*g.pitch+x]&0xffff)!=0 && !claimed[size_t(y)*g.w+x];};
         const int most=std::max(24,g.h/5);
         for(int y=0;y<g.h;++y)for(int x=0;x<g.w;++x) {
+#ifdef GW2VR_TEST_HUD_SCAN
+            x=g.index.next(x,y,&hud::Cells::Candidates::loose);
+            if(x==g.w)break;
+#endif
             if(seen[size_t(y)*g.w+x] || !loose(x,y))continue;
             Box m{};
             component(x,y,g,seen,most,loose,m);
@@ -649,11 +678,29 @@ struct Cards {
             const auto a=g(x,y);
             return coverage(a)>=2 && coverage(a)<=16 && (!(a&window) || (!panes && words[size_t(y)*g.w+x]));
         };
+#ifdef GW2VR_TEST_HUD_SCAN
+        std::vector<hud::FloodSpan> stack;
+#else
         std::vector<std::pair<short,short>> stack;
+#endif
         for(int y=0;y<g.h;++y)for(int x=0;x<g.w;++x) {
+#ifdef GW2VR_TEST_HUD_SCAN
+            x=g.index.next(x,y,&hud::Cells::Candidates::card);
+            if(x==g.w)break;
+#endif
             if(id[size_t(y)*g.w+x]>=0 || !painted(x,y))continue;
             const int n=int(parts.size());
             Part p;static_cast<Box&>(p)={x,y,x+1,y+1};
+#ifdef GW2VR_TEST_HUD_SCAN
+            hud::flood(x,y,g.w,g.h,stack,
+                [&](int i,int j){return id[size_t(j)*g.w+i]<0 && painted(i,j);},
+                [&](int l,int r,int j){
+                    std::fill_n(id.data()+size_t(j)*g.w+l,r-l,n);
+                    p.cells+=r-l;
+                    for(int i=l;i<r;++i)p.placed+=g.reserved(i,j);
+                    p.extend({l,j,r,j+1});
+                });
+#else
             stack.assign(1,{short(x),short(y)});
             id[size_t(y)*g.w+x]=n;
             while(!stack.empty()) {
@@ -668,6 +715,7 @@ struct Cards {
                     stack.push_back({short(u),short(v)});
                 }
             }
+#endif
             p.solid=p.cells*2>=p.area();
             parts.push_back(p);
             if(parts.size()>6000)return;
@@ -984,7 +1032,11 @@ bool broadInterface(HudFrame& f,const Grid& g,const Cell* stats) {
 }
 } // namespace
 
+#ifdef GW2VR_TEST_HUD_SCAN
+bool hud::accelerated(HudFrame& f,const uint32_t* cells,unsigned pitch,const HudFrame* previous,
+#else
 bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const HudFrame* previous,
+#endif
                          const std::vector<WorldCaption>& quads,const uint32_t* nameMask) {
     f.labels.clear();f.nativeLabels=0;f.tally={};f.coverage.clear();f.skills={};f.lowerWindow=f.modal=false;
     if(!cells || !f.width || !f.height || f.extraRows>f.height || f.width>8192 || f.height>8192 || pitch<(f.width+3)/4)return false;
@@ -996,6 +1048,11 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
     f.compassTiles=f.darkTiles=0;
     f.window={f.width,f.height,0,0};
     f.coverage.resize(size_t(w)*h);
+#ifdef GW2VR_TEST_HUD_SCAN
+    hud::Cells index;
+    changed=index.scan(f,cells,pitch,nameMask);
+    const Grid g{cells,pitch,w,h,f.coverage.data(),index};
+#else
     const Grid g{cells,pitch,w,h,f.coverage.data()};
     for(int y=0;y<g.h;y++)for(int x=0;x<g.w;x++){
         auto cell=g(x,y);
@@ -1017,6 +1074,7 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         }
         f.coverage[size_t(y)*g.w+x]=uint8_t(std::min(n,16)|((map || (cell&window))?0x40:0));
     }
+#endif
     if(changed>uint64_t(f.width)*f.height*57/100 && !broadInterface(f,g,nameMask))return false;
     if(!changed && !f.namePass && quads.empty())return true;
     if(f.modal) {

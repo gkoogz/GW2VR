@@ -2,6 +2,9 @@
 #include "ComputeBindings.h"
 #include <chrono>
 #include "HudLabels.h"
+#ifdef GW2VR_TEST_HUD_SCAN
+#include "../tests/HudScanTrial.h"
+#endif
 #include "HudPrograms.h"
 #ifdef GW2VR_TEST_POST_COST
 #include "../tests/PostCost.h"
@@ -206,7 +209,11 @@ void HudExtract::collect(uint64_t now) {
 #ifdef GW2VR_TEST_POST_COST
         PostCost::Scope labelCost(PostCost::HudLabels);
 #endif
+#ifdef GW2VR_TEST_HUD_SCAN
+        if(hudScan.separate(*s.layout,cells,pitch,latest_.layout.get(),labels,names)) {
+#else
         if(HudLabels::separate(*s.layout,cells,pitch,latest_.layout.get(),labels,names)) {
+#endif
 #ifdef GW2VR_TEST_POST_COST
             labelCost.finish();
 #endif

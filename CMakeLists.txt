@@ -956,6 +956,14 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_compile_options(KeyFinderTests PRIVATE /W4)
     add_test(NAME KeyFinder COMMAND KeyFinderTests)
     add_executable(HudTests tests/HudTests.cpp)
+    add_executable(HudFloodTests tests/HudFloodTests.cpp)
+    target_compile_options(HudFloodTests PRIVATE /W4)
+    add_test(NAME HudFlood COMMAND HudFloodTests)
+    add_executable(HudScanTests tests/HudScanTests.cpp src/HudLabels.cpp)
+    target_compile_options(HudScanTests PRIVATE /W4)
+    target_compile_definitions(HudScanTests PRIVATE GW2VR_TEST_HUD_SCAN)
+    target_link_libraries(HudScanTests PRIVATE video)
+    add_test(NAME HudScan COMMAND HudScanTests)
     target_link_libraries(HudTests PRIVATE video)
     add_test(NAME HudHardware COMMAND HudTests)
     add_test(NAME HudSoftware COMMAND HudTests --warp)
@@ -1079,6 +1087,8 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_include_directories(GW2VRMotionHost PRIVATE "${hud_dir}")
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_POST_COST GW2VR_TEST_MAT_CACHE)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_CB_FACTS)
+    target_sources(GW2VRMotionHost PRIVATE src/HudLabels.cpp)
+    target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_HUD_SCAN)
     target_include_directories(GW2VRMotionHost PRIVATE ${lab_INCLUDE_DIRECTORIES} ${openxr_SOURCE_DIR}/include)
     target_compile_definitions(GW2VRMotionHost PRIVATE ${lab_COMPILE_DEFINITIONS} GW2VR_STANDALONE
         GW2VR_PLAYER_RELEASE GW2VR_MOTION_AUDIT GW2VR_TEST_BLOCK_DELTA GW2VR_TEST_INDEX_PAGES
