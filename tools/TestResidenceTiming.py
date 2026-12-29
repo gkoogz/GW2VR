@@ -6,6 +6,27 @@ from CompareSceneTiming import match
 
 
 class ResidenceTest(unittest.TestCase):
+    def test_pose_coverage_is_in_percentage_points(self):
+        def visit(pct):
+            return ("same", [dict(draws=800, poseCoverage=pct)])
+        self.assertFalse(match(visit(50), [visit(39)], pose_points=10))
+        ref, _ = match(visit(50), [visit(40), visit(61)], pose_points=10)[0]
+        self.assertEqual(ref["poseCoverage"], 40)
+        with self.assertRaises(ValueError):
+            match(visit(0), [visit(None)], pose_points=10)
+        with self.assertRaises(ValueError):
+            match(visit(0), [visit(1)], pose_points=-1)
+        with self.assertRaises(ValueError):
+            match(visit(0), [visit(101)], pose_points=1)
+
+    def test_pair_and_world_delays_stay_separate(self):
+        trial = ("same", [dict(draws=900, tileMiB=41)])
+        control = [("same", [dict(draws=920, tileMiB=42, queue=7, gap95=80, pairGap95=36)]),
+                   ("same", [dict(draws=910, tileMiB=40, queue=5, gap95=60, pairGap95=44)])]
+        ref, _ = match(trial, control, tile_tolerance=.15)[0]
+        self.assertEqual((ref["queue"], ref["tileMiB"], ref["gap95"], ref["pairGap95"]), (6, 41, 70, 40))
+        self.assertIsNone(ref["poseCoverage"])
+
     def test_logical_size_matters(self):
         small = ("same", [dict(draws=800, tileMiB=40)])
         large = ("same", [dict(draws=800, tileMiB=85)])

@@ -713,6 +713,7 @@ void material(Device& game,Device& eyes) {
 using Clock=std::chrono::steady_clock;
 double millis(Clock::time_point start) {return std::chrono::duration<double,std::milli>(Clock::now()-start).count();}
 double median(std::vector<double> x) {std::sort(x.begin(),x.end());return x[x.size()/2];}
+#include "ResidentFeedTests.inl"
 void fieldCost(Device& game,Device& eyes) {
     // Same number of bindings, dimensions and format as a recorded
     // instanced scene. Measure only transport, without shaders or scene
@@ -825,7 +826,7 @@ void benchmark(Device& game,Device& eyes) {
         median(cpuSubmit),median(cpuRead),median(gpuSubmit),median(gpuImport),count,total);
 }
 }
-int main() try {
+int main(int argc,char** argv) try {
     Device game,eyes;
     if(!game.create()) return 77;
     vr::ComPtr<IDXGIDevice> dx;
@@ -833,6 +834,12 @@ int main() try {
     vr::check(game.gpu.As(&dx),"Game DXGI device");
     vr::check(dx->GetAdapter(&adapter),"Game adapter");
     expect(eyes.create(adapter.Get()) && game.gpu.Get()!=eyes.gpu.Get(),"Private eye device");
+    if(argc==2 && std::strcmp(argv[1],"--resident-feed")==0) {
+        testResidentFeed(game,eyes);
+        vr::check(game.gpu->GetDeviceRemovedReason(),"Source device lost");
+        vr::check(eyes.gpu->GetDeviceRemovedReason(),"Eye device lost");
+        return 0;
+    }
     exercise(game,eyes);
     deltas(game,eyes);
     bcDelta.pair=true;

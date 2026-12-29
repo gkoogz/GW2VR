@@ -3,6 +3,9 @@
 #include "BlockTicket.h"
 #ifdef GW2VR_TEST_BLOCK_DELTA
 #include "BlockDelta.h"
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+#include "ResidentFeed.h"
+#endif
 #endif
 #include "../src/TransferBudget.h"
 #include "Material.h"
@@ -338,9 +341,19 @@ public:
         if(image.w>256 || image.h>256 || viewEnd<=level) return false;
         return publish(ctx,source,level,image,0,viewEnd,1,true);
     }
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+    bool stageTracked(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& image,
+                      UINT end,const ResidentFeed& feed,SourceRevision revision) {
+        return publish(ctx,source,level,image,0,end,5,false,false,&feed,revision);
+    }
+#endif
 private:
     bool publish(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& image,UINT quality,
-                 UINT viewEnd,UINT maxTail,bool normal,bool late=false) {
+                 UINT viewEnd,UINT maxTail,bool normal,bool late=false
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+                 ,const ResidentFeed* feed=nullptr,SourceRevision revision={}
+#endif
+                 ) {
         if(!blockTransferEnabled.load(std::memory_order_relaxed) || !ctx || !source || image.blocks ||
            image.light || image.pendingCopy || !image.pixels.empty() ||
            !image.w || !image.h || (image.w|image.h)&3u || image.w>2048 || image.h>2048 ||
@@ -367,6 +380,10 @@ private:
 #ifdef GW2VR_TEST_BLOCK_DELTA
         if(first)rotate(stride==8?0:1,device.Get(),stride);
         BlockCopyPredicate copies(ctx,true);
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+        // Plan exactly the same shelf and tail placements, even on a hit.
+        if(feed && copies.safe() && !switches::compareBlocks.on())writer=nullptr;
+#endif
         // Plan all the levels before checking the previous coordinates.
         if(copies.safe() && d.Usage==D3D11_USAGE_IMMUTABLE &&
            bcDelta.immutable.load(std::memory_order_relaxed))writer=nullptr;
@@ -383,6 +400,12 @@ private:
         }
         ++count_;
 #ifdef GW2VR_TEST_BLOCK_DELTA
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+        if(!writer && feed && feed->offer(revision,level,image)) {
+            bytes_+=image.blockBytes();
+            return true;
+        }
+#endif
         if(!writer && !page.fixed.reuse(source,d,level,stride,image)) {
             ctx->CopySubresourceRegion(page.atlas.Get(),0,image.blockX,image.blockY,0,source,level,nullptr);
             for(UINT i=0;i<image.tailCount;++i) {
@@ -625,6 +648,23 @@ public:
             auto& group=tickets[field?ticket->page+2:stride==8?0:1];
             if(!group) group=ticket;
             if(group!=ticket || ticket->state.load()!=BlockTicket::ready) {++views.failures;continue;}
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+            if(auto& proof=ticket->bindings) {
+                auto it=proof->slots.find(BlockMarks::origin(t));
+                if(it!=proof->slots.end() && it->second.pin) {
+                    auto& hit=it->second;
+                    ComPtr<ID3D11Device> eyeDevice;
+                    hit.pin->surface->GetDevice(&eyeDevice);
+                    // The region was intentionally not written. On a bad
+                    // lease reject this packet instead of reading old data.
+                    if(device!=eyeDevice.Get() || !hit.key.matches({hit.key.source,hit.key.level,
+                                t.w,t.h,t.tailCount,t.format})) {++views.failures;continue;}
+                    views.tiles.push_back({image,hit.pin,0,true});
+                    ++views.reuses;
+                    continue;
+                }
+            }
+#endif
 #ifdef GW2VR_TEST_BLOCK_DELTA
             const auto version=BlockMarks::version(t);
             if(version) {

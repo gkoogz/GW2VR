@@ -104,4 +104,52 @@ Over the full settled interval the joint trial reused 372,013 private tiles, ski
 
 **Verification.** Both the player DLL and the timing host compiled. All 29 targeted CTest checks and 19 timing analysis tests passed. The checks included hardware and software replay, compressed texture differences, shared texture and mesh transport, scene changes and stereo handoff. These checks do not cover every game material or a physical headset.
 
-**Next architecture.** The running renderer already acknowledges the current capture at builder launch, after its shared copies. While that builder is pending, the next import waits. Test a single additional set of private textures, mesh ranges and light inputs for the following scene. Only acknowledge a lane after its last successful keyed copy. Retain private resources until the last draw retires and keep the animation journal in order across rejected packets. Before adopting this change, compare both eyes on repeated private captures including animated materials, new occluders, fast turns and map changes. Measure both fresh-scene and pair delivery, especially p95 gaps. Revert if one improves at the expense of the other.
+## Is another import slot worth it?
+
+The running renderer already acknowledges the current capture at builder launch, after its shared copies. While that builder is pending, the next import waits. An independent review of 9,838 matched intervals with adjacent capture enabled estimated that only 0.96 ms of an 8.80 ms average queue coincided with the preceding build. About 5.05 ms came after adoption. In that model a whole upload with a 1 ms margin would fit before adoption in about 13% of intervals. Hiding it would save about half a millisecond per import on average. These are estimates from existing traces. The actual benefit depends on contention and the next draw deadline.
+
+Defer adding a worker. If testing one staged import, retain all the private textures, meshes, light inputs and before/after effect images of the following scene. Let the ordered queue retain that packet until normal promotion. Issuing a second early acknowledgement can exhaust the animation journal and make older map acknowledgements race a newer one. Keep camera checks, animation cuts, shadow selection and scenery history at promotion. A partially consumed keyed ticket cannot be read twice. Drain or discard it before reporting the session retired.
+
+## Fifth series, preserving the stereo draw opportunity
+
+In the first four series, the best fresh-scene trial allowed imports to compete with the current eye pair. The fifth launch kept the default submission order and tried earlier starts only when a newer world was ready. It used the same worker and 80 Hz, 60% simulated pan, in order A, B, C, C, B, A.
+
+* A uses the 0.9.51.26 performance branch control.
+* B adds `ready`, `supply` and `clock`. The worker can use the most recent GPU cost between samples. Display stalls, a stale sample or a changed session cancel this permission.
+* C adds `delta`, `pair` and `keep` to B. This uses the live GPU comparison. The controlled producer protocol below is excluded from the game.
+
+For each comparison, pass the two trials separately to `CompareSceneTiming.py --tile-tolerance 0.15`, with both bracketing controls on each `--pair`. The same control second can supply both trials, so the number of matched seconds does not imply independent samples. Check the full-take delivery gaps separately with `SceneTiming.py`.
+
+| Matched means | Seconds | Game/s | Scenes/s | New pairs/s | p95 scene age ms | p95 pair age ms | Queue ms | Import ms |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: | ---: | ---: |
+| A for B | 49 | 35.55 | 25.42 | 36.10 | 146.77 | 57.58 | 8.62 | 4.00 |
+| B | 49 | 33.63 | 25.89 | 36.24 | 147.87 | 58.96 | 8.83 | 4.00 |
+| A for C | 46 | 35.33 | 25.78 | 35.74 | 148.90 | 58.28 | 9.40 | 4.00 |
+| C | 46 | 33.77 | 26.34 | 35.94 | 142.87 | 59.33 | 7.17 | 2.84 |
+| B for C | 52 | 34.02 | 25.00 | 35.43 | 152.82 | 60.07 | 9.28 | 4.02 |
+| C | 52 | 33.86 | 26.12 | 35.90 | 142.55 | 59.36 | 7.14 | 2.83 |
+
+Both C takes had zero late comparison reads and zero reported texture losses. They skipped about 1,097 and 1,119 copies per fresh scene. Over the full settled interval the p95 gaps between new pairs were 37.96 and 37.78 ms. For A these were 37.95 and 37.83 ms. The first C take had one interval above 1.5 refreshes. All 15,952 submissions retired in the fifth launch, bringing the five-launch total to 79,066 across 30 takes, including repeats and warm-up.
+
+The C versus A comparison above includes different coverage of a nearby animated actor. As a sensitivity check, adding `--pose-points 10` retained 43 of 52 seconds. This subset had full coverage in both arms, 943.5 and 944.9 average draws, and 86.9 and 86.4 logical MiB. Scenes/s went from 25.41 to 26.72, pairs/s from 35.33 to 35.96 and game posts/s from 35.00 to 33.73. This does not establish a causal animation improvement. The smaller sample favors portions with different crowds and can rely on one control.
+
+**Decision after the repeat.** Keeping submission first recovered most of the earlier pair-rate disadvantage in this comparison. Faster imports reproduced. Total gains were small and source throughput remained lower. Keep C available for tests only. A physical headset, movement, comparable source load, and a per-eye color and depth comparison are still required before promoting it.
+
+## Sending only changes in both directions
+
+The live comparison still copies source textures before it knows which ones changed. [ResidentFeed](../tests/ResidentFeed.h) tests what becomes possible with a reliable write serial. This protocol exists only in the separate SharedBlocksTests executable. Use `SharedBlocksTests.exe --resident-feed` on a hardware adapter. Two Direct3D devices on that adapter run the actual publisher, shared pages, keyed locks and private texture reader. The input is synthetic and the fixture owns every write.
+
+The producer selects all views and reserves the usual atlas positions including mip levels. A matching source identity, write serial, session, format, selected level, extent and mip count let it send a reference. The packet pins the acknowledged private texture through import. Both ends skip copying that region, even when the order has changed. The old scene can keep using its old version. The consumer still validates the device and releases the ticket. A missing version forces a full transfer. The table is replaced only on a complete, newer acknowledgement in the same session. Its budget in the test is 64 MiB of logical image bytes, separate from in-flight resources and driver allocations.
+
+Each run rotated 736 BC1 and BC3 textures with 352 additional mip levels, 41,025,536 bytes in total. After four warm-up iterations, each result used 17 iterations. Timing covers staging through completion fences on both devices. Generating writes, the producer's initial idle fence and verification are outside the timer. The final step read every byte of all 1,088 selected levels after each run. All 8,704 level checks passed. Additional cases cover a tail-only write, a dropped acknowledgement, an old packet surviving eviction, budget pressure, changed color space, missing revisions, an old visit and the wrong eye device.
+
+| Changed textures | Whole transfer ms, median | References and updates ms, median | Mean bytes sent per side with updates |
+| --- | ---: | ---: | ---: |
+| 37, whole first | 3.337 | 0.640 | 1,846,091 |
+| 0 | 3.274 | 0.456 | 0 |
+| 736 | 4.396 | 4.357 | 41,025,536 |
+| 37, updates first | 3.149 | 0.656 | 1,846,091 |
+
+The 37-change runs cut the transfer time by about 79–81%. They averaged 55.5 copies per side instead of 1,088. This isolates one subsystem. Game draw collection, lighting, mesh preparation, rendering and headset display are absent. The test knows all writes for free.
+
+**Live constraint.** The current draw observer sees selected draws, shader and input layout creation. It does not establish unique resource lifetimes or observe every write to mutable textures. Before using this protocol on game data, track revisions at the exact sampled binding, including resource recreation, aliasing, partial updates, copies, mapped writes, discarded contents and deferred execution. Any unknown write path must invalidate the proof. Validate predictions against the full GPU comparison with ordinary copies still active. Never authorize reuse by source address alone. Compare both eyes, including animated materials, new occluders, fast turns and map changes, before promoting a change.

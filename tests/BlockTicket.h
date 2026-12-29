@@ -7,6 +7,9 @@ namespace vr {
 struct LightHandle;
 struct BlockMarks;
 struct BlockTicket {
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+    std::shared_ptr<struct ResidentBindings> bindings;
+#endif
 #ifdef GW2VR_TEST_BLOCK_DELTA
     std::shared_ptr<BlockMarks> marks;
 #endif
