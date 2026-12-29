@@ -2,6 +2,7 @@
 // the desktop depth reconstruct by itself? It cannot use eye data to fill
 // holes or to choose a triangle. All depths in the rasterizer are in metres
 // or reciprocal metres. The reference is read only after rasterization.
+// --eye-camera is a separate lens-only count with no rasterization.
 #include <algorithm>
 #include <array>
 #include <cmath>
@@ -114,6 +115,18 @@ struct Scores {
         std::cout<<'\n';
     }
 };
+bool depthEdge(const Depth& reference,Lens lens,int x,int y) {
+    const int i=y*lens.w+x;
+    const float d=reference[i];
+    auto cut=[&](int at) {
+        float f=reference[at];
+        return std::abs(f-d)>.1f*std::min(f,d)+1.e-7f;
+    };
+    return (x && cut(i-1)) || (x+1<lens.w && cut(i+1)) ||
+           (y && cut(i-lens.w)) || (y+1<lens.h && cut(i+lens.w));
+}
+bool central(float x,float y) {return std::abs(x)<=.57735027f && std::abs(y)<=.57735027f;}
+
 Scores score(Lens lens,const Depth& test,const Depth& reference) {
     if(test.size()!=reference.size() || test.size()!=size_t(lens.w*lens.h))
         throw std::runtime_error("Eye size mismatch");
@@ -123,13 +136,8 @@ Scores score(Lens lens,const Depth& test,const Depth& reference) {
         float d=reference[i],r=test[i];
         if(!(d>=0 && d<=1 && std::isfinite(r) && r>=0)) throw std::runtime_error("Invalid eye depth");
         if(d==0) {++s.empty;s.overEmpty+=r>0;continue;}
-        auto cut=[&](int at) {
-            float f=reference[at];
-            return std::abs(f-d)>.1f*std::min(f,d)+1.e-7f;
-        };
-        bool edge=(x && cut(i-1)) || (x+1<lens.w && cut(i+1)) ||
-                  (y && cut(i-lens.w)) || (y+1<lens.h && cut(i+lens.w));
-        bool center=std::abs(lens.rayX(x))<=.57735027f && std::abs(lens.rayY(y))<=.57735027f;
+        bool edge=depthEdge(reference,lens,x,y);
+        bool center=central(lens.rayX(x),lens.rayY(y));
         ++s.valid;s.edge+=edge;s.center+=center;
         if(!r) {++s.missing;continue;}
         float ref=nearZ/d,error=1/r-ref;
@@ -221,7 +229,30 @@ Depth smoothPatches(Lens lens,const Depth& mesh,int radius) {
     return lo;
 }
 
-void inspect(const fs::path& input,int index,bool patches) {
+// Idealized pre-cull control. Same optical center and orientation as one
+// requested eye, original GW2 lens. Count which reference samples *could*
+// fall on the desktop. No synthesis or depth agreement is implied.
+struct RegionCounts {int valid{},inView{},edge{},edgeInView{},center{},centerInView{};};
+RegionCounts eyeCamera(const Camera& camera,const Depth& reference) {
+    const auto& e=camera.eye;
+    const auto& g=camera.game;
+    if(reference.size()!=size_t(e.w*e.h))throw std::runtime_error("Eye size mismatch");
+    RegionCounts s;
+    for(int y=0;y<e.h;++y) for(int x=0;x<e.w;++x) {
+        const float depth=reference[y*e.w+x];
+        if(!(depth>=0 && depth<=1))throw std::runtime_error("Invalid eye depth");
+        if(depth==0)continue;
+        const float u=e.rayX(x),v=e.rayY(y);
+        const bool inside=u>=g.left && u<=g.right && v>=g.down && v<=g.up;
+        const bool edge=depthEdge(reference,e,x,y),center=central(u,v);
+        ++s.valid;s.edge+=edge;s.center+=center;
+        if(inside) {++s.inView;s.edgeInView+=edge;s.centerInView+=center;}
+    }
+    return s;
+}
+
+enum class Study { Projection, Patches, EyeCamera };
+void inspect(const fs::path& input,int index,Study study) {
     std::string name=input.filename().string();
     if(name.size()!=std::string("00-0-native-depth.f32").size() || name.substr(4)!="-native-depth.f32" ||
        name[2]!='-' || name[0]<'0' || name[0]>'9' || name[1]<'0' || name[1]>'9' ||
@@ -239,10 +270,16 @@ void inspect(const fs::path& input,int index,bool patches) {
     int frame=(name[0]-'0')*10+name[1]-'0',side=name[3]-'0';
     std::ifstream stream(dir/"eyes.tsv");
     Camera camera=readCamera(stream,frame,side,dimension(w),dimension(h));
+    if(study==Study::EyeCamera) {
+        auto s=eyeCamera(camera,readDepth(input,camera.eye));
+        std::cout<<index<<' '<<side<<' '<<s.valid<<' '<<s.inView<<' '
+                 <<s.edge<<' '<<s.edgeInView<<' '<<s.center<<' '<<s.centerInView<<'\n';
+        return;
+    }
     auto game=readDepth(dir/(name.substr(0,3)+"0-depth.f32"),camera.game);
     auto mesh=draw(camera,game,true);
     auto reference=readDepth(input,camera.eye);
-    if(patches) {
+    if(study==Study::Patches) {
         for(int radius:{0,8,16}) {
             auto s=score(camera.eye,radius?smoothPatches(camera.eye,mesh,radius):mesh,reference);
             std::cout<<index<<' '<<side<<' '<<radius<<' '<<s.valid<<' '<<s.valid-s.missing<<' '
@@ -317,6 +354,19 @@ void selfTest() {
     output[mid]=1;
     scores=score(c.eye,output,ref);
     check(scores.empty==1 && scores.overEmpty==1 && scores.valid==w*h-1 && scores.edge==3);
+    {
+        Camera rig{};
+        rig.eye={4,2,-2,2,-1,1};
+        rig.game={48,24,-1,1,-1,1};
+        rig.origin.x=9; // Position is overridden in this separate thought experiment.
+        const Depth samples={1,1,.5f,.5f, 1,1,.5f,.5f};
+        auto result=eyeCamera(rig,samples);
+        check(result.valid==8 && result.inView==4 && result.edge==4 && result.edgeInView==4);
+        rig.game=rig.eye;
+        check(eyeCamera(rig,samples).inView==8);
+        rig.game.left=1.6f;
+        check(eyeCamera(rig,samples).inView==0);
+    }
     std::istringstream pose("7 0 2 256 192 500 1 .75 1 -.08 0 0 0 1 -3 0 0 -1 1 -.75 .75 6");
     check(readCamera(pose,7,0,w,h).origin.x==-3);
     for(auto line:{"","7 0 2 256", "7 0 2 256 192 500 1 .75 1 -.08 0 0 0 1 -3 0 0 1 -1 -.75 .75",
@@ -332,12 +382,15 @@ void selfTest() {
 int wmain(int argc,wchar_t** argv) {
     try {
         if(argc==2 && std::wstring(argv[1])==L"--test") {selfTest();std::cout<<"PASS\n";return 0;}
-        const bool patches=argc>=2 && std::wstring(argv[1])==L"--patches";
-        const int first=patches?2:1;
-        if(argc<=first) throw std::runtime_error("Pass --test or [--patches] NN-E-native-depth.f32 ...");
-        if(patches) std::cout<<"sample eye radius valid retained match tooNear tooFar overEmpty\n";
+        const std::wstring option=argc>=2?argv[1]:L"";
+        const auto study=option==L"--patches"?Study::Patches:
+                         option==L"--eye-camera"?Study::EyeCamera:Study::Projection;
+        const int first=study==Study::Projection?1:2;
+        if(argc<=first) throw std::runtime_error("Pass --test or [--patches | --eye-camera] NN-E-native-depth.f32 ...");
+        if(study==Study::EyeCamera) std::cout<<"sample eye valid inView edge edgeInView center centerInView\n";
+        else if(study==Study::Patches) std::cout<<"sample eye radius valid retained match tooNear tooFar overEmpty\n";
         else std::cout<<"sample eye guard valid match center centerMatch edge edgeMatch missing tooNear tooFar empty overEmpty\n";
-        for(int i=first;i<argc;++i) inspect(argv[i],i-first+1,patches);
+        for(int i=first;i<argc;++i) inspect(argv[i],i-first+1,study);
         return 0;
     } catch(const std::exception& e) {
         std::cerr<<e.what()<<'\n';

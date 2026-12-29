@@ -3,6 +3,7 @@
 #error "Only in the storage-guarded motion host"
 #endif
 #include "MotionPose.h"
+#include "CameraObservation.h"
 #include "MotionLayers.h"
 #include "MotionCoverage.h"
 #include "CaptureStorage.h"
@@ -16,8 +17,11 @@ inline double first{},seconds{};
 inline unsigned take{},hertz=90;
 inline bool depthTest{};
 inline FILE* stream{};
-inline bool timedOut() noexcept {return seconds>=duration;}
+inline bool timedOut() noexcept {
+    return seconds>=duration || (cameraTest && cameraObservation.failed());
+}
 inline void close() noexcept {
+    cameraObservation.close();
     if(stream) {std::fclose(stream);stream=nullptr;}
 }
 inline bool begin() noexcept {
@@ -31,6 +35,14 @@ inline bool begin() noexcept {
     const auto marker=[&](const char* what) {
         return sprintf_s(path,GW2VR_AUDIT_DIR "%s-%02u",what,take)>0 && GetFileAttributesA(path)!=INVALID_FILE_ATTRIBUTES;
     };
+    if(marker("camera")) {
+        // Numeric only. The eye placement being measured runs on the
+        // threaded True VR path. Reject conflicting motion experiments.
+        if(GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES ||
+           GetFileAttributesA(GW2VR_AUDIT_DIR "depth")!=INVALID_FILE_ATTRIBUTES ||
+           marker("sight") || marker("depth") || marker("pan") || marker("fast") ||
+           !cameraObservation.open(take)) {close();return false;}
+    }
     reference=marker("reference") && marker("sight")?0:-1;
     wide=marker("wide");
     swivel=marker("swivel");

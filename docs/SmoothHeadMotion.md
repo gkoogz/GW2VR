@@ -193,6 +193,7 @@ The host requires a fresh `run.once` with a Unix timestamp in the configured `fr
 | --- | --- |
 | `spaced-02` | Keep the ordinary spacing between captures. |
 | `fast-02` | Increase the speed of the wide turns. |
+| `camera-02` | Measure the [desktop camera and the replay eyes](CameraControl.md) through a series of head turns. Requires `worker` in True VR. Leave `fast`, `pan`, `sight` and `depth` tests off for this take. |
 | `eighty-02` | Request an 80 Hz display period instead of 90 Hz. The timing file records the requested rate. |
 | `pan-02` | Rehearse a mouse trajectory in the presentation copy only. Add `plain-02` to keep the heading locked to each native pair. |
 | `sight-02` | Save at most six pairs of pre-HUD eye colors and depths. Exclude this take from timing. |

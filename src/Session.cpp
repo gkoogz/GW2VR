@@ -928,6 +928,8 @@ struct Runtime {
                                               sameSeat?&displayedDesk:nullptr);
 #ifdef GW2VR_MOTION_AUDIT
         audit::motion::deskTrial.record(tracked.desk,pair->seat.desk,displayedDesk);
+        if(audit::motion::cameraTest && audit::motion::first)
+            audit::motion::cameraObservation.observe(audit::motion::seconds,*pair,frame.info,placed,observer,displayedDesk);
         sight.sample(device.Get(),ctx.Get(),*pair,placed);
 #endif
         PointerRig rig{};

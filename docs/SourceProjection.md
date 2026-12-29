@@ -4,6 +4,8 @@ A pixel with a known depth gives us a point in space. We can reconstruct those p
 
 Depth Mode already moves samples from GW2 within its theater. True VR uses source depth and lighting where it can verify that a surface is visible. It also renders the scene from both eyes. With [Smooth head motion](SmoothHeadMotion.md), the faster display pass moves the last finished stereo pair to the current head pose. Each eye uses its own image and depth. This is a useful place for the camera math because we start with the wider coverage and occlusion of two real views.
 
+For a separate experiment with the desktop camera positioned exactly at the left eye, see [camera control and lens coverage](CameraControl.md). That test measures which rays fit, independent of how well depth can reconstruct them.
+
 ## Independent reconstruction test
 
 [SourceProjection](../tests/SourceProjection.cpp) starts with **only GW2 depth and the recorded camera transform**. Each valid source pixel becomes a 3D vertex at the center of its texel. Two triangles join each 2 × 2 block. We move the camera, account for the asymmetric eye lens, discard back faces and rasterize front surfaces using reciprocal eye depth. We then read an independent geometry pass from the same frame, before the add-on tries to recover any missing pixels. It is never used to draw the test view.

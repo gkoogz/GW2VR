@@ -1,5 +1,6 @@
 #pragma once
 #include "FakeXR.h"
+#include "CameraMotionPose.h"
 #include <algorithm>
 #include <cmath>
 
@@ -10,6 +11,7 @@ namespace vr::audit::motion {
 inline constexpr double duration=30.;
 inline bool fast{};
 inline fake::Head pose(double t) noexcept {
+    if(cameraTest)return cameraPose(t);
     fake::Head p;
     const auto wave=[](double seconds,double laps) {
         return float(seconds*6.283185307179586* laps);

@@ -1,4 +1,5 @@
 #include "CameraAim.h"
+#include "MotionPose.h"
 #include "PointerAim.h"
 #include "ReferenceAim.h"
 #include <cmath>
@@ -10,6 +11,33 @@
 namespace {
 constexpr double rad=3.14159265358979323846/180;
 void require(bool pass,const char* what) {if(!pass)throw std::runtime_error(what);}
+void cameraTrajectory() {
+    using namespace vr::audit::motion;
+    require(!cameraTest && pose(8).yaw==0,"ordinary trial unchanged");
+    cameraTest=true;
+    const auto lean=pose(5.);
+    require(std::abs(lean.roll/rad-9)<.001 && lean.x==.18f && lean.y==.08f && lean.z==.06f,
+            "independent translation and roll");
+    require(std::abs(pose(8).yaw/rad-30)<.001 && std::abs(pose(11).yaw/rad-75)<.001 &&
+            std::abs(pose(15).yaw/rad-120)<.001,"head turn stops");
+    require(std::abs(pose(21).pitch/rad-24)<.001 && std::abs(pose(25).yaw/rad+46)<.001 &&
+            std::abs(pose(25).pitch/rad+13)<.001,"tilt and reverse turn");
+    require(predict(6.49,.050).yaw==0 && predict(7.,.02).yaw>pose(7.).yaw,
+            "no prediction from future stops");
+    for(int rate:{80,90}) {
+        auto before=pose(0);
+        for(int i=1;i<=int(rate*duration);++i) {
+            const auto after=pose(double(i)/rate);
+            const auto travel=std::hypot(after.yaw-before.yaw,after.pitch-before.pitch);
+            require(after.valid && rate*travel/rad<73.,"continuous head path");
+            before=after;
+        }
+        require(before.yaw==0 && before.pitch==0 && before.roll==0 && before.x==0 &&
+                before.y==0 && before.z==0,"neutral finish");
+    }
+    cameraTest=false;
+    require(pose(8.).yaw==0,"next trial restored");
+}
 void pointerField() {
     using vr::PointerField;
     for(int w:{320,1280,2560,3840}) for(int k=-50;k<=50;++k) {
@@ -779,7 +807,7 @@ void run() {
 }
 }
 int main() {
-    try {run();}
+    try {cameraTrajectory();run();}
     catch(const std::exception& ex) {std::fprintf(stderr,"%s\n",ex.what());return 1;}
     std::puts("Source-view aim math only. No game input issued.");
 }
