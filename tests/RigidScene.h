@@ -135,11 +135,33 @@ struct Placement {
     }
 };
 
+inline bool skinSemantic(const char* name) noexcept {
+    return !_strnicmp(name,"BLENDIND",8) || !_strnicmp(name,"BLENDWEIGHT",11) ||
+           !_strnicmp(name,"BONE",4) || !_strnicmp(name,"JOINT",5) || !_strnicmp(name,"SKIN",4);
+}
+// Reject ordinary vertex fields without five locale-dependent prefix scans.
+// Only skip impossible ASCII prefixes. The original comparison still decides
+// every potential match, including non-ASCII declarations and short names.
+inline bool skinCandidate(const char* name) noexcept {
+    const unsigned first=static_cast<unsigned char>(name[0]);
+    if(first>=128)return skinSemantic(name);
+    switch(first|32u) {
+    case 'b': {
+        const unsigned second=static_cast<unsigned char>(name[1]);
+        if(second>=128)return skinSemantic(name);
+        if((second|32u)=='l')return !_strnicmp(name,"BLENDIND",8) || !_strnicmp(name,"BLENDWEIGHT",11);
+        return (second|32u)=='o' && !_strnicmp(name,"BONE",4);
+    }
+    case 's': return !_strnicmp(name,"SKIN",4);
+    case 'j': return !_strnicmp(name,"JOINT",5);
+    default: return false;
+    }
+}
 inline bool skinned(const Snapshot& s) noexcept {
-    for(const auto& a:s.layout) {
-        const auto* name=a.semantic.c_str();
-        if(!_strnicmp(name,"BLENDIND",8) || !_strnicmp(name,"BLENDWEIGHT",11) ||
-           !_strnicmp(name,"BONE",4) || !_strnicmp(name,"JOINT",5) || !_strnicmp(name,"SKIN",4)) return true;
+    if(switches::classifyLayout.on()) {
+        for(const auto& a:s.layout)if(skinCandidate(a.semantic.c_str()))return true;
+    } else {
+        for(const auto& a:s.layout)if(skinSemantic(a.semantic.c_str()))return true;
     }
     return false;
 }

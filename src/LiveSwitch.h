@@ -44,6 +44,9 @@ public:
 namespace switches {
 inline LiveSwitch residentIndices{"resident-indices",false};
 inline LiveSwitch compareBlocks{"compare-blocks",false};
+// Skip impossible ASCII prefixes before classifying skinning semantics.
+inline LiveSwitch classifyLayout{"classify-layout",false};
+inline LiveSwitch batchedGain{"batched-gain",false};
 // Commit 0d0931a: the left eye goes to the GPU while the right is recorded.
 inline LiveSwitch earlyFlush{"early-flush"};
 // The log line "Card": when each pair of eyes started and ended on the card.

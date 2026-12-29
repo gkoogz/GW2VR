@@ -112,6 +112,8 @@ inline bool begin() noexcept {
     pixelDelta.enabled=marker("uniform");
 #endif
     LiveSwitch::set("resident-indices",marker("resident"));
+    LiveSwitch::set("classify-layout",marker("layout"));
+    LiveSwitch::set("batched-gain",marker("gain4"));
     pageTraffic.arm(marker("pages"));
     LiveSwitch::set("compare-blocks",marker("delta"));
     bcDelta.pair=marker("pair");

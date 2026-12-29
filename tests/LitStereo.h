@@ -271,7 +271,7 @@ private:
 #endif
     // Material scratch is reused after the source pass. Only the light
     // measured from the original camera can be shared across eye views.
-    ComPtr<ID3D11PixelShader> gainPS_;
+    ComPtr<ID3D11PixelShader> gainPS_,neutralGainPS_;
     struct {
         ComPtr<ID3D11ComputeShader> reduce,refine,settle;
         ComPtr<ID3D11UnorderedAccessView> sums;
@@ -2594,11 +2594,54 @@ float3 normalAt(int2 mid,float pivot) {
     float3 v=float3(0,-du.y,0)-ray*planeSlope(mid,int2(0,1),pivot,du.y);
     return normalize(cross(u,v));
 }
+// All observations use the same pixel centers, projection and reciprocal
+// depth test, including the four lamp observations. Preserve the original
+// arithmetic even for an identity pose, where folding it can move a sample
+// into a neighbouring pixel at a floating-point boundary.
+bool gainHit(int2 at,float depth,bool excluded,float ref,
+             out float3 r,out int2 dst,out float3 src,out float3 raw) {
+    r=0;dst=0;src=0;raw=0;
+    if(!(depth>0 && depth<.998 && abs(depth-ref)<.05*ref) || excluded)return false;
+    r=sourceToEye(at,depth*zFar);
+    if(r.z>=-.08)return false;
+    float2 uv=(r.xy/(-r.z)-tangents.xz)/(tangents.yw-tangents.xz);
+    uv.y=1-uv.y;
+    if(!inside(uv))return false;
+    dst=int2(uv*targetSize);
+    float d=nativeDepth.Load(int3(dst,0));
+    if(!(d>0 && abs(d*(-r.z)-.08)<.0008))return false;
+    src=world.Load(int3(at,0)).rgb;
+    raw=eyeMaterial.Load(int3(dst,0)).rgb;
+    return all(isfinite(src)) && all(isfinite(raw)) && max(raw.r,max(raw.g,raw.b))>=.003;
+}
+void gainLamp(int2 at,int2 dst,float3 r,float3 raw,float3 shown,float3 ownNormal,
+              inout float3 barePlain,inout float3 shownLight,inout float3 ownLight,
+              inout float3 residualSum,inout float residualEnergy,inout float owned) {
+    barePlain+=raw;
+    // The light and shading normal are a matched pair from GW2. Even at
+    // equal depth a neighbouring blade can face away from the sun. Only
+    // older inputs need the replay normal at the destination instead.
+    int2 normalPixel=trueSunColour.w>1.5 ? at : dst;
+    float3 transferable=shown;
+    float3 predicted=measureIllumination(r,ownNormal,normalPixel,transferable);
+    shownLight+=transferable;
+    ownLight+=predicted;
+    // Compare fractional differences before summing. The measured light
+    // on the visible ray stays intact through this calculation.
+    float3 delta=(transferable-predicted)/(transferable+predicted+.01);
+    residualSum+=delta;
+    residualEnergy+=dot(delta,delta);
+    owned+=1;
+}
 LightingFit measureGain(float4 p:SV_Position) {
     LightingFit fit=(LightingFit)0;
     float2 grid=fieldSize();
     float ref=readZ(p.xy/grid);
+#ifdef BATCHED_GAIN
+    const bool neutral=true;
+#else
     const bool neutral=(flags&512u)==0;
+#endif
     // Pair each lighting cell with the neutral receiver. A leaf sweeping
     // across the centre of a tile must not replace the ground depth used
     // by all the other estimates. The eye-only fallback is off-axis.
@@ -2632,56 +2675,41 @@ LightingFit measureGain(float4 p:SV_Position) {
     float owned=0,residualEnergy=0;
     const float3 ownNormal=-fit.surface.xyz; // that one points away from the eye
     const bool checked=neutral && lightKnown() && trueSunColour.w>0 && any(ownNormal!=0) && ref*zFar<lightEnds();
-    // Integrate the neutral 8 by 8 footprint. The old four-sample grid
-    // skipped every other reference texel even at equal resolutions.
+    // Integrate the same rays in the same order. While measuring the neutral
+    // reference, the next four depths and exclusions are independent. Read
+    // them together in one row of the 8x8 footprint to hide texture latency.
+#ifdef BATCHED_GAIN
+    [loop] for(int base=0;base<64;base+=4) {
+        int4 xs;int y=0;float4 depths;bool4 excluded;
+        [unroll] for(int k=0;k<4;++k) {
+            int n=base+k;
+            float2 offset=(float2(n&7,n>>3)+.5)*.125;
+            int2 a=int2((floor(p.xy)+offset)*sourceSize/grid);
+            xs[k]=a.x;y=a.y;
+            depths[k]=sourceDepth.Load(int3(a,0));
+            excluded[k]=mixedTexel(a);
+        }
+        [loop] for(int j=0;j<4;++j) {
+        int2 at=int2(xs.x,y);
+        float depth=depths.x;
+        bool mixed=excluded.x;
+        xs=xs.yzwx;depths=depths.yzwx;excluded=excluded.yzwx;
+#else
     [loop] for(int i=0;i<(neutral?64:16);++i) {
         float2 offset=neutral?(float2(i&7,i>>3)+.5)*.125:(float2(i&3,i>>2)+.5)*.25;
         int2 at=int2((floor(p.xy)+offset)*sourceSize/grid);
         float depth=sourceDepth.Load(int3(at,0));
-        // Reject a mixed colour before it can teach the lighting field,
-        // its coarser levels or later views anything about this plane.
-        if(!(depth>0 && depth<.998 && abs(depth-ref)<.05*ref) || mixedTexel(at)) continue;
-        float3 r=sourceToEye(at,depth*zFar);
-        if(r.z>=-.08) continue;
-        float2 uv=(r.xy/(-r.z)-tangents.xz)/(tangents.yw-tangents.xz);
-        uv.y=1-uv.y;
-        if(!inside(uv)) continue;
-        int2 dst=int2(uv*targetSize);
-        float d=nativeDepth.Load(int3(dst,0));
-        if(!(d>0 && abs(d*(-r.z)-.08)<.0008)) continue;
-        float3 src=world.Load(int3(at,0)).rgb;
-        float3 raw=eyeMaterial.Load(int3(dst,0)).rgb;
-        if(!all(isfinite(src)) || !all(isfinite(raw)) || max(raw.r,max(raw.g,raw.b))<.003) continue;
+        bool mixed=mixedTexel(at);
+#endif
+        float3 r,src,raw;int2 dst;
+        if(!gainHit(at,depth,mixed,ref,r,dst,src,raw))continue;
         float3 lit=linearColor(src);
-        // The game's own light here, bumps, soft shadows and all.
         [branch] if(lightKnown()) {
             float3 shown=trueSeen.Load(int3(at,0)).rgb;
-            // Compare exactly the same rays, normals and albedo in both
-            // sums. Comparing 64 actual rays against four shape normals
-            // classified leaf orientation and thin shadows as missing light.
-            [branch] if(checked && (i==18 || i==21 || i==42 || i==45)) {
-                barePlain+=raw;
-                // The light and shading normal are a matched pair from
-                // GW2. The neutral replay can use a different grid. Even
-                // at equal depth a neighbouring blade may face the sun
-                // while this one faces away. Never infer a missing lamp
-                // from that mismatch. Only older inputs use the replay.
-                int2 normalPixel=trueSunColour.w>1.5 ? at : dst;
-                // Remove local visibility changes only from the lamp
-                // estimate. Keep the original light on the visible ray.
-                float3 transferable=shown;
-                float3 predicted=measureIllumination(r,ownNormal,normalPixel,transferable);
-                shownLight+=transferable;
-                ownLight+=predicted;
-                // A missing lamp is shared by several observations. A
-                // shadow-map edge, a normal from the neighbouring blade
-                // or one bad ray is not. Compare fractional differences
-                // before summing, in the same units for all three channels.
-                float3 delta=(transferable-predicted)/(transferable+predicted+.01);
-                residualSum+=delta;
-                residualEnergy+=dot(delta,delta);
-                owned+=1;
-            }
+#ifndef BATCHED_GAIN
+            [branch] if(checked && (i==18 || i==21 || i==42 || i==45))
+                gainLamp(at,dst,r,raw,shown,ownNormal,barePlain,shownLight,ownLight,residualSum,residualEnergy,owned);
+#endif
             raw=underLight(raw,shown,gameDistance(at,depth));
         }
         exposure+=clamp(log2((lit+.006)/(max(raw,0)+.006)),-2.7,3.5);
@@ -2691,6 +2719,23 @@ LightingFit measureGain(float4 p:SV_Position) {
         crossEnergy+=dot(raw,lit);
         count+=1;
     }
+#ifdef BATCHED_GAIN
+    }
+    // These sums are independent of exposure. Revisit just the original
+    // four texels, so no lamp temporaries live through the 64-ray loop.
+    [branch] if(checked) {
+        [loop] for(int j=0;j<4;++j) {
+            int i=18+(j&1)*3+(j>>1)*24;
+            float2 offset=(float2(i&7,i>>3)+.5)*.125;
+            int2 at=int2((floor(p.xy)+offset)*sourceSize/grid);
+            float depth=sourceDepth.Load(int3(at,0));
+            float3 r,src,raw;int2 dst;
+            if(!gainHit(at,depth,mixedTexel(at),ref,r,dst,src,raw))continue;
+            float3 shown=trueSeen.Load(int3(at,0)).rgb;
+            gainLamp(at,dst,r,raw,shown,ownNormal,barePlain,shownLight,ownLight,residualSum,residualEnergy,owned);
+        }
+    }
+#endif
     if(count<3) return fit;
     exposure/=count;
     // Not everything the game shines with is known here: blocks of baked
@@ -2720,7 +2765,7 @@ LightingFit measureGain(float4 p:SV_Position) {
     // Fit a regularized affine response to corresponding samples of the
     // neutral camera. With no variance retain the multiplicative model.
     // Never train a contrast adjustment from a particular moving eye.
-    if((flags&512u)==0 && count>=8) {
+    if(neutral && count>=8) {
         meanRaw/=count; meanScene/=count;
         float variance=max(0,rawEnergy/count-dot(meanRaw,meanRaw));
         float targetVariance=max(0,sceneEnergy/count-dot(meanScene,meanScene));
@@ -4006,6 +4051,8 @@ public:
 #else
         ComPtr<ID3DBlob> code,err;
         const D3D_SHADER_MACRO opaque[]={{"BEFORE_REFRACTION","1"},{nullptr,nullptr}};
+        const D3D_SHADER_MACRO batched[]={{"BATCHED_GAIN","1"},{nullptr,nullptr}};
+        const bool neutral=std::strcmp(name,"measureNeutralGain")==0;
         const D3D_SHADER_MACRO leading[]={{"BEFORE_REFRACTION","1"},{"LIGHT_FIRST","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO generalLeading[]={{"LIGHT_FIRST","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO halves[]={{"BEFORE_REFRACTION","1"},{"LIGHT_HALF","1"},{nullptr,nullptr}};
@@ -4013,8 +4060,8 @@ public:
         const bool half=std::strcmp(name,"opaqueHalfPS")==0,generalHalf=std::strcmp(name,"halfPS")==0;
         const bool first=std::strcmp(name,"opaqueFirstPS")==0,generalFirst=std::strcmp(name,"firstPS")==0;
         const bool before=first || std::strcmp(name,"opaquePS")==0;
-        const HRESULT hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",half?halves:generalHalf?generalHalves:first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
-                                   before || generalFirst || half || generalHalf?"ps":name,target,
+        const HRESULT hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",neutral?batched:half?halves:generalHalf?generalHalves:first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
+                                   neutral?"measureGain":before || generalFirst || half || generalHalf?"ps":name,target,
                                    D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&err);
         if(FAILED(hr)) throw std::runtime_error(err?static_cast<const char*>(err->GetBufferPointer()):
                                                 "Compile stereo lighting");
@@ -4326,10 +4373,11 @@ public:
     bool measured(const Sample& frame) const {
         return reference_.matches(frame);
     }
-    void measure(ID3D11DeviceContext* ctx) {
+    void measure(ID3D11DeviceContext* ctx,bool reference=false) {
         ID3D11RenderTargetView* targets[]={gainRT_.Get(),ambientRT_.Get(),receiverRT_.Get()};
         ctx->OMSetRenderTargets(3,targets,nullptr);
-        ctx->PSSetShader(gainPS_.Get(),nullptr,0);
+        const bool batched=reference && neutralGainPS_ && switches::batchedGain.on();
+        ctx->PSSetShader(batched?neutralGainPS_.Get():gainPS_.Get(),nullptr,0);
 #ifdef GW2VR_TEST_GAIN_COST
         audit::probeGain(ctx,code_);
 #endif
@@ -5057,7 +5105,7 @@ public:
         ctx->PSSetShaderResources(0,3,input);
         ctx->PSSetShaderResources(10,1,materialSRV_.GetAddressOf());
         ctx->PSSetShaderResources(47,1,&mixed);
-        measure(ctx);
+        measure(ctx,true);
         ctx->PSSetShaderResources(47,1,none);
         if(lamps) {
             bindTrueLight(ctx,false);
@@ -5185,6 +5233,13 @@ public:
         check(device->CreatePixelShader(solid->GetBufferPointer(),solid->GetBufferSize(),nullptr,&solidPS_),"Sky solidity PS");
         auto gain=compile("measureGain","ps_5_0");
         check(device->CreatePixelShader(gain->GetBufferPointer(),gain->GetBufferSize(),nullptr,&gainPS_),"Illumination PS");
+        // Optional neutral reference path. Off-axis and fallback measurement
+        // always use the general program, including on constrained devices.
+        neutralGainPS_.Reset();
+        try {
+            auto neutral=compile("measureNeutralGain","ps_5_0");
+            device->CreatePixelShader(neutral->GetBufferPointer(),neutral->GetBufferSize(),nullptr,&neutralGainPS_);
+        } catch(...) {neutralGainPS_.Reset();}
         auto response=compile("finishEye","ps_5_0");
         check(device->CreatePixelShader(response->GetBufferPointer(),response->GetBufferSize(),nullptr,&responsePS_),"Eye display response");
         auto point=compile("pointerVS","vs_5_0"),ink=compile("pointerPS","ps_5_0");

@@ -591,9 +591,13 @@ bool liveSwitches() {
     // name here is a decision, not a way around this test.
     const auto unproven=[](const char* name) {
         return !std::strcmp(name,"late-image") || !std::strcmp(name,"double-report-poses") ||
-               !std::strcmp(name,"compare-blocks") || !std::strcmp(name,"resident-indices");
+               !std::strcmp(name,"compare-blocks") || !std::strcmp(name,"resident-indices") ||
+               !std::strcmp(name,"classify-layout") || !std::strcmp(name,"batched-gain") ||
+               !std::strcmp(name,"plain-reference");
     };
-    if(vr::switches::compareBlocks.on() || vr::switches::residentIndices.on())return false;
+    if(vr::switches::compareBlocks.on() || vr::switches::residentIndices.on() ||
+       vr::switches::classifyLayout.on() || vr::switches::batchedGain.on() ||
+       vr::switches::plainReference.on())return false;
     vr::LiveSwitch::each([&](const char* name,bool on){names+=name;names+=' ';if(!on && !unproven(name)) {allOn=false;std::printf("Switch %s starts off.\n",name);}});
     if(!allOn || names.find("early-flush ")==std::string::npos) return false;
     // The cheap light of the far corners is a switch of its own header and starts as before: full.

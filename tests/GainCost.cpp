@@ -1,14 +1,14 @@
 // Offline replay of one neutral measurement. Run inside a recorded series:
 // GainCost --gpu [--plain] 12 0 7      or    GainCost --warp [--plain] 1 0
-// GainCost --compile checks the source variants without creating a device.
-// Add --focus to keep only production, source, split4 and serialMath4.
+// GainCost --compile checks the baked programs without creating a device.
+// Add --focus to time only the baked general and scheduled shaders.
 // Only the three half-float outputs and only this PS draw are compared.
 // Replays use recorded buffers; they do not time neutral geometry or a pair.
 #include <d3d11.h>
 namespace vr::audit {void probeGain(ID3D11DeviceContext*,const char*);}
 #define GW2VR_TEST_GAIN_COST
 #define GW2VR_TEST_MIRROR_INPUTS
-#define GW2VR_TEST_SPARSE_LIGHT // read-only access to the joined HLSL for --compile
+#define GW2VR_TEST_SPARSE_LIGHT // read-only access to the source for compilation checks
 #include "LitStereo.h"
 #include <d3d11shader.h>
 #include "../tools/ShaderCache.h"
@@ -27,124 +27,26 @@ using namespace vr;
 using Microsoft::WRL::ComPtr;
 void require(bool test,const char* why) {if(!test)throw std::runtime_error(why);}
 
-size_t locate(const std::string& s,const char* word,size_t from=0) {
-    const size_t i=s.find(word,from);
-    if(i==std::string::npos)throw std::runtime_error(std::string("Gain source missing: ")+word);
-    return i;
-}
-void change(std::string& s,const char* old,const std::string& replacement) {
-    const auto i=locate(s,old);
-    require(s.find(old,i+1)==std::string::npos,"ambiguous gain source edit");
-    s.replace(i,std::strlen(old),replacement);
-}
-
-enum class Variant { Source, Neutral, Slope, Ahead, Batch, Split, SplitBatch, SerialMath4 };
-constexpr const char* names[]{"production","source","neutral","slope","ahead","batch","split","split4","serialMath4"};
+constexpr const char* names[]{"general","batch4","source","source4"};
 constexpr size_t arms=std::size(names);
-std::string variant(Variant kind) {
-    const std::string full=LitStereo::sparseShaderSource();
-    if(kind==Variant::Source)return full;
-    const auto begin=locate(full,"LightingFit measureGain("),end=locate(full,"float2 depthSlope(",begin);
-    auto s=full.substr(begin,end-begin);
-    // The hook verifies an identity pose and a neutral pass. Keep source
-    // pixel centres, z scaling, perspective divide and integer truncation.
-    change(s,"const bool neutral=(flags&512u)==0;","const bool neutral=true;");
-    change(s,"if((flags&512u)==0 && count>=8)","if(count>=8)");
-    // serialMath4 alters the load and anchor schedule only. Leave both
-    // original projection and distance expressions in the generated source.
-    if(kind!=Variant::SerialMath4) {
-        change(s,"float3 r=sourceToEye(at,depth*zFar);",R"(
-        float2 neutralSlope=((float2(at)+.5)/sourceSize*float2(2,-2)+float2(-1,1))*lens;
-        float3 r=float3(neutralSlope,-1)*(depth*zFar);)");
-        // gameDistance uses the opposite Y convention. Length squares Y.
-        if(kind!=Variant::Neutral)
-            change(s,"gameDistance(at,depth)","(length(float3(neutralSlope,1))*depth*zFar)");
-    }
-
-    const bool split4=kind==Variant::SplitBatch || kind==Variant::SerialMath4;
-    if(kind==Variant::Split || split4) {
-        // Four light anchors are accumulated independently of exposure,
-        // in original order. Repeat only their visibility tests, outside
-        // the 64-iteration loop, to shorten the lifetime of light registers.
-        const auto ray=locate(s,"float2 offset=neutral?");
-        const auto stop=locate(s,"float3 lit=linearColor(src);",ray);
-        const auto work=locate(s,"[branch] if(checked && (i==18 || i==21 || i==42 || i==45)) {");
-        const auto inside=locate(s,"barePlain+=raw;",work);
-        const auto last=locate(s,"owned+=1;",inside)+std::strlen("owned+=1;");
-        const auto closing=locate(s,"}",last)+1;
-        const auto solve=R"(
-    [branch] if(checked) {
-        [loop] for(int j=0;j<4;++j) {
-            int i=18+(j&1)*3+(j>>1)*24;
-            )"+s.substr(ray,stop-ray)+R"(
-            float3 shown=trueSeen.Load(int3(at,0)).rgb;
-            )"+s.substr(inside,last-inside)+R"(
-        }
-    }
-    )";
-        s.erase(work,closing-work);
-        s.insert(locate(s,"exposure/=count;"),solve);
-    }
-    const auto loop=locate(s,"[loop] for(int i=0;i<(neutral?64:16);++i)");
-    const auto read=locate(s,"float depth=sourceDepth.Load(int3(at,0));",loop);
-    const auto after=read+std::strlen("float depth=sourceDepth.Load(int3(at,0));");
-    if(kind==Variant::Ahead) {
-        // Maintain just one extra ray. Cover the latency of its two
-        // independent loads with processing of the preceding ray.
-        s.replace(loop,after-loop,R"(
-    int2 aheadAt=int2((floor(p.xy)+.0625)*sourceSize/grid);
-    float aheadZ=sourceDepth.Load(int3(aheadAt,0));
-    bool aheadMixed=mixedTexel(aheadAt);
-    [loop] for(int i=0;i<64;++i) {
-        int2 at=aheadAt;
-        float depth=aheadZ;
-        bool excluded=aheadMixed;
-        int n=min(i+1,63);
-        float2 offset=(float2(n&7,n>>3)+.5)*.125;
-        aheadAt=int2((floor(p.xy)+offset)*sourceSize/grid);
-        aheadZ=sourceDepth.Load(int3(aheadAt,0));
-        aheadMixed=mixedTexel(aheadAt);)");
-        change(s,"|| mixedTexel(at)) continue;","|| excluded) continue;");
-    }
-    if(kind==Variant::Batch || split4) {
-        // Groups of four stay in one eight-pixel row. Load four depth
-        // and mix values together, but never reassociate a running sum.
-        s.replace(loop,after-loop,R"(
-    [loop] for(int base=0;base<64;base+=4) {
-        int4 xs;int y=0;float4 depths,excluded;
-        [unroll] for(int k=0;k<4;++k) {
-            int n=base+k;
-            float2 offset=(float2(n&7,n>>3)+.5)*.125;
-            int2 a=int2((floor(p.xy)+offset)*sourceSize/grid);
-            xs[k]=a.x;y=a.y;
-            depths[k]=sourceDepth.Load(int3(a,0));
-            excluded[k]=mixedPixels.Load(int3(a,0));
-        }
-        [loop] for(int j=0;j<4;++j) {
-            int i=base+j;
-            int2 at=int2(xs.x,y);
-            float depth=depths.x;
-            bool mixedThis=excluded.x>.5;
-            xs=xs.yzwx;depths=depths.yzwx;excluded=excluded.yzwx;)");
-        constexpr auto match="|| mixedTexel(at)) continue;";
-        s.replace(locate(s,match,loop),std::strlen(match),"|| mixedThis) continue;");
-        s.insert(locate(s,"if(count<3) return fit;"),"}\n    ");
-    }
-    return full.substr(0,begin)+s+full.substr(end);
-}
-
 struct Program {const char* label;ComPtr<ID3D11PixelShader> ps;};
 using Programs=std::vector<Program>;
 Programs compile(ID3D11Device* device,bool focus) {
-    Programs shaders{{names[0],{}}}; // actual production PS, filled by inspect()
-    for(size_t k=1;k<arms;++k) {
-        const auto kind=static_cast<Variant>(k-1);
-        if(focus && kind!=Variant::Source && kind!=Variant::SplitBatch && kind!=Variant::SerialMath4)continue;
-        const auto src=variant(kind);
+    // Install the unchanged general program for the reference draw, even
+    // after the option is enabled in the player.
+    require(LiveSwitch::set("batched-gain",false),"Missing gain path selector");
+    Programs shaders;
+    for(size_t k=0;k<(focus?2u:arms);++k) {
         ComPtr<ID3DBlob> code,error;
-        if(FAILED(vr::cache::exact(src.data(),src.size(),"LitStereo",nullptr,nullptr,"measureGain","ps_5_0",
-                D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error)))
-            throw std::runtime_error(error?static_cast<const char*>(error->GetBufferPointer()):"compile gain");
+        const bool batch=k%2==1;
+        if(k<2)code=baked::lighting(batch?"measureNeutralGain":"measureGain","ps_5_0");
+        else {
+            const auto* src=LitStereo::sparseShaderSource();
+            const D3D_SHADER_MACRO batched[]={{"BATCHED_GAIN","1"},{nullptr,nullptr}};
+            if(FAILED(vr::cache::exact(src,std::strlen(src),"LitStereo",batch?batched:nullptr,nullptr,"measureGain","ps_5_0",
+                    D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error)))
+                throw std::runtime_error(error?static_cast<const char*>(error->GetBufferPointer()):"compile gain");
+        }
         ComPtr<ID3D11ShaderReflection> info;
         check(D3DReflect(code->GetBufferPointer(),code->GetBufferSize(),IID_PPV_ARGS(&info)),"gain reflection");
         D3D11_SHADER_DESC desc{};
@@ -153,7 +55,7 @@ Programs compile(ID3D11Device* device,bool focus) {
         std::fprintf(stderr,"%s: %u instruction slots, %u temporary registers, %u texture loads\n",
             names[k],desc.InstructionCount,desc.TempRegisterCount,desc.TextureLoadInstructions);
         shaders.push_back({names[k],{}});
-        if(device)check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shaders.back().ps),"gain PS");
+        if(device && k)check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shaders.back().ps),"gain PS");
     }
     return shaders;
 }
