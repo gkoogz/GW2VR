@@ -534,6 +534,11 @@ if(BUILD_TESTING)
     add_test(NAME PictureOrderSoftware COMMAND LabTests --warp --lit-order)
     set_tests_properties(PictureOrder PictureOrderSoftware PROPERTIES
         LABELS "offline-vr" TIMEOUT 90 SKIP_RETURN_CODE 77 RUN_SERIAL TRUE)
+    add_executable(HeadPaceTests tests/HeadPaceTests.cpp)
+    target_include_directories(HeadPaceTests PRIVATE src)
+    target_compile_options(HeadPaceTests PRIVATE /W4)
+    add_test(NAME HeadPace COMMAND HeadPaceTests)
+
     add_executable(HeadThreadTests tests/LabTests.cpp src/Session.cpp tests/FakeXR.cpp)
     target_include_directories(HeadThreadTests PRIVATE tests ${openxr_SOURCE_DIR}/include)
     target_compile_definitions(HeadThreadTests PRIVATE GW2VR_LAB GW2VR_TEST_HANDOFF GW2VR_TEST_HEAD)

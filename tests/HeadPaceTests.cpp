@@ -1,0 +1,137 @@
+// Deterministic pacing tests and optional replay of local motion-host timings.
+#include "HeadPace.h"
+#include <cmath>
+#include <cstdio>
+#include <filesystem>
+#include <fstream>
+#include <sstream>
+#include <stdexcept>
+#include <string>
+
+namespace {
+void require(bool good,const char* message) {
+    if(!good)throw std::runtime_error(message);
+}
+struct Stream {
+    vr::HeadPace p;
+    double now=0,display=0;
+    float period;
+    unsigned tick=0;
+
+    explicit Stream(unsigned rate):period(1000.f/rate){step();}
+    void step(unsigned skip=0,bool mine=true) {
+        require(p.shown(now,display,period,tick++%3==0,mine),"lost useful headset thread");
+        now+=period*(1+skip);
+        display+=period*(1+skip);
+    }
+    void window(unsigned gaps,unsigned level,bool mine=true) {
+        const double end=now+vr::HeadPace::easeMs;
+        unsigned i=0;
+        // The first sample in each stream was at zero. Include the end of
+        // this window even for rates that cannot represent a ms exactly.
+        while(now<end+period*1.1) {
+            step(i<gaps?1:0,mine);
+            ++i;
+        }
+        require(p.ease()==level,"unexpected pacing state");
+    }
+};
+void tests() {
+    for(unsigned hz:{60u,72u,80u,90u,120u,144u}) {
+        Stream once(hz);
+        once.window(0,0);
+        once.window(hz/5,1);
+        once.window(hz/5,2);
+        once.window(hz/5,2);
+        once.window(0,1);
+        once.window(0,0);
+        require(once.p.missed()==3*(hz/5),"display loss undercounted");
+
+        Stream recurring(hz);
+        for(unsigned quiet:{1u,2u,4u,5u,5u}) {
+            recurring.window(hz/5,1);
+            for(unsigned n=1;n<quiet;++n)recurring.window(0,1);
+            recurring.window(0,0);
+        }
+        for(unsigned n=0;n<5;++n)recurring.window(0,0);
+        recurring.window(hz/5,1);
+        recurring.window(0,0);
+
+        Stream busy(hz);
+        busy.window(hz/5,1,false);
+        for(unsigned n=0;n<20;++n)busy.window(hz/5,2,false);
+        busy.window(0,1);
+        busy.window(0,0);
+    }
+    Stream edge(80);
+    edge.window(4,0);       // Under three percent lost.
+    edge.window(6,1);
+    edge.window(2,1);       // Not a clean enough window to recover.
+    edge.window(0,0);
+    edge.window(6,1);
+    edge.window(0,1);
+    edge.window(1,1);       // Interrupted streak resets recovery.
+    edge.window(0,1);
+    edge.window(0,0);
+    edge.window(6,1);
+    edge.now+=4000;edge.display+=4000;
+    auto lost=edge.p.missed();
+    edge.step();
+    require(lost==edge.p.missed(),"loss counted across a pause");
+    edge.window(0,0);
+    edge.now=0;edge.display=0;
+    edge.step();
+    edge.window(0,0);
+    vr::HeadPace insufficient;
+    bool worthwhile=true;
+    for(int i=0;i<801;++i)worthwhile=insufficient.shown(i*12.5,i*12.5,12.5f,true);
+    require(!worthwhile,"one-to-one display kept an extra thread");
+}
+
+// Compare only the pacing decision on the recorded input. Predicting a
+// new pair rate from these old timings would assume zero GPU feedback.
+void replay(const std::filesystem::path& path,unsigned hz) {
+    std::ifstream input(path);
+    std::string line;
+    require(hz>=30 && hz<=300 && std::getline(input,line) &&
+        line.find("s submit predict projected stage geometry thread scene source pair pairAge sceneAge fresh gpu warp wait begin prepare eyes flush acquire end ease failed ")==0,
+        "wrong timing input");
+    unsigned raw[3]{},estimated[3]{},prev=0;
+    double last=0;
+    std::ostringstream changes;
+    vr::HeadPace current;
+    while(std::getline(input,line)) {
+        std::istringstream row(line);
+        double v[24];
+        for(double& value:v)require((row>>value) && std::isfinite(value),"invalid sample");
+        if(!v[3] || !v[5] || !v[6] || !v[9])continue;
+        require(!v[23] && v[22]>=0 && v[22]<=2,"failed host or invalid level");
+        current.shown(v[1],v[2],1000.f/hz,v[12]!=0);
+        if(v[0]<0)continue;
+        last=v[0];
+        ++raw[unsigned(v[22])];
+        ++estimated[current.ease()];
+        if(current.ease()!=prev) {
+            prev=current.ease();
+            changes<<" "<<std::lround(last*1000)<<":"<<prev;
+        }
+    }
+    require(last>=29.9 && raw[0]+raw[1]+raw[2]>0,"incomplete recording");
+    std::printf("%s shown %u/%u/%u replay %u/%u/%u missed %u changes%s\n",
+        path.stem().string().c_str(),raw[0],raw[1],raw[2],estimated[0],estimated[1],estimated[2],
+        current.missed(),changes.str().c_str());
+}
+}
+int wmain(int argc,wchar_t** argv) {
+    try {
+        if(argc==1)tests();
+        else {
+            require(argc>=4 && std::wstring(argv[1])==L"--replay","expected --replay hz pace-file ...");
+            for(int i=3;i<argc;++i)replay(argv[i],std::stoul(argv[2]));
+        }
+        return 0;
+    } catch(const std::exception& e) {
+        std::fprintf(stderr,"FAIL %s\n",e.what());
+        return 1;
+    }
+}

@@ -818,6 +818,15 @@ XrResult XRAPI_CALL xrWaitFrame(XrSession session, const XrFrameWaitInfo* info, 
     if(auto deliver=fake::onWait.exchange(nullptr)) deliver();
 #endif
 #ifdef GW2VR_MOTION_AUDIT
+    // Only the explicitly armed fake headset misses two display deadlines
+    // by about eight frames. No work or delay on the game or GPU threads.
+    {
+        using namespace vr::audit::motion;
+        if((testStalls==2 && seconds>=4.65) || (testStalls==1 && seconds>=6.65)) {
+            --testStalls;
+            Sleep(100);
+        }
+    }
     waitDisplay(period);
     REQUIRE(displayQueue.available());
 #elif defined(GW2VR_SIM)

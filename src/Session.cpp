@@ -2099,6 +2099,9 @@ void Session::run(LUID adapter) {
 #ifdef GW2VR_PANES
                     judge=judge && !r.paneRoom.busy();
 #endif
+#ifdef GW2VR_MOTION_AUDIT
+                    r.headPace.referenceRecovery=audit::motion::referenceRecovery;
+#endif
                     if(!r.headPace.shown(submitted,work.prediction,r.periodMs,r.freshPair,judge))
                         r.world->fail("The headset did not get more pictures than before");
                     r.world->ease(r.headPace.ease());

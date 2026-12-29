@@ -24,6 +24,8 @@ namespace vr::audit::motion {
 // only after the preceding worker has joined. Never read a display image.
 inline double first{},seconds{};
 inline unsigned take{},hertz=90;
+inline unsigned testStalls{};
+inline bool referenceRecovery{};
 inline bool depthTest{};
 inline FILE* stream{};
 inline bool timedOut() noexcept {
@@ -58,6 +60,8 @@ inline bool begin() noexcept {
     deskTrial.start(marker("pan"),marker("plain"));
     spaced=marker("spaced");
     pollPairs=marker("poll");
+    testStalls=marker("stall")?2:0;
+    referenceRecovery=testStalls && marker("slow");
     freshPace=marker("ready");
 #ifdef GW2VR_TEST_PIXEL_DELTA
     pixelDelta.enabled=marker("uniform");
