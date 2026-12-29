@@ -9,6 +9,9 @@
 #include "SharedBlocks.h"
 #include "SceneEvidence.h"
 #include "Snapshot.h"
+#ifdef GW2VR_TEST_PIXEL_DELTA
+#include "SurfacePages.h"
+#endif
 #include "Diffuse.h"
 #include "ShaderLink.h"
 #include "StagePool.h"
@@ -556,6 +559,9 @@ private:
     }
 public:
     MaterialCapture()=default;
+#ifdef GW2VR_TEST_PIXEL_DELTA
+    PixelTable pixelTable; // private to this lane, never shared with Directory
+#endif
     explicit MaterialCapture(std::shared_ptr<Directory> programs):directory_(std::move(programs)) {}
     void usage(DirectoryUsage& status) const {
         std::lock_guard guard(guard_);
@@ -1316,6 +1322,9 @@ public:
         e.pressured=pressured_;
     }
     void clearGpu() {
+#ifdef GW2VR_TEST_PIXEL_DELTA
+        pixelTable.clear();
+#endif
         versions_.clear();
         clearTiles();
         atlasImage_.reset();atlasView_.Reset();
@@ -1415,7 +1424,7 @@ public:
         if(!p.data) return {};
         for(auto& t:p.data->textures) if(t && t->pixels.empty() && !t->pendingCopy && !t->light &&
             (!t->blocks || t->blocks->state.load()!=BlockTicket::ready)) return {};
-        for(unsigned i=0;i<4;++i) if(p.data->constants[i].empty()) {
+        for(unsigned i=0;i<4;++i) if(p.data->constant(i).empty()) {
             if(p.ranges[i].page)return {}; // Not staged yet.
             if(p.buffers[i] && !read(c,p.buffers[i].Get(),p.data->constants[i]))return {};
         }

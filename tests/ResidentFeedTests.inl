@@ -103,10 +103,99 @@ void feedChecks(Device& game,Device& eyes) {
     expect(refused.failures && !table.acknowledge(2,2,refused,cap),"Accepted another device's private textures");
     a.verify(eyes,first.tiles[0],saved);
 }
+void pageChecks(Device& game,Device& eyes) {
+    BlockPublisher sender;
+    BlockReader receiver;
+    // Two independent page sizes. Require a real handoff, even with no
+    // changed textures, then keep a long-lived eye binding through edits.
+    FeedSource a(game,0),b(game,2),c(game,352);
+    bcDelta.references=true;
+    auto send=[&](bool swap,uint64_t epoch=1,bool known=true) {
+        sender.next();
+        std::vector<std::shared_ptr<TransientImage>> packet;
+        for(auto p:{swap?&b:&a,swap?&a:&b,&c}) {
+            auto t=p->describe();
+            expect(sender.stageRevision(game.ctx.Get(),p->texture.Get(),0,*t,2,
+                {epoch,p->id,!known && p==&b?0:p->version}),"Stage versioned page");
+            packet.push_back(t);
+        }
+        sender.seal(game.ctx.Get());game.fence();
+        return packet;
+    };
+    auto read=[&](auto packet) {
+        auto result=receiver.read(eyes.gpu.Get(),eyes.ctx.Get(),packet);
+        expect(!result.failures && result.tiles.size()==packet.size(),"Incomplete receipt");
+        return result;
+    };
+    const uint64_t saved[]{a.colors[0],a.colors[1]};
+    auto old=read(send(false));
+    for(auto& row:old.tiles)expect(!row.resident && row.image->blocks->reply,"First page or missing ack");
+    auto next=read(send(true));
+    for(auto& row:next.tiles)expect(row.resident,"No reply for unchanged image");
+    expect(!old.tiles[0].image->blocks->reply && !old.tiles[2].image->blocks->reply,
+           "Consumed receipt retained by a historical draw");
+    a.write(game,1);
+    auto fresh=read(send(false));
+    expect(!fresh.tiles[0].resident && fresh.tiles[1].resident && fresh.tiles[2].resident,
+           "Tail delta missed or changed neighbor");
+    a.verify(eyes,fresh.tiles[0],a.colors);
+    auto narrow=send(false);
+    narrow.erase(narrow.begin());
+    read(std::move(narrow));
+    auto retry=read(send(false));
+    expect(!retry.tiles[0].resident && retry.tiles[1].resident,"Unseen tile silently acknowledged");
+    auto unknown=read(send(true,1,false));
+    expect(!unknown.tiles[0].resident && unknown.tiles[1].resident,"Missing proof reused");
+    auto newVisit=read(send(false,2));
+    for(auto& row:newVisit.tiles)expect(!row.resident,"Cross-visit receipt");
+    // Neither page is imported. If the next copy is elided the reader
+    // would see undefined memory in an unwritten region.
+    send(true,2);
+    auto recovery=read(send(false,2));
+    for(auto& row:recovery.tiles)expect(!row.resident,"Dropped packet fed later reuse");
+    a.verify(eyes,recovery.tiles[0],a.colors);
+    a.verify(eyes,old.tiles[0],saved);
+    sender.clear();
+    auto cleared=read(send(false,2));
+    for(auto& row:cleared.tiles)expect(!row.resident,"Reuse after publisher clear");
+    expect(bcDelta.imported && bcDelta.referenced && !bcDelta.notAcknowledged,"Receipt counters");
+    bcDelta.checkReceipt=true;
+    // Shadow mode must still import the ordinary image, even on a lie.
+    const auto checkResult=[&](uint64_t checked,uint64_t wrong) {
+        // Some drivers report the EVENT first and make a nonblocking
+        // staging map readable shortly afterwards. Only this offline
+        // fixture may wait. The renderer always checks once and moves on.
+        eyes.fence();
+        const auto limit=GetTickCount64()+2000;
+        while(!receiver.resolveProofs(eyes.ctx.Get())) {
+            expect(GetTickCount64()<limit,"Private texture proof timeout");
+            SwitchToThread();
+        }
+        std::printf("Proof expected %llu/%llu. Issued %llu checked %llu wrong %llu late %llu failed %llu.\n",
+                    checked,wrong,bcDelta.proofIssued.load(),bcDelta.proofChecked.load(),
+                    bcDelta.proofWrong.load(),bcDelta.proofLate.load(),bcDelta.proofFailed.load());
+        expect(bcDelta.proofChecked==checked && bcDelta.proofWrong==wrong &&
+               bcDelta.proofIssued==checked && !bcDelta.proofFailed && !bcDelta.proofLate,
+               "Private texture comparison missed a change or failed");
+    };
+    auto validation=read(send(true,2));
+    for(auto& row:validation.tiles)expect(!row.resident,"Audit used the old bytes");
+    checkResult(3,0);
+    const auto version=a.version;
+    a.write(game,1);
+    a.version=version; // Simulate a missed update of the last mip.
+    auto detected=read(send(false,2));
+    checkResult(6,1);
+    a.verify(eyes,detected.tiles[0],a.colors);
+    checkResult(6,1);
+    bcDelta.checkReceipt=false;
+    bcDelta.references=false;
+}
 void testResidentFeed(Device& game,Device& eyes) {
     expect(LiveSwitch::set("compare-blocks",false),"Disable unrelated comparison");
     bcDelta.unpredicate=true;
     feedChecks(game,eyes);
+    pageChecks(game,eyes);
     constexpr UINT count=736;
     std::vector<FeedSource> sources;
     sources.reserve(count);

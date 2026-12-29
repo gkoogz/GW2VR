@@ -3,6 +3,7 @@
 #include "GeometryBudget.h"
 #ifdef GW2VR_MOTION_AUDIT
 #include "MotionCoverage.h"
+#include "UpdateCost.h"
 #endif
 #include "DeviceDirectory.h"
 #include <cstring>
@@ -458,6 +459,10 @@ class DrawBatch {
     // All temporary constant and depth mappings are released here.
     template<class Context> bool stageInputs(Context* ctx) {
         ConstantReadback::PairedReader<Context> vertices(ctx,vertexReadback_),pixels(ctx,pixelReadback_);
+#ifdef GW2VR_TEST_PIXEL_DELTA
+        PixelCounts counts;
+        const bool sharePixels=materials_.pixelTable.begin(sequence_);
+#endif
         for(;stagedRows_<work_.size();++stagedRows_) {
             auto& p=work_[stagedRows_];
             if(p.draw.cb.empty()) {
@@ -471,7 +476,20 @@ class DrawBatch {
                 p.draw.authored=p.shading.resolve(vertices,pixels,p.draw.vs->projection,p.draw.cb);
             for(size_t i=0;i<mat.buffers.size();++i) {
                 auto& data=mat.data->constants[i];
-                if(!data.empty() || (!mat.buffers[i] && !mat.ranges[i].page)) continue;
+                if(!mat.data->constant(i).empty() || (!mat.buffers[i] && !mat.ranges[i].page)) continue;
+#ifdef GW2VR_TEST_PIXEL_DELTA
+                if(sharePixels && mat.ranges[i].page) {
+                    const uint8_t* bytes=nullptr;
+                    const auto hr=pixels.get(mat.ranges[i],bytes);
+                    if(hr==DXGI_ERROR_WAS_STILL_DRAWING) {++inputEvidence_.pixelWait;return false;}
+                    if(hr!=S_OK) {mat.data.reset();break;}
+                    const auto n=mat.ranges[i].bytes;
+                    auto& block=mat.data->sharedConstants[i];
+                    block=materials_.pixelTable.intern(bytes,n,ConstantPage::keyFor,counts);
+                    if(!block) data.assign(bytes,bytes+n);
+                    continue;
+                }
+#endif
                 const auto hr=mat.ranges[i].page ? pixels.read(mat.ranges[i],data) :
                     readBuffer(ctx,mat.buffers[i].Get(),data);
                 if(hr==DXGI_ERROR_WAS_STILL_DRAWING) {++inputEvidence_.pixelWait;return false;}
@@ -950,6 +968,9 @@ class DrawBatch {
                 // Indices refer to the joint staging order until finish().
                 frame->splitSurfaceInputs();
                 const auto unpackMs=monotonicMs()-beforeUnpack;
+#ifdef GW2VR_MOTION_AUDIT
+                const auto registerBegin=monotonicMs();
+#endif
                 const auto diffuse=materials_.finishDiffuse(frame->draws);
                 if(recalibrate_) {
                     const auto purpose=needCalibration_ || learning_ ? ReplayPurpose::DepthFit : ReplayPurpose::Diagnostic;
@@ -996,6 +1017,9 @@ class DrawBatch {
                             +" | aligned draws "+std::to_string(frame->mesh.parts.size());
                 }
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK) && !defined(GW2VR_SIM_SHADOW_ONCE))
+#ifdef GW2VR_MOTION_AUDIT
+                const auto historyBegin=monotonicMs();
+#endif
                 // Registration and scenery recognition use private, already
                 // mapped data on the capture worker. They must neither delay
                 // the game for a GPU read nor discard an otherwise good view.
@@ -1053,6 +1077,19 @@ class DrawBatch {
                     } catch(...) {result_+="\nShadow renewal failed, retaining primary only";}
                     frame->shadows.clear();
                 }
+#endif
+#ifdef GW2VR_MOTION_AUDIT
+                auto& cost=vr::audit::updateCost;
+                ++cost.captures;
+                cost.ms(cost.stage,frame->stagingMs);
+                cost.ms(cost.mapGeo,geometryMapMs);
+                cost.ms(cost.mapImage,textureMapMs);
+                cost.ms(cost.copyGeo,geometryCopyMs);
+                cost.ms(cost.copyImage,textureCopyMs);
+                cost.ms(cost.unpack,unpackMs);
+                cost.ms(cost.calibrate,historyBegin-registerBegin);
+                cost.ms(cost.history,monotonicMs()-historyBegin);
+                cost.ms(cost.decoded,monotonicMs()-frame->readAt);
 #endif
                 std::ostringstream stats;
                 if(overlays_.enabled) {

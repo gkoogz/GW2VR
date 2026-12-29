@@ -1,6 +1,9 @@
 #pragma once
 #include <d3d11.h>
 #include "ViewportScale.h"
+#ifdef GW2VR_TEST_PIXEL_DELTA
+#include "PixelDelta.h"
+#endif
 #include <vector>
 #include <memory>
 #include <cstdint>
@@ -99,6 +102,15 @@ struct Material {
     std::array<std::shared_ptr<TransientImage>,16> textures;
     std::array<D3D11_SAMPLER_DESC,16> samplers{};
     std::array<std::vector<uint8_t>,4> constants;
+#ifdef GW2VR_TEST_PIXEL_DELTA
+    std::array<PixelRef,4> sharedConstants;
+#endif
+    const std::vector<uint8_t>& constant(size_t slot) const noexcept {
+#ifdef GW2VR_TEST_PIXEL_DELTA
+        if(sharedConstants[slot]) return sharedConstants[slot]->bytes;
+#endif
+        return constants[slot];
+    }
     // Belongs to the binding. A byte-identical ordinary texture can share
     // the same private SRV, and a screen light can arrive via CPU staging.
     bool viewLight14{},viewLight13{};

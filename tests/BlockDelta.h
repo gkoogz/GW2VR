@@ -4,6 +4,9 @@
 #include "BlockTicket.h"
 #include "Material.h"
 #include "LiveSwitch.h"
+#ifdef GW2VR_TEST_WRITES
+#include "TextureWrites.h"
+#endif
 #include <algorithm>
 #include <array>
 #include <unordered_map>
@@ -21,6 +24,10 @@ struct BlockMarks {
         std::array<TransientImage::MipOrigin,5> mips{};
         uint64_t version{},candidate{};
         UINT bytes{};
+#ifdef GW2VR_TEST_WRITES
+        SourceRevision proof{};
+        bool predicted{};
+#endif
         bool fits(const TransientImage& t) const noexcept {
             if(w!=t.w || h!=t.h || tail!=t.tailCount || tail>mips.size() ||
                x!=t.blockX || y!=t.blockY || format!=t.format)return false;
@@ -122,7 +129,11 @@ public:
         diff_.reset();
         last_.reset();pending_.reset();lookup_.clear();rects_.clear();
     }
-    void record(ID3D11Texture2D* source,UINT level,const TransientImage& image) noexcept {
+    void record(ID3D11Texture2D* source,UINT level,const TransientImage& image
+#ifdef GW2VR_TEST_WRITES
+                ,SourceRevision proof={}
+#endif
+                ) noexcept {
         if(failed_ || !switches::compareBlocks.on())return;
         try {
             if(!pending_)pending_=std::make_shared<BlockMarks>();
@@ -133,6 +144,9 @@ public:
             pending_->stamps.push_back({reinterpret_cast<uintptr_t>(source),level,image.w,image.h,
                 image.tailCount,image.blockX,image.blockY,image.format,image.blockTail,
                 counter_.fetch_add(1,std::memory_order_relaxed)+1,0,UINT(image.blockBytes())});
+#ifdef GW2VR_TEST_WRITES
+            pending_->stamps.back().proof=proof;
+#endif
         } catch(...) {failed_=true;}
     }
     // Submit once before the normal scene fence and before releasing
@@ -155,6 +169,9 @@ public:
                     if(before.level!=now.level || before.format!=now.format || before.tail!=now.tail ||
                        before.w!=now.w || before.h!=now.h)continue;
                     now.candidate=before.version;
+#ifdef GW2VR_TEST_WRITES
+                    now.predicted=now.proof.same(before.proof);
+#endif
                     rects_.push_back({now.x,now.y,before.x,before.y,now.w/4,now.h/4,id});
                     for(UINT i=0;i<now.tail;++i) {
                         const auto a=now.mips[i],b=before.mips[i];
@@ -192,6 +209,17 @@ public:
             auto& stamp=last_->stamps[i];
             if(!stamp.candidate)continue;
             ++eligible;bytes+=stamp.bytes;
+#ifdef GW2VR_TEST_WRITES
+            if(texture::counts.requested) {
+                auto& audit=texture::counts;
+                if(stamp.predicted) {
+                    ++audit.predicted;
+                    if(changed[i])++audit.wrong;
+                    else audit.confirmedBytes+=stamp.bytes;
+                } else if(changed[i])++audit.changed;
+                else ++audit.unknown;
+            }
+#endif
             if(changed[i]==0) {stamp.version=stamp.candidate;++same;}
         }
         bcDelta.compared+=eligible;bcDelta.unchanged+=same;bcDelta.checkedBytes+=bytes;

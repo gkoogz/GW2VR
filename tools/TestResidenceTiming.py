@@ -59,6 +59,39 @@ class ResidenceTest(unittest.TestCase):
         self.assertEqual(sample_result["copiesPerScene"], 3)
         self.assertNotIn("streamHits", sample_result)
 
+    def test_source_revisions(self):
+        data = [dict(sample(i), adjacent=0, compared=i//4*10, cachedBytes=0, checkedBytes=0,
+                     skippedBC=0, texArms=3, texPeak=34<<20, texPredicted=i//4*8,
+                     texWrong=0, texMatchBytes=(i//4)<<22) for i in range(270)]
+        result = study(data, 1, 3)
+        self.assertEqual((result["texHitPct"], result["texMiB"], result["texPeakMiB"],
+                          result["texArmed"]), (80, 4, 34, 3))
+        for i, row in enumerate(data):
+            row["texWrong"] = i*4
+        with self.assertRaises(ValueError):
+            study(data, 1, 3)
+
+    def test_receipts(self):
+        data = [dict(sample(i), adjacent=0, compared=0, cachedBytes=0, checkedBytes=0,
+                     skippedBC=0, txSent=i//4, txRefs=i//4*5, txImported=i//4*3,
+                     txBytes=(i//4)<<20, txReused=(i//4)*19<<20) for i in range(270)]
+        result = study(data, 1, 3)
+        self.assertEqual((result["txSentMiB"], result["txSavedMiB"], result["txAvoidPct"],
+                          result["txRefsPerScene"], result["txImportsPerScene"]), (1, 19, 95, 5, 3))
+
+    def test_work_intervals(self):
+        from UpdateTiming import analyze, builder, capture
+        data = [dict(sample(i), scanCount=i//2, makeCount=i//3, eyePasses=i*2,
+                     eyeDraws=i*8, uniformBytes=i//3*2048, uniformRanges=i//3,
+                     issueUs=i*200, **{k: i//2*1500 for k in capture.split()},
+                     **{k: i//3*300 for k in builder.split()}) for i in range(270)]
+        result = analyze(data, 1, 3)
+        self.assertEqual((result["stageMs"], result["packMs"], result["issueMs"],
+                          result["uniformKiB"], result["drawsPerPass"]), (1.5, .3, .1, 2, 4))
+        data[133]["makeCount"] = 0
+        with self.assertRaises(ValueError):
+            analyze(data, 1, 3)
+
 
 if __name__ == "__main__":
     unittest.main()

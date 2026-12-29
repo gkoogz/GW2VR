@@ -9,6 +9,9 @@ struct BlockMarks;
 struct BlockTicket {
 #ifdef GW2VR_TEST_SOURCE_VERSIONS
     std::shared_ptr<struct ResidentBindings> bindings;
+    // Published by the reader before the transition to done. The next
+    // writer takes this reply only on reacquiring this exact page.
+    std::shared_ptr<const struct ResidentFeed> reply;
 #endif
 #ifdef GW2VR_TEST_BLOCK_DELTA
     std::shared_ptr<BlockMarks> marks;

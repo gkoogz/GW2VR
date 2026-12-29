@@ -71,7 +71,7 @@ public:
         const auto& g=tag.group;
         if(!g || g->invalid || !g->feed || g->count>ParticleFrame::maxRows ||
            g->slot>=ParticleFrame::maxRows || !s.material || !s.surfaceOnly || s.stride!=g->stride ||
-           s.cb.size()!=g->vsBytes || s.material->constants[0].size()!=g->psBytes) return;
+           s.cb.size()!=g->vsBytes || s.material->constant(0).size()!=g->psBytes) return;
         if(!feed_) {feed_=g->feed;scene_=g->scene;}
         if(feed_!=g->feed || scene_!=g->scene) return;
         if(slots_.size()<=g->slot) slots_.resize(g->slot+1);

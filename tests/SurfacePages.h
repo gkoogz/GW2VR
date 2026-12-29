@@ -15,11 +15,20 @@ namespace vr {
 struct ConstantRanges {UINT first[5]{},count[5]{};};
 
 class ConstantPage {
-    struct Entry {size_t bytes,offset;};
+    struct Entry {
+        size_t bytes,offset;
+#ifdef GW2VR_TEST_PIXEL_DELTA
+        PixelRef proof; // never trust a recycled address
+#endif
+    };
+#ifdef GW2VR_TEST_PIXEL_DELTA
+    size_t packedHits_{};
+#endif
     std::unordered_multimap<uint64_t,Entry> locations_;
     std::vector<uint8_t> store_;
     size_t limit_;
     std::vector<uint8_t>* scratch_{};
+public:
     // Two otherwise identical objects often differ by a single translation.
     // Sampling a few bytes can put every object in the same bucket, forcing
     // quadratic byte comparisons. Hash every 16-byte register with SSE2.
@@ -48,7 +57,6 @@ class ConstantPage {
         _mm_store_si128(reinterpret_cast<__m128i*>(halves),h);
         return (halves[0]*0x9e3779b97f4a7c15ull+halves[1])^n;
     }
-public:
     // Borrow scratch only while assembling one set of immutable constants.
     // The D3D buffer owns its own data after CreateBuffer returns. Clear all
     // row offsets and bytes even if assembly throws or the upload fails.
@@ -60,6 +68,9 @@ public:
     ConstantPage(const ConstantPage&)=delete;
     ConstantPage& operator=(const ConstantPage&)=delete;
     ~ConstantPage() {
+#ifdef GW2VR_TEST_PIXEL_DELTA
+        if(packedHits_) pixelDelta.packedHits.fetch_add(packedHits_,std::memory_order_relaxed);
+#endif
         if(scratch_ && store_.capacity()<=reuseLimit) {
             store_.clear();
             store_.swap(*scratch_);
@@ -67,33 +78,58 @@ public:
     }
     size_t bytes() const {return store_.size();}
     size_t unique() const {return locations_.size();}
-    bool add(const std::vector<uint8_t>& data,ConstantRanges& row,UINT slot) {
+    bool add(const std::vector<uint8_t>& data,ConstantRanges& row,UINT slot
+#ifdef GW2VR_TEST_PIXEL_DELTA
+             ,const PixelRef& proof={}
+#endif
+             ) {
         const auto n=data.size();
         if(!n || n>65536 || (n&15) || slot>=5) return false;
         const auto padded=(n+255u)&~size_t(255);
+#ifdef GW2VR_TEST_PIXEL_DELTA
+        if(proof && (slot==0 || &data!=&proof->bytes)) return false;
+        const auto key=proof?proof->key:keyFor(data.data(),n);
+#else
         const auto key=keyFor(data.data(),n);
+#endif
         auto range=locations_.equal_range(key);
         for(auto it=range.first;it!=range.second;++it) {
-            const auto& e=it->second;
-            if(e.bytes==n && !std::memcmp(store_.data()+e.offset,data.data(),n)) {
-                row.first[slot]=UINT(e.offset/16);
-                row.count[slot]=UINT(padded/16);
-                return true;
-            }
+            auto& e=it->second;
+            if(e.bytes!=n) continue;
+#ifdef GW2VR_TEST_PIXEL_DELTA
+            if(proof && proof==e.proof) ++packedHits_;
+            else
+#endif
+            if(std::memcmp(store_.data()+e.offset,data.data(),n)) continue;
+#ifdef GW2VR_TEST_PIXEL_DELTA
+            if(proof && !e.proof) e.proof=proof;
+#endif
+            row.first[slot]=UINT(e.offset/16);
+            row.count[slot]=UINT(padded/16);
+            return true;
         }
         const size_t offset=store_.size();
         if(offset+padded>limit_) return false;
         store_.insert(store_.end(),data.begin(),data.end());
         store_.resize(offset+padded,0);
-        locations_.emplace(key,Entry{n,offset});
+        Entry entry{n,offset};
+#ifdef GW2VR_TEST_PIXEL_DELTA
+        entry.proof=proof;
+#endif
+        locations_.emplace(key,std::move(entry));
         row.first[slot]=UINT(offset/16);
         row.count[slot]=UINT(padded/16);
         return true;
     }
     bool material(const Snapshot& s,ConstantRanges& row) {
         if(!s.material || !s.material->program) return true;
-        for(UINT i=0;i<4;++i)
-            if((s.material->program->constants&(1u<<i)) && !add(s.material->constants[i],row,i+1)) return false;
+        for(UINT i=0;i<4;++i) if(s.material->program->constants&(1u<<i)) {
+#ifdef GW2VR_TEST_PIXEL_DELTA
+            if(!add(s.material->constant(i),row,i+1,s.material->sharedConstants[i])) return false;
+#else
+            if(!add(s.material->constants[i],row,i+1)) return false;
+#endif
+        }
         return true;
     }
     Microsoft::WRL::ComPtr<ID3D11Buffer> upload(ID3D11Device* device) const {

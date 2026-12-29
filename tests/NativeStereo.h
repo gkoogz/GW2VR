@@ -13,6 +13,9 @@
 #include "SharedBlocks.h"
 #include "GpuStreams.h"
 #include "MeshResidency.h"
+#ifdef GW2VR_MOTION_AUDIT
+#include "UpdateCost.h"
+#endif
 #ifdef GW2VR_TEST_INDEX_PAGES
 #include "ResidentIndices.h"
 #endif
@@ -501,6 +504,9 @@ private:
     unsigned failed_{},mipViews_{},instances_{},instanceCalls_{},hits_{};
     using Clock=std::chrono::steady_clock;
     double bufferMs_{},programMs_{},imageMs_{};
+#ifdef GW2VR_MOTION_AUDIT
+    double instanceMs_{},meshMs_{},indexMs_{},groupMs_{};
+#endif
     unsigned bufferHits_{},bufferCreates_{},programHits_{},layoutHits_{};
     size_t bufferBytesReused_{},bufferCacheBytes_{};
     size_t placementRows_{},placementBytes_{};
@@ -638,7 +644,7 @@ private:
                              (m.screenInputs&(Material::softDepth|Material::background))!=(Material::softDepth|Material::background))))
             throw std::runtime_error("Missing source viewport");
         // Change only components participating in the pixel-to-screen UV conversion.
-        const auto& raw=m.constants[0];
+        const auto& raw=m.constant(0);
         if(!(m.program->constants&1) || raw.empty() || raw.size()>65536 || raw.size()%16 ||
            (m.screenInputs&~(Material::background|Material::softDepth|(m.refractive?Material::reflection:0u))))
             throw std::runtime_error("Missing screen constants");
@@ -1144,6 +1150,10 @@ private:
             } catch(...) {}
             if(!d.perInstance) d.perInstance=buffer(D3D11_BIND_VERTEX_BUFFER,s.instances.size(),s.instances.data());
         }
+#ifdef GW2VR_MOTION_AUDIT
+        const auto afterInstance=Clock::now();
+        instanceMs_+=Ms(afterInstance-buffers).count();
+#endif
         if(s.reuseMesh) {
             if(!s.meshRange || !s.meshRange->ready.load(std::memory_order_acquire) || s.streamedVB ||
                s.meshRange->bytes!=s.vbBytes || s.meshRange->offset!=s.vbOffset ||
@@ -1169,6 +1179,10 @@ private:
         } else if(row) {
             d.vb=page->vertices;d.vbOffset=row->vertices;
         } else d.vb=buffer(D3D11_BIND_VERTEX_BUFFER,s.vb.size(),s.vb.data());
+#ifdef GW2VR_MOTION_AUDIT
+        const auto afterMesh=Clock::now();
+        meshMs_+=Ms(afterMesh-afterInstance).count();
+#endif
         if(row) {d.ib=page->indices;d.firstIndex=row->indices;}
 #ifdef GW2VR_TEST_INDEX_PAGES
         else if(resident_ && resident_->bind(cache.indices,drawIndex,s,d.ib,d.firstIndex,d.indexPage,indexReport_)) {
@@ -1183,6 +1197,10 @@ private:
         else d.ib=buffer(D3D11_BIND_INDEX_BUFFER,faces.size()*4,faces.data(),s.borrowed);
         const bool matrixRows=instanced && !s.splitVertices && !skeletal && s.overlay==OverlayBlend::None &&
                               (s.instanceStride==48 || s.instanceStride==64);
+#ifdef GW2VR_MOTION_AUDIT
+        const auto afterIndex=Clock::now();
+        indexMs_+=Ms(afterIndex-afterMesh).count();
+#endif
         if(instanced && (d.retainable || matrixRows)) {
             // A group can return after the buffer cache has expired. Its
             // signature may suppress stale copies, never authorize a draw.
@@ -1202,9 +1220,12 @@ private:
         } else {
             d.cb=buffer(D3D11_BIND_CONSTANT_BUFFER,s.cb.size(),s.cb.data());
             for(unsigned i=0;i<4;++i) if(data.program->constants&(1u<<i))
-                d.constants[i]=buffer(D3D11_BIND_CONSTANT_BUFFER,data.constants[i].size(),data.constants[i].data());
+                d.constants[i]=buffer(D3D11_BIND_CONSTANT_BUFFER,data.constant(i).size(),data.constant(i).data());
         }
         const auto imageStart=Clock::now();
+#ifdef GW2VR_MOTION_AUDIT
+        groupMs_+=Ms(imageStart-afterIndex).count();
+#endif
         adaptViewport(d,data,cache);
         // A late blend can still consume the SAME deferred lighting as
         // the solid receiver. Preserve the shader and original UV remap
@@ -1456,6 +1477,9 @@ public:
         failed_=mipViews_=instances_=instanceCalls_=hits_=0;
         bufferHits_=bufferCreates_=programHits_=layoutHits_=0;
         bufferMs_=programMs_=imageMs_=0;
+#ifdef GW2VR_MOTION_AUDIT
+        instanceMs_=meshMs_=indexMs_=groupMs_=0;
+#endif
         bufferBytesReused_=0;
         ++serial_;
         // An index array is immutable geometry, not evidence of a live
@@ -1542,6 +1566,9 @@ public:
             const auto start=Clock::now();
             try { packConstants(batch,mesh,cache); }
             catch(const std::bad_alloc&) {} // retain ordinary per-draw creation
+#ifdef GW2VR_MOTION_AUDIT
+            vr::audit::updateCost.elapsed(vr::audit::updateCost.pack,start,Clock::now());
+#endif
             bufferMs_+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         }
         placementRows_=placementBytes_=0;
@@ -1556,6 +1583,9 @@ public:
                     payload_+=2*placementBytes_;
                 }
             } catch(const std::bad_alloc&) {} // fall back to the existing buffers
+#ifdef GW2VR_MOTION_AUDIT
+            vr::audit::updateCost.elapsed(vr::audit::updateCost.placements,start,Clock::now());
+#endif
             bufferMs_+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         }
         lightImports_=lightFailures_=0;
@@ -1646,6 +1676,16 @@ public:
         projections_.reserve(device);
         normalRows_.reserve(device);
         auto finishImages=[&] {
+#ifdef GW2VR_MOTION_AUDIT
+            auto& costs=vr::audit::updateCost;
+            ++costs.builds;
+            costs.uniformBytes+=packedBytes_;
+            costs.ranges+=packedRanges_;
+            costs.ms(costs.instances,instanceMs_);
+            costs.ms(costs.geometry,meshMs_);
+            costs.ms(costs.indices,indexMs_);
+            costs.ms(costs.group,groupMs_);
+#endif
             images_=cache.views.size();
             if(prices_.seal(payload_-std::min(payload_,fieldPayload_)))
                 for(const auto& d:draws_) {
@@ -1685,6 +1725,9 @@ public:
                     packedRanges_+=page.constantCount;
                 } else if(canOffset_) packConstants(*surfaces,ordered,cache);
             } catch(const std::bad_alloc&) {page={};}
+#ifdef GW2VR_MOTION_AUDIT
+            vr::audit::updateCost.elapsed(vr::audit::updateCost.surface,start,Clock::now());
+#endif
             bufferMs_+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         }
         for(const auto& part:ordered.parts) {
@@ -2694,6 +2737,9 @@ public:
             includeMerged=false;
             includeSupplemental=true;
         } else submission_={};
+#ifdef GW2VR_MOTION_AUDIT
+        const auto startDraws=submission_.draws;
+#endif
         ID3D11ShaderResourceView* substitute=nullptr;
         UINT neutralW=0,neutralH=0;
         Ptr<ID3D11DeviceContext1> ranged;
@@ -3302,7 +3348,14 @@ public:
             ++submission_.eyeCopies;
         }
         DriverCalls::add(calls);
-        submission_.cpuMs+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+        const auto issueMs=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+        submission_.cpuMs+=issueMs;
+#ifdef GW2VR_MOTION_AUDIT
+        auto& counts=vr::audit::updateCost;
+        ++counts.eyePasses;
+        counts.ms(counts.issue,issueMs);
+        counts.eyeDraws+=submission_.draws-startDraws;
+#endif
     }
 };
 }

@@ -33,7 +33,10 @@ def changes(rows):
     counters = ("compared unchanged cachedBC skippedBC checkedBytes cachedBytes lateDiff "
                 "predicated rejected submitFailed seeds cancelled paired recorded submittedBC "
                 "freshStarts streamRequests streamHits streamCreateUs immutableTiles immutableHits "
-                "immutableBytes immutableSaved timeGain timeHold").split()
+                "immutableBytes immutableSaved timeGain timeHold texArms texProbes texTracked texInvalidated "
+                "texLists texForeign texBudget texExpires texPredicted texWrong texChanged texMatchBytes "
+                "texUnknown texPeak txSent txBytes txRefs txReused txKept txFailed txImported "
+                "proofIssued proofChecked proofWrong proofLate proofFailed proofBytes").split()
     if not rows or "compared" not in rows[0]:
         raise ValueError("No resident texture audit")
     result = {}
@@ -60,6 +63,22 @@ def study(data, start=4, end=30):
                          ("skippedBC", "copiesPerScene")]:
         info[label] = stats[field] / fresh / (1 if field == "skippedBC" else 1048576)
     info.update(stats)
+    if "txSent" in stats:
+        sent, saved = stats["txBytes"], stats["txReused"]
+        info["txAvoidPct"] = 100 * saved / (sent + saved) if sent + saved else None
+        info["txSentMiB"] = sent / (fresh * 1048576)
+        info["txSavedMiB"] = saved / (fresh * 1048576)
+        info["txRefsPerScene"] = stats["txRefs"] / fresh
+        info["txImportsPerScene"] = stats["txImported"] / fresh
+    if "texPredicted" in stats:
+        hits = stats["texPredicted"]
+        if stats["texWrong"] > hits + 1:
+            raise ValueError("Invalid revision prediction counts")
+        info["texHitPct"] = 100 * hits / stats["compared"] if stats["compared"] else 0
+        info["texMiB"] = stats["texMatchBytes"] / (fresh * 1048576)
+        # Peak is a gauge since process launch, never difference it.
+        info["texPeakMiB"] = shown[-1]["texPeak"] / 1048576
+        info["texArmed"] = int(shown[-1]["texArms"])
     info.update(occupancy(shown))
     return info
 
@@ -74,7 +93,11 @@ if __name__ == "__main__":
             "copiesPerScene compared unchanged cachedBC lateDiff predicated rejected submitFailed seeds "
             "cancelled paired recorded submittedBC freshStarts streamRequests streamHits streamCreateUs "
             "immutableTiles immutableHits immutableBytes immutableSaved timeGain timeHold observed occupied "
-            "occupied95 budget over drawRescue fenceRescue decodeRescue queueRescue uploadRescue").split()
+            "occupied95 budget over drawRescue fenceRescue decodeRescue queueRescue uploadRescue "
+            "texArmed texProbes texTracked texInvalidated texLists texForeign texBudget texExpires "
+            "texPredicted texWrong texChanged texUnknown texHitPct texMiB texPeakMiB "
+            "txKept txFailed txAvoidPct txSentMiB txSavedMiB txRefsPerScene txImportsPerScene "
+            "proofIssued proofChecked proofWrong proofLate proofFailed proofBytes").split()
     print("take", *keys, sep="\t")
     for root in args.paths:
         for path in sorted(root.glob("pace-*.tsv")) if root.is_dir() else [root]:

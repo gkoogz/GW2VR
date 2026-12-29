@@ -60,3 +60,22 @@ python -B -m unittest discover -s tools -p TestEyeSharing.py
 4. **Try one submission with two independent views.** For opaque draws already routed through the geometry shader, test two separately clipped outputs into array slices. Preserve original ordering and per-eye depth. Retain the direct vertex path and separate submissions for incompatible signatures and per-eye shading. Compare total cost including output expansion, transitions and fallback. Do not make alpha, water, particles or newly exposed surfaces depend on the other eye.
 5. **Schedule by measured cost.** Test earlier starts only when a newer complete scene is ready and the display has headroom. Keep one pair in flight, GPU budget accounting, and immediate backoff for missed refreshes. Compare delivered intervals, first-display age, p95 age, actor pose advances and worst-case stalls. Reject a speedup purchased by starving the source or lowering resolution.
 6. **Check visual equivalence.** Run identical saved inputs through both paths and compare color and depth per eye, including worst errors, thin foliage, transparent layers, ground effects, moving characters, map changes and rapid turns. A low mean error can hide a conspicuous outline. Then compare under motion on an actual headset. Keep every shortcut disabled until correctness and end-to-end throughput are both demonstrated.
+
+## A paired draw and resident vertex trial
+
+[VertexResidenceTests](../tests/VertexResidenceTests.cpp) measures rigid geometry with one draw per object for both eyes. The vertex shader selects an array slice from the instance number. A second variant saves intermediate vertices in a stream-output buffer and applies the view-dependent projection in a later shader. This system must keep both eyes independent through clipping and depth. It also needs a compatible split in the source shader. A screen-space effect, skinning change or unknown output cannot silently reuse old vertices.
+
+The fixture tested a head turn, a transform and tint change, a mesh update and a full discard. Hardware and WARP passed. At 1,821 × 1,821 per eye the dense hardware case checked 12,960,000 vertex words and 6,632,082 color and depth pixels exactly. These are synthetic inputs with a known projection, simple shaders and a favorable workload for merging. No user character or GW2 driver timing is represented here.
+
+One hardware run used 864 draws per eye and 540,000 source vertices. Times are medians of 21 samples in milliseconds.
+
+| Path | CPU | GPU |
+| --- | ---: | ---: |
+| Original two submissions | 0.110 | 0.176 |
+| One paired submission | 0.061 | 0.174 |
+| Paired, vertices already resident | 0.031 | 0.175 |
+| Same, with copies for single-view lighting inputs | 0.031 | 0.249 |
+| Same copies, refresh 5% | 0.035 | 0.355 |
+| Same copies, refresh all | 0.096 | 2.077 |
+
+Paired submission saved CPU work in this fixture. Even the best case barely changed GPU time. Copying into the lighting inputs lost the gain. A viable successor needs array-aware downstream stages and timing on real material programs before the added memory or shader work is justified. The live renderer continues to use independent eye draws. See [resident updates](ResidentUpdates.md) for the complementary experiment with real scene traffic.

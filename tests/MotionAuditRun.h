@@ -9,6 +9,13 @@
 #include "CaptureStorage.h"
 #include "LiveSwitch.h"
 #include "BlockCounts.h"
+#include "UpdateCost.h"
+#ifdef GW2VR_TEST_PIXEL_DELTA
+#include "PixelDelta.h"
+#endif
+#ifdef GW2VR_TEST_WRITES
+#include "TextureWrites.h"
+#endif
 #include <cstdio>
 #include <cstdint>
 
@@ -52,6 +59,9 @@ inline bool begin() noexcept {
     spaced=marker("spaced");
     pollPairs=marker("poll");
     freshPace=marker("ready");
+#ifdef GW2VR_TEST_PIXEL_DELTA
+    pixelDelta.enabled=marker("uniform");
+#endif
     LiveSwitch::set("resident-indices",marker("resident"));
     LiveSwitch::set("compare-blocks",marker("delta"));
     bcDelta.pair=marker("pair");
@@ -60,6 +70,12 @@ inline bool begin() noexcept {
     importFirst=marker("intake");
     widerSupply=marker("supply");
     bcDelta.immutable=bcDelta.unpredicate=marker("keep");
+#ifdef GW2VR_TEST_WRITES
+    bcDelta.checkReceipt=marker("receipt") && !switches::compareBlocks.on();
+    bcDelta.references=(marker("revision") || bcDelta.checkReceipt) && !switches::compareBlocks.on();
+    if(bcDelta.references)bcDelta.unpredicate=true;
+    texture::counts.requested=bcDelta.references || (marker("witness") && switches::compareBlocks.on());
+#endif
     eventPairs=0;eventWakes=0;freshStarts=0;
     fast=marker("fast");
     hertz=marker("eighty")?80:90;
@@ -72,7 +88,19 @@ inline bool begin() noexcept {
                         "compared unchanged cachedBC skippedBC checkedBytes cachedBytes lateDiff "
                         "predicated rejected submitFailed seeds cancelled paired recorded submittedBC "
                         "streamRequests streamHits streamCreateUs immutableTiles immutableHits immutableBytes immutableSaved "
-                        "timeGain timeHold\n");
+                        "timeGain timeHold"
+#ifdef GW2VR_TEST_WRITES
+                        " texArms texProbes texTracked texInvalidated texLists texForeign texBudget texExpires "
+                        "texPredicted texWrong texChanged texMatchBytes texUnknown texPeak"
+                        " txSent txBytes txRefs txReused txKept txFailed txImported"
+                        " proofIssued proofChecked proofWrong proofLate proofFailed proofBytes"
+#endif
+                        );
+    UpdateCost::header(stream);
+#ifdef GW2VR_TEST_PIXEL_DELTA
+    std::fputs(" psOffered psRepeated psSaved psSkipped psPacked",stream);
+#endif
+    std::fputc('\n',stream);
     return true;
 }
 template<class W>
@@ -91,7 +119,13 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     std::fprintf(stream,"%.5f %.4f %.4f %d %d %d %d %u %llu %llu %.3f %u %d %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u %d %u %u %.4f %.4f %u %u %.4f %.4f "
                  "%llu %u %u %u %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u %u %u %u %u %.4f %.4f %u %.7f %.7f %.7f %u %u %u %u %u %u %u "
                  "%u %u %u %u %u %u %u %u %u %llu %llu %llu %llu %llu %llu %llu "
-                 "%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu\n",
+                 "%llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu"
+#ifdef GW2VR_TEST_WRITES
+                 " %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu"
+                 " %llu %llu %llu %llu %llu %llu %llu"
+                 " %llu %llu %llu %llu %llu %llu"
+#endif
+                 ,
                  first?seconds:-1.,submitted,work.prediction,int(projected),int(staged),int(geometry),int(threaded),
                  scene,(unsigned long long)source,(unsigned long long)pair,age,work.age,int(fresh),
                  work.gpu,warp,work.wait,work.begin,work.prepare,work.eyes,work.flush,work.acquire,
@@ -112,6 +146,25 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
                  bcDelta.cancelled.load(),bcDelta.paired.load(),bcDelta.recorded.load(),bcDelta.submitted.load(),
                  streamRequests.load(),streamHits.load(),streamCreateUs.load(),bcDelta.immutableTiles.load(),
                  bcDelta.immutableHits.load(),bcDelta.immutableBytes.load(),bcDelta.immutableSaved.load(),
-                 timeGain.load(),timeHold.load());
+                 timeGain.load(),timeHold.load()
+#ifdef GW2VR_TEST_WRITES
+                 ,texture::counts.armed.load(),texture::counts.probes.load(),texture::counts.tracked.load(),
+                 texture::counts.invalidated.load(),texture::counts.lists.load(),texture::counts.foreign.load(),
+                 texture::counts.budget.load(),texture::counts.expired.load(),texture::counts.predicted.load(),
+                 texture::counts.wrong.load(),texture::counts.changed.load(),texture::counts.confirmedBytes.load(),
+                 texture::counts.unknown.load(),texture::counts.peak.load()
+                 ,bcDelta.sent.load(),bcDelta.sentBytes.load(),bcDelta.referenced.load(),
+                 bcDelta.referencedBytes.load(),bcDelta.acknowledged.load(),bcDelta.notAcknowledged.load(),
+                 bcDelta.imported.load()
+                 ,bcDelta.proofIssued.load(),bcDelta.proofChecked.load(),bcDelta.proofWrong.load(),
+                 bcDelta.proofLate.load(),bcDelta.proofFailed.load(),bcDelta.proofBytes.load()
+#endif
+                 );
+    updateCost.record(stream);
+#ifdef GW2VR_TEST_PIXEL_DELTA
+    std::fprintf(stream," %llu %llu %llu %llu %llu",pixelDelta.offered.load(),pixelDelta.repeated.load(),
+                 pixelDelta.savedBytes.load(),pixelDelta.skipped.load(),pixelDelta.packedHits.load());
+#endif
+    std::fputc('\n',stream);
 }
 } // namespace vr::audit::motion

@@ -5,6 +5,7 @@
 #include "BlockDelta.h"
 #ifdef GW2VR_TEST_SOURCE_VERSIONS
 #include "ResidentFeed.h"
+#include "ReceiptCheck.h"
 #endif
 #endif
 #include "../src/TransferBudget.h"
@@ -75,6 +76,9 @@ class BlockPublisher {
         ComPtr<IDXGIKeyedMutex> mutex;
         std::shared_ptr<LightHandle> handle;
         std::shared_ptr<BlockTicket> active;
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+        std::shared_ptr<const ResidentFeed> acknowledged;
+#endif
 #ifdef GW2VR_TEST_BLOCK_DELTA
         ImmutableBlocks fixed;
 #endif
@@ -87,6 +91,9 @@ class BlockPublisher {
         ~Page() { cancel(); }
         void cancel() noexcept {
             if(!held) return;
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+            acknowledged.reset();
+#endif
 #ifdef GW2VR_TEST_BLOCK_DELTA
             fixed.clear();
 #endif
@@ -97,6 +104,10 @@ class BlockPublisher {
         }
         void seal() {
             if(!held) return;
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+            // Only the individual referenced images have to stay pinned.
+            acknowledged.reset();
+#endif
             held=false;
             const bool ok=mutex->ReleaseSync(1)==S_OK;
 #ifdef GW2VR_TEST_BLOCK_DELTA
@@ -164,6 +175,11 @@ class BlockPublisher {
                 return false;
             }
             ticket->handle=handle;
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+            if(active && active->state.load()==BlockTicket::done)
+                acknowledged=std::move(active->reply);
+            else acknowledged.reset();
+#endif
             active=std::move(ticket);
             nextY=mipCopies=fieldX=fieldY=0;shelves={};
             normalY=colourRows(stride);normals={};
@@ -346,6 +362,12 @@ public:
                       UINT end,const ResidentFeed& feed,SourceRevision revision) {
         return publish(ctx,source,level,image,0,end,5,false,false,&feed,revision);
     }
+#ifndef GW2VR_TEST_WRITES
+    bool stageRevision(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& image,
+                       UINT end,SourceRevision revision) {
+        return publish(ctx,source,level,image,0,end,5,false,false,nullptr,revision);
+    }
+#endif
 #endif
 private:
     bool publish(ID3D11DeviceContext* ctx,ID3D11Texture2D* source,UINT level,TransientImage& image,UINT quality,
@@ -382,7 +404,12 @@ private:
         BlockCopyPredicate copies(ctx,true);
 #ifdef GW2VR_TEST_SOURCE_VERSIONS
         // Plan exactly the same shelf and tail placements, even on a hit.
-        if(feed && copies.safe() && !switches::compareBlocks.on())writer=nullptr;
+        const bool tracked=!feed && copies.safe() && !switches::compareBlocks.on() &&
+                           bcDelta.references.load(std::memory_order_relaxed);
+#ifdef GW2VR_TEST_WRITES
+        if(tracked && !revision)revision=texture::version(ctx,source,d,stride);
+#endif
+        if((tracked && revision) || (feed && copies.safe() && !switches::compareBlocks.on()))writer=nullptr;
 #endif
         // Plan all the levels before checking the previous coordinates.
         if(copies.safe() && d.Usage==D3D11_USAGE_IMMUTABLE &&
@@ -401,6 +428,14 @@ private:
         ++count_;
 #ifdef GW2VR_TEST_BLOCK_DELTA
 #ifdef GW2VR_TEST_SOURCE_VERSIONS
+        if(tracked) {
+            if(revision && ResidentFeed::send(page.acknowledged.get(),revision,level,image,true)) {
+                bcDelta.referenced+=1+image.tailCount;bcDelta.referencedBytes+=image.blockBytes();
+                bytes_+=image.blockBytes();
+                return true;
+            }
+            bcDelta.sent+=1+image.tailCount;bcDelta.sentBytes+=image.blockBytes();
+        }
         if(!writer && feed && feed->offer(revision,level,image)) {
             bytes_+=image.blockBytes();
             return true;
@@ -413,7 +448,13 @@ private:
                 ctx->CopySubresourceRegion(page.atlas.Get(),0,b.x,b.y,0,source,level+i+1,nullptr);
             }
         }
-        if(copies.safe())delta_[stride==8?0:1].record(source,level,image);
+        if(copies.safe() && switches::compareBlocks.on()) {
+            delta_[stride==8?0:1].record(source,level,image
+#ifdef GW2VR_TEST_WRITES
+                ,texture::version(ctx,source,d,stride)
+#endif
+                );
+        }
 #endif
         bytes_+=image.blockBytes();
         return true;
@@ -516,6 +557,9 @@ class BlockReader {
     };
     ComPtr<ID3D11Device> device_;
     std::array<Page,2+BlockTicket::texelPages> pages_;
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+    std::array<ReceiptCheck,2> verifier_;
+#endif
     // Private surfaces recycle only after every draw list and pending
     // worker releases its lease. All GPU work uses the same XR context.
     using Tile=std::shared_ptr<BlockTexture>;
@@ -533,6 +577,9 @@ class BlockReader {
     size_t limit_{};
     unsigned serial_{};
     void begin(ID3D11Device* device) {
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+        if(device_.Get()!=device)verifier_={};
+#endif
 #ifdef GW2VR_TEST_BLOCK_DELTA
         next_.clear();
         if(device_.Get()!=device || !bcDelta.pair.load())alternate_={};
@@ -597,6 +644,13 @@ class BlockReader {
         return tile;
     }
 public:
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+    bool resolveProofs(ID3D11DeviceContext* ctx) noexcept {
+        bool ready=true;
+        for(auto& proof:verifier_)if(!proof.resolve(ctx))ready=false;
+        return ready;
+    }
+#endif
     BlockViews read(ID3D11Device* device,ID3D11DeviceContext* ctx,const std::vector<std::shared_ptr<TransientImage>>& images) {
         BlockViews views;
         if(images.empty()) return views;
@@ -617,6 +671,9 @@ public:
             }
         }
         begin(device);
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+        resolveProofs(ctx);
+#endif
         views.tiles.reserve(images.size());
         std::array<std::shared_ptr<BlockTicket>,2+BlockTicket::texelPages> tickets{};
         for(const auto& image:images) {
@@ -649,7 +706,7 @@ public:
             if(!group) group=ticket;
             if(group!=ticket || ticket->state.load()!=BlockTicket::ready) {++views.failures;continue;}
 #ifdef GW2VR_TEST_SOURCE_VERSIONS
-            if(auto& proof=ticket->bindings) {
+            if(auto& proof=ticket->bindings;proof && !proof->verify) {
                 auto it=proof->slots.find(BlockMarks::origin(t));
                 if(it!=proof->slots.end() && it->second.pin) {
                     auto& hit=it->second;
@@ -699,6 +756,10 @@ public:
             if(ok) {
 #ifdef GW2VR_TEST_BLOCK_DELTA
                 BlockCopyPredicate copies(i<2?ctx:nullptr,false);
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+                if(i<2 && ticket.bindings && ticket.bindings->verify && copies.safe())
+                    verifier_[i].submit(device,ctx,page.atlas.Get(),ticket,views);
+#endif
 #endif
                 for(auto& record:views.tiles) if(record.image->blocks==tickets[i]) {
                     const auto& t=*record.image;
@@ -718,6 +779,9 @@ public:
                 ok=page.mutex->ReleaseSync(0)==S_OK;
             }
             if(!ok) for(auto& record:views.tiles) if(record.image->blocks==tickets[i]) record.texture.reset();
+#ifdef GW2VR_TEST_SOURCE_VERSIONS
+            ResidentFeed::answer(ticket,views,ok && bcDelta.unpredicate.load(std::memory_order_relaxed));
+#endif
             ticket.state.store(ok?BlockTicket::done:BlockTicket::failed);
         }
 #ifdef GW2VR_TEST_BLOCK_DELTA
@@ -725,7 +789,7 @@ public:
         for(const auto& r:views.tiles)if(r.texture && r.version) {
             if(r.resident) {++hits;saved+=r.texture->size;copies+=1+r.image->tailCount;}
             next_.emplace(r.version,r.texture);
-        }
+        } else if(r.texture && r.resident) bcDelta.imported+=1+r.image->tailCount;
         resident_.swap(next_);next_.clear();
         bcDelta.hits+=hits;bcDelta.saved+=saved;bcDelta.copies+=copies;
 #endif

@@ -1,6 +1,9 @@
 #pragma once
 
 #include "DrawCensus.h"
+#ifdef GW2VR_TEST_WRITES
+#include "TextureWrites.h"
+#endif
 #include "CaptureRing.h"
 #include "../src/host/Abi.h"
 #include "VertexSignature.h"
@@ -595,6 +598,10 @@ inline void load(AddonAPI_t* api) {
     if(!attach(api,m,reinterpret_cast<void*>(&draw),reinterpret_cast<void**>(&originalDraw))) return;
     installed=true;
     drawAddress=m;
+#ifdef GW2VR_TEST_WRITES
+    if(GetFileAttributesA(GW2VR_AUDIT_DIR "writes")!=INVALID_FILE_ATTRIBUTES)
+        vr::texture::listen(api,ctx.Get());
+#endif
 #ifdef GW2VR_LAB
     auto slots=*reinterpret_cast<void***>(ctx.Get());
     if(attach(api,slots[13],reinterpret_cast<void*>(&plain),reinterpret_cast<void**>(&originalPlain))) plainAddress=slots[13];
@@ -644,6 +651,9 @@ inline bool start(ID3D11Device* dev, IDXGISwapChain* swap,bool requireCalibratio
     height=h;
     phase=Phase::Pending;
     arming.store(ctx.Get());
+#ifdef GW2VR_TEST_WRITES
+    vr::texture::start(ctx.Get());
+#endif
     return true;
 }
 inline bool refresh(bool recalibrate=false,bool learn=false,bool resume=false) {
@@ -667,6 +677,9 @@ inline void poll() {
     afterOpaque=false;
     auto ctx=arming.load();
     if(ctx && GetCurrentThreadId()==renderThread) {
+#ifdef GW2VR_TEST_WRITES
+        vr::texture::frame();
+#endif
 #ifdef GW2VR_RIG
         try {graphics().outlineCensus.frame(ctx,graphics().lightDump);} catch(...) {}
 #endif
@@ -696,6 +709,9 @@ inline void stop(bool unloading=true) {
     queryobserver::stop();
 #endif
     retry=nullptr;
+#ifdef GW2VR_TEST_WRITES
+    vr::texture::stop();
+#endif
     arming.store(nullptr);
     // Keep learning newly created shaders while the headset is in depth
     // mode. A geometry restart needs the registry from the same game device.
@@ -736,6 +752,9 @@ inline void release() {
 inline void unload(AddonAPI_t* api) {
     stop();
     graphics().batch.join();
+#ifdef GW2VR_TEST_WRITES
+    vr::texture::close(api);
+#endif
 #if defined(GW2VR_RIG) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK))
     for(auto* target:{queryobserver::endTarget,queryobserver::setTarget}) if(target) {
         api->MinHook_Disable(target);
