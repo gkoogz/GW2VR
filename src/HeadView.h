@@ -110,6 +110,9 @@ public:
         ++testSelections;
 #endif
         int old=-1;
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+        world.promoteFinished();
+#endif
         const int next=world.pairs.take(old);
 #ifdef GW2VR_TEST_HANDOFF
         WorldThread::testSkipped=unsigned(world.pairs.counts().skipped);

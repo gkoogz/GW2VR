@@ -8,6 +8,12 @@
 #ifdef GW2VR_TEST_MAT_CACHE
 #include "MatCache.h"
 #endif
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+#include "PairLead.h"
+#endif
+#ifdef GW2VR_TEST_LAYOUT_SHARE
+#include "LayoutShare.h"
+#endif
 #ifdef GW2VR_TEST_WORLD_SPLIT
 #include "WorldSplit.h"
 #endif
@@ -73,6 +79,12 @@ inline void close() noexcept {
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.arm(false);
 #endif
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+    pairLead.arm(false);
+#endif
+#ifdef GW2VR_TEST_LAYOUT_SHARE
+    layoutShare.arm(false);
+#endif
 #ifdef GW2VR_TEST_WORLD_SPLIT
     worldSplit.arm(false);
 #endif
@@ -136,6 +148,12 @@ inline bool begin() noexcept {
     actorProbe=marker("actors");
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.arm(marker("matcache"),marker("matsplit"),marker("matverify"));
+#endif
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+    pairLead.arm(marker("tailready") ? 3u : marker("tail") ? 2u : marker("timeline") ? 1u : 0u);
+#endif
+#ifdef GW2VR_TEST_LAYOUT_SHARE
+    layoutShare.arm(marker("layoutshare"));
 #endif
 #ifdef GW2VR_TEST_WORLD_SPLIT
     worldSplit.arm(marker("spliteye") ? 2u : marker("splitstage") ? 1u : 0u);
@@ -233,6 +251,12 @@ inline bool begin() noexcept {
     intake.header(stream);
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.header(stream);
+#endif
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+    pairLead.header(stream);
+#endif
+#ifdef GW2VR_TEST_LAYOUT_SHARE
+    layoutShare.header(stream);
 #endif
 #ifdef GW2VR_TEST_WORLD_SPLIT
     worldSplit.header(stream);
@@ -340,6 +364,12 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     intake.record(stream);
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.record(stream);
+#endif
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+    pairLead.record(stream);
+#endif
+#ifdef GW2VR_TEST_LAYOUT_SHARE
+    layoutShare.record(stream);
 #endif
 #ifdef GW2VR_TEST_WORLD_SPLIT
     worldSplit.record(stream);

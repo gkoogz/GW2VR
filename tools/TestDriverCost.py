@@ -27,8 +27,26 @@ class TestDriverCost(TestCase):
     def test_compare(self):
         out = analyze(fixture(), 0, 1)
         for k, v in dict(mode=2, submitted=80, calls=2, marks=34, inputMs=1, flushMs=3,
-                         SubmitMs=7, FlightMs=18, NewLeft=3.1, AgainLeft=0).items():
+                         serialSubmitMs=7, serialFlightMs=18, NewLeft=3.1, AgainLeft=0).items():
             self.assertAlmostEqual(out[k], v, msg=k)
+
+    def test_overlap_is_separate_from_serial(self):
+        rows = fixture()
+        for i,r in enumerate(rows):
+            r.update(tlMode=2, tlInit=1, tlUnsupported=0, tlSent=i, tlPriorLeft=i,
+                     tlProven=i, tlOverlap=i//2, tlLate=0, tlBlocked=2*i, tlBackoff=0,
+                     tlCycleUs=20000*i, tlIntervals=i, tlSubmittedUs=6500*i,
+                     tlObservedUs=28000*i)
+        out=analyze(rows,0,1)
+        self.assertEqual(out["cycleMs"], 20)
+        self.assertEqual(out["serialTotalMs"], 26)
+        self.assertEqual(out["workerObservedMs"], 28)
+        self.assertEqual(out["Overlap"],39)
+        for k in ("tlMode", "tlProven", "tlInit", "tlSent"):
+            copy=[r.copy() for r in rows]
+            copy[79][k]=0
+            with self.assertRaises(ValueError, msg=k):
+                analyze(copy,0,1)
 
     def test_reject(self):
         for k, v in (("sfMode", 0), ("stage", 1), ("sfUs", 0), ("sfMarks", 0),

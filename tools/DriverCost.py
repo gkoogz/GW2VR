@@ -25,7 +25,7 @@ def analyze(rows, start=10, end=26):
     periods, posts = delta("prPeriods"), delta("pcPosts")
     marks, guard = delta("sfMarks"), delta("sfGuard")
     mode = x[0]["sfMode"]
-    if (min(pairs, periods, posts) < 1 or guard > pairs or calls > marks or
+    if (min(pairs, posts) < 1 or (not periods and not x[0].get("tlMode",0)) or guard > pairs or calls > marks or
             (not mode and calls != marks) or delta("pcDropped")):
         raise ValueError("Inconsistent world timing")
     seconds = (x[-1]["submit"] - x[0]["submit"])/1000
@@ -36,8 +36,30 @@ def analyze(rows, start=10, end=26):
                inputMs=(delta("pcMapInputsUs")+delta("pcGatherUs"))/posts/1000,
                mapsMs=delta("pcMapImagesUs")/posts/1000,
                labelMs=delta("pcHudLabelsUs")/posts/1000)
+    # PairRoom excludes periods that began before completion of their
+    # predecessor. Report that subset separately from the entire timeline.
+    out["serialN"] = periods
     for phase in ("Total", "Submit", "Flight", "Idle"):
-        out[phase+"Ms"] = delta("pr"+phase+"Us")/periods/1000
+        out["serial"+phase+"Ms"] = delta("pr"+phase+"Us")/periods/1000 if periods else None
+    if "tlMode" in x[0]:
+        lane = x[0]["tlMode"]
+        if (lane not in (0,1,2,3) or any(r["tlMode"] != lane for r in x) or
+                (lane and any(not r["tlInit"] or r["tlUnsupported"] for r in x))):
+            raise ValueError("Timeline was unavailable or changed mode")
+        out["timeline"] = lane
+        for k in ("Sent","Proven","PriorLeft","Overlap","Blocked","Late","Backoff"):
+            out[k] = delta("tl"+k)
+        if (not out["Sent"] or not delta("tlIntervals") or
+                (lane and abs(out["Sent"]-out["Proven"])>2) or
+                (not lane and out["Proven"]) or (lane<2 and out["Overlap"]) or
+                out["Overlap"]>out["Sent"]):
+            raise ValueError("Inconsistent timeline")
+        out["cycleMs"] = delta("tlCycleUs")/delta("tlIntervals")/1000
+        out["issueMs"] = delta("tlSubmittedUs")/out["Sent"]/1000
+        out["workerObservedMs"] = delta("tlObservedUs")/out["Proven"]/1000 if out["Proven"] else None
+    if "lsCopied" in x[0]:
+        for k in ("Copied","Shared","Detached"):
+            out[k] = delta("ls"+k)
     for family in ("New", "Again"):
         n = delta("pi"+family+"N")
         out[family+"N"] = n
@@ -68,4 +90,4 @@ if __name__ == "__main__":
         parser.error("No motion timing files")
     print("take", *results[0][1], sep="\t")
     for file, values in results:
-        print(file.stem, *(round(v,4) for v in values.values()), sep="\t")
+        print(file.stem, *(round(v,4) if v is not None else "-" for v in values.values()), sep="\t")

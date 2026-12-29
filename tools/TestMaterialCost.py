@@ -1,5 +1,5 @@
 from unittest import main, TestCase
-from MaterialCost import analyze, KINDS
+from MaterialCost import analyze, KINDS, FRESH, PUBLISH
 
 
 def fixture():
@@ -30,6 +30,26 @@ class TestMaterial(TestCase):
             rows[79][change] += 100000
             with self.assertRaises(ValueError, msg=change):
                 analyze(rows, 0, 1)
+
+    def test_slow_tail(self):
+        rows=fixture()
+        for i, r in enumerate(rows):
+            for k in ["Fresh", *FRESH, *PUBLISH]:
+                r["mt"+k+"SlowN"] = r["mt"+k+"SlowNs"] = 0
+                if k != "Fresh":
+                    r["mt"+k+"N"] = r["mt"+k+"Ns"] = 0
+            for k in ("Full", "Stage", "Fresh"):
+                r["mt"+k+"Ns"] += i*220000
+            for k in ("Fresh", "Light", "Release"):
+                r["mt"+k+"SlowN"] = i
+                r["mt"+k+"SlowNs"] = i*210000
+                if k != "Fresh":
+                    r["mt"+k+"N"] = i
+                    r["mt"+k+"Ns"] = i*210000
+        self.assertEqual(analyze(rows,0,1)["ReleaseSlow"], 79)
+        rows[79]["mtReleaseNs"] += 1
+        with self.assertRaises(ValueError):
+            analyze(rows,0,1)
 
 
 if __name__ == "__main__":

@@ -11,6 +11,10 @@
 #include "WorldBudget.h"
 #include "WorldStereo.h"
 #include "WorldPace.h"
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+#include "PairTimeline.h"
+#include "PairLead.h"
+#endif
 #ifdef GW2VR_MOTION_AUDIT
 #include "PairRoom.h"
 #include "RedrawWindow.h"
@@ -32,6 +36,9 @@ struct HeadRoom {
 };
 struct WorldRequest {
     uint64_t tick{};      // one per refresh, 0 for none
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+    double postedAt{};    // arrival on the CPU clock, independent of XR clock
+#endif
     double requestMs{};   // display time of the refresh that posted this request
     float leadMs{};
     bool prepare{};       // a live source exists, keep the scene moving
@@ -86,6 +93,11 @@ class WorldThread {
     friend struct NameCoverTest;
 public:
     using Pairs=PairExchange<WorldPair,3>;
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+    // Called before the display chooses a slot, including while this
+    // worker is busy recording a subsequent pair.
+    void promoteFinished() noexcept {if(timeline_.enabled())timeline_.publish(pairs);}
+#endif
     struct Status {
         bool live{},canHold{},materials=true,boom{};
         uint64_t serial{};  // commands seen by the pair that set these
@@ -115,6 +127,9 @@ public:
     WorldThread& operator=(const WorldThread&)=delete;
 
     void post(WorldRequest request) {
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+        request.postedAt=CameraTrack::now();
+#endif
         auto next=std::make_shared<const WorldRequest>(std::move(request));
         {
             std::lock_guard guard(lock_);
@@ -241,6 +256,10 @@ private:
     std::atomic<float> measured_{};
     std::atomic<unsigned> ease_{};
     std::atomic<bool> stop_{},ended_{};
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+    audit::PairTimeline timeline_;
+    uint64_t leftTicket_{};
+#endif
     std::thread thread_;
 
     void run() noexcept {
@@ -332,6 +351,18 @@ private:
         D3D11_QUERY_DESC event{D3D11_QUERY_EVENT,0};
         check(device->CreateQuery(&event,&done),"Create world query");
         PairWake wake(ctx.Get());
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+        using Lead=audit::PairLead;
+        auto& report=audit::pairLead;
+        const unsigned mode=report.mode;
+        const bool fenced=mode!=Lead::Ordinary && timeline_.init(device.Get(),ctx.Get());
+        if(mode)report.add(fenced?Lead::Init:Lead::Unsupported);
+        audit::PairFifo<audit::PairFlight> flights;
+        audit::LeadGate lead;
+        double earnest=0;
+        std::array<std::unique_ptr<PairWake>,Pairs::count> signals;
+        if(fenced)for(auto& signal:signals)signal=std::make_unique<PairWake>(ctx.Get());
+#endif
         lab::Eyes eyes;
         eyes.displays=false;
         WorldBudget budget;
@@ -380,6 +411,26 @@ private:
             }
 #endif
             auto now=CameraTrack::now();
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+            uint64_t completed=0;
+            if(fenced) {
+                completed=timeline_.publish(pairs);
+                check(timeline_.status(),"World pair timeline");
+                while(!flights.empty() && flights.front().ticket<=completed) {
+                    const auto& sent=flights.front();
+                    // Only the last single-flight interval belongs to PairRoom.
+                    // Overlap and end-to-end times use separate counters.
+                    if(flights.size()==1)timing.complete(now);
+                    lead.observe(sent,now,report);
+                    const float took=float(now-sent.started);
+                    latency=latency?latency*.8f+took*.2f:took;
+                    flights.pop();
+                }
+                if(!flights.empty() && now-flights.front().submitted>2000)
+                    throw std::runtime_error("The graphics card did not signal the world timeline");
+                flying=flights.empty()?-1:int(flights.back().slot);
+            } else
+#endif
             if(flying>=0) {
                 BOOL yes{};
                 const auto hr=ctx->GetData(done.Get(),&yes,sizeof yes,D3D11_ASYNC_GETDATA_DONOTFLUSH);
@@ -426,6 +477,21 @@ private:
                     return false;
 #endif
                 });
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+            // Overlap requires proof that the complete left side is done.
+            // Never speculate on a repeat or create a queue of future poses.
+            if(fenced && (commands.recenter || commands.missing || !early || lab::failed))
+                lead.pause(now);
+            if(fenced && mode>=Lead::Tail && flights.size()==1 && wanted &&
+               used!=q.tick && lead.canStart(mode,flights.front(),completed,
+                    q.info.generation,serial,q.periodMs,now,first,earnest,
+                    early && !lab::failed && drawn>=40 && gpu.counts().submitted>0 &&
+                    eyes.arrivalMaterialsReady() && (audit::motion::fixedPixels || !q.settings.adaptiveWorld) &&
+                    now>=q.postedAt && now-q.postedAt<=1.5*q.periodMs) &&
+               eyes.packetReady()) {
+                turn=WorldPace::Turn::Draw;
+            }
+#endif
 #ifdef GW2VR_MOTION_AUDIT
             // Measure the value of re-drawing a scene between imports.
             // Keep checking for uploads and service at least one normal
@@ -442,6 +508,9 @@ private:
 #endif
             if(turn==WorldPace::Turn::Draw) {
                 const int index=pairs.begin();
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+                if(fenced && flying>=0 && index<0)report.add(Lead::Blocked);
+#endif
                 if(index>=0) {
                     used=q.tick;
 #ifdef GW2VR_MOTION_AUDIT
@@ -450,6 +519,9 @@ private:
                     if(audit::motion::captureAlone && drawn>=60)audit::motion::emptyEyes+=2;
                     const auto previous=eyes.pictureSequence();
                     audit::issuing={now};
+#endif
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+                    leftTicket_=0;
 #endif
                     if(draw(device.Get(),ctx.Get(),eyes,budget,gpu,warp,q,serial,pairs[unsigned(index)],now)) {
 #ifdef GW2VR_TEST_HANDOFF
@@ -463,9 +535,21 @@ private:
                         audit::issuing[audit::PairIssue::Finalized]=CameraTrack::now();
                         lastDraw=q.motion;
 #endif
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+                        uint64_t ticket=0;
+                        if(fenced) {
+                            ticket=timeline_.signal();
+                            if(!ticket)throw std::runtime_error("Could not signal the world pair");
+                        } else
+#endif
                         ctx->End(done.Get());
 #ifdef GW2VR_MOTION_AUDIT
-                        if(wake.flush(ctx.Get(),!audit::motion::pollPairs))
+                        auto& notify=
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+                            fenced?*signals[unsigned(index)]:
+#endif
+                            wake;
+                        if(notify.flush(ctx.Get(),!audit::motion::pollPairs))
                             ++audit::motion::eventPairs;
                         const bool live=!pairs[unsigned(index)].held;
                         timing.finish(now,q.info.generation,q.periodMs,q.stereo.eyes[0],
@@ -484,7 +568,27 @@ private:
                         if(live && !lab::failed)
                             audit::pairTotals.issue.finish(audit::issuing,eyes.pictureSequence()!=previous);
 #endif
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+                        if(fenced) {
+                            const bool canLead=live && early && !lab::failed && !lab::discard &&
+                                !ease_.load() && eyes.arrivalMaterialsReady() && !pairs[unsigned(index)].held;
+                            if(!flights.empty())report.add(Lead::Overlap);
+                            if(!flights.push({unsigned(index),leftTicket_,ticket,q.info.generation,serial,
+                                              now,submitted,q.periodMs,canLead}) ||
+                               !pairs.sent(unsigned(index),ticket))
+                                throw std::runtime_error("World pair submission lost ownership");
+                        } else
+#endif
                         pairs.sent(unsigned(index));
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+                        report.add(Lead::Sent);
+                        report.add(Lead::Submitted,Lead::us(submitted-now));
+                        if(lead.cooling(now))report.add(Lead::Backoff);
+                        if(started>0 && now-started<500) {
+                            report.add(Lead::Intervals);
+                            report.add(Lead::Cycle,Lead::us(now-started));
+                        }
+#endif
                         if(started>0 && now-started<500)interval=interval?interval*.8f+float(now-started)*.2f:float(now-started);
                         started=now;flying=index;++drawn;
                         const float measured=gpu.take();
@@ -508,6 +612,9 @@ private:
                         const bool carry=fresh.carry(started,q.info.generation,q.periodMs,
                             gpu.counts().submitted,measured,valid);
                         const double potential=carry ? started+pace.readyInterval(cost,refresh,ease) : first;
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+                        earnest=potential;
+#endif
                         extended=carry && audit::motion::freshPace;
                         if(extended)first=potential;
                         timing.begin(started,submitted,potential,due,q.info.generation,q.periodMs,
@@ -541,12 +648,17 @@ private:
                 eyes.afterProjection(device.Get(),ctx.Get());
                 continue;
             }
-            if(flying>=0 && wake.armed()) {
+            auto& waiting=
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+                fenced && !flights.empty()?*signals[flights.front().slot]:
+#endif
+                wake;
+            if(flying>=0 && waiting.armed()) {
                 guard.unlock();
 #ifdef GW2VR_MOTION_AUDIT
-                if(wake.wait())++audit::motion::eventWakes;
+                if(waiting.wait())++audit::motion::eventWakes;
 #else
-                wake.wait();
+                waiting.wait();
 #endif
                 continue;
             }
@@ -615,6 +727,13 @@ private:
             else if(live)eyes.unlockHeading();
             eyes.lensCover(i,nullptr);
             draw(device,ctx,eyes,warp,pair,i,eye,q.stereo.offset(view),s);
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+            if(!i && live && timeline_.enabled()) {
+                leftTicket_=timeline_.signal();
+                if(!leftTicket_)throw std::runtime_error("Could not signal the first world eye");
+                audit::pairLead.add(audit::PairLead::PriorLeft);
+            }
+#endif
 #ifdef GW2VR_MOTION_AUDIT
             audit::issuing[audit::PairIssue::Left+i]=CameraTrack::now();
 #endif

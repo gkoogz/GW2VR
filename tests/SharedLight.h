@@ -1,5 +1,8 @@
 #pragma once
 #include "Bridge.h"
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+#include "MaterialTiming.h"
+#endif
 #include "../src/LightPatterns.h"
 #include <d3d11_1.h>
 #include <dxgi1_2.h>
@@ -234,10 +237,22 @@ public:
         auto next=std::make_shared<LightTicket>();
         next->handle=handle_;
         // A busy exporter falls back to the ordinary bounded staging path.
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        auto transport=MaterialTiming::Span::transport();
+#endif
         if(mutex_->AcquireSync(key,0)!=S_OK) return {};
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        transport.next(MaterialTiming::Copy);
+#endif
         if(requested==DXGI_FORMAT_R32G32_FLOAT) strips_.copy(ctx,surface_.Get(),input,true);
         else ctx->CopyResource(surface_.Get(),input);
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        transport.next(MaterialTiming::Release);
+#endif
         if(mutex_->ReleaseSync(1)!=S_OK) { disabled_=true; return {}; }
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        transport.finish();
+#endif
         active_=next;
         return next;
     }

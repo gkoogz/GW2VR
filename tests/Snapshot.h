@@ -12,6 +12,9 @@
 #include "VertexMap.h"
 #include "ProjectionRows.h"
 #include "WorldLedger.h"
+#ifdef GW2VR_TEST_LAYOUT_SHARE
+#include "LayoutShare.h"
+#endif
 namespace vr {
 // Optional replay of a bounded subset of the read-only scene depth pass.
 // This flag is sampled once at capture start. Private display has a separate
@@ -79,7 +82,12 @@ struct Snapshot {
     std::shared_ptr<const VertexSample> vertexSample;
     bool singlePlacement{}; // a placement row normalized at capture
     bool splitVertices{}; // the second stream advances per vertex, never per instance
-    std::vector<Attribute> layout; // normalized step is zero per vertex, one per instance
+    // Normalized step is zero per vertex, one per instance.
+#ifdef GW2VR_TEST_LAYOUT_SHARE
+    SnapshotLayout<Attribute> layout;
+#else
+    std::vector<Attribute> layout;
+#endif
     std::vector<uint8_t> vb, cb; // trimmed vertices with base vertex already applied
     std::shared_ptr<StreamTicket> streamedVB;
     std::shared_ptr<MeshRange> meshRange;

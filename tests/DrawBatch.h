@@ -2259,7 +2259,11 @@ public:
             if(!interval && copies && explicitInstances) ++instancedLayouts_;
             if(!interval) ++knownLayout_;
             p.draw.vs=a->program;
+#ifdef GW2VR_TEST_LAYOUT_SHARE
+            p.draw.layout.capture(b->elements);
+#else
             p.draw.layout=*b->elements;
+#endif
         }
         ledger::mark(ledger::Streams);
         Ptr<ID3D11Buffer> cb, vb, ib;

@@ -13,6 +13,9 @@ struct Material;
 // all polished retries. A discovered refractive reader drops its sample.
 // Full includes all of the detailed clocks, except the empty calibration.
 // Fresh is *inside* Stage. ViewTail includes the result check and Release.
+// Cube through Read are disjoint parts of Fresh. Acquire, Copy and Release
+// are nested inside Light, Normal and Atlas only. A slow count is one
+// individual interval over 100 us, even if multiple calls share a batch.
 class MaterialTiming {
     using Total=unsigned long long;
     using Counter=std::atomic<Total>;
@@ -28,13 +31,20 @@ class MaterialTiming {
         return x;
     }
 public:
-    enum Kind {Bare,Full,Empty,Program,Alloc,Constants,Sampler,Desc,View,ViewTail,Stage,Fresh,Count};
+    enum Kind {Bare,Full,Empty,Program,Alloc,Constants,Sampler,Desc,View,ViewTail,Stage,Fresh,
+               Cube,Shadow,Light,Normal,Atlas,Block,Read,Acquire,Copy,Release,Count};
 private:
     static inline Counter count_[Count]{},ns_[Count]{};
+    static inline Counter slow_[Count-Fresh]{},slowNs_[Count-Fresh]{};
     struct Times {
         Total n[Count]{},ns[Count]{};
-        void add(Kind k,Total elapsed) noexcept {++n[k];ns[k]+=elapsed;}
+        Total slow[Count-Fresh]{},slowNs[Count-Fresh]{};
+        void add(Kind k,Total elapsed) noexcept {
+            ++n[k];ns[k]+=elapsed;
+            if(k>=Fresh && elapsed>100000) {++slow[k-Fresh];slowNs[k-Fresh]+=elapsed;}
+        }
     };
+    static inline thread_local Times* publishing_{};
     struct Batch {
         Times times;
         Total offered{},skipped{},bareGood{},fullGood{};
@@ -57,6 +67,9 @@ public:
                 for(unsigned i=0;i<Count;++i) {
                     add(count_[i],batch.times.n[i]);add(ns_[i],batch.times.ns[i]);
                 }
+                for(unsigned i=0;i<Count-Fresh;++i) {
+                    add(slow_[i],batch.times.slow[i]);add(slowNs_[i],batch.times.slowNs[i]);
+                }
             }
             batch={};
         }
@@ -65,10 +78,12 @@ public:
         Times* times_;
         Kind kind_;
         Total start_{};
-    public:
-        Span(Lane& lane,Kind k,bool use=true) noexcept:times_(use?lane.active:nullptr),kind_(k) {
+        Span(Times* times,Kind k) noexcept:times_(times),kind_(k) {
             if(times_)start_=now();
         }
+    public:
+        Span(Lane& lane,Kind k,bool use=true) noexcept:Span(use?lane.active:nullptr,k) {}
+        static Span transport() noexcept {return Span(publishing_,Acquire);}
         Span(const Span&)=delete;
         Span& operator=(const Span&)=delete;
         ~Span() {finish();}
@@ -83,6 +98,17 @@ public:
             times_->add(kind_,now()-start_);
             kind_=k;start_=now();
         }
+    };
+    // LightPublisher also serves unrelated passes. Only the synchronous
+    // calls within these three scopes charge their private copies here.
+    class Publication {
+        Span clock_;
+        Times* previous_;
+    public:
+        Publication(Lane& lane,Kind k) noexcept:clock_(lane,k),previous_(publishing_) {
+            publishing_=lane.active;
+        }
+        ~Publication() {publishing_=previous_;}
     };
     class Draw {
         Lane* selected_{};
@@ -125,6 +151,10 @@ public:
                     b.times.n[i]+=lane.scratch.n[i];
                     b.times.ns[i]+=lane.scratch.ns[i];
                 }
+                for(unsigned i=0;i<Count-Fresh;++i) {
+                    b.times.slow[i]+=lane.scratch.slow[i];
+                    b.times.slowNs[i]+=lane.scratch.slowNs[i];
+                }
             }
             lane.active=nullptr;
             if(b.times.n[Bare]+b.times.n[Full]+b.skipped>=8)lane.flush();
@@ -135,19 +165,28 @@ public:
         const auto old=epoch_.load(std::memory_order_relaxed);
         epoch_.store(((old+2u)&~1u)|unsigned(enabled),std::memory_order_relaxed);
     }
-    static void header(FILE* f) {
+    // Generate the header and record from the same interval list.
+    template<class Emit> static void intervals(Emit emit) {
         const char* labels[]{"Bare","Full","Empty","Program","Alloc","Constants","Sampler","Desc",
-                             "View","ViewTail","Stage","Fresh"};
+                             "View","ViewTail","Stage","Fresh","Cube","Shadow","Light","Normal",
+                             "Atlas","Block","Read","Acquire","Copy","Release"};
         static_assert(sizeof(labels)/sizeof(*labels)==Count);
+        for(unsigned i=0;i<Count;++i)emit(labels[i],"",count_[i],ns_[i]);
+        for(unsigned i=Fresh;i<Count;++i)emit(labels[i],"Slow",slow_[i-Fresh],slowNs_[i-Fresh]);
+    }
+    static void header(FILE* f) {
         std::fputs(" mtOffered mtSkipped mtBareGood mtFullGood",f);
-        for(auto label:labels)std::fprintf(f," mt%sN mt%sNs",label,label);
+        intervals([f](const char* name,const char* suffix,const Counter&,const Counter&) {
+            std::fprintf(f," mt%s%sN mt%s%sNs",name,suffix,name,suffix);
+        });
     }
     static void record(FILE* f) {
         constexpr auto order=std::memory_order_relaxed;
         std::fprintf(f," %llu %llu %llu %llu",offered_.load(order),skipped_.load(order),
                      bareGood_.load(order),fullGood_.load(order));
-        for(unsigned i=0;i<Count;++i)
-            std::fprintf(f," %llu %llu",count_[i].load(order),ns_[i].load(order));
+        intervals([f](const char*,const char*,const Counter& n,const Counter& ns) {
+            std::fprintf(f," %llu %llu",n.load(std::memory_order_relaxed),ns.load(std::memory_order_relaxed));
+        });
     }
 };
 inline MaterialTiming materialTiming;

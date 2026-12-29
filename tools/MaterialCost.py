@@ -12,6 +12,8 @@ from MotionTiming import read
 
 CHILDREN = "Program Alloc Constants Sampler Desc View ViewTail Stage".split()
 KINDS = ["Bare", "Full", "Empty", *CHILDREN, "Fresh"]
+FRESH = "Cube Shadow Light Normal Atlas Block Read".split()
+PUBLISH = "Acquire Copy Release".split()
 
 
 def analyze(rows, start=10, end=26):
@@ -51,6 +53,20 @@ def analyze(rows, start=10, end=26):
         out[k+"Ms"] = (ns[k]-empty*n[k])*per_post/full/1e6
     out["LookupMs"] = out["StageMs"] - out["FreshMs"]
     out["UnattributedMs"] = out["projectedMs"] - sum(out[k+"Ms"] for k in CHILDREN)
+    if "mtFreshSlowN" in x[0]:
+        for k in ["Fresh", *FRESH, *PUBLISH]:
+            count, elapsed = delta("mt"+k+"N"), delta("mt"+k+"Ns")
+            slow, slow_ns = delta("mt"+k+"SlowN"), delta("mt"+k+"SlowNs")
+            if (slow>count or slow_ns>elapsed or slow_ns<slow*100000 or
+                    (not slow and slow_ns) or (not count and elapsed)):
+                raise ValueError("Invalid slow sample totals in " + k)
+            ns[k] = elapsed
+            out[k+"Ms"] = (elapsed-empty*count)*per_post/full/1e6
+            out[k+"Slow"] = slow
+            out[k+"SlowMs"] = (slow_ns-empty*slow)*per_post/full/1e6
+        if (sum(ns[k] for k in FRESH) > ns["Fresh"] or
+                sum(ns[k] for k in PUBLISH) > ns["Light"]+ns["Normal"]+ns["Atlas"]):
+            raise ValueError("Overlapping texture preparation clocks")
     return out
 
 

@@ -434,6 +434,7 @@ private:
         if(overlayBytes_+bytes>stagingLimit || !fits(bytes,true,false)) return {};
 #ifdef GW2VR_TEST_MATERIAL_TIMING
         MaterialTiming::Span freshClock(matTiming_,MaterialTiming::Fresh);
+        MaterialTiming::Span cubeClock(matTiming_,MaterialTiming::Cube);
 #endif
         Plane p;
         p.immutable=!intervalLimit_ && d.Usage==D3D11_USAGE_IMMUTABLE;
@@ -473,6 +474,7 @@ private:
         if(planes_.size()>=2048 || !fits(bytes,false,false)) return {};
 #ifdef GW2VR_TEST_MATERIAL_TIMING
         MaterialTiming::Span freshClock(matTiming_,MaterialTiming::Fresh);
+        MaterialTiming::Span shadowClock(matTiming_,MaterialTiming::Shadow);
 #endif
         Ptr<ID3D11Device> device;
         c->GetDevice(&device);
@@ -663,14 +665,27 @@ private:
         if(light && LightPublisher::eligible(index,srv.Format,d)) {
             // Keep only one export surface per capture. Subsequent distinct
             // views and unsupported devices use the normal capped CPU path.
-            if(!gpuBytes_) img->light=lighting_.publish(c,tex.Get());
+            if(!gpuBytes_) {
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+                MaterialTiming::Publication lightClock(matTiming_,MaterialTiming::Light);
+#endif
+                img->light=lighting_.publish(c,tex.Get());
+            }
             if(img->light) {
                 gpuBytes_+=size;
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+                MaterialTiming::Publication normalClock(matTiming_,MaterialTiming::Normal);
+#endif
                 try {img->normals=normals_.match(c,tex.Get());} catch(...) {normals_.reset();}
             }
             else ++gpuFallbacks_;
         }
-        if(atlas && !level) img->light=atlasPublisher_.publish(c,tex.Get(),DXGI_FORMAT_R32G32_FLOAT);
+        if(atlas && !level) {
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+            MaterialTiming::Publication atlasClock(matTiming_,MaterialTiming::Atlas);
+#endif
+            img->light=atlasPublisher_.publish(c,tex.Get(),DXGI_FORMAT_R32G32_FLOAT);
+        }
         if(!img->light) {
             // Refraction reads a moving material field before it reads the
             // scene. Replaying just the largest mip aliases the wave into
@@ -692,15 +707,27 @@ private:
             // longest chains for the base material, where pixel footprint
             // changes most across a continuous surface like a hillside.
             const UINT tail=diffuse || preserve ? 5u : index==0 ? 4u : detail ? 2u : 1u;
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+            MaterialTiming::Span blockClock(matTiming_,MaterialTiming::Block,!intervalLimit_);
+#endif
             if(!intervalLimit_ && ((colour && chain && viewEnd && blocks_.stageColour(c,tex.Get(),level,*img,viewEnd)) ||
                 blocks_.stage(c,tex.Get(),level,*img,detail,viewEnd,tail,late))) {
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+                blockClock.finish();
+#endif
                 if(img->w!=d.Width) ++upgraded_;
                 const size_t actual=img->blockBytes();
                 extraBytes_+=actual-size;
                 size=actual;
                 p.rows=img->fourByteColour()?img->h:img->h/4;
             } else {
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+                blockClock.finish();
+#endif
                 if(surface && !atlas && size+overlayBytes_>stagingLimit) return {};
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+                MaterialTiming::Span readClock(matTiming_,MaterialTiming::Read);
+#endif
                 d.MipLevels=1; d.Usage=D3D11_USAGE_STAGING; d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
                 d.BindFlags=d.MiscFlags=0;
                 Ptr<ID3D11Device> dev;
