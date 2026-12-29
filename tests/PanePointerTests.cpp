@@ -819,6 +819,112 @@ void stillHand() {
     }
 }
 
+// A hidden, non-activating client through the production message hook
+// and raw mouse reader. One button belongs to the slider and a completely
+// separate left drag belongs to the game camera.
+unsigned widgetDown{},widgetUp{},widgetWheel{};
+bool acceptWidget(HWND owner,UINT m,WPARAM,LPARAM) {
+    if(owner!=w || !panelInput.onWidget())return false;
+    switch(m) {
+    case WM_LBUTTONDOWN: panelInput.buttons|=1; ++widgetDown;return true;
+    case WM_LBUTTONUP: panelInput.buttons&=~1u; ++widgetUp;return true;
+    case WM_RBUTTONDOWN: panelInput.buttons|=2; ++widgetDown;return true;
+    case WM_RBUTTONUP: panelInput.buttons&=~2u; ++widgetUp;return true;
+    case WM_MOUSEWHEEL: ++widgetWheel;return true;
+    default: return m==WM_MOUSEMOVE;
+    }
+}
+void settingsLook() {
+    for(bool rawFirst:{false,true})for(bool registered:{false,true})for(bool right:{false,true}) {
+        Room r;
+        during="Steering over Settings";
+        worldPointer=false;actions.gameplay=false;menuPointer=true;
+        if(!registered)clearField();
+        panelInput.widget=nullptr;
+        REQUIRE(!settingsCamera(w,true)); // no separate input channel
+        panelInput.widget=&acceptWidget;
+        REQUIRE(settingsCamera(w,true));
+        POINT p{};
+        REQUIRE(panelPoint(w,p) && same(p,{600,350}));
+        widgetDown=widgetUp=widgetWheel=0;
+        const auto down=right?WM_RBUTTONDOWN:WM_LBUTTONDOWN;
+        const auto up=right?WM_RBUTTONUP:WM_LBUTTONUP;
+        const USHORT rawDown=right?RI_MOUSE_RIGHT_BUTTON_DOWN:RI_MOUSE_LEFT_BUTTON_DOWN;
+        const USHORT rawUp=right?RI_MOUSE_RIGHT_BUTTON_UP:RI_MOUSE_LEFT_BUTTON_UP;
+        bool& heldButton=right?physicalRight:physicalLeft;
+        heldButton=true;
+        if(rawFirst)r.raw(0,0,rawDown);
+        if(rawFirst)REQUIRE(idleMouse());
+        r.message(down);
+        REQUIRE(idleMouse());
+        if(!rawFirst)r.raw(0,0,rawDown);
+        REQUIRE(widgetDown==1 && !widgetUp && idleMouse() && !grip.owns(w));
+        REQUIRE(r.game.nothing() && r.game.nothingRight());
+        // Begin tracking with a slider held. The host sees no synthetic
+        // press, even if the user is looking right through the panel.
+        REQUIRE(orbit(w,5,0,true));
+        auto dispatch=[&](UINT expected) {
+            REQUIRE(!gameQueue.empty());
+            auto m=gameQueue.front();gameQueue.pop_front();
+            m=through(m);
+            REQUIRE(m.message==expected && cameraDispatch.take(w,m.message,m.wParam,m.lParam));
+            REQUIRE(!cameraDispatch.take(w,m.message,m.wParam,m.lParam));
+        };
+        dispatch(WM_LBUTTONDOWN);
+        dispatch(WM_MOUSEMOVE);
+        hide=true;
+        cursorPos=screen({width/2,height/2});
+        for(int i=0;i<40;++i) {
+            clockMs+=8;enableFor(w);
+            REQUIRE(settingsCamera(w,i<16)); // drag across the menu border
+            clearField(true);
+            REQUIRE(orbit(w,-3,2,false));
+            const auto eye=packet(0,0,0,0,0,ULONG(tag));
+            REQUIRE(eye.lLastX==-3 && eye.lLastY==2);
+            r.raw(2,-1);r.message(WM_MOUSEMOVE);
+            REQUIRE(panelPoint(w,p) && same(p,{602+2*i,349-i}) && orbitWindow==w && !releaseQueued);
+        }
+        heldButton=false;
+        if(rawFirst)r.raw(0,0,rawUp);
+        r.message(up);
+        if(!rawFirst)r.raw(0,0,rawUp);
+        REQUIRE(!panelInput.buttons && !panelInput.rawReleases);
+        REQUIRE(settingsCamera(w,true));
+        r.raw(0,0,RI_MOUSE_WHEEL,120);r.message(WM_MOUSEWHEEL,MAKEWPARAM(0,120));
+        REQUIRE(widgetDown==1 && widgetUp==1 && widgetWheel==1);
+        REQUIRE(r.game.nothing());
+        REQUIRE(r.game.nothingRight());
+        REQUIRE(!r.game.wheel && !r.game.wheelRaw && !r.game.travel);
+        REQUIRE(idleMouse() && !wheelAt && orbitWindow==w && !releaseQueued);
+        endOrbit();dispatch(WM_LBUTTONUP);
+        // The release is dispatched but GW2's visible cursor can take
+        // another presentation to return. Do not reset head tracking.
+        clockMs+=35;
+        REQUIRE(settingsCamera(w,true) && panelPoint(w,p) && same(p,{680,310}));
+        REQUIRE(!orbitWindow && !releaseQueued);
+        hide=false;
+        REQUIRE(panelPoint(w,p) && same(p,{680,310}));
+        REQUIRE(!settingsCamera(nullptr,false) && !panelPoint(w,p));
+        worldPointer=true;menuPointer=false;
+        publish({680,310},false);
+        REQUIRE(hand.at(w,p) && same(client(p),{680,310}));
+        REQUIRE(settingsCamera(w,true));
+        focusLost(w);
+        REQUIRE(!panelInput.active(w) && !hand.engaged());
+        // A native hidden cursor after a focus change cannot open a new
+        // hand on an arbitrary point left over from the previous world.
+        hide=true;enableFor(w);
+        REQUIRE(!settingsCamera(w,true));
+        hide=false;
+        for(int i=0;i<128;++i) {
+            clearField();panelInput.leave();cursorPos=screen({133+i,112});
+            REQUIRE(settingsCamera(w,false) && panelPoint(w,p) && same(p,{133+i,112}));
+        }
+        panelInput.leave();
+        panelInput.widget=nullptr;
+    }
+    std::puts("PASS: camera and Settings split through 320 head packets, physical drags in both orders and cold starts.");
+}
 void menuHand() {
     for(bool rawFirst:{false,true}){
         Room r;
@@ -839,7 +945,8 @@ void menuHand() {
 void menuEdges() {
     // Settings uses the actual client pixel. It must work before the first
     // world pickup, as well as with a registered game hand already parked.
-    for(int sign:{-1,1})for(bool registered:{false,true})for(bool painted:{false,true}) {
+    for(int sign:{-1,1})for(bool registered:{false,true})for(int route:{0,1,2}) {
+        const bool painted=route==1,simultaneous=route==2;
         Room r;
         during=painted?"Through the map or loading picture to a Windows pane":"Through Settings edge to a Windows pane";
         r.hud=HudPlacement::fit(float(width)/height,100,32,81,1.33f,.38f,55);
@@ -855,6 +962,12 @@ void menuEdges() {
         hide=painted;
         if(!registered)clearField();
         cursorPos=r.lastOS=screen(edge);
+        if(simultaneous) {
+            panelInput.widget=&acceptWidget;
+            if(registered)hand.place(w,cursorPos);
+            REQUIRE(settingsCamera(w,false));
+            hide=true;
+        }
         r.frame();
         r.raw(sign*15,0);
         expectIn(!surface.away() && same(cursorPos,screen(edge)),"A small menu edge bump must stay inside");
@@ -877,12 +990,13 @@ void menuEdges() {
         r.look(yaw,pitch);r.frame();
         for(int n=0;n<180 && surface.away();++n){r.move(-sign*10,0);r.frame();}
         expectIn(!surface.away() && !gw2vr::hostlink::mouseAway,"The pointer did not reenter Settings");
-        const auto p=client(cursorPos);
+        const auto p=simultaneous?r.pixel():client(cursorPos);
         expectIn(std::abs(p.x-edge.x)<width/15 && p.y>0 && p.y<height,
-                 "The physical Settings cursor did not follow the ray back to the edge");
+                 "The Settings cursor did not follow the ray back to the edge");
         const auto home=cursorPos;
         r.frame();r.frame();
         expectIn(same(home,cursorPos) && !worldPointer && !r.steer,"Return moved the menu hand a second time");
+        if(simultaneous) {panelInput.leave();panelInput.widget=nullptr;}
     }
     std::puts("PASS: Settings and hidden game cursors reached Windows panes on both sides and returned at the hit pixel.");
 }
@@ -1275,6 +1389,7 @@ void unloading() {
 }
 void floating() {
     const auto position=previousPosition;
+    settingsLook();
     nothingOpen();edges();buttons();rightButton();steering();owedRelease();stillHand();menuHand();menuEdges();mapControls();clearSpot();waysHome();parking();turns();carrying();shelves();tablet();
     unloading();
     previousPosition=position;

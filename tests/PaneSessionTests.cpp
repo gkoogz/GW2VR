@@ -807,10 +807,34 @@ void theater(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         return seen;
     };
     const auto shown=scene(true,true);
-    const auto disparity=[&](uint32_t colour){return find(shown,0,colour).x-find(shown,1,colour).x;};
-    const float closeName=disparity(0x00ff00),farName=disparity(0xff00ff),bar=disparity(0xff0000);
+    const auto disparity=[](const Shot& pair,uint32_t colour){return find(pair,0,colour).x-find(pair,1,colour).x;};
+    const float closeName=disparity(shown,0x00ff00),farName=disparity(shown,0xff00ff),bar=disparity(shown,0xff0000);
     std::printf("Theater disparity near %.2f, HUD %.2f, far %.2f pixels\n",closeName,bar,farName);
     expect(closeName>bar+1 && bar>farName+1,"Both depths collapsed onto the theater screen");
+    // Compare the SAME two labels, without closing the theater, changing
+    // the lens or moving the simulated head. Subtracting the two shifts
+    // cancels the eye projection offsets. The skill bar must stay physical.
+    const auto liveDepth=[&](float size,unsigned percent) {
+        r.s.worldScale=size;
+        r.s.depthLayout.stereoDepth=percent;
+        r.xr.configure(r.s);
+        const auto mark=shot().serial;
+        r.until([&]{submit(true);return shot().serial>=mark+6;},"No live Depth Mode update");
+        const auto pair=scene(true,true);
+        const float gap=disparity(pair,0x00ff00)-disparity(pair,0xff00ff);
+        const float hudShift=disparity(pair,0xff0000)-bar;
+        std::printf("Live theater %.2fx %u%%, near-far %.2f pixels, HUD drift %.2f pixels\n",
+                    size,percent,gap,hudShift);
+        expect(std::abs(hudShift)<.51f,"Changing scene stereo moved the theater HUD");
+        expect(std::abs(gap-(closeName-farName)*percent/(100.f*size))<1.1f,
+               "Theater labels did not follow live stereo depth and world size");
+        return gap;
+    };
+    const auto stronger=liveDepth(1,120);
+    expect(stronger>closeName-farName+.5f,"Stereo depth did not increase in a running theater");
+    liveDepth(2,120);
+    liveDepth(1.2f,120);
+    liveDepth(1,100);
     // Keep the same physical pixel as a modal opens and closes. The gold
     // ring must move in depth, not stay on the menu or adopt a label's z.
     // The game image is 16 m away. The magenta sample is at 12 m, within

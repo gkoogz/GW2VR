@@ -747,14 +747,14 @@ struct Control {
         return locked && !continuity.holding && currentPair() && followAvatar && rememberTurns && !merge && autoRefresh && continuous &&
             avatarActive && std::isfinite(observerYaw.load()) && !failed;
     }
-    void steer(AddonAPI_t* api,bool worldReady,bool locked,bool visible) {
+    void steer(AddonAPI_t* api,bool worldReady,bool locked,bool exclusiveMenu) {
         const auto now=GetTickCount64();
         if(!headInput.on()) return;
         const auto age=steeringAge();
         const auto report=surfaceReport.load();
         const auto progress=headInput.autoAim()?CameraDrive::progressAge(now,report.progressedAt,age):age;
         const char* blocked=mapPaused ? (feedGap ? "Waiting for the world." : "Map open.") :
-            visible ? "VR panel open." :
+            exclusiveMenu ? "VR panel open." :
             !worldReady || !canSteer(locked) ? "Waiting for live character follow." :
             progress>250 ? "Waiting for a fresh geometry pair." :
             now<lastWorld || now-lastWorld>=150 ? "World updates interrupted." : nullptr;
@@ -763,7 +763,7 @@ struct Control {
         headInput.frameStereo(report.aim);
         headInput.tick(api,blocked,coneReading.load(),headInput.autoAim()?std::min<unsigned>(age,250):age,report.sceneClock);
         if(ledger::observer) ledger::observer->pairs.activity(now,
-            visible && !mapPaused ? ConeOverlap::Activity::Panel : headInput.activity());
+            exclusiveMenu && !mapPaused ? ConeOverlap::Activity::Panel : headInput.activity());
     }
     void panel(bool ready,bool locked) {
         ImGui::Separator();

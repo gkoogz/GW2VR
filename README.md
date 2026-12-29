@@ -1,6 +1,8 @@
 # GW2VR
 
-**0.9.51.22 test build.** Use **Picture → World → Stereo depth** for [stronger 3D](docs/StereoDepth.md). At **100%** the game uses the spacing your headset reports. Try **118%** for more separation. Objects can look smaller and nearer. Fixed and Orbit share this setting. Depth Mode remembers a separate value. The slider leaves the HUD, hand and headset settings alone. Character select now lights the model separately for each eye, including while you tilt your head.
+**0.9.51.23 test build.** In the standalone install, [head turns keep steering GW2](docs/Desk.md#aim-the-game-camera-with-your-head) while you use VR Settings in Fixed or Orbit. **Picture → World** shows the [combined effect of World size and Stereo depth](docs/StereoDepth.md). Both apply as you drag. Leave World size at **1.00×** and compare **100%** with **120%** while looking past a nearby object. The view stays at the same zoom.
+
+**0.9.51.22.** Character select lights the model separately for each eye, including while you tilt your head. Stereo depth is shared between Fixed and Orbit. Depth Mode remembers a separate value.
 
 **0.9.51.21 test build.** [Character select, loading screens and the world map](docs/MapTravel.md) have twice the layer separation. Supported character previews also have twice the stereo depth. That change left gameplay and HUD depth alone.
 

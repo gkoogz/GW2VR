@@ -128,6 +128,14 @@ public:
     bool engaged() const noexcept {return state_.load().window!=nullptr;}
     void submit(const PointerInput& input) noexcept {
         auto hand=state_.load();
+        // The menu may have been opened before the first depth pick.
+        // Adopt its client pixel once. No depth or aim survives the menu.
+        if(hand.relative && !hand.generation && input.generation && input.epoch) {
+            auto next=hand;
+            next.generation=input.generation;next.epoch=input.epoch;next.orbit=input.orbit;
+            state_.compare_exchange_strong(hand,next);
+            hand=state_.load();
+        }
         if(hand.window && !hand.matches(input))clear();
         const auto& field=input.original.field;
         grid_=Grid{input.generation,input.epoch,input.travel,field.sourceX,field.sourceY,input.orbit};
@@ -167,6 +175,21 @@ public:
         return state_.compare_exchange_strong(prior,next);
     }
     bool relative() const noexcept {return state_.load().relative;}
+    // Entering Settings keeps the same unprojected hand. If there is no
+    // registered hand yet, start from a real client pixel, never (0,0)
+    // or the center chosen by the camera for its temporary drag.
+    bool menu(HWND w,POINT screen) noexcept {
+        if(!w)return false;
+        if(anchor(w))return track(w);
+        State next{};
+        if(!bounds(w,next.box) || !next.contains(screen))return false;
+        next.window=w;next.point=screen;next.relative=true;
+        // Compare the observed state, including any structure padding.
+        // Never replace a hand just acquired by the input thread.
+        auto empty=state_.load();
+        if(empty.window)return empty.window==w && empty.relative;
+        return state_.compare_exchange_strong(empty,next) || (empty.window==w && empty.relative);
+    }
     // Normal camera capture, unlike loss of focus or a new device,
     // must not drop a live relative hand. Let GW2 handle the native
     // drag, then resume at its original unprojected click.

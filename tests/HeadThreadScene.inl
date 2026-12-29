@@ -129,6 +129,37 @@ void stop(Session& session) {
     expect(fake::valid() && fake::clean(),"The session did not stop cleanly");
 }
 
+// Keep the session, scene, camera, optics and head pose fixed. Only change
+// the settings a player can move in Picture. A restarted renderer or a
+// differently placed observer could mask a stale settings snapshot.
+void liveSliders(Session& session,Settings settings) {
+    const auto id=lab::shown.load();
+    const auto still=[&] {
+        int token=fake::setHead(poses[0]);
+        waitFor(session,[&]{return at(token,true).token==token;},"No stationary slider picture");
+    };
+    still();
+    const auto measure=[&](float size,unsigned depth) {
+        settings.worldScale=size;
+        settings.stereoDepth=depth;
+        session.configure(settings);
+        // The rate report updates only every two seconds and can disable
+        // a thread without a speed gain. Count submitted pictures instead.
+        for(unsigned n=0;n<(settings.headThread?8u:2u);++n)still();
+        const auto token=fake::setHead(poses[0]);
+        waitFor(session,[&]{return at(token,true).token==token;},"Missing updated eye pair");
+        expect(lab::shown.load()==id && session.status().head.active==settings.headThread,"Slider restarted the scene");
+        const float expected=64.f/size*(depth*.01f);
+        std::printf("Live world %.2f, stereo %u%%, expected %.2f mm. ",size,depth,expected);
+        expect(std::abs(separation(at(token,true))-expected)<4.f,"World size or stereo depth did not apply live");
+    };
+    measure(1.f,100);
+    measure(1.f,120);
+    measure(2.f,120);
+    measure(.5f,100);
+    measure(1.f,118);
+}
+
 void pace() {
     HeadPace p;
     double now=1000;
@@ -270,6 +301,7 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         session.configure(settings);
         truth=visit(session,false,60);
         expect(std::abs(separation(truth.front())-75.52f)<4.f,"Wrong direct-view baseline");
+        liveSliders(session,settings);
         stop(session);
     }
     step("The same poses with the thread");
@@ -282,6 +314,7 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     Sleep(300);
     const auto settled=visit(session,false,500);
     expect(std::abs(separation(settled.front())-75.52f)<4.f,"Wrong reprojected baseline");
+    liveSliders(session,settings);
     for(size_t i=0;i<settled.size();++i) {
         const double e=difference(settled[i],truth[i]);
         std::printf("Pose %zu at rest differs by %.2f from the direct picture.\n",i,e);

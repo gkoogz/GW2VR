@@ -79,7 +79,11 @@ struct HeadInputWindows {
     static bool keep(HWND w) {return axis::keepLook(w);}
     static bool latched(HWND w) {return axis::heldWindow.load()==w;}
     static void release() {axis::releaseLook();}
-    static bool captured() {return ImGui::GetIO().WantCaptureMouse;}
+    // Settings can accept the real pointer while its own host routes
+    // camera motion separately. Other hosts and menus remain exclusive.
+    static bool captured() {
+        return ImGui::GetIO().WantCaptureMouse && !axis::panelCamera(axis::gameWindow.load());
+    }
     static HWND window(AddonAPI_t* host) {
         auto* swap=host ? static_cast<IDXGISwapChain*>(host->SwapChain) : nullptr;
         DXGI_SWAP_CHAIN_DESC d{};
@@ -108,7 +112,8 @@ struct HeadInputWindows {
     static bool game(HWND window) {
         const auto& io=ImGui::GetIO();
         return focused(window) && (!io.KeyCtrl || axis::underCtrl(window)) && !io.KeyAlt && !io.KeySuper &&
-            (axis::grip.claimed(window) || axis::grip.arriving(window) || (!io.KeyShift && !(GetAsyncKeyState(VK_RBUTTON)&0x8000)));
+            (axis::grip.claimed(window) || axis::grip.arriving(window) || (!io.KeyShift &&
+             (!(GetAsyncKeyState(VK_RBUTTON)&0x8000) || axis::ours(VK_RBUTTON))));
     }
     static bool hidden() {
         CURSORINFO ci{sizeof(CURSORINFO)};

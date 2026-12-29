@@ -52,6 +52,9 @@
 #include <exception>
 #include <memory>
 #include <system_error>
+#ifdef GW2VR_FRAME_AUDIT
+#include "MenuTurnAudit.h"
+#endif
 
 namespace {
 using namespace vr;
@@ -189,7 +192,11 @@ struct Addon {
         CURSORINFO cursor{sizeof(CURSORINFO)};
         DXGI_SWAP_CHAIN_DESC desc{};
         RECT client{};
-        if((visible || io.WantCaptureMouse || io.WantTextInput) && GetCursorInfo(&cursor) &&
+        if(visible && axis::panelCamera(axis::gameWindow.load()) && io.DisplaySize.x>0 && io.DisplaySize.y>0 &&
+           io.MousePos.x>=0 && io.MousePos.y>=0 && io.MousePos.x<io.DisplaySize.x && io.MousePos.y<io.DisplaySize.y) {
+            x=(std::floor(io.MousePos.x)+.5f)/io.DisplaySize.x;
+            y=(std::floor(io.MousePos.y)+.5f)/io.DisplaySize.y;
+        } else if((visible || io.WantCaptureMouse || io.WantTextInput) && GetCursorInfo(&cursor) &&
            (cursor.flags & CURSOR_SHOWING) && SUCCEEDED(swap->GetDesc(&desc)) &&
            desc.OutputWindow==GetForegroundWindow() && ScreenToClient(desc.OutputWindow,&cursor.ptScreenPos) &&
            GetClientRect(desc.OutputWindow,&client) && client.right>0 && client.bottom>0) {
@@ -286,10 +293,10 @@ struct Addon {
     AimLead aimAhead;
     CastDrift castDrift;
     bool castAhead{true};
-    void releasePointer() {
+    void releasePointer(bool keepHand=false) {
         lastAimWindow=nullptr;
         pick.clear();
-        axis::clearField();
+        axis::clearField(keepHand);
     }
     PointerRig currentRig(uint64_t now) {
         const auto pose=headSample.read();
@@ -583,6 +590,7 @@ struct Addon {
     bool switchClient{};
     ULONGLONG switchStart{},nextClientReport{};
     audit::PanelAudit panelAudit;
+    audit::MenuTurnAudit menuTest;
     ULONGLONG nextRoutePoll{};
 #endif
     ULONGLONG loadedAt{},nextTheater{};
@@ -1186,12 +1194,6 @@ struct Addon {
            !ImGui::GetIO().WantCaptureMouse && !ImGui::GetIO().WantTextInput &&
            !axis::orbitWindow.load() && axis::active(axis::gameWindow) && axis::hidden() &&
            axis::held(VK_RBUTTON) && !axis::held(VK_LBUTTON)) visible=false;
-        labControl.steer(api,projected,settings.lockHeading && settings.desk,visible);
-        if(api->Log && (head.on() || reportedHead) && (reportedHead!=head.on() || reportedHeadState!=head.message())) {
-            reportedHeadState=head.message();
-            reportedHead=head.on();
-            api->Log(LOGL_INFO,title,reportedHeadState);
-        }
         HWND axisWindow=nullptr;
         // Arm on the selected walking session. A single late XR pair or
         // temporarily missing avatar must not release the game pitch lock.
@@ -1220,7 +1222,40 @@ struct Addon {
             head.autoAim() && settings.worldCursor && !menuMouse;
         axis::level=!sheet && settings.horizontal;
         axis::enableFor(axisWindow,sheet);
+        // Only our own host can route the physical Settings mouse and the
+        // virtual free-look drag independently. Keep the game pick off in
+        // this mode. Map, loading and text input remain exclusive.
+        const bool concurrent=axis::settingsCamera(visible && !sheet && projected && labControl.currentPair() &&
+            head.autoAim() && settings.immersive && !settings.demo && !mouseIO.WantTextInput ? axisWindow:nullptr,
+            mouseIO.WantCaptureMouse);
+        const bool exclusiveMenu=visible && !concurrent;
+        labControl.steer(api,projected,settings.lockHeading && settings.desk,exclusiveMenu);
+        if(api->Log && (head.on() || reportedHead) && (reportedHead!=head.on() || reportedHeadState!=head.message())) {
+            reportedHeadState=head.message();
+            reportedHead=head.on();
+            api->Log(LOGL_INFO,title,reportedHeadState);
+        }
         const bool canAim=axis::worldPointer && labControl.worldId.gameInput;
+#ifdef GW2VR_FRAME_AUDIT
+        auto menuBlock=[&]() -> const char* {
+            if(concurrent || !visible)return head.message();
+            if(!axisWindow)return "No axis window";
+            if(!head.autoAim())return "No auto aim";
+            if(!settings.immersive || settings.demo)return "Flat";
+            if(mouseIO.WantTextInput)return "Text input";
+            if(!axis::panelInput.widget)return "Missing host";
+            if(axis::gameWindow.load()!=axisWindow)return "Changed client";
+            if(!axis::active(axisWindow))return "Background";
+            if(!axis::messages || !axis::target)return "Missing input route";
+            if(axis::hidden() && axis::orbitWindow.load()!=axisWindow)return "No cursor";
+            if(!axis::hand.engaged())return "No hand";
+            return "No registration";
+        };
+        menuTest.step(inWorld && projected && labControl.walking() && labControl.currentPair() && !labControl.mapPaused,
+                      visible,concurrent,mouseIO.WantCaptureMouse,head.tracking(),xr.bridge.deskHeading(),
+                      int(settings.cameraOrigin),settings.renderScale,api->DataLink_Get?api->DataLink_Get(DL_MUMBLE_LINK):nullptr,
+                      menuBlock());
+#endif
         if(axis::actions.gameplay.exchange(canAim) && !canAim)axis::actions.clear();
         axis::pickFrame(axisWindow,GetTickCount64());
         const bool zoomInput=!sheet && projected && !ImGui::GetIO().WantCaptureMouse &&
@@ -1647,9 +1682,13 @@ struct Addon {
                 const auto rig=currentRig(now);
                 pick.hidden(current.Get(),xr.bridge.pickSource(),now,aimAvatar.valid?aimAvatar.position:nullptr,
                             rig.time?rig.arm:nullptr,settings.cameraOrigin==2,rig.view(aimAvatar.position));
-            } else releasePointer();
+            } else releasePointer(concurrent);
         }
-        if(head.needsPatch()) {
+        if(head.needsPatch() && concurrent && menuProbe.frame==ImGui::GetFrameCount() &&
+           menuProbe.window==axisWindow) {
+            axis::startOffset.store(menuProbe.offset);
+            if(head.patch(menuProbe.clear)) labControl.steer(api,projected,settings.lockHeading && settings.desk,exclusiveMenu);
+        } else if(head.needsPatch() && !concurrent) {
             POINT offset{};
             const bool clear=xr.bridge.clearOrbitStart(back.Get(),&offset,&head.orbitSites());
 #ifdef GW2VR_EYE_AUDIT
@@ -1668,7 +1707,7 @@ struct Addon {
             }
 #endif
             axis::startOffset.store(offset);
-            if(head.patch(clear)) labControl.steer(api,projected,settings.lockHeading && settings.desk,visible);
+            if(head.patch(clear)) labControl.steer(api,projected,settings.lockHeading && settings.desk,exclusiveMenu);
         }
         drag=steering();
         panel=screen;
@@ -1890,8 +1929,30 @@ struct Addon {
 #endif
         if(w.toggle) visible=!visible;
     }
-    // All of our windows. The icon, the quick menu and the numbers never
-    // set visible, because an open menu pauses the head-driven camera.
+    // The game HUD is complete here. Check the pending start on this
+    // frame before our own ImGui layer covers the world. The same frame's
+    // PostRender still checks focus, world, head pose and physical input.
+    // Don't retain a clear result across skipped or interrupted posts.
+#ifdef GW2VR_LAB
+    struct MenuProbe {
+        int frame=-1;
+        HWND window{};
+        POINT offset{};
+        bool clear{};
+    } menuProbe;
+    void checkUnderMenu() {
+        menuProbe={};
+        auto& head=labControl.headInput;
+        auto* window=axis::gameWindow.load();
+        if(!head.needsPatch() || !visible || !axis::panelCamera(window))return;
+        auto* swap=static_cast<IDXGISwapChain*>(api->SwapChain);
+        ComPtr<ID3D11Texture2D> back;
+        menuProbe.frame=ImGui::GetFrameCount();
+        menuProbe.window=window;
+        menuProbe.clear=swap && SUCCEEDED(swap->GetBuffer(0,IID_PPV_ARGS(&back))) &&
+            xr.bridge.clearOrbitStart(back.Get(),&menuProbe.offset,&head.orbitSites());
+    }
+#endif
     void paint() {
         const auto& io=ImGui::GetIO();
         MenuWish wish;
@@ -2293,6 +2354,9 @@ void draw() {
 #endif
     if(hotkeys.take(Hotkeys::bit(KeyAction::Menu))) a.visible=!a.visible;
     a.paint();
+#ifdef GW2VR_LAB
+    a.checkUnderMenu();
+#endif
 }
 
 void load(AddonAPI_t* api) {

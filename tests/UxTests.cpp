@@ -449,6 +449,14 @@ struct Desk {
         return got;
     }
     void tab(const char* name) {click("GW2 VR",{"##Tabs",name});frame();}
+    void liveSlider(const std::vector<const char*>& path) {
+        require(seen("GW2 VR",path),"Missing live slider");
+        auto& io=ImGui::GetIO();
+        io.MouseDown[0]=true;frame();
+        require(wish.changed && open,"Slider did not update while held");
+        io.MouseDown[0]=false;frame();
+        io.MousePos={-1,-1};frame();
+    }
 };
 void sceneryReports() {
     SceneryFeedback f;
@@ -647,12 +655,16 @@ void menu() {
     d.s.mode=2;d.v.running=-1;d.frame();
     require(d.s.stereoDepth==100 && d.s.depthLayout.stereoDepth==100,"New user depth");
     d.s.stereoDepth=118;
-    d.click("GW2 VR",{"##Tabs","Picture","##worldStereo"});
+    d.liveSlider({"##Tabs","Picture","##worldStereo"});
     require(d.s.stereoDepth<118 && d.s.depthLayout.stereoDepth==100,"World depth control changed the theater");
     d.s.stereoDepth=118;
     d.v.running=0;d.s.depthLayout.stereoDepth=115;d.frame();
-    d.click("GW2 VR",{"##Tabs","Picture","##depthStereo"});
+    d.liveSlider({"##Tabs","Picture","##depthStereo"});
     require(d.s.stereoDepth==118 && d.s.depthLayout.stereoDepth<115,"Theater depth control changed True VR");
+    d.s.worldScale=2.f;
+    d.liveSlider({"##Tabs","Picture","World size","##value"});
+    require(d.s.worldScale<2.f,"World size did not respond to a drag");
+    d.s.worldScale=1.f;
     d.v.running=-1;d.frame();
     d.click("GW2 VR",{"##Tabs","Picture","Match GW2 zoom"});
     require(!d.s.fullZoom,"Fixed Mode zoom switch ignored");

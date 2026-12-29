@@ -1,4 +1,4 @@
-// The parts of the host that need no window: the table's layout, shortcuts,
+// The parts of the host that need no desktop: the table's layout, shortcuts,
 // position data, hooks shared with another add-on, and what becomes of Good
 // Render when something is wrong.
 #include "../src/host/GrLoader.h"
@@ -6,6 +6,8 @@
 #include "../src/host/Instance.h"
 #include "../src/host/Mumble.h"
 #include "../src/host/Window.h"
+#include "../src/host/MenuInput.h"
+#include <imgui.h>
 #include "HostLayout.h"
 #include <cstdio>
 #include <cstdlib>
@@ -28,6 +30,45 @@ static void chords() {
     c=window::parseChord("shift+q");
     NEED(c.shift && !c.ctrl && c.scan);
     NEED(!window::parseChord("").scan && !window::parseChord(nullptr).scan && !window::parseChord("CTRL+BANANA").scan);
+}
+// A message-only window can exercise the actual host procedure without
+// taking focus, moving the pointer or posting any system input.
+static void menuCamera() {
+    const auto before=GetCapture();
+    const auto client=CreateWindowExW(0,L"STATIC",L"",0,0,0,1,1,HWND_MESSAGE,nullptr,nullptr,nullptr);
+    NEED(client);
+    const auto context=ImGui::CreateContext();
+    auto& io=ImGui::GetIO();
+    io.IniFilename=nullptr;io.BackendPlatformName="test";io.WantCaptureMouse=true;
+    window::attach(client);
+    auto& menu=hostlink::settings;
+    NEED(window::current()==client && menu.widget);
+    menu.owner=client;menu.hover=true;
+    for(int i=0;i<2;++i) {
+        const UINT down=i?WM_RBUTTONDOWN:WM_LBUTTONDOWN,up=i?WM_RBUTTONUP:WM_LBUTTONUP;
+        NEED(menu.widget(client,down,0,0));
+        NEED(menu.buttons==(1u<<i) && io.MouseDown[i] && GetCapture()==before);
+        // The unrelated camera's down and up pass straight through.
+        for(const UINT code:{WM_LBUTTONDOWN,WM_MOUSEMOVE,WM_LBUTTONUP}) {
+            const MSG press{client,code,0,MAKELPARAM(7,8)};
+            hostlink::cameraDispatch.mark(press);
+            SendMessageW(client,code,press.wParam,press.lParam);
+            NEED(!hostlink::cameraDispatch.window && menu.buttons==(1u<<i));
+            NEED(io.MouseDown[i] && (i==0 || !io.MouseDown[0]));
+        }
+        io.WantCaptureMouse=false;menu.hover=false;
+        NEED(menu.widget(client,up,0,0));
+        NEED(!menu.buttons && GetCapture()==before);
+        window::frameButtons();NEED(io.MouseDown[i]);
+        window::frameButtons();NEED(!io.MouseDown[i]);
+        NEED(!menu.widget(client,down,0,0));
+        io.WantCaptureMouse=true;menu.hover=true;
+    }
+    window::detach();
+    NEED(!menu.active(client) && !menu.buttons && !menu.widget(client,WM_LBUTTONDOWN,0,0));
+    io.BackendPlatformName=nullptr;
+    ImGui::DestroyContext(context);
+    DestroyWindow(client);
 }
 static void mumble() {
     NEED(mumbleName(L"\"C:\\Games\\Gw2-64.exe\" -provider Steam")==L"MumbleLink");
@@ -265,6 +306,6 @@ static void foreignHook(const char* file) {
 }
 int main(int argc,char** argv) {
     NEED(argc==2);
-    layout();chords();mumble();instance();foreignHook(argv[1]);worldDrawing();
+    layout();chords();menuCamera();mumble();instance();foreignHook(argv[1]);worldDrawing();
     std::puts("PASS: table layout, shortcuts, position data, single instance, shared hooks and world drawing states.");
 }

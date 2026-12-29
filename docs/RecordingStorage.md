@@ -62,6 +62,18 @@ python -B tools/TestCheckPanelTravel.py
 python -B tools/CheckPanelTravel.py "$root\frame-audit\panel-vr.tsv" --loads 2 --maps 1
 ```
 
+### Checking camera turns with Settings open
+
+For a separate stationary test with the standalone host, follow the panel procedure above. Use a fresh recording directory and add an empty `menu-turns` file alongside `panels`, `panel-eyes` and `scale-60` before launch. The panel recorder can still save private images. The extra measurement only writes camera data to `menu-turns.tsv`. The player installer includes neither recorder.
+
+Enter a quiet spot, keep the character still and leave the mouse alone. Starting with the first live world pair, the simulator opens Settings, places its pointer over the panel, looks to each side and behind, then returns to center. It stops the sweep after about 20 seconds. Exit the test host before reading the file. Save each recording separately and repeat in the other camera mode.
+
+```powershell
+python -B tools/CheckMenuTurns.py "$root\frame-audit\menu-turns.tsv"
+```
+
+The checker compares the requested headings with the headset samples and the game camera reported through MumbleLink. It checks that the camera passes intermediate headings during each turn, the pointer stays over Settings and character facing and desk direction stay put. The camera can stop sending movement once aligned. Fixed Mode can aim up to eight degrees farther into a turn to cover the approaching edge. The report includes offsets during turns and at rest. It cannot establish how quickly every surface appeared. Use `HostUnit`, `PanePointer` and `Ux` for button and slider events.
+
 ### Checking character depth
 
 A character-select-only run does not have to load a world. For example, use a stationary simulated head and the game-side request `9 2 60` once a preview is visible. The model-only flag above is recommended. Then check the trace and actual pictures separately. The image check needs NumPy and OpenCV.

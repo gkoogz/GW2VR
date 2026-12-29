@@ -2,6 +2,7 @@
 #include "GrLoader.h"
 #include "Hooks.h"
 #include "HostLink.h"
+#include "MenuInput.h"
 #include "Instance.h"
 #include "Log.h"
 #include "Mumble.h"
@@ -346,7 +347,11 @@ void drawFrame(IDXGISwapChain* swap,uint64_t now) {
         std::lock_guard guard(window::inputLock());
         ImGui_ImplWin32_NewFrame();
         auto& io=ImGui::GetIO();
+        POINT hand{};
         if(hostlink::mouseAway)io.MousePos={-FLT_MAX,-FLT_MAX};
+        else if(hostlink::settings.active(s->window) && hostlink::settings.position &&
+                hostlink::settings.position(s->window,hand))
+            io.MousePos={float(hand.x),float(hand.y)};
         s->link.Width=uint32_t(io.DisplaySize.x);
         s->link.Height=uint32_t(io.DisplaySize.y);
         io.FontDefault=s->fonts.select(s->link.Width,s->link.Height,GetDpiForWindow(s->window));

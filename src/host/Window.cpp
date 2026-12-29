@@ -1,4 +1,5 @@
 #include "Window.h"
+#include "MenuInput.h"
 #include "Log.h"
 #include <imgui.h>
 #include <backends/imgui_impl_win32.h>
@@ -39,6 +40,7 @@ Place* find(HWND w) noexcept {
     return nullptr;
 }
 unsigned gameButtons{},ourButtons{}; // who received the press
+bool menuCapture{}; // only return a capture the menu actually took
 unsigned unseen{},released{}; // presses no frame has read yet, and those already over
 bool gameKeys[256]{};
 bool escapeHeld{};
@@ -73,13 +75,15 @@ int button(UINT m,WPARAM wp,bool& down) {
 }
 bool held(int key) { return (GetKeyState(key)&0x8000)!=0; }
 void focusLost() {
+    hostlink::settings.leave();
+    hostlink::settings.buttons=0;
     std::vector<Shortcut> release;
     {
         std::lock_guard guard(lists);
         for(auto& s:shortcuts) if(s.down) { s.down=false; release.push_back(s); }
     }
     { const Calling scope; for(auto& s:release) s.call(s.id.c_str(),true); }
-    if(ourButtons && GetCapture()==window.load()) ReleaseCapture();
+    if(std::exchange(menuCapture,false) && GetCapture()==window.load()) ReleaseCapture();
     gameButtons=ourButtons=0;
     std::memset(gameKeys,0,sizeof gameKeys);
     escapeHeld=false;
@@ -135,7 +139,7 @@ bool escape(UINT m,WPARAM wp) {
 // "grab" asks the caller to take (1) or drop (-1) the capture for presses that
 // start on our windows. Windows sends a message for that, so not in here,
 // where the lock is held.
-bool feed(HWND w,UINT m,WPARAM wp,LPARAM lp,int& grab) {
+bool feed(HWND w,UINT m,WPARAM wp,LPARAM lp,int& grab,bool widgetOnly=false) {
     std::lock_guard guard(inputs);
     if(!ImGui::GetCurrentContext() || !ImGui::GetIO().BackendPlatformName) return false;
     auto& io=ImGui::GetIO();
@@ -148,12 +152,14 @@ bool feed(HWND w,UINT m,WPARAM wp,LPARAM lp,int& grab) {
         const auto press=[&]{io.MouseDown[b]=true;unseen|=bit;released&=~bit;};
         const auto release=[&]{if(unseen&bit) released|=bit;else io.MouseDown[b]=false;};
         if(down) {
-            if(io.WantCaptureMouse && !gameButtons) {
+            if((io.WantCaptureMouse || ourButtons) && !gameButtons) {
                 ourButtons|=bit;
+                hostlink::settings.buttons=ourButtons;
                 press();
-                grab=1;
+                if(!widgetOnly)grab=1;
                 return true;
             }
+            if(widgetOnly)return false;
             gameButtons|=bit;
             press();
             return false;
@@ -161,10 +167,12 @@ bool feed(HWND w,UINT m,WPARAM wp,LPARAM lp,int& grab) {
         // A release goes to whoever got the press.
         if(ourButtons&bit) {
             ourButtons&=~bit;
+            hostlink::settings.buttons=ourButtons;
             release();
             if(!ourButtons) grab=-1;
             return true;
         }
+        if(widgetOnly)return false;
         gameButtons&=~bit;
         release();
         return false;
@@ -191,11 +199,20 @@ bool feed(HWND w,UINT m,WPARAM wp,LPARAM lp,int& grab) {
     }
     return false;
 }
+// The route is only for physical button edges and the wheel. A slider
+// holds its button across its border, but never holds GW2's camera capture.
+bool widget(HWND w,UINT m,WPARAM wp,LPARAM lp) {
+    if(window.load()!=w)return false;
+    int grab=0;
+    const bool ours=feed(w,m,wp,lp,grab,true);
+    if(grab<0 && std::exchange(menuCapture,false) && !gameButtons && GetCapture()==w) ReleaseCapture();
+    return ours;
+}
 bool menu(HWND w,UINT m,WPARAM wp,LPARAM lp) {
     int grab=0;
     const bool ours=feed(w,m,wp,lp,grab);
-    if(grab>0 && !GetCapture()) SetCapture(w);
-    if(grab<0 && !gameButtons && GetCapture()==w) ReleaseCapture();
+    if(grab>0 && !GetCapture()) {SetCapture(w);menuCapture=GetCapture()==w;}
+    if(grab<0 && std::exchange(menuCapture,false) && !gameButtons && GetCapture()==w) ReleaseCapture();
     return ours;
 }
 // Raw mouse input would zoom or turn the camera while the pointer is on our
@@ -215,6 +232,7 @@ LRESULT CALLBACK procedure(HWND w,UINT m,WPARAM wp,LPARAM lp) {
     const bool unicode=place?place->unicode:IsWindowUnicode(w)!=FALSE;
     if(m==WM_NCDESTROY && place) place->window=nullptr; // Windows may use the number again
     if(w!=window.load()) return pass(to,unicode,w,m,wp,lp);
+    if(hostlink::cameraDispatch.take(w,m,wp,lp))return pass(to,unicode,w,m,wp,lp);
     if(m==WM_CLOSE && onClose) onClose();
     if(m==WM_KILLFOCUS || (m==WM_ACTIVATEAPP && !wp)) focusLost();
     std::vector<WNDPROC_CALLBACK> calls;
@@ -235,7 +253,10 @@ LRESULT CALLBACK procedure(HWND w,UINT m,WPARAM wp,LPARAM lp) {
     }
     if(key && (escape(m,wp) || shortcut(m,lp))) return 0;
     if(menu(w,m,wp,lp)) return 0;
-    if(m==WM_INPUT && rawOverMenu(lp)) return unicode?DefWindowProcW(w,m,wp,lp):DefWindowProcA(w,m,wp,lp);
+    // While the two owners coexist, the raw input reader separates real
+    // counts (pointer) from tagged counts (camera) before GW2 uses them.
+    if(m==WM_INPUT && !hostlink::settings.active(w) && rawOverMenu(lp))
+        return unicode?DefWindowProcW(w,m,wp,lp):DefWindowProcA(w,m,wp,lp);
     if(m==WM_DESTROY && onDestroy) onDestroy(); // may detach us. "to" stays valid.
     return pass(to,unicode,w,m,wp,lp);
 }
@@ -252,6 +273,7 @@ void frameButtons() noexcept {
 HWND current() noexcept { return window; }
 void attach(HWND w) noexcept {
     if(!w || window==w) return;
+    hostlink::settings.widget=widget;
     const bool unicode=IsWindowUnicode(w)!=FALSE;
     const auto now=reinterpret_cast<WNDPROC>(unicode?GetWindowLongPtrW(w,GWLP_WNDPROC):GetWindowLongPtrA(w,GWLP_WNDPROC));
     auto* place=find(w);
@@ -285,6 +307,8 @@ void attach(HWND w) noexcept {
 void detach() noexcept {
     const HWND w=window.exchange(nullptr);
     if(!w) return;
+    hostlink::settings.leave();
+    hostlink::settings.buttons=0;
     if(auto* place=find(w)) {
         const bool unicode=place->unicode;
         const auto now=reinterpret_cast<WNDPROC>(unicode?GetWindowLongPtrW(w,GWLP_WNDPROC):GetWindowLongPtrA(w,GWLP_WNDPROC));

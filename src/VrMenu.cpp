@@ -430,7 +430,7 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
         ImGui::TextDisabled("Now: world %u x %u, menus %u x %u",world.width,world.height,v.state.width,v.state.height);
     }
     section("World");
-    out.changed|=slide("World size",s.worldScale,.5f,2.f,"%.2fx","At 1.00x one step of your head is one step in the world. Higher makes the world smaller.");
+    out.changed|=slide("World size",s.worldScale,.5f,2.f,"%.2fx","Increase to make the world feel larger. At 2x a 10 cm lean moves you 5 cm in the game. Camera zoom stays the same.");
     if(v.trueVr) {
         const bool theater=(v.running>=0?v.running:int(s.mode))==int(Mode::Depth);
         auto& depth=theater?s.depthLayout.stereoDepth:s.stereoDepth;
@@ -441,8 +441,11 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
             depth=unsigned(percent);
             out.changed=true;
         }
-        note(theater?"Depth Mode only. 100% matches your headset. Increase for stronger 3D inside the screen.":
-                     "Fixed and Orbit. 100% matches your headset. Higher values add depth and can make the world look smaller.");
+        char summary[192];
+        std::snprintf(summary,sizeof summary,"%s Combined stereo effect %.0f%% of normal. "
+            "Both sliders apply immediately. A larger world reduces the effect. Look past a nearby object to compare.",
+            theater?"Depth Mode.":"Fixed and Orbit.",100.f*WorldStereo::gain(depth)/s.worldScale);
+        note(summary);
         if((v.running>=0 ? v.running : int(s.mode))==int(Mode::Fixed)) {
             out.changed|=check("Match GW2 zoom",s.fullZoom,nullptr);
             note("Scroll out as far as GW2 allows. Turn this off for a closer view with less pop-in on head turns.");
