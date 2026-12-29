@@ -1,4 +1,5 @@
 #include "PortraitStereo.h"
+#include "PanelSurface.h"
 #include <algorithm>
 #include <cmath>
 
@@ -132,7 +133,12 @@ void PortraitStereo::sample(ID3D11DeviceContext* c,unsigned w,unsigned h,Portrai
     c->CSGetShaderResources(0,1,&prior);c->CSGetShaderResources(1,1,&other);
     ID3D11ShaderResourceView* inputs[]{depth.Get(),positions_.Get()};
     ID3D11ShaderResourceView* restore[]{prior.Get(),other.Get()};
-    c->UpdateSubresource(observer_.Get(),0,nullptr,&pose,0,0);
+    // Multiply the off-axis shift about the measured convergence plane.
+    // Apply once, after the physical lean limit, to both axes of both
+    // eyes. The projection at the focus depth stays exactly stationary.
+    constexpr float k=PanelSurface::depthGain;
+    const PortraitView preview{pose.lx*k,pose.ly*k,pose.rx*k,pose.ry*k};
+    c->UpdateSubresource(observer_.Get(),0,nullptr,&preview,0,0);
     ID3D11UnorderedAccessView* outputs[]{eyes_[0].output.Get(),eyes_[1].output.Get()};
     c->CSSetShader(calibrate_.Get(),nullptr,0);
     c->CSSetShaderResources(0,2,inputs);

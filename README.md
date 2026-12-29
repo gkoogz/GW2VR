@@ -1,5 +1,7 @@
 # GW2VR
 
+**0.9.51.21 test build.** [Character select, loading screens and the world map](docs/MapTravel.md) have twice the layer separation. Supported character previews also have twice the stereo depth. Gameplay and HUD depth stay the same.
+
 **0.9.51.20 test build.** Fixed Mode now [zooms out with GW2](docs/Desk.md#camera-position-and-pointer). Under **Interface → Aspect ratio**, use [GW2's own narrower layouts](docs/Interface.md#bring-the-corners-closer) to see chat and the minimap with less head turning. This build also fixes [ground effects flashing on alternate captures](docs/GroundEffects.md) and a brief blank scene when the world map opens. See [Windows and display checks](docs/DisplayCompatibility.md) for the tested configurations and remaining limits.
 
 **0.9.51.19 test build.** [Character select](docs/MapTravel.md) now draws the selected model separately for each eye on supported previews. [Head tracking while mounted](docs/Desk.md#aim-the-game-camera-with-your-head) can recover automatically after a brief coincident turn. The installer linked below is the previous public release.
@@ -63,7 +65,9 @@ In True VR Mode, left drag looks around your character. Right drag steers while 
 
 ## Before playing
 
-This is an independent prototype. It intercepts graphics calls, uses camera and depth data from Good Render and can send camera and steering input to GW2. Review [ArenaNet’s third-party program policy](https://help.guildwars2.com/hc/en-us/articles/360013625034-Policy-Third-Party-Programs) before using it. It has no endorsement from ArenaNet.
+GW2VR runs inside the game process. It reads MumbleLink data, checks the loaded executable's headers and [reads small sections of code](src/host/Hooks.cpp) to manage hooks. Those hooks change how graphics and mouse calls are handled in memory. GW2VR can also send camera and steering input. Good Render supplies camera and depth data and [reads map position and scale from game memory](third_party/good_render/good_render.h). The installer leaves the game executable on disk unchanged.
+
+This is an independent prototype. Review [ArenaNet’s third-party program policy](https://help.guildwars2.com/hc/en-us/articles/360013625034-Policy-Third-Party-Programs) before using it. It has no endorsement from ArenaNet.
 
 GW2 decides what to draw for a single camera. True VR Mode replays available geometry, steers that camera and can retain recent stationary scenery. Distant objects can still disappear and fast effects can be missing or misplaced. A fresh headset pose can use an older world capture. During [map travel](docs/MapTravel.md), the headset holds GW2’s loading artwork while both eyes prepare. The full map and interruptions can still use a panel. Native headset performance, all graphics settings and all maps remain open test cases.
 

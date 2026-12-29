@@ -28,14 +28,19 @@ struct PanelSurface {
         default:return 1;
         }
     }
+    // One strength for the painted layers and the live character.
+    // World stereo, HUD placement and tracked eye positions stay physical.
+    static constexpr float depthGain=2.f;
+
     // Metres at the middle of the sheet. Keep the relief of location-
     // specific pins small even when the user leans away from the seat.
     static constexpr float offset(PanelLayers layers,unsigned pass) noexcept {
         switch(layers) {
-        case PanelLayers::Loading:return pass?-.071f:0.f;
-        case PanelLayers::Map:return pass==2?-.078f:(pass?-.024f:0.f);
+        case PanelLayers::Loading:return pass?depthGain*-.071f:0.f;
+        case PanelLayers::Map:return depthGain*(pass==2?-.078f:(pass?-.024f:0.f));
         case PanelLayers::StereoPortrait:
-        case PanelLayers::Portrait:return pass==0?.145f:pass==1?.098f:pass==2?.052f:pass==3?0.f:-.092f;
+        case PanelLayers::Portrait:
+            return depthGain*(pass==0?.145f:pass==1?.098f:pass==2?.052f:pass==3?0.f:-.092f);
         default:return 0.f;
         }
     }

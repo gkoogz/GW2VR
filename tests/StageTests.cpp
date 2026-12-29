@@ -508,6 +508,11 @@ void test(Gpu& gpu) {
     const float l=center(row(3),2),r=center(row(5),2);
     const float a=center(row(3),1),b=center(row(5),1);
     std::printf("Portrait source px. Red L/R %.2f %.2f, uncovered green L/R %.2f %.2f\n",l,r,a,b);
+    // At the original strength the nearer red plate spanned 10 pixels
+    // of disparity. Keep the feature centred and reveal the far plate
+    // on opposite sides, including on the first frame before tracking.
+    expect(std::abs((l-r)-20.f)<=1.f && std::abs(l+r-w)<1.f,
+           "Preview disparity did not double about its original centre");
     expect(l>w*.5f+2 && r<w*.5f-2 && a>0 && a<w*.5f-10 && b>w*.5f+10,
            "No occlusion change, wrong eye, or wrong focal plane");
     const auto plane=PanelSurface::flat(float(w)/h,3.f,1.80f,0);
@@ -517,7 +522,7 @@ void test(Gpu& gpu) {
     run(true,lean);
     const auto angled=gpu.read(panel.pixels());
     const float ll=center(angled.data()+size_t(3*h+h/2)*w,2),rr=center(angled.data()+size_t(5*h+h/2)*w,2);
-    expect(rr>0 && ll>rr && ll<w*.5f-8 && std::abs((ll-rr)-(l-r))<1.1,"Stereo collapsed during a lean");
+    expect(rr>0 && ll>rr && ll<w*.5f-16 && std::abs((ll-rr)-(l-r))<1.1,"Stereo collapsed during a lean");
     // Rolling the eye line rotates disparity. Eye 0 below the other
     // must expose the bottom side, leaving the near object higher.
     auto low=eye(0,0),high=eye(0,0);
@@ -610,7 +615,40 @@ void test(Gpu& gpu) {
 }
 } // namespace portrait
 
-void testRelief(Gpu& gpu) {
+void testLayerDistances() {
+    using L=PanelLayers;
+    // Absolute measurements independent of the shader's depth formula.
+    // Include a very close panel, where the existing comfort limit applies.
+    const auto check=[](L layers,std::initializer_list<float> offsets){
+        expect(offsets.size()==PanelSurface::passes(layers),"Missing depth layer");
+        for(float distance:{.90f,1.45f,2.f,3.2f}) {
+            const auto hud=PanelSurface::flat(16.f/9.f,3.f,distance,0);
+            unsigned i=0;
+            const float limit=std::min(1.f,distance/1.45f);
+            for(float metres:offsets) {
+                const auto p=PanelSurface::plane(hud,layers,i++);
+                expect(std::abs(p.placed(.5f,.5f).z-distance-limit*metres)<.00001f,"Wrong layer distance");
+                for(float u:{0.f,.5f,1.f})for(float v:{0.f,.5f,1.f}) {
+                    const auto a=hud.placed(u,v),b=p.placed(u,v);
+                    expect(b.z>0 && std::hypot(a.x/a.z-b.x/b.z,a.y/a.z-b.y/b.z)<.00001f,
+                           "Relief moved a control off its game sightline");
+                }
+            }
+            for(bool menu:{false,true}) {
+                const auto hand=PanelSurface::hand(hud,layers,menu);
+                const float at=layers==L::Map && !menu ? -.048f:*(offsets.end()-1);
+                expect(std::abs(hand.placed(.5f,.5f).z-distance-limit*at)<.00001f,
+                       "Pointer ended on a different depth layer");
+            }
+        }
+    };
+    check(L::None,{0});
+    check(L::Loading,{0,-.142f});
+    check(L::Map,{0,-.048f,-.156f});
+    for(auto l:{L::Portrait,L::StereoPortrait})check(l,{.29f,.196f,.104f,0,-.184f});
+}
+
+void testRelief(Gpu& gpu,unsigned w) {
     using L=PanelLayers;
     const auto desk=PanelSurface::flat(1.6f,2.8f,2.f,-.1f);
     const auto corner=desk.placed(1,0);
@@ -623,7 +661,7 @@ void testRelief(Gpu& gpu) {
            !validLayers(L::Loading,GamePanel::Loading,0,100),"Invalid transfer size");
     CurvedScreen compositor;
     expect(compositor.init(gpu.device.Get()),"Sheet shader compilation failed");
-    constexpr unsigned w=640,h=360;
+    constexpr unsigned h=360;
     Target out(gpu,900,600);
     PanelImages book;
     unsigned checked=0;
@@ -631,7 +669,7 @@ void testRelief(Gpu& gpu) {
     for(auto layers:{L::Portrait,L::Loading,L::Map}) {
         const unsigned count=PanelSurface::passes(layers);
         std::vector<uint32_t> paper(size_t(w)*h,0xff141414u),strip;
-        const unsigned x0=312;
+        const unsigned x0=w/2-8;
         unsigned row[5]{};
         for(unsigned pass=0;pass<count;++pass) {
             const auto y0=row[pass]=h/2+26*pass-13*(count-1);
@@ -682,7 +720,7 @@ void testRelief(Gpu& gpu) {
         expect(!book.store(gpu.device.Get(),gpu.ctx.Get(),view.Get(),layers,w-1,h) && !book.view() &&
                book.layers()==L::None,"Bad dimensions reused a stale depth stack");
     }
-    std::printf("Relief: %u samples. Peak measured error %.3f px across %.3f px of relative motion.\n",checked,worst,largest);
+    std::printf("Relief %u x %u: %u samples. Peak measured error %.3f px across %.3f px of relative motion.\n",w,h,checked,worst,largest);
     expect(checked==90 && worst<.6f && largest>2.f,"Depth mismatch or flat stack");
 }
 void testUnpaintedSky(Gpu& gpu) {
@@ -1002,7 +1040,8 @@ int main(int argc,char** argv) try {
     testLogic();
     testCapture(game,headset);
     portrait::test(game);
-    testRelief(headset);
+    testLayerDistances();
+    for(unsigned w:{640u,480u,360u})testRelief(headset,w);
     testUnpaintedSky(headset);
     testPlacement(headset);
     testRoom(headset);
