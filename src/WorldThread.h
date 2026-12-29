@@ -13,6 +13,7 @@
 #include "WorldPace.h"
 #ifdef GW2VR_MOTION_AUDIT
 #include "PairRoom.h"
+#include "RedrawWindow.h"
 #endif
 #include "host/SystemD3D.h"
 #include <atomic>
@@ -39,6 +40,9 @@ struct WorldRequest {
     FrameInfo info{};
     Settings settings{};
     WorldStereo stereo;   // predicted scene eyes and their offsets
+#ifdef GW2VR_MOTION_AUDIT
+    audit::RedrawWindow motion;
+#endif
     HeadRoom room{};
     float periodMs{};
     StereoFraming optics{};
@@ -294,6 +298,13 @@ private:
         struct Release {lab::Eyes& e;~Release(){e.beforeWater=nullptr;}} release{eyes};
         eyes.draw(ctx,out.color.target.Get(),size.width,size.height,eye,i,nullptr,offset,
                   nullptr,nullptr,nullptr,s.worldScale);
+#ifdef GW2VR_MOTION_AUDIT
+        if(audit::motion::captureAlone && audit::motion::emptyEyes.load()>0) {
+            constexpr float clear[]{0,0,0,0};
+            for(auto* image:{&out.color,&out.depth,&out.nearest})ctx->ClearRenderTargetView(image->target.Get(),clear);
+            return;
+        }
+#endif
         if(!warp.store(ctx,eyes.depth(),size,out.depth.target.Get(),out.nearest.target.Get()))
             throw std::runtime_error("Keep world depth");
     }
@@ -330,6 +341,8 @@ private:
         FreshPace fresh;
         audit::PairRoom timing;
         bool extended=false;
+        bool waitScene=false;
+        audit::RedrawWindow lastDraw;
 #endif
         struct Finish {
             ID3D11DeviceContext* c;
@@ -361,6 +374,11 @@ private:
             const auto& q=*latest;
             if(commands.recenter)eyes.recenter();
             if(commands.missing)eyes.missingProjection(commands.screen,commands.lock);
+#ifdef GW2VR_MOTION_AUDIT
+            if(commands.recenter || commands.missing || !q.geometry || !q.prepare || lab::discard) {
+                lastDraw={};waitScene=false;
+            }
+#endif
             auto now=CameraTrack::now();
             if(flying>=0) {
                 BOOL yes{};
@@ -397,7 +415,7 @@ private:
             }
             bool shifted=false;
 #endif
-            const auto turn=WorldPace::turn(now,first,due,wanted && q.tick!=used && flying<0,early,
+            auto turn=WorldPace::turn(now,first,due,wanted && q.tick!=used && flying<0,early,
                 [&] {
                     if(eyes.packetReady())return true;
 #ifdef GW2VR_MOTION_AUDIT
@@ -408,11 +426,28 @@ private:
                     return false;
 #endif
                 });
+#ifdef GW2VR_MOTION_AUDIT
+            // Measure the value of re-drawing a scene between imports.
+            // Keep checking for uploads and service at least one normal
+            // request every 75 ms even if a builder or a map transition stalls.
+            if(turn==WorldPace::Turn::Draw && early && !lab::failed &&
+               drawn>=60 && eyes.canHold() && !eyes.packetReady() &&
+               ((audit::motion::onArrival && now-started<75.) ||
+                (audit::motion::quietWait && audit::motion::overlap &&
+                 lastDraw.mayHold(q.motion,now-started,now-due,q.periodMs,eyes.buildingPacket())))) {
+                if(!waitScene)++audit::motion::suppressed;
+                waitScene=true;
+                turn=WorldPace::Turn::Idle;
+            }
+#endif
             if(turn==WorldPace::Turn::Draw) {
                 const int index=pairs.begin();
                 if(index>=0) {
                     used=q.tick;
 #ifdef GW2VR_MOTION_AUDIT
+                    if(waitScene && !eyes.packetReady())++audit::motion::fallbackRedraws;
+                    waitScene=false;
+                    if(audit::motion::captureAlone && drawn>=60)audit::motion::emptyEyes+=2;
                     const auto previous=eyes.pictureSequence();
                     audit::issuing={now};
 #endif
@@ -426,6 +461,7 @@ private:
 #endif
 #ifdef GW2VR_MOTION_AUDIT
                         audit::issuing[audit::PairIssue::Finalized]=CameraTrack::now();
+                        lastDraw=q.motion;
 #endif
                         ctx->End(done.Get());
 #ifdef GW2VR_MOTION_AUDIT
@@ -542,9 +578,20 @@ private:
         audit::issuing[audit::PairIssue::Prepared]=CameraTrack::now();
 #endif
         const auto tick=GetTickCount64();
-        const bool adaptive=s.adaptiveWorld && eyes.canResolveWorld();
+        bool adaptive=s.adaptiveWorld && eyes.canResolveWorld();
+#ifdef GW2VR_MOTION_AUDIT
+        if(audit::motion::fixedPixels)adaptive=false;
+#endif
         budget.configure(q.output,q.limits,adaptive,q.info.generation,tick,s.leastWorld(),budgetShare(s.level()));
-        images(device,pair,adaptive?budget.world():q.output,q.format);
+        auto size=adaptive?budget.world():q.output;
+#ifdef GW2VR_MOTION_AUDIT
+        if(audit::motion::halfPixels)for(auto& e:size.eye) {
+            e.width=unsigned(std::lround(e.width*.7071067812));
+            e.height=unsigned(std::lround(e.height*.7071067812));
+        }
+        audit::motion::sampledSize=size.eye[0].width;
+#endif
+        images(device,pair,size,q.format);
         pair.room=q.room;pair.serial=serial;pair.generation=q.info.generation;
         pair.requestMs=q.requestMs;pair.leadMs=q.leadMs;
         pair.held=!live;pair.started=now;pair.heading=false;
@@ -554,12 +601,16 @@ private:
         audit::issuing[audit::PairIssue::Images]=CameraTrack::now();
 #endif
         for(unsigned i=0;i<2;++i) {
-            pair.seats[i]=wider(q.stereo.eyes[i]);
+            unsigned view=i;
+#ifdef GW2VR_MOTION_AUDIT
+            if(audit::motion::matchedLight)view=0;
+#endif
+            pair.seats[i]=wider(q.stereo.eyes[view]);
             auto eye=pair.seats[i];
             if(s.lockHeading)pair.heading=eyes.align(eye);
             else if(live)eyes.unlockHeading();
             eyes.lensCover(i,nullptr);
-            draw(device,ctx,eyes,warp,pair,i,eye,q.stereo.offset(i),s);
+            draw(device,ctx,eyes,warp,pair,i,eye,q.stereo.offset(view),s);
 #ifdef GW2VR_MOTION_AUDIT
             audit::issuing[audit::PairIssue::Left+i]=CameraTrack::now();
 #endif

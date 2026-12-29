@@ -42,6 +42,12 @@
 #include <cstring>
 #include <d3dcompiler.h>
 #include <stdexcept>
+#if defined(GW2VR_BAKE_SHADERS) || defined(GW2VR_TEST_SPARSE_LIGHT)
+#include <string>
+#endif
+#if defined(GW2VR_MOTION_AUDIT) && defined(GW2VR_TEST_LIGHT_CARRY)
+#include "LightCarry.h"
+#endif
 #ifdef GW2VR_FIXED_SHADERS
 #include "FixedStereoShaders.h"
 #endif
@@ -176,7 +182,8 @@ private:
 #ifdef GW2VR_TEST_SPARSE_LIGHT
 public:
     // Private LightingCost probe, armed for one offline draw at a time.
-    static constexpr const char* sparseShaderSource() {return code_;}
+    static const char* sparseShaderSource() {return ordinarySource();}
+    static std::string carryShaderSource(bool first) {return lightingSource(first,!first);}
     struct SparseProbe {
         virtual void recovered(ID3D11DeviceContext*,ID3D11ShaderResourceView*,bool,const void*,UINT)=0;
         virtual bool shade(ID3D11DeviceContext*)=0;
@@ -206,6 +213,9 @@ private:
     // One leading program for each of the two programs that light an eye.
     ComPtr<ID3D11PixelShader> opaqueFirstPS_,firstPS_;
     ComPtr<ID3D11DepthStencilView> restDepth_;
+#if defined(GW2VR_MOTION_AUDIT) && defined(GW2VR_TEST_LIGHT_CARRY)
+    audit::motion::LightCarry lightCarry_;
+#endif
     scenery::SceneryLight sceneryLight_;
     ComPtr<ID3D11DepthStencilState> restMark_,restOnly_;
     UINT restW_{},restH_{},restRefused_{};
@@ -251,7 +261,7 @@ public:
     void serialSkyControl(ID3D11Device* device) {
         ComPtr<ID3DBlob> code,errors;
         const D3D_SHADER_MACRO macros[]={{"SERIAL_SKY_CONTROL","1"},{nullptr,nullptr}};
-        auto hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",macros,nullptr,"skySolidity","ps_5_0",
+        auto hr=D3DCompile(ordinarySource(),std::strlen(ordinarySource()),"LitStereo",macros,nullptr,"skySolidity","ps_5_0",
             D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors);
         if(FAILED(hr))throw std::runtime_error(errors?static_cast<const char*>(errors->GetBufferPointer()):"skySolidity");
         check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,
@@ -426,7 +436,17 @@ private:
         PoseCoverage::Mask moved{};
     };
     static_assert(sizeof(Constants)==576);
-    static constexpr char code_[]=R"hlsl(
+    // Only the offline bake and comparison tool assemble alternate
+    // programs. In all other targets these are adjacent string literals,
+    // the original single shader source, with no extra runtime work.
+#if defined(GW2VR_BAKE_SHADERS) || defined(GW2VR_TEST_SPARSE_LIGHT)
+#define GW2VR_LIGHT_SECTION(name) ; static constexpr char name[]=
+    static constexpr char sharedLight_[]=
+#else
+#define GW2VR_LIGHT_SECTION(name)
+    static constexpr char code_[]=
+#endif
+R"hlsl(
 struct Observation { float4 x,y,z,projection; };
 cbuffer Params:register(b0) {
     float4 q;
@@ -3506,8 +3526,12 @@ float4 subpixelCoverage(float2 uv,float z,float v,float3 local) {
     return 0;
 }
 static float4 areaNow=0;
-static float4 halfNow=0; // LIGHT_HALF: residual over the lighting evaluated at this exact receiver
-float4 lightEye(float4 p) {
+)hlsl"
+GW2VR_LIGHT_SECTION(halfDeclaration_)
+R"hlsl(static float4 halfNow=0; // LIGHT_HALF: residual over the lighting evaluated at this exact receiver
+)hlsl"
+GW2VR_LIGHT_SECTION(eyeRay_)
+R"hlsl(float4 lightEye(float4 p) {
     keptNow=0;
     float2 screen=p.xy/targetSize;
     float3 local=float3(lerp(tangents.x,tangents.y,screen.x),lerp(tangents.w,tangents.z,screen.y),-1);
@@ -3521,7 +3545,9 @@ float4 lightEye(float4 p) {
     float3 ray=local+2*cross(q.xyz,cross(q.xyz,local)+q.w*local);
     float2 map=float2(.5,-.5)/lens;
     float d=nativeDepth.Load(int3(int2(p.xy),0));
-    if(!(d>=0 && d<=1)) discard;
+)hlsl"
+GW2VR_LIGHT_SECTION(eyeOrigin_)
+R"hlsl(    if(!(d>=0 && d<=1)) discard;
     // Finished RGB includes particles and other effects which never wrote
     // the opaque depth underneath them. Even an exact depth match cannot
     // assign that color to a surface. Preserve every real eye fragment.
@@ -3715,13 +3741,19 @@ R"hlsl(
 #ifndef LIGHT_HALF
     // Separated opaque colour only. Do not use this for reflections,
     // grazing the lens edge, or the half-size illumination estimates.
-    [branch] if(independent && z>1 && margin>=.035 && (flags&33554432u)!=0) {
+)hlsl"
+GW2VR_LIGHT_SECTION(eyeArea_)
+R"hlsl(    [branch] if(independent && z>1 && margin>=.035 && (flags&33554432u)!=0) {
         areaNow=subpixelCoverage(uv,z,.08/d,local);
         if(areaNow.w>=1) return float4(areaNow.rgb,1);
     }
 #endif
-    if(carry && (independent || matched || rim || sourceZ*zFar<z*1.07 || margin<=0)) {
-        r=receiver(at,d,local,origin+ray*(.08/d));
+)hlsl"
+GW2VR_LIGHT_SECTION(eyeReceiverTest_)
+R"hlsl(    if(carry && (independent || matched || rim || sourceZ*zFar<z*1.07 || margin<=0)) {
+)hlsl"
+GW2VR_LIGHT_SECTION(eyeReceiver_)
+R"hlsl(        r=receiver(at,d,local,origin+ray*(.08/d));
         dx=r.dx;dy=r.dy;
         coarse=(flags&4u)!=0 ? r.coarse : 0;
         if((flags&4u)==0) r.detail=0;
@@ -3739,7 +3771,9 @@ R"hlsl(
             if(all(abs(gradient)<.08)) {
                 dz=gradient;
                 centerZ=z/(1+dot(dz,.5-frac(uv*sourceSize)));
-                matched=agrees(sourceZ,centerZ);
+)hlsl"
+GW2VR_LIGHT_SECTION(eyeFootprint_)
+R"hlsl(                matched=agrees(sourceZ,centerZ);
                 rim=!matched && sourceZ*zFar>centerZ;
             }
         }
@@ -3783,8 +3817,12 @@ R"hlsl(
 #ifdef LIGHT_FIRST
         // Never compile the general search into the leading pass.
         // The second program already draws every unfinished pixel.
-        [branch] if(needsEstimate && then.a<=0) {discard;return 0;}
-#endif
+)hlsl"
+GW2VR_LIGHT_SECTION(eyeDefer_)
+R"hlsl(        [branch] if(needsEstimate && then.a<=0) {discard;return 0;}
+)hlsl"
+GW2VR_LIGHT_SECTION(eyeRecall_)
+R"hlsl(#endif
         // This receiver has exactly one material and one lamp solution.
         // Compute it at most once, before the estimate and history paths
         // diverge. The sparse grid carries no shadow or material colour.
@@ -3798,7 +3836,9 @@ R"hlsl(
             }
         } else if(needsEstimate) {
 #ifndef LIGHT_FIRST
-            float supported;
+)hlsl"
+GW2VR_LIGHT_SECTION(eyeEstimate_)
+R"hlsl(            float supported;
             extension=relight(r,plain,matched,supported);
             [branch] if(independent && (flags&4u)!=0 && dot(r.hit,r.hit)>.0196*zFar*zFar) {
                 float4 limits;
@@ -4022,8 +4062,12 @@ LightFirst ps(float4 p:SV_Position) {
     [branch] if(skyPixel) o.colour.rgb=skyScene(o.colour.rgb);
     o.kept=keptNow;
     if(keepSpare.x>0) o.colour=float4(keptWhy,1);
-    o.depth=1;
-    return o;
+)hlsl"
+GW2VR_LIGHT_SECTION(eyeMark_)
+R"hlsl(    o.depth=1;
+)hlsl"
+GW2VR_LIGHT_SECTION(eyeTail_)
+R"hlsl(    return o;
 }
 #else
 struct LightWhole {float4 colour:SV_Target0;float4 kept:SV_Target1;};
@@ -4042,8 +4086,62 @@ LightWhole ps(float4 p:SV_Position) {
 )hlsl"
 #include "PoseLighting.hlsli"
     ;
+#undef GW2VR_LIGHT_SECTION
+#if defined(GW2VR_BAKE_SHADERS) || defined(GW2VR_TEST_SPARSE_LIGHT)
+    static std::string lightingSource(bool writer,bool reader) {
+        std::string s=sharedLight_;
+        if(writer)s+="static uint why=0;\nRWTexture2D<uint4> savedTap:register(u4);\n";
+        s+=halfDeclaration_;
+        if(reader)s+="Texture2D<uint4> savedTap:register(t124);\n";
+        s+=eyeRay_;
+        if(reader)s+=
+#include "LightCarryReceiver.hlsli"
+            ;
+        else s+=eyeOrigin_;
+        s+=eyeArea_;
+        s+=reader?"    {\n":eyeReceiverTest_;
+        s+=eyeReceiver_;
+        if(reader) {
+            s+=
+#include "LightCarryFootprint.hlsli"
+                ;
+        } else {
+            s+=eyeFootprint_;
+            if(writer)s+=
+#include "LightCarryWrite.hlsli"
+                ;
+            else s+=eyeDefer_;
+            s+=eyeRecall_;
+        }
+        s+=eyeEstimate_;
+        s+=writer?"    o.depth=why ? float(why)/65535. : 1.;\n":eyeMark_;
+        s+=eyeTail_;
+        return s;
+    }
+    static const char* ordinarySource() {
+        static const std::string s=lightingSource(false,false);
+        return s.c_str();
+    }
+#else
+    static constexpr const char* ordinarySource() {return code_;}
+#endif
 #ifdef GW2VR_BAKE_SHADERS
 public:
+    static ComPtr<ID3DBlob> compileCarry(const char* name,const char* target) {
+        const bool first=!std::strcmp(name,"writer");
+        const bool opaque=!std::strcmp(name,"readOpaque");
+        if(!first && !opaque && std::strcmp(name,"read"))throw std::runtime_error("Unknown light carry stage");
+        // The writer is general even before refraction. b0 bit 4096
+        // selects the identical water condition used in the opaque PS.
+        const auto source=lightingSource(first,!first);
+        const D3D_SHADER_MACRO write[]={{"LIGHT_FIRST","1"},{nullptr,nullptr}};
+        const D3D_SHADER_MACRO before[]={{"BEFORE_REFRACTION","1"},{nullptr,nullptr}};
+        ComPtr<ID3DBlob> code,errors;
+        if(FAILED(D3DCompile(source.data(),source.size(),"LightContinuation",first?write:opaque?before:nullptr,
+                       nullptr,"ps",target,D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors)))
+            throw std::runtime_error(errors?static_cast<const char*>(errors->GetBufferPointer()):"Carry shader");
+        return code;
+    }
 #endif
     static ComPtr<ID3DBlob> compile(const char* name,const char* target) {
 #ifdef GW2VR_FIXED_SHADERS
@@ -4060,7 +4158,7 @@ public:
         const bool half=std::strcmp(name,"opaqueHalfPS")==0,generalHalf=std::strcmp(name,"halfPS")==0;
         const bool first=std::strcmp(name,"opaqueFirstPS")==0,generalFirst=std::strcmp(name,"firstPS")==0;
         const bool before=first || std::strcmp(name,"opaquePS")==0;
-        const HRESULT hr=D3DCompile(code_,sizeof(code_)-1,"LitStereo",neutral?batched:half?halves:generalHalf?generalHalves:first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
+        const HRESULT hr=D3DCompile(ordinarySource(),std::strlen(ordinarySource()),"LitStereo",neutral?batched:half?halves:generalHalf?generalHalves:first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
                                    neutral?"measureGain":before || generalFirst || half || generalHalf?"ps":name,target,
                                    D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&err);
         if(FAILED(hr)) throw std::runtime_error(err?static_cast<const char*>(err->GetBufferPointer()):
@@ -6231,6 +6329,9 @@ public:
         const bool fp=target.Format==DXGI_FORMAT_R16G16B16A16_FLOAT;
         if(!fp && target.Format!=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB &&
            target.Format!=DXGI_FORMAT_B8G8R8A8_UNORM_SRGB) return false;
+#if defined(GW2VR_MOTION_AUDIT) && defined(GW2VR_TEST_LIGHT_CARRY)
+        const bool trial=lightCarry_.begin(ctx,w,h,eyeIndex);
+#endif
         UINT mode=0;
         switch(format(frame.world.Get(),f.width,f.height)) {
         case DXGI_FORMAT_R8G8B8A8_UNORM:case DXGI_FORMAT_B8G8R8A8_UNORM:mode=1;break;
@@ -6617,6 +6718,9 @@ public:
             }
         }
         scenery::SceneryLight::Work sceneryWork;
+#if defined(GW2VR_MOTION_AUDIT) && defined(GW2VR_TEST_LIGHT_CARRY)
+        bool carried=false;
+#endif
         if(auto* rest=restFor(rt,leading)) {
 #if defined(GW2VR_TEST_SIBLING_AUDIT) || defined(GW2VR_TEST_SPARSE_LIGHT)
             twoPass=true;
@@ -6637,6 +6741,19 @@ public:
 #ifdef GW2VR_TEST_MIRROR_INPUTS
             ++restDraws;
 #endif
+#if defined(GW2VR_MOTION_AUDIT) && defined(GW2VR_TEST_LIGHT_CARRY)
+            // Both normal shaders and the D16 state must already be
+            // available. Only this arm consumes the transient footprint.
+            // Tagged pose transport still runs in its own later phase.
+            constexpr UINT required=16u|256u|512u|1024u|8192u;
+            if(trial && eyeIndex<2 && carryLight && planes && scatter && dense_ && soften &&
+               !memory && !leave && litCount==1 && activeCover_>=2 && !shadeUnmatched &&
+               !sceneryWork.plan.read() && !sceneryWork.record() &&
+               (data.flags&required)==required && !(data.flags&8u) && before==((data.flags&4096u)!=0))
+                carried=lightCarry_.draw(device_.Get(),ctx,viewport,edgeBlend_.Get(),restOnly_.Get(),
+                                         before?opaquePS_.Get():ps_.Get(),w,h,eyeIndex,before);
+            if(!carried) {
+#endif
             if(sceneryWork.plan.read()) {
                 sceneryLight_.read(ctx,sceneryWork,[&]{shadeEye(ctx);});
             } else {
@@ -6646,9 +6763,15 @@ public:
             ctx->OMSetDepthStencilState(restOnly_.Get(),0);
             ctx->PSSetShader(before?opaquePS_.Get():ps_.Get(),nullptr,0);
             shadeEye(ctx);
+#if defined(GW2VR_MOTION_AUDIT) && defined(GW2VR_TEST_LIGHT_CARRY)
+            }
+#endif
             ctx->OMSetDepthStencilState(nullptr,0);
             ctx->OMSetRenderTargets(1,&rt,nullptr);
         } else {sceneryLight_.invalidate();shadeEye(ctx);}
+#if defined(GW2VR_MOTION_AUDIT) && defined(GW2VR_TEST_LIGHT_CARRY)
+        if(trial && !carried)audit::motion::carryFallback.fetch_add(1,std::memory_order_relaxed);
+#endif
 #ifdef GW2VR_FRAME_AUDIT
         lastLightAction=unsigned(sceneryWork.plan.action);
 #endif

@@ -55,9 +55,12 @@ class SceneOpportunity {
     bool open_{};
 public:
     template<class Head>
-    bool observe(double now,bool live,float period,const Head& head,bool wider=false) noexcept {
+    bool observe(double now,bool live,float period,const Head& head,bool wider=false,bool demand=false) noexcept {
+        // With deliberate redraw suppression the pair rate reflects the
+        // previous admission limit. Don't use that rate to permanently
+        // deny the very frame that could raise it. Keep a safety floor.
         if(!live || !head.active || head.failed || head.ease || !head.serial ||
-           !(period>=4 && period<=50 && head.shown*period>=950 && head.world>=24) ||
+           !(period>=4 && period<=50 && head.shown*period>=950 && head.world>=(demand?16:24)) ||
            !std::isfinite(now)) {
             *this={};
             return false;
@@ -76,7 +79,8 @@ public:
             // extra recording work. Back off below 30 game frames per
             // second, or when the producer already outruns two lanes.
             const double minimum=wider?(open_?24.:28.):(open_?30.:36.);
-            open_=hz>=minimum && hz<(open_?2.:1.8)*head.world && !game.gaps100;
+            const double ratio=demand?(open_?2.65:2.4):(open_?2.:1.8);
+            open_=hz>=minimum && hz<ratio*head.world && !game.gaps100;
         }
         return open_;
     }

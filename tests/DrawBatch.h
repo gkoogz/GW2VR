@@ -1,6 +1,9 @@
 #pragma once
 #include "GeometryStart.h"
 #include "GeometryBudget.h"
+#ifdef GW2VR_TEST_POST_COST
+#include "PostCost.h"
+#endif
 #ifdef GW2VR_MOTION_AUDIT
 #include "MotionCoverage.h"
 #include "UpdateCost.h"
@@ -752,6 +755,9 @@ class DrawBatch {
         Common() {}
     };
     template<class Context> void launch(ID3D11DeviceContext* ctx,Context* reader) {
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope launchCost(PostCost::Launch);
+#endif
         pickup_=Pickup::None;
         if(mappedContext_ && (ownerThread_!=GetCurrentThreadId() || mappedContext_.Get()!=ctx)) return;
         try {
@@ -762,12 +768,27 @@ class DrawBatch {
             if(!mappedContext_) {
                 ownerThread_=GetCurrentThreadId();
                 mappedContext_=ctx;
+#ifdef GW2VR_TEST_POST_COST
+                PostCost::Scope imageCost(PostCost::MapImages);
+#endif
                 materials_.mapReadback(ctx,reader);
             }
             const auto inputs=monotonicMs();
+#ifdef GW2VR_TEST_POST_COST
+            PostCost::Scope inputCost(PostCost::MapInputs);
+#endif
             const bool ready=stageInputs(reader);
+#ifdef GW2VR_TEST_POST_COST
+            inputCost.finish();
+#endif
             const auto retry=monotonicMs();
+#ifdef GW2VR_TEST_POST_COST
+            PostCost::Scope retryCost(PostCost::MapImages);
+#endif
             const bool images=materials_.retryBusy(reader);
+#ifdef GW2VR_TEST_POST_COST
+            retryCost.finish();
+#endif
             inputMs_+=retry-inputs;
             imageMs_+=(inputs-before)+(monotonicMs()-retry);
             if(!images) ++inputEvidence_.textureWait;
@@ -895,6 +916,9 @@ class DrawBatch {
         if(probing_ && probe_.copied && camera_) try {probe_.map(ctx,pool_,*camera_);}
         catch(...) {probe_.draws.clear();}
         const auto textureMapMs=imageMs_+monotonicMs()-readStarted;
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope gatherCost(PostCost::Gather);
+#endif
         batch.reserve(work_.size());
         std::vector<GeometryPages::Slice> slices;
         slices.reserve(work_.size());
@@ -909,7 +933,13 @@ class DrawBatch {
             batch.push_back(std::move(data));
         }
         work_.clear(); depth_.Reset(); fence_.Reset(); camera_.reset();
+#ifdef GW2VR_TEST_POST_COST
+        gatherCost.finish();
+#endif
         if(frame->animation) try {
+#ifdef GW2VR_TEST_POST_COST
+            PostCost::Scope animateCost(PostCost::Animate);
+#endif
             PlayerGeometry::Inputs inputs;
             for(size_t j=0;j<batch.size();++j) {
                 const auto& d=batch[j];
@@ -948,6 +978,10 @@ class DrawBatch {
             copy(*frame,textureCopyMs,geometryCopyMs);
             frame->readMs=monotonicMs()-frame->readAt;
         }
+#endif
+#ifdef GW2VR_TEST_POST_COST
+        // Only the cost of starting the worker on the render owner.
+        PostCost::Scope workerCost(PostCost::Worker);
 #endif
         renderer_=std::thread([this,inOrder=peer_!=nullptr,geometryMapMs,textureMapMs,synchronous,textureCopyMs,geometryCopyMs,
                                copy=std::move(copy),frame=std::move(frame),view=std::move(fullView_)]() mutable {
@@ -1210,6 +1244,9 @@ public:
     // wait here, and only for borrowed memory, never calibration or replay.
     void drainReadback() {
         if(!mappedContext_ || ownerThread_!=GetCurrentThreadId()) return;
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope retireCost(PostCost::Retire);
+#endif
         if(!readersDone_) {
             std::unique_lock lock(readLock_);
             readersFinished_.wait(lock,[this]{ return readersDone_.load(); });
@@ -1228,6 +1265,9 @@ public:
         ++retired_;
     }
     void join(){
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope joinCost(PostCost::Join);
+#endif
         drainReadback();
         if(renderer_.joinable()) renderer_.join();
     }
@@ -1601,6 +1641,9 @@ private:
         return true;
     }
     bool prepareRefresh(ID3D11Device* dev,bool recalibrate,bool learn) {
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope armCost(PostCost::Arm);
+#endif
         learning_=learn;
         if(learn) learnedShapes_=0;
         // Never touch what the worker of the other scene is reading, nor a
@@ -2546,6 +2589,9 @@ public:
         if(delivered_ && mappedContext_ && readersDone_) drainReadback();
         if(!enabled_ || delivered_) return;
         if(!sealed_) {
+#ifdef GW2VR_TEST_POST_COST
+            PostCost::Scope sealCost(PostCost::Seal);
+#endif
             // Colour, geometry and effects get first claim on the pages.
             // Only now fill missing normal inputs while the paired views
             // still belong to this frame, before the same GPU handoff.
@@ -2586,6 +2632,9 @@ public:
                 // Submit once, only after the last shared copies and key
                 // releases. Earlier staging-only fences can race the scene.
                 pickup_=Pickup::AfterBridge;
+#ifdef GW2VR_TEST_POST_COST
+                PostCost::Scope signalCost(PostCost::Signal);
+#endif
                 signal_.arm(ctx);
                 ctx->Flush();
             }
@@ -2597,7 +2646,13 @@ public:
 #ifdef GW2VR_TEST_DELAY
             if(test::sceneDelayMs && sequence_>3 && monotonicMs()-sealedAt_<test::sceneDelayMs)return;
 #endif
+#ifdef GW2VR_TEST_POST_COST
+            PostCost::Scope pollCost(PostCost::Poll);
+#endif
             fenceStatus_=ctx->GetData(fence_.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
+#ifdef GW2VR_TEST_POST_COST
+            pollCost.finish();
+#endif
             if(fenceStatus_==S_OK) launch(ctx,ctx);
         }
     }

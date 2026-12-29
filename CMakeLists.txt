@@ -365,6 +365,15 @@ if(BUILD_TESTING)
     target_compile_options(PrepareAheadTests PRIVATE /W4)
     add_test(NAME PrepareAhead COMMAND PrepareAheadTests)
     set_tests_properties(PrepareAhead PROPERTIES TIMEOUT 30)
+    add_executable(MatCacheTests tests/MatCacheTests.cpp)
+    target_compile_options(MatCacheTests PRIVATE /W4)
+    target_link_libraries(MatCacheTests PRIVATE video)
+    add_test(NAME MatCache COMMAND MatCacheTests)
+    set_tests_properties(MatCache PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
+    add_executable(RedrawWindowTests tests/RedrawWindowTests.cpp)
+    target_include_directories(RedrawWindowTests PRIVATE src)
+    target_compile_options(RedrawWindowTests PRIVATE /W4)
+    add_test(NAME RedrawWindow COMMAND RedrawWindowTests)
     target_compile_definitions(SharedBlocksTests PRIVATE GW2VR_TEST_BLOCK_DELTA GW2VR_TEST_SOURCE_VERSIONS)
     add_test(NAME ResidentFeed COMMAND SharedBlocksTests --resident-feed)
     set_tests_properties(ResidentFeed PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 90)
@@ -1041,7 +1050,29 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     # Explicitly armed 90 Hz display with the player renderer
     # (including the world worker). Never a dependency of the installer.
     add_library(GW2VRMotionHost SHARED EXCLUDE_FROM_ALL ${lab_SOURCES} tests/FakeXR.cpp tests/TextureWrites.cpp)
-    add_dependencies(GW2VRMotionHost FixedStereoShaders)
+    # Keep experimental light shaders out of the release table and build.
+    # Changes to the common shader tree also invalidate this table.
+    add_custom_command(OUTPUT "${fixed_dir}/MotionCarryShaders.h"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${fixed_dir}"
+        COMMAND BakeStereo --carry "${fixed_dir}/MotionCarryShaders.tmp"
+        COMMAND ${CMAKE_COMMAND} -E rename "${fixed_dir}/MotionCarryShaders.tmp" "${fixed_dir}/MotionCarryShaders.h"
+        DEPENDS BakeStereo "${fixed_dir}/FixedStereoShaders.h"
+        VERBATIM)
+    add_custom_target(MotionCarryShaders DEPENDS "${fixed_dir}/MotionCarryShaders.h")
+    add_dependencies(GW2VRMotionHost FixedStereoShaders MotionCarryShaders)
+    target_include_directories(GW2VRMotionHost PRIVATE "${fixed_dir}")
+    target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_LIGHT_CARRY)
+    # Keep producer clocks private to this host. Compile its Present and
+    # extraction callbacks with the same clocks without touching player objects.
+    get_target_property(motion_host_sources GW2VRHost SOURCES)
+    add_library(MotionTimingHost OBJECT EXCLUDE_FROM_ALL ${motion_host_sources})
+    target_compile_definitions(MotionTimingHost PRIVATE IMGUI_IMPL_WIN32_DISABLE_GAMEPAD
+        GW2VR_VERSION="${PROJECT_VERSION}" GW2VR_TEST_POST_COST)
+    target_compile_options(MotionTimingHost PRIVATE /W4)
+    target_link_libraries(MotionTimingHost PUBLIC imgui minhook d3dcompiler user32 bcrypt)
+    target_sources(GW2VRMotionHost PRIVATE src/HudExtract.cpp "${hud_dir}/HudPrograms.h")
+    target_include_directories(GW2VRMotionHost PRIVATE "${hud_dir}")
+    target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_POST_COST GW2VR_TEST_MAT_CACHE)
     target_include_directories(GW2VRMotionHost PRIVATE ${lab_INCLUDE_DIRECTORIES} ${openxr_SOURCE_DIR}/include)
     target_compile_definitions(GW2VRMotionHost PRIVATE ${lab_COMPILE_DEFINITIONS} GW2VR_STANDALONE
         GW2VR_PLAYER_RELEASE GW2VR_MOTION_AUDIT GW2VR_TEST_BLOCK_DELTA GW2VR_TEST_INDEX_PAGES
@@ -1049,7 +1080,7 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
         GW2VR_TEST_DRAW_BINDINGS GW2VR_TEST_SIBLING_AUDIT GW2VR_TEST_SHADE_POOL)
     gw2vr_capture_storage(GW2VRMotionHost frame-audit)
     target_compile_options(GW2VRMotionHost PRIVATE /W4)
-    target_link_libraries(GW2VRMotionHost PRIVATE GW2VRHost PlayerMenu imgui video)
+    target_link_libraries(GW2VRMotionHost PRIVATE MotionTimingHost PlayerMenu imgui video)
     gw2vr_version(GW2VRMotionHost "Motion timing test" GW2VRMotionHost.dll)
     # Our own loader and host, outside the game and without a headset.
     add_library(GW2VRProxyTest SHARED ${loader_sources})

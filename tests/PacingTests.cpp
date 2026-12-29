@@ -205,10 +205,10 @@ bool gamePostTiming() {
 }
 bool sceneOpportunity() {
     vr::SceneOpportunity flow;
-    bool wider=false;
+    bool wider=false,demand=false;
     struct Head {bool active=true,failed=false;unsigned ease{},serial=1;float shown=90,world=40;} h;
     double t=1000;
-    const auto post=[&] {return flow.observe(t,true,1000.f/90,h,wider);};
+    const auto post=[&] {return flow.observe(t,true,1000.f/90,h,wider,demand);};
     const auto window=[&](unsigned frames) {
         for(unsigned i=0;i<frames;++i) {post();t+=2000./frames;}
         ++h.serial;
@@ -234,6 +234,14 @@ bool sceneOpportunity() {
     if(!window(80))return false;
     wider=true;
     if(!window(54) || window(44) || window(52) || !window(64))return false;
+    h.world=20;
+    if(window(74))return false;
+    demand=true;
+    if(post() || !window(74))return false;
+    h.world=15;
+    if(window(74))return false;
+    h.world=20;
+    if(post() || window(114) || !window(74))return false;
     h.ease=1;
     if(post())return false;
     h.ease=0;

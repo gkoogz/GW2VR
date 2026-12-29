@@ -88,6 +88,9 @@ float4 lensVS(uint id:SV_VertexID):SV_Position {
 #include <sstream>
 #include <stdexcept>
 #include <vector>
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+#include "ShaderCache.h"
+#endif
 
 namespace {
 using namespace vr;
@@ -97,6 +100,7 @@ void require(bool ok,const char* reason) {if(!ok) throw std::runtime_error(reaso
 #include "SparseLight.h"
 #include "SparseLightRecover.h"
 #include "ResidualLight.h"
+#include "LightCompletion.h"
 #if __has_include("LightPartition.h")
 #include "LightPartition.h"
 #define GW2VR_COST_HAS_PARTITION
@@ -123,7 +127,7 @@ struct Cost {
     const bool skyCheck=std::getenv("GW2VR_COST_SKY")!=nullptr;
     bool occlusion{},optics{};
 #ifdef GW2VR_TEST_SPARSE_LIGHT
-    bool sparse{},sparseAuto{},sparseRecover{},sparseTaps{},residual{},partition{},sparseFailed{};
+    bool sparse{},sparseAuto{},sparseRecover{},sparseTaps{},residual{},queue{},partition{},sparseFailed{};
 #endif
     std::string save;
     explicit Cost(bool hardware) {
@@ -558,7 +562,8 @@ struct Cost {
                 if(partition)sparseFailed=!light_partition::run(*this,id,count,w,h,scene,eye,layer,fixture);
                 else
 #endif
-                sparseFailed=!residual_light::run(*this,id,count,w,h,scene,eye,layer,fixture);
+                if(std::getenv("GW2VR_COST_COMPLETION"))sparseFailed=!light_completion::run(*this,id,count,w,h,scene,eye,layer,fixture);
+                else sparseFailed=!residual_light::run(*this,id,count,w,h,scene,eye,layer,fixture,queue);
             } else if(sparseRecover) {
                 require(!world && !display && (!!directions==!fixture.n.empty()),"Use original recovered attachments");
                 sparseFailed=!sparse_light::recover::run(*this,id,count,w,h,scene,eye,layer,fixture,stress,sparseTaps);
@@ -833,7 +838,8 @@ int main(int argc,char** argv) try {
 #ifndef GW2VR_COST_HAS_PARTITION
     require(!partition,"Build with the LightPartition harness");
 #endif
-    const bool residual=partition || (argc>start && std::string(argv[start])=="--residual");
+    const bool queue=argc>start && std::string(argv[start])=="--residual-pack";
+    const bool residual=partition || queue || (argc>start && std::string(argv[start])=="--residual");
     const bool sparseTaps=argc>start && std::string(argv[start])=="--sparse-taps";
     const bool sparseRecover=sparseTaps || (argc>start && std::string(argv[start])=="--sparse-recover");
     const bool sparseAuto=residual || sparseRecover || (argc>start && std::string(argv[start])=="--sparse-auto");
@@ -887,12 +893,13 @@ int main(int argc,char** argv) try {
 #ifdef GW2VR_TEST_SPARSE_LIGHT
     if(sparse) {
         require(!optics && !compare && !occlusion && !std::getenv("GW2VR_COST_LENS"),
-                "Use LightingCost [--gpu] --sparse|--sparse-auto|--sparse-recover|--sparse-taps|--residual|--partition repeats pose ...");
+                "Use LightingCost [--gpu] --sparse|--sparse-auto|--sparse-recover|--sparse-taps|--residual|--residual-pack|--partition repeats pose ...");
 #ifdef GW2VR_COST_HAS_PARTITION
         if(partition)light_partition::header();
         else
 #endif
-        if(residual)residual_light::header();
+        if(residual && std::getenv("GW2VR_COST_COMPLETION"))light_completion::header();
+        else if(residual)residual_light::header(queue);
         else if(sparseRecover)sparse_light::recover::header(sparseTaps);
         else sparse_light::header(sparseAuto);
     } else {
@@ -915,7 +922,7 @@ int main(int argc,char** argv) try {
         if(!app) app=std::make_unique<Cost>(hardware);
 #ifdef GW2VR_TEST_SPARSE_LIGHT
         app->sparse=sparse;app->sparseAuto=sparseAuto;app->sparseRecover=sparseRecover;app->sparseTaps=sparseTaps;
-        app->residual=residual;app->partition=partition;
+        app->residual=residual;app->queue=queue;app->partition=partition;
 #endif
         app->level=level;app->save=save;app->occlusion=occlusion;app->optics=optics;
         app->run(pose,repeats,world,display,spaced,compare,combined,allSky);

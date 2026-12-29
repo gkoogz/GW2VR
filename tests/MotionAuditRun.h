@@ -5,6 +5,12 @@
 #include "MotionPose.h"
 #include "PageTraffic.h"
 #include "PrepareAhead.h"
+#ifdef GW2VR_TEST_MAT_CACHE
+#include "MatCache.h"
+#endif
+#ifdef GW2VR_TEST_POST_COST
+#include "PostCost.h"
+#endif
 #include "CameraObservation.h"
 #include "MotionLayers.h"
 #include "MotionCoverage.h"
@@ -49,6 +55,9 @@ inline bool timedOut() noexcept {
 }
 inline void close() noexcept {
     pageTraffic.arm(false);
+#ifdef GW2VR_TEST_MAT_CACHE
+    matCache.arm(false);
+#endif
 #ifdef GW2VR_TEST_SIBLING_AUDIT
     siblingLog.close();
 #endif
@@ -95,6 +104,9 @@ inline bool begin() noexcept {
     pairTotals.head=marker("eager");
     freshPace=marker("ready") || pairTotals.head;
     actorProbe=marker("actors");
+#ifdef GW2VR_TEST_MAT_CACHE
+    matCache.arm(marker("matcache"),marker("matsplit"),marker("matverify"));
+#endif
 #ifdef GW2VR_TEST_DRAW_BINDINGS
     drawBindings.enabled=marker("bindings");
     drawBindings.split=marker("bindsplit");
@@ -124,6 +136,20 @@ inline bool begin() noexcept {
     widerSupply=marker("supply");
     prepareAhead=marker("prep");
     intake.arm(marker("credit"),marker("second"));
+    halfPixels=marker("halfpx");
+    onArrival=marker("newonly");
+    independentPace=marker("freepair");
+    quietWait=marker("quietwait");
+    captureAlone=marker("captureonly");
+    fixedPixels=marker("fixedpx") || halfPixels || onArrival || captureAlone;
+    if((onArrival || halfPixels || captureAlone) && (marker("sight") || marker("camera") ||
+       marker("sibling") || marker("depth") || GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES ||
+       (captureAlone && (onArrival || halfPixels)))) {close();return false;}
+    sampledSize=0;suppressed=0;fallbackRedraws=0;emptyEyes=0;
+#ifdef GW2VR_TEST_LIGHT_CARRY
+    carryLightPilot=marker("carry");
+    matchedLight=marker("matchedlight") && marker("sight") && reference.load()<0;
+#endif
     bcDelta.immutable=bcDelta.unpredicate=marker("keep");
 #ifdef GW2VR_TEST_WRITES
     bcDelta.checkReceipt=marker("receipt") && !switches::compareBlocks.on();
@@ -160,7 +186,17 @@ inline bool begin() noexcept {
     pairTotals.header(stream);
     pageTraffic.header(stream);
     intake.header(stream);
+#ifdef GW2VR_TEST_MAT_CACHE
+    matCache.header(stream);
+#endif
+#ifdef GW2VR_TEST_POST_COST
+    postCost.header(stream);
+#endif
     std::fputs(" prepStarted prepCompleted prepAborted prepUs prepHiddenUs",stream);
+    std::fputs(" workerWidth heldStarts redraws emptyEyes sameView fixedPixels halfPixels newOnly captureOnly freePair quietWait",stream);
+#ifdef GW2VR_TEST_LIGHT_CARRY
+    std::fputs(" clEligible clGeneral clOpaque clFallback clFailed clBytes",stream);
+#endif
     ActorDelta::header(stream);
 #ifdef GW2VR_TEST_DRAW_BINDINGS
     drawBindings.header(stream);
@@ -242,8 +278,22 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     pairTotals.record(stream);
     pageTraffic.record(stream);
     intake.record(stream);
+#ifdef GW2VR_TEST_MAT_CACHE
+    matCache.record(stream);
+#endif
+#ifdef GW2VR_TEST_POST_COST
+    postCost.record(stream);
+#endif
     std::fprintf(stream," %llu %llu %llu %llu %llu",packetPrep.started.load(),
                  packetPrep.completed.load(),packetPrep.aborted.load(),packetPrep.earlyUs.load(),packetPrep.hiddenUs.load());
+    std::fprintf(stream," %u %u %u %u %u %u %u %u %u",sampledSize.load(),suppressed.load(),
+                 fallbackRedraws.load(),emptyEyes.load(),unsigned(matchedLight.load()),unsigned(fixedPixels.load()),
+                 unsigned(halfPixels.load()),unsigned(onArrival.load()),unsigned(captureAlone.load()));
+    std::fprintf(stream," %u %u",unsigned(independentPace.load()),unsigned(quietWait.load()));
+#ifdef GW2VR_TEST_LIGHT_CARRY
+    std::fprintf(stream," %u %u %u %u %u %u",carryEligible.load(),carryGeneral.load(),carryOpaque.load(),
+                 carryFallback.load(),carryFailed.load(),carryBytes.load());
+#endif
     actorDelta.record(stream);
 #ifdef GW2VR_TEST_DRAW_BINDINGS
     drawBindings.record(stream);

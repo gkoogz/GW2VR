@@ -23,6 +23,16 @@ inline std::atomic<bool> fineClock{};
 inline std::atomic<bool> importFirst{};
 inline std::atomic<bool> widerSupply{};
 inline std::atomic<bool> prepareAhead{};
+// Cost controls. Size changes only affect the worker, keeping display and HUD fixed.
+inline std::atomic<bool> fixedPixels{},halfPixels{},onArrival{},captureAlone{},matchedLight{};
+inline std::atomic<bool> independentPace{};
+inline std::atomic<bool> quietWait{};
+inline std::atomic<unsigned> sampledSize{},suppressed{},fallbackRedraws{},emptyEyes{};
+#ifdef GW2VR_TEST_LIGHT_CARRY
+inline std::atomic<bool> carryLightPilot{};
+inline thread_local bool controlEye{};
+inline std::atomic<unsigned> carryEligible{},carryGeneral{},carryOpaque{},carryFallback{},carryFailed{},carryBytes{};
+#endif
 inline std::atomic<unsigned long long> timeGain{}, timeHold{};
 inline std::atomic<unsigned long long> streamRequests{},streamHits{},streamCreateUs{};
 // Measurement only. For one synthetic session draw two known viewpoints
@@ -31,6 +41,7 @@ inline std::atomic<unsigned long long> streamRequests{},streamHits{},streamCreat
 // The second view is reference data, never a warp input to the first.
 inline void setReference(const Eye& left,Eye& right) noexcept {
     using namespace DirectX;
+    if(matchedLight){right=left;return;}
     int k=reference.load();
     if(k<0 || k>=6)return;
     constexpr float shifts[][6]{

@@ -18,29 +18,43 @@
 // still needs its original pixel shader views and constant buffers.
 // Check the actual compiled entry points, including arrays and macros,
 // rather than relying on the register spelling in the source files.
-static void checkLightingBindings(const char* entry,ID3DBlob* code) {
+static void checkLightingBindings(const char* entry,ID3DBlob* code,bool carry=false) {
     using Cache=vr::scenery::SceneryLight;
     Microsoft::WRL::ComPtr<ID3D11ShaderReflection> shader;
     D3D11_SHADER_DESC desc{};
     if(FAILED(D3DReflect(code->GetBufferPointer(),code->GetBufferSize(),IID_PPV_ARGS(&shader))) ||
        FAILED(shader->GetDesc(&desc))) throw std::runtime_error("Cannot inspect eye lighting shader");
+    bool found=false;
     for(UINT i=0;i<desc.BoundResources;++i) {
         D3D11_SHADER_INPUT_BIND_DESC b{};
         if(FAILED(shader->GetResourceBindingDesc(i,&b))) throw std::runtime_error("Missing eye binding");
         const bool view=b.Type==D3D_SIT_TEXTURE || b.Type==D3D_SIT_STRUCTURED ||
                         b.Type==D3D_SIT_BYTEADDRESS || b.Type==D3D_SIT_TBUFFER;
         const bool buffer=b.Type==D3D_SIT_CBUFFER;
+        if(carry) {
+            const bool writer=!std::strcmp(entry,"writer");
+            if(!std::strcmp(b.Name,"savedTap")) {
+                if(found || b.Type!=(writer?D3D_SIT_UAV_RWTYPED:D3D_SIT_TEXTURE) ||
+                   b.BindPoint!=(writer?4u:124u) || b.BindCount!=1 || b.Dimension!=D3D_SRV_DIMENSION_TEXTURE2D ||
+                   b.ReturnType!=D3D_RETURN_TYPE_UINT)throw std::runtime_error("Invalid lighting carry binding");
+                found=true;
+            } else if((!view && !buffer && b.Type!=D3D_SIT_SAMPLER) ||
+                      (view && b.BindPoint<=124 && b.BindPoint+b.BindCount>124))
+                throw std::runtime_error("Unexpected lighting carry resource");
+        }
         if(!view && !buffer) continue;
         const UINT start=view?Cache::firstView:Cache::bufferSlot;
         const UINT count=view?Cache::viewCount:1u;
         if(b.BindPoint<start+count && b.BindPoint+b.BindCount>start)
             throw std::runtime_error(std::string(entry)+"."+b.Name+" overlaps private scenery lighting slots");
     }
+    if(carry && !found)throw std::runtime_error("Missing lighting carry record");
 }
 
 int main(int argc,char** argv) try {
-    if(argc!=2) return 2;
-    std::ofstream out(argv[1],std::ios::binary|std::ios::trunc);
+    const bool carry=argc==3 && !std::strcmp(argv[1],"--carry");
+    if(argc!=2 && !carry) return 2;
+    std::ofstream out(argv[carry?2:1],std::ios::binary|std::ios::trunc);
     out.exceptions(std::ios::badbit|std::ios::failbit);
     out<<"#pragma once\n#include <cstring>\nnamespace vr::baked {\n";
     struct Stage {
@@ -60,8 +74,8 @@ int main(int argc,char** argv) try {
             auto blob=blobs[next++].get();
             if(!blob || !blob->GetBufferSize())
                 throw std::runtime_error(std::string("No bytecode for ")+group+"."+entry);
-            if(!std::strcmp(group,"lighting") && !std::strcmp(profile,"ps_5_0"))
-                checkLightingBindings(entry,blob.Get());
+            if((carry || !std::strcmp(group,"lighting")) && !std::strcmp(profile,"ps_5_0"))
+                checkLightingBindings(entry,blob.Get(),carry);
             out<<"if(!std::strcmp(name,\""<<entry<<"\") && !std::strcmp(profile,\""<<profile<<"\")) {\n"
                   "static constexpr unsigned char bytes[]={\n";
             auto bytes=static_cast<const unsigned char*>(blob->GetBufferPointer());
@@ -75,6 +89,26 @@ int main(int argc,char** argv) try {
         }
         out<<"throw std::runtime_error(\"Missing fixed stereo shader\");}\n";
     };
+    if(carry) {
+        // Keep experimental bytecode out of the release header. A failed
+        // optional compile must never leave a partly usable shader family.
+        try {
+            pass("motionCarry",vr::LitStereo::compileCarry,{{"ps_5_0",{"writer","read","readOpaque"}}});
+            out<<"}\n";
+            out.close();
+            std::printf("Motion carry shaders: %u cached, %u translated.\n",
+                        vr::cache::hits.load(),vr::cache::misses.load());
+        } catch(const std::exception& e) {
+            if(!out.good())throw;
+            std::fprintf(stderr,"Motion carry unavailable, using ordinary lighting: %s\n",e.what());
+            out.close();
+            out.open(argv[2],std::ios::binary|std::ios::trunc);
+            out<<"#pragma once\nnamespace vr::baked {\n"
+                 "inline Microsoft::WRL::ComPtr<ID3DBlob> motionCarry(const char*,const char*) noexcept {return {};}\n}\n";
+            out.close();
+        }
+        return 0;
+    }
     pass("sceneryLight",vr::scenery::SceneryLight::compile,{{"ps_5_0",{"recordScenery","readScenery"}}});
     pass("outline",vr::TargetOutline::compile,{
         {"vs_5_0",{"corner"}},{"ps_5_0",{"draw"}},

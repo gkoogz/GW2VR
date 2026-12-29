@@ -1,0 +1,48 @@
+import unittest
+
+from PostTiming import PARTS, analyze
+
+
+def observations():
+    rows = []
+    for i in range(17):
+        n = i // 8
+        row = dict(s=i*.03, submit=30*i, pcPosts=i, pcSpanUs=30000*i, pcSampled=n,
+                   pcCommandUs=6000*n, pcNestedUs=2000*n, pcSampleSpanUs=31000*n,
+                   pcSampleChargedUs=5000*n, pcDropped=0, coOverflow=0,
+                   scanCount=i, piNewN=i//2)
+        for part in PARTS:
+            row["pc" + part + "Us"] = row["pc" + part + "N"] = 0
+        row.update(pcHudUs=1000*i, pcHudLabelsUs=2000*i, pcHudLabelsN=i,
+                   pcMapInputsUs=1000*i, pcMapInputsN=i)
+        rows.append(row)
+    return rows
+
+
+class PostTest(unittest.TestCase):
+    def test_nested_command_time_already_charged(self):
+        value = analyze(observations(), 0, 1, details=True)
+        self.assertEqual((value["frameMs"], value["hudTotalMs"], value["HudMs"],
+                          value["pickupTotalMs"], value["outsideMs"]), (30, 3, 1, 1, 26))
+        self.assertEqual((value["sampleMs"], value["sampleScopedMs"], value["sampleCommandMs"],
+                          value["sampleNestedMs"], value["sampleOtherMs"]), (31, 5, 6, 2, 20))
+        self.assertEqual(value["HudLabelsN"], 16)
+        self.assertAlmostEqual(value["newIssuedHz"], 8/.48)
+        self.assertEqual(len(value), len({key.lower() for key in value}))
+
+    def test_no_sample_is_not_zero_cost(self):
+        self.assertNotIn("sampleCommandMs", analyze(observations()[:6], 0, 1))
+
+    def test_misleading_intervals_rejected(self):
+        for key, value, error in (("coOverflow", 1, "Partial command"),
+                                  ("pcNestedUs", 11000, "Overlapping"),
+                                  ("pcCommandUs", 53000, "Overlapping"),
+                                  ("pcPosts", 0, "Counter reset")):
+            rows = observations()
+            rows[-1][key] = value
+            with self.subTest(counter=key), self.assertRaisesRegex(ValueError, error):
+                analyze(rows, 0, 1)
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -4,6 +4,9 @@
 #include "Host.h"
 #include "Hooks.h"
 #include "Log.h"
+#ifdef GW2VR_TEST_POST_COST
+#include "../../tests/PostCost.h"
+#endif
 #include <dxgi1_2.h>
 #include <wrl/client.h>
 namespace gw2vr::host {
@@ -19,7 +22,13 @@ HRESULT STDMETHODCALLTYPE present(IDXGISwapChain* swap,UINT sync,UINT flags) {
     if(inside) return original(swap,sync,flags);
     const Inside scope;
     beforePresent(swap,flags);
+#ifdef GW2VR_TEST_POST_COST
+    vr::PostCost::Scope presentCost(vr::PostCost::Present);
+#endif
     const HRESULT hr=original(swap,sync,flags);
+#ifdef GW2VR_TEST_POST_COST
+    presentCost.finish();
+#endif
     afterPresent(swap,hr);
     return hr;
 }
@@ -27,7 +36,13 @@ HRESULT STDMETHODCALLTYPE present1(IDXGISwapChain1* swap,UINT sync,UINT flags,co
     if(inside) return original1(swap,sync,flags,p);
     const Inside scope;
     beforePresent(swap,flags);
+#ifdef GW2VR_TEST_POST_COST
+    vr::PostCost::Scope presentCost(vr::PostCost::Present);
+#endif
     const HRESULT hr=original1(swap,sync,flags,p);
+#ifdef GW2VR_TEST_POST_COST
+    presentCost.finish();
+#endif
     afterPresent(swap,hr);
     return hr;
 }

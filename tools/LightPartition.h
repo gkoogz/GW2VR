@@ -1,0 +1,280 @@
+#pragma once
+#ifndef GW2VR_TEST_SPARSE_LIGHT
+#error "For the offline LightingCost harness only"
+#endif
+
+// --partition repeats pose ...  Split only LIGHT_FIRST, at the *actual*
+// post-recovery D32 value. Keep the original D16 ALWAYS completion mark,
+// EQUAL residual draw, viewport, blend, history, winner and source resources.
+// Both first programs write 1 only on success. An early discard leaves the
+// original residual program to decide. Neither shader can write the other's
+// pixels. The half-grid solver and pose transport are outside this trial.
+namespace light_partition {
+using sparse_light::Target;
+using sparse_light::recover::Upload;
+
+inline size_t where(const std::string& s,const char* text,size_t from) {
+    const auto at=s.find(text,from);
+    if(at==std::string::npos)throw std::runtime_error(std::string("First-light source changed: ")+text);
+    return at;
+}
+inline ID3DBlob* program(bool sky,bool before) {
+    // The recorded-pose harness creates a new device for each input. Only
+    // the process-local, device-independent shader bytecode is reusable.
+    static ComPtr<ID3DBlob> cache[2][2];
+    auto& code=cache[sky][before];
+    if(code)return code.Get();
+    std::string s=LitStereo::sparseShaderSource();
+    const auto eye=where(s,"float4 lightEye(float4 p)",0);
+    constexpr auto sample="float d=nativeDepth.Load(int3(int2(p.xy),0));";
+    const auto start=where(s,sample,eye);
+    const auto entry=where(s,"LightFirst ps(float4 p:",start);
+    const auto load=where(s,"loadSkyCurve();",entry);
+    if(sky) {
+        // Preserve the complete clear-ray logic. A replay hole can be
+        // covered by a source surface, an angular sky or neither.
+        s.insert(load,"if(nativeDepth.Load(int3(int2(p.xy),0))!=0) {discard;return (LightFirst)0;}\n    ");
+        s.replace(start,std::strlen(sample),"const float d=0;");
+    } else {
+        // With holesOnly and separation, a positive d can never run
+        // resolveScene or the d==0 sky branches. Keep water in the general
+        // permutation. In opaque-before-refraction the distant horizon is
+        // the only remaining user of the seven display curve coefficients.
+        if(before) {
+            s.erase(load,std::strlen("loadSkyCurve();"));
+            const auto horizon=where(s,"float3 rgb=skyScene(lerp(",where(s,"float4 distantLight(",0));
+            require(horizon<eye,"unexpected distant-light placement");
+            s.insert(horizon,"loadSkyCurve();\n            ");
+        }
+        const auto d=where(s,sample,where(s,"float4 lightEye(float4 p)",0));
+        const auto body=where(s,"float3 surfacePos=origin+(.08/d)*ray;",d);
+        const auto air=where(s,"if((flags&8u)!=0)",body);
+        const auto behind=where(s,"behindCamera=z<=.01",air);
+        // No aerial tint when holesOnly. Discard at the wrapper boundary
+        // too so the general program never fetches the curve on sky.
+        s.erase(air,behind-air);
+        s.replace(d,body-d,R"hlsl(
+    float d=nativeDepth.Load(int3(int2(p.xy),0));
+    if(!(d>0 && d<=1)) {discard;return 0;}
+    float2 uv=0;
+    float z=0;
+    const bool reconstructed=false;
+    bool behindCamera=false;
+    {
+        )hlsl");
+        if(!before) {
+            const auto wrapper=where(s,"LightFirst ps(float4 p:",0);
+            const auto curve=where(s,"loadSkyCurve();",wrapper);
+            s.insert(curve,"float solidZ=nativeDepth.Load(int3(int2(p.xy),0));\n    "
+                "if(!(solidZ>0 && solidZ<=1)) {discard;return (LightFirst)0;}\n    ");
+        }
+    }
+    const D3D_SHADER_MACRO macros[]={{"BEFORE_REFRACTION","1"},{"LIGHT_FIRST","1"},{nullptr,nullptr}};
+    ComPtr<ID3DBlob> errors;
+    if(FAILED(vr::cache::exact(s.data(),s.size(),"LitStereo",macros+(before?0:1),nullptr,"ps","ps_5_0",
+            D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors)))
+        throw std::runtime_error(errors?static_cast<const char*>(errors->GetBufferPointer()):"Partition PS");
+    return code.Get();
+}
+
+struct Probe final : LitStereo::SparseProbe {
+    ComPtr<ID3D11PixelShader> sky,solid;
+    ComPtr<ID3D11Resource> marks,owners;
+    ID3D11Query* start{},*middle{},*second{},*end{};
+    std::array<uint8_t,576> constants{};
+    bool ready{},split{},capture{},armed{},complete{};
+    UINT path{},calls{};
+    void prepare(ID3D11Device* device) {
+        require(ready,"Missing stock lighting path");
+        auto make=[&](bool clear,ComPtr<ID3D11PixelShader>& ps) {
+            auto* blob=program(clear,(path&1u)!=0);
+            check(device->CreatePixelShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&ps),"Partition PS");
+        };
+        make(true,sky);make(false,solid);
+    }
+    void begin(bool candidate,bool snapshot) {
+        split=candidate;capture=snapshot;armed=complete=false;calls=0;
+    }
+    void recovered(ID3D11DeviceContext*,ID3D11ShaderResourceView* winners,bool,
+                   const void* data,UINT bytes) override {
+        require(data && bytes==constants.size() && winners,"Partition needs dense recovery");
+        UINT flags{};
+        std::memcpy(&flags,static_cast<const uint8_t*>(data)+72,sizeof flags);
+        constexpr UINT needed=16u|256u|512u|1024u|8192u;
+        require((flags&needed)==needed && !(flags&(8u|128u)),"Unexpected partition lighting flags");
+        if(!ready)std::memcpy(constants.data(),data,bytes);
+        else require(!std::memcmp(constants.data(),data,bytes),"Lighting parameters changed during comparison");
+        if(capture)winners->GetResource(owners.ReleaseAndGetAddressOf());
+        armed=true;
+    }
+    bool shade(ID3D11DeviceContext* ctx) noexcept override {
+        if(!armed || calls>=2)return false;
+        if(++calls==1) {
+            if(start)ctx->End(start);
+            if(split) {
+                ctx->PSSetShader(sky.Get(),nullptr,0);
+                ctx->Draw(3,0);
+                if(middle)ctx->End(middle);
+                ctx->PSSetShader(solid.Get(),nullptr,0);
+            } else if(middle)ctx->End(middle);
+            ctx->Draw(3,0);
+        } else {
+            if(second)ctx->End(second);
+            // The renderer has already installed the ordinary residual
+            // program and set EQUAL against the same completion buffer.
+            ctx->Draw(3,0);
+            if(end)ctx->End(end);
+        }
+        return true;
+    }
+    void lit(ID3D11DeviceContext*,ID3D11DepthStencilView* rest,UINT current,bool valid) override {
+        require(valid && armed && calls==2 && rest && (current&128u),"Expected warmed two-pass direct light");
+        require(!ready || path==current,"Lighting path or history changed");
+        path=current;ready=true;armed=false;complete=true;
+        if(capture)rest->GetResource(marks.ReleaseAndGetAddressOf());
+    }
+};
+
+struct Images {
+    std::vector<uint32_t> color,depth,owners;
+    std::vector<uint16_t> marks;
+    template<class Harness>
+    void read(Harness& cost,Target& to,const Probe& probe,UINT w,UINT h) {
+        // All readback and staging is outside timing. In particular D16 is
+        // a shared scratch attachment, so read it before the next draw.
+        color=cost.image(to.color.Get());depth=cost.image(to.z.Get());
+        ComPtr<ID3D11Texture2D> winning,done,stage;
+        check(probe.owners.As(&winning),"Partition winner texture");
+        owners=cost.image(winning.Get());
+        check(probe.marks.As(&done),"Partition completion texture");
+        D3D11_TEXTURE2D_DESC d{};done->GetDesc(&d);
+        require(d.Width==w && d.Height==h && d.Format==DXGI_FORMAT_D16_UNORM && d.MipLevels==1 &&
+            d.ArraySize==1 && d.SampleDesc.Count==1,"Unexpected D16 completion layout");
+        d.Usage=D3D11_USAGE_STAGING;d.BindFlags=d.MiscFlags=0;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        d.Format=DXGI_FORMAT_R16_TYPELESS;
+        check(cost.device->CreateTexture2D(&d,nullptr,&stage),"Partition D16 staging");
+        cost.ctx->CopyResource(stage.Get(),done.Get());
+        cost.finish();
+        marks.resize(size_t(w)*h);
+        D3D11_MAPPED_SUBRESOURCE m{};
+        check(cost.ctx->Map(stage.Get(),0,D3D11_MAP_READ,0,&m),"Partition completion readback");
+        for(UINT y=0;y<h;++y)std::memcpy(marks.data()+size_t(w)*y,
+            static_cast<const uint8_t*>(m.pData)+size_t(y)*m.RowPitch,w*2);
+        cost.ctx->Unmap(stage.Get(),0);
+        require(color.size()==marks.size() && depth.size()==marks.size() && owners.size()==marks.size(),
+                "Partition image size mismatch");
+    }
+};
+
+struct Clocked {double total{},issue{},first{},sky{},second{};};
+inline void header() {
+    std::puts("pose,w,h,clock,samples,path,stock_ms,split_ms,stock_first_ms,sky_ms,solid_ms,"
+              "stock_second_ms,split_second_ms,stock_issue_ms,split_issue_ms,clear_px,invalid_px,"
+              "winner_px,pending_px,bad_marks,bad_rgba,bad_z,bad_winners,bad_repeat,bad_stress");
+}
+
+template<class Harness>
+bool run(Harness& cost,unsigned id,unsigned count,UINT w,UINT h,const Sample& scene,const Eye& eye,
+         LitStereo::Layer layer,const sparse_light::Pixels& base) {
+    require(w && h && count && base.c.size()==size_t(w)*h && base.z.size()==base.c.size() &&
+            (base.n.empty() || base.n.size()==base.c.size()),"Missing partition test attachments");
+    const bool gpu=bool(cost.interval);
+    auto* ctx=cost.ctx.Get();
+    auto& light=cost.candidate;
+    Target a(cost,w,h,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB),b(cost,w,h,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+    Upload source(cost,w,h,base);
+    Probe probe;
+    const auto draw=[&](Target& to,const Upload& input,Probe* hooks) {
+        light.selectCover(0,nullptr);
+        light.sparseProbe=hooks;
+        struct Reset {LitStereo& light;~Reset(){light.sparseProbe=nullptr;}} reset{light};
+        require(light.draw(ctx,to.rt.Get(),w,h,eye,scene,to.readZ.Get(),true,false,true,false,true,
+                to.depth.Get(),true,0,layer,{},{},input.direction.Get()) &&
+                light.denseActive() && (!hooks || hooks->complete),"Partition draw failed");
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    };
+    source.reset(ctx,a);draw(a,source,nullptr); // generate the real half estimates once
+    source.reset(ctx,a);probe.begin(false,false);draw(a,source,&probe);
+    probe.prepare(cost.device.Get());
+    ComPtr<ID3D11Query> between;
+    if(gpu) {
+        const D3D11_QUERY_DESC q{D3D11_QUERY_TIMESTAMP,0};
+        check(cost.device->CreateQuery(&q,&between),"Sky/solid timestamp");
+        probe.start=cost.stamp[1].Get();probe.middle=between.Get();
+        probe.second=cost.stamp[2].Get();probe.end=cost.stamp[3].Get();
+    }
+    Clocked times[2]{};
+    for(UINT r=0;r<count+2;++r)for(UINT arm=0;arm<2;++arm) {
+        const UINT split=arm^(r&1u);
+        auto& to=split?b:a;
+        source.reset(ctx,to);cost.finish();
+        probe.begin(split!=0,false);
+        const auto start=Clock::now();
+        if(gpu){ctx->Begin(cost.interval.Get());ctx->End(cost.stamp[0].Get());}
+        draw(to,source,&probe);
+        if(gpu){ctx->End(cost.stamp[4].Get());ctx->End(cost.interval.Get());}
+        const auto issue=Clock::now();
+        cost.finish();
+        if(r<2)continue;
+        auto& t=times[split];
+        t.issue+=std::chrono::duration<double,std::milli>(issue-start).count();
+        if(gpu) {
+            D3D11_QUERY_DATA_TIMESTAMP_DISJOINT freq{};
+            require(ctx->GetData(cost.interval.Get(),&freq,sizeof freq,0)==S_OK &&
+                    !freq.Disjoint && freq.Frequency,"Invalid partition clock");
+            UINT64 stamp[5]{},mid{};
+            for(UINT j=0;j<5;++j)require(ctx->GetData(cost.stamp[j].Get(),&stamp[j],sizeof(UINT64),0)==S_OK &&
+                            (!j || stamp[j]>=stamp[j-1]),"Missing partition timestamp");
+            require(ctx->GetData(between.Get(),&mid,sizeof mid,0)==S_OK && mid>=stamp[1] && mid<=stamp[2],
+                    "Missing sky timestamp");
+            const double ms=1000./double(freq.Frequency);
+            t.total+=(stamp[4]-stamp[0])*ms;t.first+=(stamp[2]-stamp[1])*ms;
+            t.sky+=(mid-stamp[1])*ms;t.second+=(stamp[3]-stamp[2])*ms;
+        } else t.total+=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
+    }
+    probe.start=probe.middle=probe.second=probe.end=nullptr;
+    const auto capture=[&](Images& out,Target& target,const Upload& input,bool split) {
+        input.reset(ctx,target);probe.begin(split,true);draw(target,input,&probe);
+        out.read(cost,target,probe,w,h);
+    };
+    Images stock,split;
+    capture(stock,a,source,false);capture(split,b,source,true);
+    UINT clear=0,invalid=0,winners=0,pending=0,badMarks=0,badColor=0,badDepth=0,badOwners=0;
+    for(size_t i=0;i<stock.color.size();++i) {
+        require((!stock.marks[i] || stock.marks[i]==65535) && (!split.marks[i] || split.marks[i]==65535),
+                "Nonbinary partition mark");
+        float d;std::memcpy(&d,&stock.depth[i],4);
+        clear+=d==0;invalid+=!(d>=0 && d<=1);winners+=stock.owners[i]!=0;pending+=stock.marks[i]==0;
+        badMarks+=stock.marks[i]!=split.marks[i];badColor+=stock.color[i]!=split.color[i];
+        badDepth+=stock.depth[i]!=split.depth[i];badOwners+=stock.owners[i]!=split.owners[i];
+    }
+    auto differences=[](const Images& x,const Images& y) {
+        UINT n=0;
+        for(size_t i=0;i<x.marks.size();++i)
+            n+=x.marks[i]!=y.marks[i] || x.color[i]!=y.color[i] ||
+               x.depth[i]!=y.depth[i] || x.owners[i]!=y.owners[i];
+        return n;
+    };
+    capture(split,a,source,false);
+    const UINT repeat=differences(stock,split);
+    // Optional guard test only. Perturb a small patch of depth bytes while
+    // holding the previously generated estimates identical in both draws.
+    int stress=-1;
+    if(const char* flag=std::getenv("GW2VR_SPARSE_STRESS");flag && std::strcmp(flag,"0")) {
+        auto edited=base;
+        constexpr uint32_t bits[]{0,0x80000000u,0x3f800000u,0x3f800001u,0xbf800000u,0x7fc00000u,0x7f800000u};
+        for(UINT y=0;y<std::min(h,32u);++y)for(UINT x=0;x<std::min(w,64u);++x)
+            edited.z[size_t(y)*w+x]=bits[(x+y)%std::size(bits)];
+        Upload changed(cost,w,h,edited);
+        capture(stock,a,changed,false);capture(split,b,changed,true);
+        stress=int(differences(stock,split));
+    }
+    const auto& x=times[0];const auto& y=times[1];
+    std::printf("%u,%u,%u,%s,%u,%u,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,"
+        "%u,%u,%u,%u,%u,%u,%u,%u,%u,%d\n",id,w,h,gpu?"gpu":"wall",count,probe.path,
+        x.total/count,y.total/count,gpu?x.first/count:-1.,gpu?y.sky/count:-1.,gpu?(y.first-y.sky)/count:-1.,
+        gpu?x.second/count:-1.,gpu?y.second/count:-1.,x.issue/count,y.issue/count,
+        clear,invalid,winners,pending,badMarks,badColor,badDepth,badOwners,repeat,stress);
+    return !badMarks && !badColor && !badDepth && !badOwners && !repeat && stress<=0;
+}
+} // namespace light_partition

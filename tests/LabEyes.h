@@ -847,6 +847,9 @@ public:
             !panorama && !liveFront && !menuActive_ && (!displays || shown.load()==sequence_) &&
             consumedBatch.load()==sequence_ && sequence_>mapThrough.load();
     }
+#ifdef GW2VR_MOTION_AUDIT
+    bool buildingPacket() const noexcept {return pending_.valid();}
+#endif
     bool packetReady() const {
         return pending_.valid() && pending_.wait_for(std::chrono::seconds(0))==std::future_status::ready;
     }
@@ -1448,9 +1451,21 @@ public:
 #endif
 #ifdef GW2VR_MOTION_AUDIT
         if(index==1)audit::motion::setReference(placed_[0],eye);
+#ifdef GW2VR_TEST_LIGHT_CARRY
+        audit::motion::controlEye=index==0 && audit::motion::matchedLight.load();
+#endif
 #endif
         placed_[index]=eye;
         complete_[index]=clear_=false;
+#ifdef GW2VR_MOTION_AUDIT
+        // Capture-only ceiling. Adopt the ordinary scene, skip the worker's
+        // world passes and retire it on the same two-eye boundary. The host
+        // still publishes a cleared pair and runs the display compositor.
+        if(!displays && audit::motion::captureAlone && audit::motion::emptyEyes.load()>0) {
+            if(index==1 && !replay_)consumedBatch=sequence_;
+            return;
+        }
+#endif
         const bool solid=mode_==solidSurfaces;
         const bool late=mode_ && overlays_ && live_->overlayDraws();
         if(auto* log=ledger::observer;log && log->recording && !replay_)

@@ -1,5 +1,8 @@
 #pragma once
 #include "ConstantReadback.h"
+#ifdef GW2VR_TEST_MAT_CACHE
+#include "MatCache.h"
+#endif
 #ifdef GW2VR_TEST_DRAW_BINDINGS
 #include "DrawBindings.h"
 #endif
@@ -143,6 +146,18 @@ private:
     unsigned capture_{1};
     bool own_{true}; // switches::ownMaterial, read once per capture
     std::vector<Plane> planes_;
+#ifdef GW2VR_TEST_MAT_CACHE
+    friend struct MatCacheFixture;
+    MatRun* matRun_{};
+    // Append-only planes own their SRVs. An index survives vector growth.
+    // Keep the texture interface for SceneColorVersions::illumination.
+    struct KnownLight {
+        size_t plane{};
+        Ptr<ID3D11Texture2D> texture;
+        D3D11_TEXTURE2D_DESC desc{};
+    };
+    KnownLight matLights_[2];
+#endif
     size_t busy_{},recovered_{};
     template<class Context> void tryMap(Context* c,Plane& p) noexcept {
         auto& image=*p.result;
@@ -226,6 +241,9 @@ private:
     unsigned positionPlanes_{},positionLimit_{};
     scenery::PositionEvidence position_;
     void clearTiles() noexcept {
+#ifdef GW2VR_TEST_MAT_CACHE
+        for(auto& light:matLights_)light={};
+#endif
         for(auto& tiles:primaryTiles_) tiles.clear();
         surfaceTiles_.clear();
         positionTiles_.clear();
@@ -449,6 +467,67 @@ private:
         bytes_+=bytes;
         return img;
     }
+#ifdef GW2VR_TEST_MAT_CACHE
+    // Restricted to opaque t13..15. These roles cannot enter the authored
+    // mip cache. The caller still reads the current binding on every draw.
+    std::shared_ptr<TransientImage> repeatedRole(ID3D11DeviceContext* c,ID3D11ShaderResourceView* view,
+                                                 UINT index,bool& viewLight14,bool& viewLight13) {
+        auto& run=*matRun_;
+        ++run.probes;
+        const auto ordinary=[&] {return stage(c,view,index,false,false,viewLight14,viewLight13,false,false);};
+        const auto* known=index==15?nullptr:&matLights_[index-13];
+        std::shared_ptr<TransientImage> image;
+        bool out13=viewLight13,out14=viewLight14;
+        constexpr auto bgra=DXGI_FORMAT_B8G8R8A8_UNORM;
+        if(known) {
+            if(!known->texture || known->plane>=planes_.size())return ordinary();
+            const auto& p=planes_[known->plane];
+            if(!p.light || p.source.Get()!=view || !p.result || p.result->format!=bgra)return ordinary();
+            image=p.result;
+            const auto& d=known->desc;
+            if(index==14)out14=LightPublisher::eligible(index,bgra,d);
+            else out13=(d.BindFlags&D3D11_BIND_RENDER_TARGET) && LightPublisher::viewImage(bgra,d);
+        } else {
+            if(atlasView_.Get()!=view || !atlasImage_)return ordinary();
+            image=atlasImage_;
+        }
+        ++run.hits[index-13];
+        if(run.verify) {
+            // Re-query the live objects and compare the predicted result to
+            // the ordinary implementation *on this draw*. Only the ordinary
+            // path performs any illumination, accounting or copy work here.
+            Ptr<ID3D11ShaderResourceView> bound;
+            c->PSGetShaderResources(index,1,&bound);
+            D3D11_SHADER_RESOURCE_VIEW_DESC srv{};view->GetDesc(&srv);
+            Ptr<ID3D11Resource> source;view->GetResource(&source);
+            Ptr<ID3D11Texture2D> tex;
+            D3D11_TEXTURE2D_DESC d{};
+            if(source && SUCCEEDED(source.As(&tex)))tex->GetDesc(&d);
+            const bool same=bound.Get()==view && tex && srv.ViewDimension==D3D11_SRV_DIMENSION_TEXTURE2D &&
+                (known?(tex==known->texture && srv.Format==bgra && d.MipLevels==1 &&
+                        !std::memcmp(&known->desc,&d,sizeof d)):
+                    (srv.Format==DXGI_FORMAT_R32G32_FLOAT && d.Width==d.Height && d.MipLevels==1 &&
+                     d.BindFlags==D3D11_BIND_SHADER_RESOURCE && d.Usage==D3D11_USAGE_DEFAULT));
+            const auto expected=lightBinds_+size_t(known!=nullptr);
+            auto description=lightDescription_;
+            if(index==14 && !description.Width)description=known->desc;
+            auto result=ordinary();
+            ++run.checked;
+            if(!same || result!=image || out13!=viewLight13 || out14!=viewLight14 ||
+               lightBinds_!=expected || std::memcmp(&description,&lightDescription_,sizeof description))++run.wrong;
+            return result;
+        }
+        if(known) {
+            viewLight13=out13;viewLight14=out14;
+            if(index==14) {
+                if(out14)versions_.illumination(c,known->texture.Get(),known->desc);
+                if(!lightDescription_.Width)lightDescription_=known->desc;
+            }
+            ++lightBinds_;
+        }
+        return image;
+    }
+#endif
     std::shared_ptr<TransientImage> stage(ID3D11DeviceContext* c, ID3D11ShaderResourceView* view,UINT index,
                                           bool diffuse,bool overlay,bool& viewLight14,bool& viewLight13,bool surface,
                                           bool refractive) {
@@ -515,7 +594,15 @@ private:
         if(immutable)
             if(auto cached=immutable_.find(view,160u*1024*1024-bytes_-immutable_.saved())) return cached;
         if(light || d.Usage==D3D11_USAGE_IMMUTABLE)
-            for(auto& p:planes_) if(p.source.Get()==view && (!light || p.light)) return p.result;
+            for(auto& p:planes_) if(p.source.Get()==view && (!light || p.light)) {
+#ifdef GW2VR_TEST_MAT_CACHE
+                // Learn only a successful ordinary reuse. At this point d
+                // is still the original descriptor, before staging changes.
+                if(matRun_ && light && index<15 && !diffuse && !overlay && !surface && !refractive)
+                    matLights_[index-13]={size_t(&p-planes_.data()),tex,d};
+#endif
+                return p.result;
+            }
         if(planes_.size()>=2048) return {};
         UINT level=srv.Texture2D.MostDetailedMip;
         if(d.ArraySize!=1 || d.SampleDesc.Count!=1 || level>=d.MipLevels ||
@@ -1017,6 +1104,9 @@ public:
                 ,const Ptr<ID3D11PixelShader>* checked=nullptr
 #endif
                 ) {
+#ifdef GW2VR_TEST_MAT_CACHE
+        MatRun trial(matRun_,!overlay && !surface && !programsFrom && !intervalLimit_,pending.data);
+#endif
         auto capture=[&](auto& inputs) {
 #ifdef GW2VR_TEST_DRAW_BINDINGS
             if(checked && *checked && !surface && !overlay && !programsFrom) {
@@ -1269,6 +1359,12 @@ public:
                         }
                     }
                 }
+#ifdef GW2VR_TEST_MAT_CACHE
+                if(matRun_ && v && i>=13 && !overlay && !surface && !refractive && !program->needsDiffuse &&
+                   !(program->cubes&(1u<<i)))
+                    data->textures[i]=repeatedRole(c,v.Get(),i,data->viewLight14,data->viewLight13);
+                else
+#endif
                 data->textures[i]=(program->cubes&(1u<<i)) ? cube(c,v.Get()) :
                     stage(c,v.Get(),i,program->needsDiffuse,overlay,data->viewLight14,data->viewLight13,surface,refractive);
                 if(!data->textures[i]) {
@@ -1583,6 +1679,9 @@ public:
         return out.str();
     }
     void restartSurface() {
+#ifdef GW2VR_TEST_MAT_CACHE
+        for(auto& light:matLights_)light={};
+#endif
         versions_.reset();
         // Previous copies stay in the frame budget until the GPU finishes.
         // Do not reuse mutable material views across opaque writes.

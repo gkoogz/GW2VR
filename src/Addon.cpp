@@ -32,6 +32,9 @@
 #include "SessionResources.h"
 #include "TransferBudget.h"
 #include "GamePostTiming.h"
+#ifdef GW2VR_TEST_POST_COST
+#include "PostCost.h"
+#endif
 #include "FocusReport.h"
 #include "CameraTrack.h"
 #include "WalkAnchor.h"
@@ -759,11 +762,12 @@ struct Addon {
         if(auto* graphics=drawsurvey::Graphics::active()) {
             const bool walking=projected && !display.stage && settings.sceneSlots && !display.asleep &&
                 !lab::backgroundGame.load() && labControl.wantsGeometry() && !labControl.mapPaused;
-            bool wider=false;
+            bool wider=false,independent=false;
 #ifdef GW2VR_MOTION_AUDIT
             wider=audit::motion::widerSupply.load();
+            independent=audit::motion::independentPace.load();
 #endif
-            bool allowed=sceneOpportunity.observe(walking?CameraTrack::now():0.,walking,display.displayMs,display.head,wider);
+            bool allowed=sceneOpportunity.observe(walking?CameraTrack::now():0.,walking,display.displayMs,display.head,wider,independent);
 #ifdef GW2VR_MOTION_AUDIT
             allowed=allowed && !audit::motion::spaced.load();
             audit::motion::overlap=allowed;
@@ -1270,8 +1274,14 @@ struct Addon {
         // native pair. Drive capture from readiness and input from display.
         axis::actions.frame(GetTickCount64());
         labControl.pace=scenery::SceneryCadence::rate(settings.sceneryPace);
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope controlClock(PostCost::Control);
+#endif
         labControl.tick(api,inWorld || (xr.capturing() && labControl.walking()),inWorld && display.worldReady,
                         xr.takeRendererChange());
+#ifdef GW2VR_TEST_POST_COST
+        controlClock.finish();
+#endif
         xr.selectGeometry(labControl.wantsGeometry());
         auto& head=labControl.headInput;
         // Ending a capture must release the drag. On an automatic restart
@@ -1787,7 +1797,13 @@ struct Addon {
             if(head.patch(menuProbe.clear)) labControl.steer(api,projected,settings.lockHeading && settings.desk,exclusiveMenu);
         } else if(head.needsPatch() && !concurrent) {
             POINT offset{};
+#ifdef GW2VR_TEST_POST_COST
+            PostCost::Scope patchClock(PostCost::Patch);
+#endif
             const bool clear=xr.bridge.clearOrbitStart(back.Get(),&offset,&head.orbitSites());
+#ifdef GW2VR_TEST_POST_COST
+            patchClock.finish();
+#endif
 #ifdef GW2VR_EYE_AUDIT
             static ULONGLONG nextProbe{};
             if(api->Log && GetTickCount64()>=nextProbe) {
@@ -1841,7 +1857,13 @@ struct Addon {
 #ifdef GW2VR_LAB
         showMenus(current.Get(),back.Get(),swap,projected);
 #endif
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope publishClock(PostCost::Publish);
+#endif
         xr.bridge.publish(back.Get(), x, y,drag,registered,contact,motion,panel);
+#ifdef GW2VR_TEST_POST_COST
+        publishClock.finish();
+#endif
 #ifdef GW2VR_FRAME_AUDIT
         if(packet.depth && motion.nativePair)
             audit::MotionSources::source(sourceMs,sourceTick,xr.bridge.generation(),packet.camera,
@@ -2326,6 +2348,9 @@ gw2vr::Instance instance; // our own host claims it for the whole process
 void world(const good_render::Moment* moment) {
     auto& a = *addon;
     if (!moment) return;
+#ifdef GW2VR_TEST_POST_COST
+    PostCost::Scope worldClock(PostCost::World);
+#endif
 #ifdef GW2VR_FRAME_AUDIT
     audit::PanelAudit::moment(unsigned(moment->moment),moment->map!=nullptr);
 #endif
@@ -2361,7 +2386,13 @@ void world(const good_render::Moment* moment) {
 #ifdef GW2VR_FRAME_AUDIT
         if(audit::MotionSources::enabled())a.viewTiming.sample(*moment,a.xr.bridge.generation(),view);
 #endif
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope observeClock(PostCost::Observe);
+#endif
         a.labControl.observe(*moment,view);
+#ifdef GW2VR_TEST_POST_COST
+        observeClock.finish();
+#endif
         a.measureDrag(*moment);
         if(moment->moment==good_render::MOMENT_WORLD_FINISHED) a.aimAvatar=WalkAvatar::read(*moment);
 #endif
@@ -2374,7 +2405,12 @@ void world(const good_render::Moment* moment) {
 #ifdef GW2VR_RIG
             if(!drawsurvey::graphics().spare.picture() || !a.xr.bridge.coverWorld(*moment))
 #endif
-            a.xr.bridge.onWorld(*moment,view);
+            {
+#ifdef GW2VR_TEST_POST_COST
+                PostCost::Scope bridgeClock(PostCost::Bridge);
+#endif
+                a.xr.bridge.onWorld(*moment,view);
+            }
             a.preparePointer();
 #else
             a.xr.bridge.onWorld(*moment);
@@ -2386,8 +2422,12 @@ void world(const good_render::Moment* moment) {
 #else
         constexpr bool leaveHud=false;
 #endif
-        if(!leaveHud && a.wantsHud() && a.xr.capturing())
+        if(!leaveHud && a.wantsHud() && a.xr.capturing()) {
+#ifdef GW2VR_TEST_POST_COST
+            PostCost::Scope hudClock(PostCost::Hud);
+#endif
             a.hud.observe(*moment,a.xr.bridge,GetTickCount64(),view);
+        }
 #endif
     }
     catch (const std::exception& e) { a.xr.bridge.discardWorld(); a.fail(e.what()); }
@@ -2395,12 +2435,27 @@ void world(const good_render::Moment* moment) {
 void post() {
 #ifdef GW2VR_LAB
     if(drawsurvey::inDraw) return;
+#ifdef GW2VR_TEST_POST_COST
+    postCost.nextPost();
+    PostCost::Scope postClock(PostCost::Post);
+#endif
     addon->panelCapture.finish();
     addon->hud.finish();
 #endif
     // Runs even while the host hides all add-on windows.
+#ifdef GW2VR_TEST_POST_COST
+    PostCost::Scope pulseClock(PostCost::Pulse);
+#endif
     addon->pulse();
-    try { addon->capture(); }
+#ifdef GW2VR_TEST_POST_COST
+    pulseClock.finish();
+#endif
+    try {
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope captureClock(PostCost::Capture);
+#endif
+        addon->capture();
+    }
     catch (const std::exception& e) { addon->fail(e.what()); }
 #ifdef GW2VR_LAB
     addon->nextPanel();

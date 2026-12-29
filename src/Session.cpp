@@ -836,7 +836,8 @@ struct Runtime {
     }
     // Ask for a pair at the pose expected when it will be on display.
     void ask(XrTime when,const Anchor& anchor,const Settings& settings,const FrameInfo& info,
-             const XrView (&poses)[2],bool prepare,bool geometry,bool hold) {
+             const XrView (&poses)[2],bool prepare,bool geometry,bool hold,
+             [[maybe_unused]] const TrackedView* observed=nullptr) {
         asked=true;
         const float refresh=std::clamp(periodMs,4.f,50.f);
         const double requestMs=double(when)*1.e-6;
@@ -866,6 +867,13 @@ struct Runtime {
                                      std::min(poses[0].fov.angleLeft,poses[1].fov.angleLeft),
                                      std::max(poses[0].fov.angleRight,poses[1].fov.angleRight));
         q.output=submitted;q.limits=eyeLimits;q.format=format;
+#ifdef GW2VR_MOTION_AUDIT
+        if(observed && observed->valid && observed->hasFeet && !observed->turn.steering()) {
+            q.motion.eye=q.stereo.eyes[0];q.motion.generation=info.generation;
+            std::copy_n(observed->feet,3,q.motion.feet);
+            q.motion.desk=observed->desk;q.motion.tracked=true;
+        }
+#endif
         world->post(std::move(q));
     }
     bool warpEye(ID3D11RenderTargetView* rt,unsigned w,unsigned h,unsigned i,const Eye& eye,bool orbitMotion) {
@@ -899,7 +907,7 @@ struct Runtime {
             pairTurn={};
             return Views::LostTracking;
         }
-        ask(when,anchor,settings,frame.info,poses,true,true,stage.room<1);
+        ask(when,anchor,settings,frame.info,poses,true,true,stage.room<1,&tracked);
         const auto now=GetTickCount64();
         // The pair from before Depth Mode is still at hand. It may be minutes old.
         const bool live=current() && !pair->held && pair->started>parkedAt && pair->serial>=liveSince && worldState.live && worldState.serial>=liveSince &&

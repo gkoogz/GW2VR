@@ -117,7 +117,7 @@ struct Trace {
         )hlsl");
         const D3D_SHADER_MACRO before[]={{"BEFORE_REFRACTION","1"},{nullptr,nullptr}};
         ComPtr<ID3DBlob> code,error;
-        if(FAILED(D3DCompile(text.data(),text.size(),"Measured joins",opaque?before:nullptr,nullptr,"ps","ps_5_0",
+        if(FAILED(vr::cache::exact(text.data(),text.size(),"Measured joins",opaque?before:nullptr,nullptr,"ps","ps_5_0",
                              D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error)))
             throw std::runtime_error(error?static_cast<const char*>(error->GetBufferPointer()):"Tap shader");
         check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&program),"Join trace PS");

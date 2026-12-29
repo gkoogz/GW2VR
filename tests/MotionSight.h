@@ -95,7 +95,10 @@ struct Sight {
             for(auto value:p.orientation) std::fprintf(out,"%.9g ",value);
             std::fprintf(out,"%.9g %.9g %.9g %.9g\n",p.left,p.right,p.down,p.up);
         };
-        bool ok=std::fprintf(out,"GW2STEREO 1 %u %.6f\n",unsigned(pair.format),seconds)>0;
+        // A matched control and a trial are deliberately co-located.
+        // Use distinct magic so stereo tools cannot count them by accident.
+        bool ok=std::fprintf(out,"%s 1 %u %.6f\n",matchedLight.load()?"GW2MATCH":"GW2STEREO",
+                             unsigned(pair.format),seconds)>0;
         for(unsigned i=0;i<2 && ok;++i) {
             const auto& side=pair.eye[i];const auto size=pair.size.eye[i];
             auto p=pair.seat.placed[i];const auto& lens=pair.seats[i];

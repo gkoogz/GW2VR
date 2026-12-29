@@ -3,6 +3,9 @@
 #include <chrono>
 #include "HudLabels.h"
 #include "HudPrograms.h"
+#ifdef GW2VR_TEST_POST_COST
+#include "../tests/PostCost.h"
+#endif
 #include <algorithm>
 #include <cmath>
 
@@ -139,6 +142,9 @@ bool HudExtract::resize(unsigned w,unsigned h) {
 }
 
 void HudExtract::collect(uint64_t now) {
+#ifdef GW2VR_TEST_POST_COST
+    PostCost::Scope collectCost(PostCost::HudCollect);
+#endif
     if(latest_.layout && !latest_.layout->current(now,generation_))latest_={};
     Slot* order[]{&slots_[0],&slots_[1],&slots_[2]};
     std::sort(std::begin(order),std::end(order),[](const Slot* a,const Slot* b){
@@ -154,7 +160,13 @@ void HudExtract::collect(uint64_t now) {
             s.pending=false;continue;
         }
         D3D11_MAPPED_SUBRESOURCE result{};
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope readCost(PostCost::HudRead);
+#endif
         const HRESULT hr=ctx_->Map(s.read.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&result);
+#ifdef GW2VR_TEST_POST_COST
+        readCost.finish();
+#endif
         if(hr==DXGI_ERROR_WAS_STILL_DRAWING) continue;
         s.pending=false;
         if(FAILED(hr))continue;
@@ -167,10 +179,16 @@ void HudExtract::collect(uint64_t now) {
         // The two staging resources form a single frame. A busy quad
         // readback must not publish an empty, detached name layer.
         HudQuadBatch::Rejects rejects{};
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope quadCost(PostCost::HudQuads);
+#endif
         if(!s.quads.decode(ctx_.Get(),width_,height_,labels,&rejects)){
             s.pending=true;
             continue;
         }
+#ifdef GW2VR_TEST_POST_COST
+        quadCost.finish();
+#endif
         for(size_t i=0;i<rejects.size();++i)counts_.rejects[i]+=rejects[i];
         counts_.overLimit+=s.quads.over;counts_.lateNames+=s.quads.late;
         for(const auto& q:labels){
@@ -185,7 +203,13 @@ void HudExtract::collect(uint64_t now) {
         // layout is ever revised as another worker finishes a later frame.
         const auto view=s.view ? s.view->apply(s.layout->camera):DrawCamera::Result::Unavailable;
         s.layout->viewKnown=view!=DrawCamera::Result::Unavailable;
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope labelCost(PostCost::HudLabels);
+#endif
         if(HudLabels::separate(*s.layout,cells,pitch,latest_.layout.get(),labels,names)) {
+#ifdef GW2VR_TEST_POST_COST
+            labelCost.finish();
+#endif
             counts_.matchedViews+=view!=DrawCamera::Result::Unavailable;
             counts_.correctedViews+=view==DrawCamera::Result::Corrected;
             counts_.registeredViews+=s.layout->registered;
@@ -260,6 +284,9 @@ void HudExtract::collect(uint64_t now) {
             counts_.withLabels+=n>0;
             counts_.mostLabels=std::max(n,counts_.mostLabels);
         } else {
+#ifdef GW2VR_TEST_POST_COST
+            labelCost.finish();
+#endif
             ++counts_.rejected;
             // A full-frame difference can be a map, a fade, or a change
             // of scene colour space. Never place it on the desk.
@@ -305,6 +332,9 @@ void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint6
 
 bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11ShaderResourceView* mask,
                         const Bridge& bridge,uint64_t now) noexcept try {
+#ifdef GW2VR_TEST_POST_COST
+    PostCost::Scope submitCost(PostCost::HudSubmit);
+#endif
     auto* bg=bridge.pendingWorld();
     const auto view=bridge.pickSource();
     if(!bg || !output || !view.depth || !view.lens.valid() || !initialize(c))return false;
@@ -378,6 +408,9 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
         ID3D11Buffer* buffers[]{constants_.Get(),native_.compass()};
         c->CSSetConstantBuffers(0,2,buffers);
         c->CSSetSamplers(0,1,linear_.GetAddressOf());
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope dispatchCost(PostCost::HudDispatch);
+#endif
         c->Dispatch((width_+63)/64,(height_+63)/64,1); // 16 blocks of 4 pixels
     }
     provenAt_^=1;provenValid_=true;provenTime_=now;

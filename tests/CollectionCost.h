@@ -6,6 +6,9 @@
 #include <atomic>
 #include <chrono>
 #include <cstdio>
+#ifdef GW2VR_TEST_POST_COST
+#include "PostCost.h"
+#endif
 
 namespace vr::audit {
 // CPU time on the producer between the Command boundaries only. Idle,
@@ -56,6 +59,9 @@ public:
             w.inside=true;
             pickup_=w.ns[Pickup];
             start(phase);
+#ifdef GW2VR_TEST_POST_COST
+            PostCost::beginCommand();
+#endif
         }
         void start(Kind kind) noexcept {
             if(!window_.inside)return;
@@ -68,6 +74,9 @@ public:
             auto& w=window_;
             auto elapsed=now()-begin_;
             if(kind_<=Color) {
+#ifdef GW2VR_TEST_POST_COST
+                PostCost::endCommand(elapsed);
+#endif
                 // Pickup can run from a draw of the next scene, whether
                 // or not it is in the same phase as the sealed packet.
                 elapsed-=w.ns[Pickup]-pickup_;
