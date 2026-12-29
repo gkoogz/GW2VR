@@ -44,11 +44,11 @@ bool valid(const Snapshot& s) {
     if (!s.vs || s.vs->code.empty() || s.vs->code.size() > 256*1024 ||
         !s.stride || s.stride > 256 || s.vb.empty() || s.vb.size() > 2*1024*1024 ||
         s.vb.size() % s.stride || s.cb.empty() || s.cb.size() % 16 || s.cb.size() > 65536 ||
-        s.indices.empty() || s.indices.size()>192000 || s.indices.size() % 3 ||
+        s.triangles().empty() || s.triangles().size()>192000 || s.triangles().size() % 3 ||
         s.layout.empty() || s.layout.size() > 32 || !CalibrationCache::validStreams(s) ||
-        s.instanceCount>maxExpandedPerDraw/s.indices.size())
+        s.instanceCount>maxExpandedPerDraw/s.triangles().size())
         return false;
-    return *std::max_element(s.indices.begin(), s.indices.end()) < s.vb.size() / s.stride;
+    return *std::max_element(s.triangles().begin(), s.triangles().end()) < s.vb.size() / s.stride;
 }
 
 struct ReplayError {};
@@ -157,14 +157,14 @@ struct Device {
         check(gpu->CreateVertexShader(vs.data(), vs.size(), nullptr, &shader));
         ComPtr<ID3D11InputLayout> layout;
         check(VertexInput::create(gpu.Get(),s,&layout));
-        indexCount = UINT(s.indices.size());
+        indexCount = UINT(s.triangles().size());
         instanceCount = s.instanceCount;
         instanced = !s.instances.empty();
         count = indexCount*instanceCount; // validated before multiplication
         const auto vb = buffer(D3D11_BIND_VERTEX_BUFFER, UINT(s.vb.size()), s.vb.data());
         Buffer instances;
         if(instanced) instances=buffer(D3D11_BIND_VERTEX_BUFFER, UINT(s.instances.size()), s.instances.data());
-        const auto ib = buffer(D3D11_BIND_INDEX_BUFFER, indexCount * 4, s.indices.data());
+        const auto ib = buffer(D3D11_BIND_INDEX_BUFFER, indexCount * 4, s.triangles().data());
         const auto cb = buffer(D3D11_BIND_CONSTANT_BUFFER, UINT(s.cb.size()), s.cb.data());
         const UINT offsets[2]{},strides[2]{s.stride,s.instanceStride};
         ID3D11Buffer* inputs[]{vb.Get(),instances.Get()};
@@ -635,8 +635,8 @@ static std::string replayBatch(const std::vector<Snapshot>& batch,SurfaceMesh* m
     std::vector<Candidate> hidden;
     for (size_t i=0; i<batch.size(); ++i) {
         const auto& s = batch[i];
-        if (i >= 1200 || !valid(s) || s.indices.size()*s.instanceCount>remaining) { ++result.invalid; continue; }
-        const UINT expanded=UINT(s.indices.size())*s.instanceCount;
+        if (i >= 1200 || !valid(s) || s.triangles().size()*s.instanceCount>remaining) { ++result.invalid; continue; }
+        const UINT expanded=UINT(s.triangles().size())*s.instanceCount;
         remaining -= expanded;
         const auto& code = s.vs->code;
         auto& stored=linkage[s.vs.get()];
@@ -903,8 +903,8 @@ bool finitePoint(SurfacePoint p) {
     return std::isfinite(p.x) && std::isfinite(p.y) && std::isfinite(p.z);
 }
 bool rawPoint(const Snapshot& s,size_t i,SurfacePoint& p) {
-    if(i>=s.indices.size() || s.stride!=36 || s.indices[i]>=s.vb.size()/s.stride) return false;
-    std::memcpy(&p,s.vb.data()+size_t(s.indices[i])*s.stride,sizeof(p));
+    if(i>=s.triangles().size() || s.stride!=36 || s.triangles()[i]>=s.vb.size()/s.stride) return false;
+    std::memcpy(&p,s.vb.data()+size_t(s.triangles()[i])*s.stride,sizeof(p));
     return finitePoint(p);
 }
 bool shadowPoint(const Position& v,SurfacePoint& p) {
@@ -917,12 +917,12 @@ std::vector<Position> project(Device& gpu,const Snapshot& s) {
     catch(const ReplayError&) { return {}; }
 }
 void match(Device& gpu,LightTile& tile,const Snapshot& light,const Snapshot& scene,const ClipSource& src) {
-    if(!src.valid() || light.indices.empty() || light.indices!=scene.indices ||
+    if(!src.valid() || light.triangles().empty() || light.triangles()!=scene.triangles() ||
        light.stride!=scene.stride || light.instanceCount!=1 || scene.instanceCount!=1 ||
        !light.instances.empty() || !scene.instances.empty() || light.extendedShadow) return;
     ++tile.pairs;
     const auto view=project(gpu,scene);
-    if(view.size()!=scene.indices.size()) {++tile.bad;return;}
+    if(view.size()!=scene.triangles().size()) {++tile.bad;return;}
     const auto vertices=project(gpu,light);
     bool canUse=vertices.size()==view.size(),canRead=light.stride==36;
     shadow::Group shader,raw;
@@ -968,7 +968,7 @@ struct Family {
     bool reused{},examined{},complete{};
     const Snapshot* stream{};
     bool sameStream(const Snapshot& s) const {
-        return stream && s.stride==stream->stride && s.indices==stream->indices;
+        return stream && s.stride==stream->stride && s.triangles()==stream->triangles();
     }
     bool has(const Placement& p) const {
         return std::any_of(placements.begin(),placements.end(),[&](const auto& q){return closePlacement(p,q);});
@@ -982,7 +982,7 @@ struct Family {
             const auto& src=part->source;
             if(!sameStream(s) || !src.valid() || s.instanceCount>maxCopies-placements.size()) return false;
             const auto vertices=project(gpu,s);
-            const auto n=s.indices.size();
+            const auto n=s.triangles().size();
             if(!n || vertices.size()!=n*s.instanceCount) return false;
             for(UINT k=0;k<s.instanceCount;++k) {
                 Placement p;
@@ -1006,7 +1006,7 @@ bool qualify(Device& gpu,LightSource& light,const Snapshot& s,const Family& fami
     if(!light.fit.valid || !family.cameraCopies || !s.vs || s.instances.size()>8*1024*1024 ||
        s.instanceCount>maxCopies || !family.sameStream(s)) return false;
     const auto v=project(gpu,s);
-    const auto n=s.indices.size();
+    const auto n=s.triangles().size();
     if(!n || v.size()!=n*s.instanceCount) return false;
     for(UINT k=0;k<s.instanceCount;++k) {
         Placement p;
@@ -1032,9 +1032,9 @@ constexpr size_t baselineCorners=1800000,expandedCorners=5400000;
 void surveyPlacement(std::ostringstream& log, Device& gpu, const CapturedBatch& frame,
                      const Snapshot& s, const LightSource& light) {
     const auto a=WalkAnchor{}.measure(frame.camera,frame.avatar);
-    if(!a.valid || !light.calibrated(s,false) || !s.instanceCount || s.indices.empty()) return;
+    if(!a.valid || !light.calibrated(s,false) || !s.instanceCount || s.triangles().empty()) return;
     const auto v=project(gpu,s);
-    const auto n=s.indices.size();
+    const auto n=s.triangles().size();
     if(v.size()!=n*s.instanceCount) return;
     const auto& t=a.local;
     for(UINT k=0;k<s.instanceCount;++k) {
@@ -1067,7 +1067,7 @@ struct OutputStats {
     void record(const Snapshot& s,const Emission& e) {
         ++draws;
         attempts+=s.instanceCount; added+=e.copies;
-        triangles+=e.copies*(s.indices.size()/3);
+        triangles+=e.copies*(s.triangles().size()/3);
         duplicate+=e.duplicates; invalid+=e.invalid; limit+=e.limited;
         shader+=e.unverified; camera+=e.noCamera; failed+=e.failed; single+=e.single;
     }
@@ -1082,7 +1082,7 @@ struct OutputStats {
 Emission emitShadow(Device& gpu,const Snapshot& s,const LightSource& source,bool raw,Family& family,
                     ShadowSurface& out,size_t limit) {
     Emission result;
-    const auto n=s.indices.size();
+    const auto n=s.triangles().size();
     if(!n || n%3 || n>192000 || !s.instanceCount || !family.sameStream(s)) {
         result.failed=s.instanceCount;return result;
     }
@@ -1146,9 +1146,9 @@ std::string calibrateShadows(CapturedBatch& frame) {
             f.reused|=!tile.seen.insert(s.shadowId).second || !s.instances.empty();
             tile.draws.push_back(&s);
         }
-        auto hint=[](const Snapshot* s){return s->stride==36 && (s->indices.size()==33375 || s->indices.size()==4206);};
+        auto hint=[](const Snapshot* s){return s->stride==36 && (s->triangles().size()==33375 || s->triangles().size()==4206);};
         auto extraHint=[](const Snapshot* s) {
-            const auto n=s->indices.size();
+            const auto n=s->triangles().size();
             return n==28446 || n==25170 || n==14268 || n==1440;
         };
         std::ostringstream log;
@@ -1199,7 +1199,7 @@ std::string calibrateShadows(CapturedBatch& frame) {
         const size_t limit=frame.expandedShadow ? expandedCorners : baselineCorners;
         std::unordered_set<const Snapshot*> attempted;
         auto facade=[](const Snapshot* s) {
-            const auto n=s->indices.size();
+            const auto n=s->triangles().size();
             return n==5184 || n==1302 || n==16734 || n==2394 || n==2055;
         };
         // First give each previously unseen baseline stream a chance. Then
@@ -1219,7 +1219,7 @@ std::string calibrateShadows(CapturedBatch& frame) {
 #endif
             auto record=[&](const Emission& e) {
                 byTile[id].record(*s,e);
-                if(focus) byCount[s->indices.size()].record(*s,e);
+                if(focus) byCount[s->triangles().size()].record(*s,e);
             };
             Emission result;
             if(f.cameraDraws && !f.reused) {
@@ -1247,7 +1247,7 @@ std::string calibrateShadows(CapturedBatch& frame) {
             if(f.cameraDraws) distinct+=result.copies;
             if(!s->instances.empty()) instanced+=result.copies;
             if(s->extendedShadow) extended+=result.copies;
-            if(extraHint(s) && !frame.expandedShadow) log<<"\nShadow placement | indices "<<s->indices.size()<<" | tile "<<id
+            if(extraHint(s) && !frame.expandedShadow) log<<"\nShadow placement | indices "<<s->triangles().size()<<" | tile "<<id
                 <<" | camera copies "<<f.cameraCopies<<" | added "<<result.copies
                 <<" | duplicates "<<result.duplicates<<" | supported "<<supported;
             if(!result.copies) {missing+=!result.duplicates;continue;}
@@ -1255,7 +1255,7 @@ std::string calibrateShadows(CapturedBatch& frame) {
                 if(f.placements.size()==result.copies) ++landmarks;
                 size_t rear=0;
                 for(size_t i=old;i<out.points.size();++i) rear+=out.points[i].z<0;
-                log<<"\nShadow candidate | indices "<<s->indices.size()<<" | tile "<<id<<" | rear vertices "<<rear;
+                log<<"\nShadow candidate | indices "<<s->triangles().size()<<" | tile "<<id<<" | rear vertices "<<rear;
             }
         }
         if(!out.baselineCorners) out.baselineCorners=out.points.size();

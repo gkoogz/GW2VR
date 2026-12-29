@@ -15,7 +15,10 @@
 namespace vr::audit {
 struct Run {
     using Clock=std::chrono::steady_clock;
-#ifdef GW2VR_FRAME_AUDIT
+#ifdef GW2VR_MOTION_AUDIT
+    static constexpr unsigned hz=90;
+    static constexpr unsigned extent=3036;
+#elif defined(GW2VR_FRAME_AUDIT)
     static constexpr unsigned hz=80;
     static constexpr unsigned extent=2480;
 #elif defined(GW2VR_BOUNDED_STUDY)
@@ -24,7 +27,9 @@ struct Run {
     static constexpr unsigned hz=30;
 #endif
     static constexpr auto interval=std::chrono::nanoseconds((1'000'000'000LL+hz-1)/hz);
-#ifdef GW2VR_BOUNDED_STUDY
+#ifdef GW2VR_MOTION_AUDIT
+    static constexpr auto maximum=std::chrono::seconds(55);
+#elif defined(GW2VR_BOUNDED_STUDY)
     static constexpr auto maximum=std::chrono::seconds(32);
 #else
     static constexpr auto maximum=std::chrono::seconds(105);

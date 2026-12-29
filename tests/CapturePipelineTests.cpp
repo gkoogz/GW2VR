@@ -477,12 +477,13 @@ void overlap() {
 // frames, as in the real game with room on the card: one lane, two lanes
 // two game frames apart, two lanes that may start in the very next frame.
 void everyFrame() {
-    double rate[3]{};
-    for(unsigned mode=0;mode<3;++mode) {
+    double rate[4]{};
+    for(unsigned mode=0;mode<4;++mode) {
         Game g;
         g.calibrate();
         vr::lab::sceneSlots=mode!=0;
-        vr::LiveSwitch::set("capture-spacing",mode<2);
+        vr::LiveSwitch::set("capture-spacing",mode!=2);
+        g.batch.allowAdjacent(mode==3);
         // A game frame here is about 16 ms: the card needs a little more
         // than one, so one lane is free again for every second frame.
         vr::test::sceneDelayMs=20;
@@ -498,7 +499,8 @@ void everyFrame() {
         expect(flow.armed==flow.published && !flow.replaced,"A finished scene was thrown away");
         expect(loop.peak<=2,"More than two scenes in flight");
         std::printf("%s: %.3f scenes per game frame.\n",
-                    mode==0?"One lane":mode==1?"Two lanes, two frames apart":"Two lanes, next frame allowed",rate[mode]);
+                    mode==0?"One lane":mode==1?"Two lanes, two frames apart":
+                    mode==2?"Two lanes, forced next frame":"Two lanes, next frame allowed",rate[mode]);
         // Back to one lane, so the next test starts from the ordinary state.
         vr::lab::sceneSlots=false;
         loop.run(30);loop.drain();loop.ordered();
@@ -507,6 +509,7 @@ void everyFrame() {
     vr::LiveSwitch::set("capture-spacing",true);
     vr::lab::sceneSlots=false;
     expect(rate[2]>1.2*rate[1],"Starting in the next game frame did not deliver more scenes");
+    expect(rate[3]>1.2*rate[1],"The display could not release the spacing limit");
 }
 void workerTail() {
     // The headset can import a scene before its worker has ended. The next

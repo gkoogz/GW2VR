@@ -11,7 +11,7 @@ namespace vr {
 // immutable mesh. All of its uniforms and visibility are still sampled.
 struct MeshRange {
     Microsoft::WRL::ComPtr<ID3D11Buffer> vertex;
-    std::vector<uint32_t> indices;
+    std::shared_ptr<const VerifiedIndices> topology;
     UINT offset{},bytes{},pageBytes{};
     std::atomic<bool> ready{};
 
@@ -19,9 +19,14 @@ struct MeshRange {
     void publish(const Snapshot& s,ID3D11Buffer* page,const std::shared_ptr<StreamTicket>& ticket) noexcept {
         if(ready.load(std::memory_order_relaxed) || !page || !ticket || s.streamedVB!=ticket ||
            ticket->state!=StreamTicket::done || !s.stride || !s.vbBytes || s.vbBytes%s.stride ||
-           uint64_t(s.vbOffset)+s.vbBytes>ticket->bytes || s.indices.empty() ||
-           *std::max_element(s.indices.begin(),s.indices.end())>=s.vbBytes/s.stride) return;
-        try {indices=s.indices;} catch(...) {return;}
+           uint64_t(s.vbOffset)+s.vbBytes>ticket->bytes || s.borrowed || s.indices.empty() || s.indices.size()%3) return;
+        const auto high=*std::max_element(s.indices.begin(),s.indices.end());
+        if(high>=s.vbBytes/s.stride) return;
+        try {
+            auto list=std::make_shared<VerifiedIndices>();
+            list->values=s.indices;list->last=high;list->stride=s.stride;
+            topology=std::move(list);
+        } catch(...) {return;}
         vertex=page;offset=s.vbOffset;bytes=s.vbBytes;pageBytes=ticket->bytes;
         ready.store(true,std::memory_order_release);
     }
@@ -34,10 +39,10 @@ class MeshResidency {
     struct Key {
         ID3D11Buffer* vb{};
         ID3D11Buffer* ib{};
-        UINT vertex{},index{},count{},stride{},indexSize{};
+        UINT vertex{},index{},count{},stride{},indexSize{},prefix{};
         bool operator==(const Key& b) const noexcept {
             return vb==b.vb && ib==b.ib && vertex==b.vertex && index==b.index &&
-                   count==b.count && stride==b.stride && indexSize==b.indexSize;
+                   count==b.count && stride==b.stride && indexSize==b.indexSize && prefix==b.prefix;
         }
     };
     struct Hash {
@@ -102,18 +107,22 @@ public:
         report={};misses_=0;
     }
     bool acquire(Snapshot& draw,ID3D11Buffer* vb,const D3D11_BUFFER_DESC& v,UINT vertex,UINT prefix,
-                 ID3D11Buffer* ib,const D3D11_BUFFER_DESC& i,UINT index,UINT indexSize,UINT count) noexcept {
+                 ID3D11Buffer* ib,const D3D11_BUFFER_DESC& i,UINT index,UINT indexSize,UINT count,bool livePlacements=false) noexcept {
         if(!sequence_ || !vb || !ib || v.Usage!=D3D11_USAGE_IMMUTABLE || i.Usage!=D3D11_USAGE_IMMUTABLE ||
-           !draw.stride || draw.instanceStride || draw.surfaceOnly || draw.overlay!=OverlayBlend::None ||
+           !draw.stride || draw.surfaceOnly || draw.overlay!=OverlayBlend::None || draw.vertexSample ||
+           draw.splitVertices || draw.singlePlacement || !draw.instanceCount ||
+           (draw.instanceStride ? (!livePlacements || draw.instanceStride>256 ||
+               uint64_t(draw.instanceStride)*draw.instanceCount>(8u<<20)) : draw.instanceCount!=1) ||
            (indexSize!=2 && indexSize!=4) || !count || count%3 || !prefix ||
            uint64_t(vertex)+prefix>v.ByteWidth || uint64_t(index)+uint64_t(count)*indexSize>i.ByteWidth) return false;
-        const Key key{vb,ib,vertex,index,count,draw.stride,indexSize};
+        const Key key{vb,ib,vertex,index,count,draw.stride,indexSize,prefix};
         ++report.draws;
         const size_t bytes=size_t(prefix)+size_t(count)*indexSize;
         report.requested+=bytes;
         auto range=first_.lookup(key);
         if(!range && seed_!=&first_) range=second_.lookup(key);
-        if(range && range->bytes<=prefix && range->indices.size()==count) {
+        if(range && range->bytes<=prefix && range->topology && range->topology->values.size()==count &&
+           range->topology->stride==draw.stride) {
             draw.vbOffset=range->offset;draw.vbBytes=range->bytes;
             draw.meshRange=std::move(range);draw.reuseMesh=true;
             ++report.reused;report.saved+=bytes;

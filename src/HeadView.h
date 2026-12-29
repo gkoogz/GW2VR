@@ -140,7 +140,13 @@ public:
         }
     }
     // The newest finished pair, or the one shown before. Null if none.
+#ifdef GW2VR_TEST_HEAD
+    inline static std::atomic<unsigned> testSelections{};
+#endif
     const WorldPair* newest(WorldThread& world,bool& fresh) {
+#ifdef GW2VR_TEST_HEAD
+        ++testSelections;
+#endif
         int old=-1;
         const int next=world.pairs.take(old);
 #ifdef GW2VR_TEST_HANDOFF
@@ -155,14 +161,43 @@ public:
         return &pair;
     }
     // The pose of each eye in the game world, for new poses in the room.
-    static void place(const WorldPair& pair,const Eye (&seats)[2],Eye (&out)[2],WalkObserver& observer) noexcept {
+    static bool place(const WorldPair& pair,const Eye (&seats)[2],Eye (&out)[2],WalkObserver& observer,
+                      const TrackedView& tracked={},float* displayedDesk=nullptr) noexcept {
+        if(displayedDesk)*displayedDesk=pair.seat.desk;
         observer=pair.seat.observer;
         for(unsigned i=0;i<2;++i)out[i]=seats[i];
         if(observer.valid) {
-            if(pair.seat.orbit.valid)observer.orbit(pair.seat.source,pair.seat.orbit,seats[0],seats[1]);
-            if(observer.apply(pair.seat.source,out[0]) && observer.apply(pair.seat.source,out[1]))return;
+            const auto& source=pair.seat.source;
+            const bool orbit=observer.lateOrbit(source,pair.seat.orbit,pair.seats,seats);
+            if(observer.apply(source,out[0]) && observer.apply(source,out[1])) {
+                // A fresh head pose always wins. Spend only the remaining
+                // positional allowance on the mouse turn. If either eye
+                // fails, use the original pair and its original pointer.
+                if(displayedDesk && !pair.held && !pair.seat.delayed && tracked.valid &&
+                   pair.seat.turn.meets(tracked.turn) && (orbit || !pair.seat.orbit.valid)) {
+                    const float limit=orbit ? 2.94f : 1.44f;
+                    float room=limit;
+                    for(unsigned i=0;i<2;++i) {
+                        const auto* a=pair.seat.placed[i].position;
+                        const auto* b=out[i].position;
+                        const auto moved=std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+                        room=std::min(room,limit-moved);
+                    }
+                    auto next=observer;
+                    auto yaw=pair.seat.desk;
+                    Eye adjusted[2]{seats[0],seats[1]};
+                    if(next.presentPan(source,pair.seat.turn,tracked,yaw,room) &&
+                       next.apply(source,adjusted[0]) && next.apply(source,adjusted[1])) {
+                        observer=next;
+                        *displayedDesk=yaw;
+                        for(unsigned i=0;i<2;++i)out[i]=adjusted[i];
+                    }
+                }
+                return orbit;
+            }
         }
         for(unsigned i=0;i<2;++i)out[i]=follow(pair.seats[i],pair.seat.placed[i],seats[i]);
+        return false;
     }
     // The same head movement seen from another frame of reference.
     static Eye follow(const Eye& seat,const Eye& placed,const Eye& now) noexcept {
@@ -182,14 +217,14 @@ public:
     }
     // One eye of the shown pair from its present pose in the game world.
     bool draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,unsigned w,unsigned h,const WorldPair& pair,
-              unsigned index,Eye eye) noexcept {
+              unsigned index,Eye eye,bool orbitMotion) noexcept {
         if(slot_<0)return false;
         const auto& side=opened_[unsigned(slot_)].eye[index];
         auto drawn=pair.seat.placed[index];
         drawn.left=pair.seats[index].left;drawn.right=pair.seats[index].right;
         drawn.down=pair.seats[index].down;drawn.up=pair.seats[index].up;
         const EyeWarp::Picture picture{side.color.Get(),side.depth.Get(),side.nearest.Get(),pair.size.eye[index],drawn,
-                                       pair.eye[index].clear?side.solid.Get():nullptr};
+                                       pair.eye[index].clear?side.solid.Get():nullptr,orbitMotion};
         drawn_=true;reachedBy_=-1;
         auto& depth=reached_[index && (reached_[0].w!=w || reached_[0].h!=h)];
         auto* reached=lab::nameCover?depth.fit(device_.Get(),w,h):nullptr;

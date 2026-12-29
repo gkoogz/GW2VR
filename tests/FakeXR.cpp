@@ -1,5 +1,12 @@
 // Link with Session.cpp in diagnostic targets only. No runtime registration,
 // loader or headset is involved. Swapchain images are real D3D11 resources.
+#ifdef GW2VR_MOTION_AUDIT
+// Only this translation unit needs the display queue and simulated clock.
+// The game and renderer keep their normal, non-recording code paths.
+#define GW2VR_EYE_AUDIT
+#define GW2VR_FRAME_AUDIT
+#include "MotionAuditRun.h"
+#endif
 #include "FakeXR.h"
 #include "Pacing.h"
 #include "CardWait.h"
@@ -53,7 +60,11 @@ constexpr XrSystemId systemId = 1;
 #ifdef GW2VR_SIM
 constexpr XrDuration period = 11'111'111; // nominal 90 Hz, without busy waiting
 #elif defined(GW2VR_EYE_AUDIT)
+#ifdef GW2VR_MOTION_AUDIT
+XrDuration period = vr::audit::Run::interval.count();
+#else
 constexpr XrDuration period = vr::audit::Run::interval.count();
+#endif
 vr::audit::Run auditRun;
 #ifdef GW2VR_FRAME_AUDIT
 vr::audit::DisplayQueue displayQueue;
@@ -73,7 +84,7 @@ constexpr XrFovf fovs[2]{{-.89f, .74f, .80f, -.76f}, {-.74f, .89f, .80f, -.76f}}
 double nowMs() {
     return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
 }
-#if defined(GW2VR_SIM)
+#if defined(GW2VR_SIM) || defined(GW2VR_MOTION_AUDIT)
 vr::PosePacer pacing;
 void waitDisplay(XrDuration spacing) {
     // The previous render cost consumes part of the period. Wait for the
@@ -152,8 +163,7 @@ bool poseValid(const XrPosef& pose) {
 }
 
 // Start at the head centre, then rotate the IPD baseline with the head.
-XrPosef trackedPose(float eyeOffset = 0) {
-    const auto& h = runtime.current.head;
+XrPosef trackedPose(float eyeOffset = 0,const fake::Head& h=runtime.current.head) {
     const float sy = std::sin(h.yaw * .5f), cy = std::cos(h.yaw * .5f);
     const float sp = std::sin(h.pitch * .5f), cp = std::cos(h.pitch * .5f);
     const float sr = std::sin(h.roll * .5f), cr = std::cos(h.roll * .5f);
@@ -349,17 +359,22 @@ void reset(LUID adapter) {
 #endif
     runtime = Runtime{};
     requestedDisplay=Display::Focused;
-#if defined(GW2VR_SIM)
+#if defined(GW2VR_SIM) || defined(GW2VR_MOTION_AUDIT)
     pacing={};
 #endif
 #ifdef GW2VR_EYE_AUDIT
     auditRun.begin(vr::audit::Run::Clock::now());
 #ifdef GW2VR_FRAME_AUDIT
+#ifdef GW2VR_MOTION_AUDIT
+    if(!vr::audit::motion::begin()) auditRun.done=true;
+    period=(1'000'000'000LL+vr::audit::motion::hertz-1)/vr::audit::motion::hertz;
+#else
     if(GetFileAttributesA(GW2VR_AUDIT_DIR "panel-eyes")!=INVALID_FILE_ATTRIBUTES)
         auditRun.deadline=vr::audit::Run::Clock::now()+std::chrono::seconds(390);
 #endif
     if(GetFileAttributesA(GW2VR_AUDIT_DIR "motion-check")!=INVALID_FILE_ATTRIBUTES)
         auditRun.deadline=vr::audit::Run::Clock::now()+std::chrono::seconds(vr::audit::MotionCheck::deadline);
+#endif
 #endif
     runtime.adapter = adapter;
     pending = {};
@@ -557,6 +572,9 @@ XrResult XRAPI_CALL xrDestroySession(XrSession session) {
     REQUIRE(active(session) && live == 2 && ((!runtime.running && runtime.phase == Runtime::Idle) || imageRefused));
     if(imageRefused.exchange(false)) {runtime.running=false;runtime.phase=Runtime::Idle;}
 #ifdef GW2VR_FRAME_AUDIT
+#ifdef GW2VR_MOTION_AUDIT
+    vr::audit::motion::close();
+#endif
     const bool drained=displayQueue.available(true);
     FILE* out=nullptr;
     if(!fopen_s(&out,GW2VR_AUDIT_DIR "display.tsv","a") && out) {
@@ -600,6 +618,9 @@ XrResult XRAPI_CALL xrPollEvent(XrInstance instance, XrEventDataBuffer* out) {
 #ifdef GW2VR_EYE_AUDIT
     // This runs even if the game stops delivering world callbacks.
     if(!vr::audit::storage::reserve(0)) auditRun.done=true;
+#ifdef GW2VR_MOTION_AUDIT
+    if(vr::audit::motion::timedOut()) auditRun.done=true;
+#endif
 #ifdef GW2VR_BOUNDED_STUDY
     if(!vr::audit::StudyGuard::live()) auditRun.done=true;
 #endif
@@ -678,7 +699,10 @@ XrResult XRAPI_CALL xrLocateViews(XrSession session, const XrViewLocateInfo* inf
     REQUIRE(views);
     for (uint32_t i = 0; i < *count; ++i) {
         REQUIRE(views[i].type == XR_TYPE_VIEW);
-#ifdef GW2VR_FRAME_AUDIT
+#ifdef GW2VR_MOTION_AUDIT
+        views[i].pose=trackedPose(vr::audit::frameLenses[i].x,vr::audit::motion::predict(
+            vr::audit::motion::seconds,double(info->displayTime-runtime.predicted)*1.e-9));
+#elif defined(GW2VR_FRAME_AUDIT)
         views[i].pose = trackedPose(vr::audit::frameLenses[i].x);
 #else
         views[i].pose = trackedPose(i ? .032f : -.032f);
@@ -793,7 +817,10 @@ XrResult XRAPI_CALL xrWaitFrame(XrSession session, const XrFrameWaitInfo* info, 
 #ifdef GW2VR_TEST_HANDOFF
     if(auto deliver=fake::onWait.exchange(nullptr)) deliver();
 #endif
-#ifdef GW2VR_SIM
+#ifdef GW2VR_MOTION_AUDIT
+    waitDisplay(period);
+    REQUIRE(displayQueue.available());
+#elif defined(GW2VR_SIM)
     waitDisplay(period);
 #elif defined(GW2VR_EYE_AUDIT)
     auditRun.wait();
@@ -822,6 +849,11 @@ XrResult XRAPI_CALL xrWaitFrame(XrSession session, const XrFrameWaitInfo* info, 
 #endif
     if(const auto ms=refreshMs.load())out->predictedDisplayPeriod=XrDuration(ms)*1'000'000;
     runtime.predicted += out->predictedDisplayPeriod;
+#endif
+#ifdef GW2VR_MOTION_AUDIT
+    namespace path=vr::audit::motion;
+    path::seconds=path::first?(double(runtime.predicted)*1.e-6-path::first)*.001:0.;
+    runtime.current.head=path::pose(path::seconds);
 #endif
     out->predictedDisplayTime = runtime.predicted;
     out->shouldRender = runtime.state==XR_SESSION_STATE_SYNCHRONIZED ? XR_FALSE : XR_TRUE;

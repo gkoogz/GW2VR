@@ -27,6 +27,9 @@
 #include "ScenePictures.h"
 #include "WorldObserver.h"
 #include "WorldParity.h"
+#ifdef GW2VR_MOTION_AUDIT
+#include "MotionLayers.h"
+#endif
 #ifdef GW2VR_EYE_AUDIT
 #include "EyeAudit.h"
 #endif
@@ -271,6 +274,7 @@ class Eyes {
     WalkAnchor walkAnchor_;
     WalkFollow walkFollow_;
     SeatPose seatPose_;
+    PanWindow panWindow_{};
     BoomProbe boom_;
     ZoomSmoothing zoomSmoothing_;
     bool boomContact_{};
@@ -563,6 +567,9 @@ class Eyes {
                                  &batch->between,positions.get(),std::move(batch->fringe),std::move(programs),
                                  std::move(batch->animation));
                     built->store(float(monotonicMs()-from),std::memory_order_relaxed);
+#ifdef GW2VR_MOTION_AUDIT
+                    audit::motion::costs.finished=monotonicMs();
+#endif
 #ifdef GW2VR_EYE_AUDIT
                     finished->store(GetTickCount64());
 #endif
@@ -751,6 +758,9 @@ public:
             !panorama && !liveFront && !menuActive_ && (!displays || shown.load()==sequence_) &&
             consumedBatch.load()==sequence_ && sequence_>mapThrough.load();
     }
+    bool packetReady() const {
+        return pending_.valid() && pending_.wait_for(std::chrono::seconds(0))==std::future_status::ready;
+    }
     bool afterProjection(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         deferredToEnd_=false;
         if(!acceptsEarlyPacket()) return false;
@@ -760,6 +770,7 @@ public:
     bool prepare(ID3D11Device* device,ID3D11DeviceContext* ctx,FrameInfo& fresh,Bridge& bridge,bool lockHeading=true,
                  unsigned cameraOrigin=0,bool preferSubmission=false,bool fullZoom=true) {
         presentation_.begin();
+        panWindow_={};
         importedThisFrame_=replay_=false;
         if(discard.load()) {
             // Another thread first has to disown the pairs it still shows.
@@ -771,7 +782,10 @@ public:
         // Mixing two cutoffs could replace the live scene just before
         // refusing to display its replacement, leaving neither to hold.
         const unsigned mapEnd=mapThrough.load();
-        if(pending_.valid() && pending_.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+        if(packetReady()) {
+#ifdef GW2VR_MOTION_AUDIT
+            const auto pickingUp=monotonicMs();
+#endif
 #ifdef GW2VR_EYE_AUDIT
             const auto auditReady=GetTickCount64();
             eyeState(building_,1);
@@ -837,7 +851,7 @@ public:
                             if(!fopen_s(&fp,GW2VR_AUDIT_DIR "replay.tsv","a") && fp) {
                                 for(size_t i=0;i<surfaces.packet->surfaces.size();++i) {
                                     auto& s=surfaces.packet->surfaces[i];
-                                    std::fprintf(fp,"%u %zu %zu %u %u %u %u %u %u",building_,i,s.indices.size(),unsigned(s.overlay),
+                                    std::fprintf(fp,"%u %zu %zu %u %u %u %u %u %u",building_,i,s.triangles().size(),unsigned(s.overlay),
                                         s.material?s.material->program->textures:0,s.material?s.material->program->cubes:0,
                                         i<result->surfaceMask().size()?result->surfaceMask()[i]:0,native?1u:0u,
                                         s.material?s.material->screenInputs:0);
@@ -970,6 +984,11 @@ public:
                         stats_.adoptedAt=stats_.progressedAt=GetTickCount64();
                         lastImport_.adopt=float(monotonicMs()-receivedAt_);
                         lastImport_.build=buildMs_.load(std::memory_order_relaxed);
+#ifdef GW2VR_MOTION_AUDIT
+                        audit::motion::costs.sample(*live_);
+                        audit::motion::costs.waiting=float(pickingUp-audit::motion::costs.finished.load());
+                        audit::motion::costs.joining=float(monotonicMs()-pickingUp);
+#endif
 #ifdef GW2VR_EYE_AUDIT
                         if(sequence_%18==1 || stats_.adoptedAt-nextTime_>=250) {
                             FILE* file=nullptr;
@@ -1022,7 +1041,11 @@ public:
         level_=history_ && levelHorizon.load();
         // Resource adoption can stall for a frame. Read the hand, heading
         // and walking position together AFTER that work, once per pair.
+#ifdef GW2VR_MOTION_AUDIT
+        const auto tracked=audit::motion::deskTrial.sample(bridge.latest(fresh));
+#else
         const auto tracked=bridge.latest(fresh);
+#endif
         if(fresh.generation!=lightingGeneration_) {
             lit_.forgetScenery();
             lightingGeneration_=fresh.generation;
@@ -1168,9 +1191,22 @@ public:
             observerYaw=-std::atan2(observer_.forward[0],observer_.forward[2]);
             avatarActive=true;
         } else releaseHeading();
+        if(!displays && active && followSeat && aligned && !delayed_ && !boomContact_ &&
+           (fixed || (orbit && pairOrbit_.valid)) && tracked.valid && tracked.hasFeet &&
+           tracked.sourceTick==seatPose_.tick && tracked.desk==pairDeskYaw_)
+            panWindow_=tracked.turn;
         held_={sequence_,manual_,history_,combined_,overlays_,level_,recover_,dense_,soften_,aerial_,
                mode_,shadowPair_,advance_,pairDeskYaw_,pairTime_,observer_,pairOrbit_,offset_,heading_};
         return true;
+    }
+    // Center a worker pair on the same bounded turn curve sampled by the
+    // display. Do this after camera feedback and the boom collision test.
+    // The direct renderer and the producer keep their normal camera time.
+    void frameTurn(float ahead) noexcept {
+        if(!displays && observer_.pan(anchor_,panWindow_.advance(ahead),pairDeskYaw_)) {
+            held_.observer=observer_;
+            held_.deskYaw=pairDeskYaw_;
+        }
     }
     // Off when another thread displays the pairs and reports them.
     bool displays=true;
@@ -1205,13 +1241,14 @@ public:
         float desk=DeskTurn::unset;
         bool aim{},lit{},delayed{};
         bool complete[2]{}; // no depth means sky, see HudDraw::Scene
+        PanWindow turn{};
     };
 #ifdef GW2VR_RIG
     const auto& cameraCheck() const noexcept {return lastImport_.evidence.fit;}
 #endif
     Seat seat() const noexcept {
         return {held_.observer,held_.orbit,anchor_,{placed_[0],placed_[1]},pairDeskYaw_,
-                pointerReady_ && !delayed_,hasLighting && mode_,delayed_,{complete_[0],complete_[1]}};
+                pointerReady_ && !delayed_,hasLighting && mode_,delayed_,{complete_[0],complete_[1]},panWindow_};
     }
     ID3D11ShaderResourceView* depth() const noexcept {return live_?live_->depthView():nullptr;}
     // The same without water and glass, which never hide a name.
@@ -1297,6 +1334,9 @@ public:
             eye.position[1]+=advance_*(r[7]-.20f*r[4]);
             eye.position[2]-=advance_*(r[8]-.20f*r[5]);
         }
+#ifdef GW2VR_MOTION_AUDIT
+        if(index==1)audit::motion::setReference(placed_[0],eye);
+#endif
         placed_[index]=eye;
         complete_[index]=clear_=false;
         const bool solid=mode_==solidSurfaces;
@@ -1417,6 +1457,10 @@ public:
         ID3D11ShaderResourceView* directions=nullptr;
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr,liveMask,
                        mode_ && hasLighting && lit_.usesTrueLight()?&directions:nullptr);
+#ifdef GW2VR_MOTION_AUDIT
+        const audit::motion::Layers layers{index?0u:audit::motion::Layers::requested.exchange(0)};
+        layers.save(ctx,live_->depthView(),"mesh");
+#endif
 #ifdef GW2VR_FRAME_AUDIT
         audit_.measuredNormals(live_->submission(),unsigned(index),unsigned(lighting_.info.sequence),bool(directions));
 #endif
@@ -1519,6 +1563,10 @@ public:
                                                 actorCoverage,liveMask?lightingRequest_:scenery::SceneryLight::Request{},
                                                 directions);
             const bool full=keep && lit_.denseActive();
+#ifdef GW2VR_MOTION_AUDIT
+            layers.save(ctx,live_->depthView(),"lit");
+            if(full)layers.save(ctx,lit_.repairSources(),"filled");
+#endif
             if(keep && lit_.poseRepair()) repair.tagged+=live_->submission().groupTagged;
 #ifdef GW2VR_FRAME_AUDIT
             audit_.lightStep(index,unsigned(lighting_.info.sequence),keep?lit_.lastLightAction:0u);
@@ -1608,6 +1656,9 @@ public:
                 audit_.surface(ctx,nullptr,live_->depthView(),lighting_.info.zFar,w,h,index,sequence_,eye);
 #endif
             passMark(10,index);
+#ifdef GW2VR_MOTION_AUDIT
+            layers.save(ctx,live_->depthView(),"final");
+#endif
             const bool fx=keep && overlays_ && lighting_.effectColor &&
                 lit_.effects(ctx,rt,w,h,eye,lighting_,live_->depthView(),index);
 #ifdef GW2VR_EYE_AUDIT

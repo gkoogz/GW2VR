@@ -62,6 +62,12 @@ struct Calibration {
 };
 struct StreamTicket;
 struct MeshRange;
+// A validated, normalized triangle list detached from the game's
+// buffers. One immutable allocation can feed many scene snapshots.
+struct VerifiedIndices {
+    std::vector<uint32_t> values;
+    UINT last{},stride{};
+};
 struct ParticleGroup;
 struct ParticleTag {
     std::shared_ptr<const ParticleGroup> group;
@@ -83,7 +89,11 @@ struct Snapshot {
     UINT stride{};
     UINT instanceStride{}, instanceCount{1};
     std::vector<uint8_t> instances; // slot 1, rebased to first instance or the same low vertex as slot 0
-    std::vector<uint32_t> indices; // triangle list, start=0 base=0
+    std::vector<uint32_t> indices; // owned while decoding, start=0 base=0
+    std::shared_ptr<const VerifiedIndices> borrowed;
+    const std::vector<uint32_t>& triangles() const noexcept {
+        return borrowed?borrowed->values:indices;
+    }
     std::shared_ptr<Calibration> camera;
     std::shared_ptr<Material> material;
     D3D11_CULL_MODE cull=D3D11_CULL_NONE;

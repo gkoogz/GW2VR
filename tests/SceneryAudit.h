@@ -89,7 +89,7 @@ struct MotionSurvey {
                     (s.material && s.material->program && s.material->program->fixedCoverage?4:0) |
                     (skinned(s)?8:0) | (scene.fringe.motion.tag(part.draw)?16:0);
                 std::fprintf(f,"%u %u %u %u %zu %u %u %zu %zu %u %llu %llu %llu %llu %llu %llu\n",
-                    scene.sequence,part.draw,item.id,shapes[k],s.indices.size(),s.stride,s.instanceCount,
+                    scene.sequence,part.draw,item.id,shapes[k],s.triangles().size(),s.stride,s.instanceCount,
                     s.vs->code.size(),s.cb.size(),flags,shared,changed,rigid,local,body,projection);
             }
         } catch(...) {}
@@ -118,7 +118,7 @@ inline void auditScenery(const CapturedBatch& scene,const CameraFit& fit) noexce
                 s.material->screenInputs?8:9;
             unsigned flags=(s.transientGeometry?1:0) | (s.streamedVB?2:0) |
                 (s.material && s.material->program && s.material->program->fixedCoverage?4:0) |
-                (s.indices.size()>=36?8:0);
+                (s.triangles().size()>=36?8:0);
             unsigned matches=0,seen=0,position=0;
             for(const auto& a:s.layout) if(!a.slot && !_stricmp(a.semantic.c_str(),"POSITION"))
                 position=unsigned(a.format);
@@ -137,7 +137,7 @@ inline void auditScenery(const CapturedBatch& scene,const CameraFit& fit) noexce
             }
             auto& row=rows[{kind,flags,s.stride,s.instanceStride,unsigned(s.cb.size()),position,seen,matches}];
             ++row.draws;
-            row.indices+=unsigned(s.indices.size());
+            row.indices+=unsigned(s.triangles().size());
             row.observed+=scene.fringe.tag(part.draw)!=unlocated;
             row.stable+=scene.fringe.tag(part.draw)>liveOnly;
         }

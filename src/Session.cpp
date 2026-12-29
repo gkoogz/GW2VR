@@ -43,9 +43,13 @@
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM) && !defined(GW2VR_EYE_AUDIT)
 #define GW2VR_HEAD_THREAD
 #include "HeadView.h"
+#ifdef GW2VR_MOTION_AUDIT
+#include "../tests/MotionSight.h"
+#else
 // Never in a build that writes pictures to disk.
 #define GW2VR_PANES
 #include "panes/PaneRoom.h"
+#endif
 #endif
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
 // The pointer has no desktop access. Audit builds use the very same
@@ -316,7 +320,12 @@ struct Runtime {
     // Only with Settings::headThread. While world exists it owns the scene,
     // and materialEyes above stays untouched and empty.
     HeadView headView;
+#ifdef GW2VR_MOTION_AUDIT
+    audit::motion::Sight sight;
+#endif
     HeadPace headPace;
+    WorldLead worldLead;
+    PairTurn pairTurn;
     std::unique_ptr<WorldThread> world;
     const WorldPair* pair{};       // shown in this frame or the one before
     WorldThread::Status worldState{}; // as of this frame
@@ -830,11 +839,11 @@ struct Runtime {
              const XrView (&poses)[2],bool prepare,bool geometry,bool hold) {
         asked=true;
         const float refresh=std::clamp(periodMs,4.f,50.f);
-        const float ahead=(worldState.latencyMs>0?worldState.latencyMs:2*refresh)+.5f*std::max(worldState.intervalMs,refresh);
-        const int lead=std::clamp(int(std::lround(ahead/refresh)),1,6);
+        const double requestMs=double(when)*1.e-6;
+        const float lead=worldLead.ahead(requestMs,refresh,worldState.latencyMs,worldState.intervalMs);
         XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
         locate.viewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
-        locate.displayTime=when+XrTime(double(lead)*refresh*1.e6);
+        locate.displayTime=when+XrTime(double(lead)*1.e6);
         locate.space=local;
         XrViewState flags{XR_TYPE_VIEW_STATE};
         XrView later[2]{{XR_TYPE_VIEW},{XR_TYPE_VIEW}};
@@ -844,6 +853,7 @@ struct Runtime {
             (flags.viewStateFlags & valid)==valid;
         WorldRequest q;
         q.tick=++ticks;
+        q.requestMs=requestMs;q.leadMs=known?lead:0;
         q.prepare=prepare;q.geometry=geometry;q.hold=hold;
         q.info=info;q.settings=settings;
         const auto& predicted=known?later:poses;
@@ -858,9 +868,9 @@ struct Runtime {
         q.output=submitted;q.limits=eyeLimits;q.format=format;
         world->post(std::move(q));
     }
-    bool warpEye(ID3D11RenderTargetView* rt,unsigned w,unsigned h,unsigned i,const Eye& eye) {
+    bool warpEye(ID3D11RenderTargetView* rt,unsigned w,unsigned h,unsigned i,const Eye& eye,bool orbitMotion) {
         drewPair=true;
-        if(headView.draw(ctx.Get(),rt,w,h,*pair,i,eye))return true;
+        if(headView.draw(ctx.Get(),rt,w,h,*pair,i,eye,orbitMotion))return true;
         constexpr float black[]{0,0,0,1};
         ctx->ClearRenderTargetView(rt,black);
         return false;
@@ -869,7 +879,11 @@ struct Runtime {
     // itself is drawn here, fresh for every refresh.
     Views present(XrTime when,const Anchor& anchor,const Settings& settings,Sample& frame,Bridge& bridge,
                   XrCompositionLayerProjectionView (&views)[2],float& coverage,uint64_t ticket,VrStage::View stage) {
-        bridge.latest(frame.info);
+#ifdef GW2VR_MOTION_AUDIT
+        const auto tracked=audit::motion::deskTrial.sample(bridge.latest(frame.info));
+#else
+        const auto tracked=bridge.latest(frame.info);
+#endif
         prepareProjection(settings);
         XrViewLocateInfo locate{XR_TYPE_VIEW_LOCATE_INFO};
         locate.viewConfigurationType=XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO;
@@ -881,13 +895,17 @@ struct Runtime {
         locateAt=CameraTrack::now();
         xr(xrLocateViews(session,&locate,&flags,2,&count,poses),"Locate eyes");
         constexpr auto valid=XR_VIEW_STATE_ORIENTATION_VALID_BIT | XR_VIEW_STATE_POSITION_VALID_BIT;
-        if(count!=2 || (flags.viewStateFlags & valid)!=valid) return Views::LostTracking;
+        if(count!=2 || (flags.viewStateFlags & valid)!=valid) {
+            pairTurn={};
+            return Views::LostTracking;
+        }
         ask(when,anchor,settings,frame.info,poses,true,true,stage.room<1);
         const auto now=GetTickCount64();
         // The pair from before Depth Mode is still at hand. It may be minutes old.
         const bool live=current() && !pair->held && pair->started>parkedAt && pair->serial>=liveSince && worldState.live && worldState.serial>=liveSince &&
             CameraTrack::now()-worldState.at<1000;
         if(!live) {
+            pairTurn={};
             hud.interrupt();
             pointerRig.store({});
             headSample.invalidate();
@@ -901,10 +919,20 @@ struct Runtime {
         const auto currentEyes=worldViews(poses);
         Eye placed[2];
         WalkObserver observer;
-        HeadView::place(*pair,currentEyes.eyes,placed,observer);
+        float displayedDesk=pair->seat.desk;
+        const bool sameSeat=frame.info.generation==pair->generation &&
+                            settings.cameraOrigin==(pair->seat.orbit.valid ? 2u : 0u);
+        const auto visibleTurn=pairTurn.forDisplay(pair->requestMs,pair->seat.turn,tracked,
+                                                   sameSeat && !pair->seat.delayed);
+        const bool orbitMotion=HeadView::place(*pair,currentEyes.eyes,placed,observer,visibleTurn,
+                                              sameSeat?&displayedDesk:nullptr);
+#ifdef GW2VR_MOTION_AUDIT
+        audit::motion::deskTrial.record(tracked.desk,pair->seat.desk,displayedDesk);
+        sight.sample(device.Get(),ctx.Get(),*pair,placed);
+#endif
         PointerRig rig{};
         if(pair->seat.aim && observer.valid)
-            rig=PointerRig::locate(headSample.read(),desk[0],desk[1],pair->seat.desk,observer.pos,observer.avatar,
+            rig=PointerRig::locate(headSample.read(),desk[0],desk[1],displayedDesk,observer.pos,observer.avatar,
                                    pair->seat.orbit.valid,frame.info.generation);
         // From here on as in renderViews().
         Sample pointer;
@@ -933,21 +961,32 @@ struct Runtime {
         worldSize=pair->size;
         gpuTime.start(ctx.Get(),frame.info.generation,0,now);
         stepRoom(desk[0],desk[1],settings,when,stage,&pointer.info);
-        const auto* aimed=settings.worldCursor && !menuRay.ready() && !paneRoom.pointer().on?&pointer:nullptr;
+        bool onPanel=menuRay.ready();
+#ifdef GW2VR_PANES
+        onPanel=onPanel || paneRoom.pointer().on;
+#endif
+        const auto* aimed=settings.worldCursor && !onPanel?&pointer:nullptr;
         for(unsigned i=0;i<2;++i) {
             auto& target=projected[i];
             const unsigned w=target.width,h=target.height;
             coverage+=.5f*rotationCoverage(placed[i],frame.info.lens);
             target.draw([&](ID3D11RenderTargetView* rt) {
-                if(warpEye(rt,w,h,i,placed[i]))shadeCone(rt,w,h,placed[i],pair->seat.source,headView.depth(i));
+                if(warpEye(rt,w,h,i,placed[i],orbitMotion))shadeCone(rt,w,h,placed[i],pair->seat.source,headView.depth(i));
                 const auto side=currentEyes.offset(i);
+#ifdef GW2VR_PANES
                 const bool late=paneRoom.drawn();
-                const bool shown=headView.front(ctx.Get(),rt,w,h,i,*pair,placed[i],desk[i],hud,overlay,aimed,
+#else
+                constexpr bool late=false;
+#endif
+                [[maybe_unused]] const bool shown=headView.front(ctx.Get(),rt,w,h,i,*pair,placed[i],desk[i],hud,overlay,aimed,
                                                 side,settings.worldScale,now,late);
+#ifdef GW2VR_PANES
                 if(late)drawRoom(rt,w,h,desk[i],settings,stage,true,side.hand,[&] {
                     headView.point(ctx.Get(),rt,w,h,i,*pair,placed[i],desk[i],overlay,aimed,side.hand,settings.worldScale,now,shown,true);
                 });
-                else {
+                else
+#endif
+                {
                     foreground(rt,w,h,desk[i],settings,stage,true,i==1);
                     openDesk(rt,w,h,desk[i],settings);
                     drawPointer(rt,w,h,desk[i],i,menuRay);
@@ -995,13 +1034,14 @@ struct Runtime {
         placeNotice(seats[0],seats[1],settings,when,GetTickCount64());
 #ifdef GW2VR_HEAD_THREAD
         Eye warped[2];
+        bool orbitMotion=false;
         const bool kept=world && stage.room<1 && worldState.canHold && current();
         if(world) {
             if(!asked)ask(when,anchor,settings,{},poses,false,true,stage.room<1);
             if(kept) {
                 const auto currentEyes=worldViews(poses);
                 WalkObserver observer;
-                HeadView::place(*pair,currentEyes.eyes,warped,observer);
+                orbitMotion=HeadView::place(*pair,currentEyes.eyes,warped,observer);
             }
         }
 #endif
@@ -1034,7 +1074,7 @@ struct Runtime {
             target.draw([&](ID3D11RenderTargetView* rt) {
 #ifdef GW2VR_HEAD_THREAD
                 if(kept) {
-                    if(warpEye(rt,w,h,i,warped[i]))shadeCone(rt,w,h,warped[i],pair->seat.source,headView.depth(i));
+                    if(warpEye(rt,w,h,i,warped[i],orbitMotion))shadeCone(rt,w,h,warped[i],pair->seat.source,headView.depth(i));
                 } else
 #endif
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
@@ -1501,6 +1541,9 @@ void Session::run(LUID adapter) {
             ComPtr<IDXGIDevice> dx;
             if(SUCCEEDED(r.device.As(&dx)) && SUCCEEDED(dx->SetGPUThreadPriority(wanted)))dx->GetGPUThreadPriority(&r.gpuPriority);
         };
+#ifdef GW2VR_MOTION_AUDIT
+        r.sight.start();
+#endif
         if(s.headThread) {
             // Chosen once per session. Handing a running world from one
             // device to the other would interrupt it anyway.
@@ -1608,7 +1651,6 @@ void Session::run(LUID adapter) {
             r.asked=r.drewPair=r.freshPair=false;
             if(r.world) {
                 r.headView.poll(r.ctx.Get(),*r.world);
-                r.worldState=r.world->status();
                 if(r.world->ended()) {
                     // All leases of the game's images are back. The renderer
                     // on this thread takes over with a fresh start.
@@ -1621,13 +1663,7 @@ void Session::run(LUID adapter) {
                     // The replacement device has no private scene. Retire
                     // even a parked capture, without blaming its materials.
                     if(!lab::discard) rendererChanged_=true;
-                } else try {
-                    r.pair=r.world->failed()?nullptr:r.headView.newest(*r.world,r.freshPair);
-                } catch(const std::exception& e) {
-                    r.pair=nullptr;
-                    r.world->fail(e.what());
                 }
-                r.headView.begin();
             }
             if(!r.world)
 #endif
@@ -1666,6 +1702,19 @@ void Session::run(LUID adapter) {
             r.locateAt=0;
 #ifdef GW2VR_HEAD_THREAD
             r.periodMs=float(time.predictedDisplayPeriod)*1.e-6f;
+            // Leave the world producer free to replace a completed pair
+            // throughout the runtime wait. Take a single lease for both eyes
+            // at the display boundary. Never wait for an unfinished pair.
+            if(r.world) {
+                try {
+                    r.pair=r.world->failed()?nullptr:r.headView.newest(*r.world,r.freshPair);
+                } catch(const std::exception& e) {
+                    r.pair=nullptr;
+                    r.world->fail(e.what());
+                }
+                r.worldState=r.world->status();
+                r.headView.begin();
+            }
 #endif
             const auto begun=CameraTrack::now();
             work.begin=float(begun-woken);
@@ -2014,7 +2063,10 @@ void Session::run(LUID adapter) {
 #ifdef GW2VR_HEAD_THREAD
             // The world thread may be on a newer pair already, or stalled.
             const bool displayed=threaded && projected && geometrySelected && r.pair;
-            if(displayed)work.age=unsigned(std::clamp(submitted-r.pair->captured,0.,1.e9));
+            if(displayed) {
+                work.age=unsigned(std::clamp(submitted-r.pair->captured,0.,1.e9));
+                if(!r.pair->held && r.current())r.worldLead.observe(work.prediction,r.pair->requestMs,r.periodMs);
+            }
             lab::displayedAgeMs=displayed?int(work.age):-1;
 #endif
             if(r.locateAt>=begun && r.locateAt<=rendered) {
@@ -2041,7 +2093,11 @@ void Session::run(LUID adapter) {
                 if(projected && geometrySelected && r.pair) {
                     // Pictures of windows cost the headset time that says
                     // nothing about the thread.
-                    if(!r.headPace.shown(submitted,work.prediction,r.periodMs,r.freshPair,ownLoad && !r.paneRoom.busy()))
+                    bool judge=ownLoad;
+#ifdef GW2VR_PANES
+                    judge=judge && !r.paneRoom.busy();
+#endif
+                    if(!r.headPace.shown(submitted,work.prediction,r.periodMs,r.freshPair,judge))
                         r.world->fail("The headset did not get more pictures than before");
                     r.world->ease(r.headPace.ease());
                     ++headShown;headPairs+=r.freshPair;
@@ -2073,6 +2129,13 @@ void Session::run(LUID adapter) {
                 shownScene=r.pair?r.pair->sequence:0;
                 reuses=r.worldState.reuses;boom=r.worldState.boom;
             }
+#endif
+#ifdef GW2VR_MOTION_AUDIT
+            audit::motion::record(submitted,work,projected,staged,geometrySelected,threaded,shownScene,
+                reader.frame.info.sequence,displayed?uint64_t(r.pair->requestMs*1.e3):0,displayed?submitted-r.pair->started:0.,
+                displayed?r.freshPair:projected,headState.warpMs,headState.ease,headState.failed,
+                r.projected[0].width,r.projected[0].height,r.sight.rotation,r.sight.displacement,r.sight.outside,r.sight.safety,displayed?r.pair->leadMs:0.f,
+                displayed?work.prediction-r.pair->requestMs:0.);
 #endif
             const bool report=stereoPacing.pair(window,submitted,
                 float(time.predictedDisplayPeriod)*1.e-6f,reader.frame.info.generation,

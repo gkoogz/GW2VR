@@ -52,14 +52,14 @@ private:
 
     static uint64_t shape(const Snapshot& s) noexcept {
         // A stream keeps its triangles, not the length of its buffer.
-        uint64_t h=uint64_t(s.stride)*31+s.indices.size();
+        uint64_t h=uint64_t(s.stride)*31+s.triangles().size();
         const auto add=[&](uint64_t n){h=(h^n)*1099511628211ull;};
         const auto sample=[&](const auto& v){
             add(v.size());
             for(size_t i=0;i<24 && i<v.size();++i) add(v[(v.size()-1)*i/23]);
         };
         if(!s.transientGeometry) add(s.vertexRange()?s.vbBytes:s.vb.size());
-        sample(s.indices);sample(s.vs->code);add(s.cb.size());add(unsigned(s.overlay));
+        sample(s.triangles());sample(s.vs->code);add(s.cb.size());add(unsigned(s.overlay));
         return h?h:1;
     }
     // Neighbouring draws mostly share one projection. Reading it is the
@@ -88,11 +88,11 @@ private:
     // Cloth can arrive already posed, without a transform of its own.
     static bool vertices(const Snapshot& s,const PartAnchor& anchor,Point& out) noexcept {
         const auto offset=PlayerGeometry::position(s);
-        if(offset==UINT_MAX || s.vb.empty() || s.indices.empty()) return false;
+        if(offset==UINT_MAX || s.vb.empty() || s.triangles().empty()) return false;
         Point lo{FLT_MAX,FLT_MAX,FLT_MAX},hi{-FLT_MAX,-FLT_MAX,-FLT_MAX};
-        const size_t n=s.indices.size(),step=std::max<size_t>(1,n/192);
+        const size_t n=s.triangles().size(),step=std::max<size_t>(1,n/192);
         for(size_t i=0;i<n;i+=step) {
-            const size_t at=size_t(s.indices[i])*s.stride+offset;
+            const size_t at=size_t(s.triangles()[i])*s.stride+offset;
             if(at+12>s.vb.size()) return false;
             float v[3];
             std::memcpy(v,s.vb.data()+at,sizeof v);
@@ -110,7 +110,7 @@ private:
             auto& s=draws[i];
             s.rider=None;
             const auto& clip=sources && i<count ? sources[i] : common;
-            if(!clip.valid() || !s.vs || s.indices.empty() || s.instanceStride || s.instanceCount!=1 ||
+            if(!clip.valid() || !s.vs || s.triangles().empty() || s.instanceStride || s.instanceCount!=1 ||
                !s.instances.empty() || s.particle.group || s.cb.size()<64 || s.cb.size()%16) continue;
             const auto* p=views.get(s.cb,clip);
             if(!p) continue;

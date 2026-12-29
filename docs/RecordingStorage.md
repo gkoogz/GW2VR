@@ -39,6 +39,7 @@ The last command checks whether another 5 GB would fit. It exits without creatin
 | Developer target | Directory under the root |
 | --- | --- |
 | GW2VRFrameHost and GW2VRFrameAudit | `frame-audit` |
+| [GW2VRMotionHost](SmoothHeadMotion.md#reproducing-the-check) | `frame-audit` |
 | GW2VRAudit | `audit` |
 | GW2VRNameCheck | `name-check` |
 | GW2VRStudy | `study` |

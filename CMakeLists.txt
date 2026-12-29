@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.51.24 LANGUAGES C CXX RC ASM_MASM)
+project(GW2VR VERSION 0.9.51.25 LANGUAGES C CXX RC ASM_MASM)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -822,6 +822,9 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_link_libraries(MatchedTraceTests PRIVATE video)
     add_test(NAME MatchedTraceSoftware COMMAND MatchedTraceTests)
     set_tests_properties(EdgeSmoothSoftware PROPERTIES LABELS "offline-vr" TIMEOUT 120)
+    add_executable(MotionCompare EXCLUDE_FROM_ALL tests/MotionCompare.cpp)
+    target_compile_options(MotionCompare PRIVATE /W4)
+    target_link_libraries(MotionCompare PRIVATE video)
     add_executable(EyeWarpTests tests/EyeWarpTests.cpp)
     target_compile_options(EyeWarpTests PRIVATE /W4)
     target_link_libraries(EyeWarpTests PRIVATE video)
@@ -874,6 +877,17 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     set_target_properties(GW2VRCore PROPERTIES OUTPUT_NAME GW2VR
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/standalone"
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/standalone")
+    # Explicitly armed 90 Hz display with the player renderer
+    # (including the world worker). Never a dependency of the installer.
+    add_library(GW2VRMotionHost SHARED EXCLUDE_FROM_ALL ${lab_SOURCES} tests/FakeXR.cpp)
+    add_dependencies(GW2VRMotionHost FixedStereoShaders)
+    target_include_directories(GW2VRMotionHost PRIVATE ${lab_INCLUDE_DIRECTORIES} ${openxr_SOURCE_DIR}/include)
+    target_compile_definitions(GW2VRMotionHost PRIVATE ${lab_COMPILE_DEFINITIONS} GW2VR_STANDALONE
+        GW2VR_PLAYER_RELEASE GW2VR_MOTION_AUDIT)
+    gw2vr_capture_storage(GW2VRMotionHost frame-audit)
+    target_compile_options(GW2VRMotionHost PRIVATE /W4)
+    target_link_libraries(GW2VRMotionHost PRIVATE GW2VRHost PlayerMenu imgui video)
+    gw2vr_version(GW2VRMotionHost "Motion timing test" GW2VRMotionHost.dll)
     # Our own loader and host, outside the game and without a headset.
     add_library(GW2VRProxyTest SHARED ${loader_sources})
     target_compile_definitions(GW2VRProxyTest PRIVATE GW2VR_ANY_PROGRAM)

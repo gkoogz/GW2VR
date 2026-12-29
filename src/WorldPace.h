@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <cmath>
 
 namespace vr {
 // When the world thread may start its next pair. The time between the first
@@ -18,16 +19,31 @@ public:
     template<class Parts>
     void window(const Parts& parts) noexcept {
         float mean=0,quiet=0;
-        for(unsigned i=0;i<Parts::limit;++i) {mean+=parts.ms[i];quiet+=parts.quiet[i];}
-        // A stage that ran in few pairs counts fully as cheapest and little
-        // in the mean, which only makes this more careful.
-        if(parts.pairs<8 || !(mean>0) || !(quiet>0))return;
+        if(parts.pairs<8)return;
+        // ms[] already includes the zeros on pairs that reused a stage.
+        // Give its cheapest run the same weight. Missing counts keep the
+        // conservative full charge. Easing above the budget stays intact.
+        for(unsigned i=0;i<Parts::limit;++i) {
+            mean+=parts.ms[i];
+            const auto seen=parts.runs[i];
+            const float weight=seen && seen<parts.pairs ? float(seen)/float(parts.pairs):1.f;
+            quiet+=parts.quiet[i]*weight;
+        }
+        if(!(mean>0) || !(quiet>0) || !std::isfinite(mean) || !std::isfinite(quiet))return;
         own_=.5f*own_+.5f*std::clamp(quiet/mean,least,1.f);
+    }
+    // If a complete scene is waiting, let it use spare time at the end
+    // of this interval. Charge the same GPU budget. Startup, missing
+    // timing samples and any missed display deadlines keep the full gap.
+    float readyInterval(float spanMs,float refreshMs,unsigned ease) const noexcept {
+        const float ordinary=interval(spanMs,refreshMs,ease);
+        if(ease || !(spanMs>0) || own_>=1)return ordinary;
+        return std::min(ordinary,std::max(1.25f*refreshMs,spanMs*own_/share));
     }
     void reset() noexcept {own_=1;}
     float own() const noexcept {return own_;}
-    // From the start of one pair to the start of the next, in ms. Never
-    // sooner than every second refresh, later while the headset thread
+    // Ordinary spacing from the start of one pair to the next in ms.
+    // Aim for every second refresh, later while the headset thread
     // misses refreshes. While it misses, the room is given back: at full
     // easing the whole span counts again, as it did before this class, so
     // the world never takes more of the GPU than it did where the headset
@@ -35,6 +51,37 @@ public:
     float interval(float spanMs,float refreshMs,unsigned ease) const noexcept {
         const float own=own_+(1-own_)*float(std::min(ease,2u))*.5f;
         return std::max(float(2+ease)*refreshMs-1.5f,std::min(spanMs*own/share,100.f));
+    }
+};
+
+// The workload that determines a good view prediction includes queueing,
+// the completion fence, and how many refreshes actually use each pair.
+// Measure all three on one clock, using the request's original OpenXR
+// display time. Never alter the pose or time submitted to the headset.
+class WorldLead {
+    double last_{};
+    float age_{},period_{};
+    static float limit(float refresh) noexcept {return std::min(70.f,6*refresh);}
+public:
+    void observe(double displayMs,double requestMs,float refresh) noexcept {
+        if(!(refresh>=4 && refresh<=50 && displayMs>requestMs && requestMs>0))return;
+        if(last_==displayMs)return;
+        if(displayMs<last_ || displayMs-last_>8*refresh || std::abs(period_-refresh)>.05f*refresh)
+            age_=0;
+        const float delay=float(displayMs-requestMs);
+        // A stalled or held picture cannot tell us when new work will land.
+        if(!(delay<=8*refresh))return;
+        const float sample=std::clamp(delay,refresh,limit(refresh));
+        if(age_>0) age_+=.08f*std::clamp(sample-age_,-1.5f*refresh,1.5f*refresh);
+        else age_=sample;
+        last_=displayMs;
+        period_=refresh;
+    }
+    float ahead(double displayMs,float refresh,float latency,float interval) const noexcept {
+        if(last_ && displayMs>=last_ && displayMs-last_<=8*refresh && std::abs(period_-refresh)<=.05f*refresh)
+            return std::clamp(age_,refresh,limit(refresh));
+        const float initial=(latency>0?latency:2*refresh)+.5f*std::max(interval,refresh);
+        return std::clamp(initial,refresh,limit(refresh));
     }
 };
 } // namespace vr

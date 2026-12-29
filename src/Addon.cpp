@@ -35,7 +35,10 @@
 #include "CameraTrack.h"
 #include "WalkAnchor.h"
 #include "panes/InputThread.h"
-#ifdef GW2VR_EYE_AUDIT
+#ifdef GW2VR_MOTION_AUDIT
+#include "FakeXR.h"
+#endif
+#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT)
 #include "AuditRun.h"
 #include "CaptureStorage.h"
 #ifdef GW2VR_FRAME_AUDIT
@@ -386,6 +389,7 @@ struct Addon {
     unsigned reportedHeadThread{};
     std::array<unsigned,16> reportedRenderState{};
     GamePostTiming gamePostTiming;
+    SceneOpportunity sceneOpportunity;
     FocusReport focusReport;
     unsigned reportedClicks{},reportedXrLosses{};
     bool reportedMouse{};
@@ -560,7 +564,7 @@ struct Addon {
     }
 
     void save() {
-#ifdef GW2VR_EYE_AUDIT
+#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT)
         saveAfter=0;
 #else
         if (!saveAfter) return;
@@ -604,7 +608,36 @@ struct Addon {
         xr.selectGeometry(false);
     }
 #endif
+#ifdef GW2VR_MOTION_AUDIT
+    unsigned samples{};
+    ULONGLONG nextCheck{},inGame{};
+    void motionTrial() {
+        // This build never starts from a hotkey or the menu. A fresh claim is
+        // needed for every new worker. Never switch a running worker's role.
+        start=false;
+        const auto now=GetTickCount64();
+        if(xr.active() || cleanup || samples>=6 || now<nextCheck) return;
+        nextCheck=now+250;
+        const auto* data=api->DataLink_Get ? static_cast<NexusLinkData_t*>(api->DataLink_Get(DL_NEXUS_LINK)) : nullptr;
+        if(!data || !data->IsGameplay || !labControl.lastWorld) {inGame=0;return;}
+        if(!inGame) inGame=now;
+        if(now-inGame<4500 || audit::storage::stopped() ||
+           GetFileAttributesA(GW2VR_AUDIT_DIR "stop")!=INVALID_FILE_ATTRIBUTES) return;
+        if(samples && !audit::claim(GW2VR_AUDIT_DIR,std::time(nullptr))) return;
+        ++samples;
+        const bool depth=GetFileAttributesA(GW2VR_AUDIT_DIR "depth")!=INVALID_FILE_ATTRIBUTES;
+        const bool orbit=GetFileAttributesA(GW2VR_AUDIT_DIR "orbit")!=INVALID_FILE_ATTRIBUTES;
+        settings.headThread=GetFileAttributesA(GW2VR_AUDIT_DIR "worker")!=INVALID_FILE_ATTRIBUTES;
+        settings.renderScale=.60f;settings.eyePixels=0;settings.hudAspect=0;
+        settings.autoStart=settings.panes=visible=false;
+        choose(depth?Mode::Depth:orbit?Mode::Orbit:Mode::Fixed,true);
+        if(api->Log) api->Log(LOGL_INFO,title,depth?"Timing Depth.":settings.headThread?"Timing worker.":"Timing direct.");
+    }
+#endif
     void capture() {
+#ifdef GW2VR_MOTION_AUDIT
+        motionTrial();
+#endif
 #ifdef GW2VR_FRAME_AUDIT
         if(audit::PanelAudit::requested() && !tested) {
             tested=true;
@@ -683,6 +716,16 @@ struct Addon {
         const bool inWorld=xr.capturing() && settings.immersive;
         const auto display=xr.status();
         const bool projected=inWorld && display.projected;
+        if(auto* graphics=drawsurvey::Graphics::active()) {
+            const bool walking=projected && !display.stage && settings.sceneSlots && !display.asleep &&
+                !lab::backgroundGame.load() && labControl.wantsGeometry() && !labControl.mapPaused;
+            bool allowed=sceneOpportunity.observe(walking?CameraTrack::now():0.,walking,display.displayMs,display.head);
+#ifdef GW2VR_MOTION_AUDIT
+            allowed=allowed && !audit::motion::spaced.load();
+            audit::motion::overlap=allowed;
+#endif
+            graphics->batch.allowAdjacent(allowed);
+        }
 #if !defined(GW2VR_RIG) && !defined(GW2VR_PLAYER_RELEASE)
         if(orderTrial.claim(projected && !lab::backgroundGame.load() && !display.head.active && !LateImage::failed() && labControl.currentPair())) {
             LateImage::trial(true);
@@ -926,8 +969,11 @@ struct Addon {
                 }
 #endif
             }
-#ifndef GW2VR_PLAYER_RELEASE
+#if !defined(GW2VR_PLAYER_RELEASE) || defined(GW2VR_MOTION_AUDIT)
             if(const auto& parts=display.gpuParts;parts.pairs) {
+#ifdef GW2VR_PLAYER_RELEASE
+                char line[1024]{};
+#endif
                 int n=std::snprintf(line,sizeof line,"GPU parts %u. Mean ms per pair over %u, priority %d.",windowStats.serial,parts.pairs,display.gpuPriority);
                 for(unsigned i=0;i<GpuParts::limit && n>0 && n<int(sizeof line)-32;++i) if(parts.ms[i]>=.02f)
                     n+=std::snprintf(line+n,sizeof line-n," %s %.2f",GpuParts::names[i],parts.ms[i]);
@@ -942,6 +988,8 @@ struct Addon {
                 if(const auto solid=SolidCount::report();!solid.empty()) api->Log(LOGL_INFO,title,solid.c_str());
 #endif
             }
+#endif
+#ifndef GW2VR_PLAYER_RELEASE
             if(const auto& m=windowStats.evidence.motion;m.pairs) {
                 const auto used=drawsurvey::graphics().batch.substitutes();
                 std::snprintf(line,sizeof line,"Character motion %u. Moved between poses on %u pairs, parts per pair %.1f, with the seat %.1f, not paired %u. Largest carry %.2f m, mean blend %.0f ms. Polished parts kept / missed %u/%u, simplified %u.",
@@ -1540,6 +1588,8 @@ struct Addon {
             start = false;
 #ifdef GW2VR_EYE_AUDIT
             tested=recorderStarted=true;
+#endif
+#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT)
             fake::reset(adapter);
 #endif
 #if defined(GW2VR_LAB) && !defined(GW2VR_RIG)
@@ -2174,7 +2224,7 @@ struct Addon {
 #endif
         perf.sample(now,in);
 
-#ifndef GW2VR_EYE_AUDIT
+#if !defined(GW2VR_EYE_AUDIT) && !defined(GW2VR_MOTION_AUDIT)
         AutoStart::Input status;
         status.now=now;status.enabled=settings.autoStart;status.sign=headset.sign();
         status.ready=where==Phase::CharacterSelect || phase.playing();
@@ -2368,7 +2418,7 @@ void load(AddonAPI_t* api) {
         return;
     }
 #endif
-#ifdef GW2VR_EYE_AUDIT
+#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT)
     // Never scan a data drive on an ordinary, unarmed launch. Validate
     // storage before consuming a request or subscribing to callbacks.
     const bool requested=GetFileAttributesA(GW2VR_AUDIT_DIR "run.once")!=INVALID_FILE_ATTRIBUTES;
@@ -2432,6 +2482,10 @@ void load(AddonAPI_t* api) {
     lab::sceneryLimitMiB=a.scenerySupply=scenery::SceneryBudget::base;
     lab::lightingRate=scenery::LightingRate::EveryFrame;
     lab::sceneSlots=a.settings.sceneSlots;
+#ifdef GW2VR_MOTION_AUDIT
+    a.settings.autoStart=a.settings.panes=a.visible=false;
+    a.settings.hudAspect=0;
+#endif
 #ifdef GW2VR_EYE_AUDIT
     a.settings.immersive=a.settings.lockHeading=a.settings.desk=true;
 #ifdef GW2VR_FRAME_AUDIT
@@ -2522,7 +2576,7 @@ void unload() {
     a.save();
     delete addon;
     addon = nullptr;
-#ifdef GW2VR_EYE_AUDIT
+#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT)
     audit::storage::release();
 #endif
     ImGui::SetCurrentContext(nullptr);

@@ -26,6 +26,8 @@ Out ps(float4 p:SV_Position){
     float2 u=p.xy/size.xy;
     float3 v=float3(lerp(lens.x,lens.y,u.x),lerp(lens.w,lens.z,u.y),-1);
     float3 d=v.x*across.xyz+v.y*up.xyz-back.xyz,o=float3(across.w,up.w,back.w);
+    float worldScale=max(1,-size.w);
+    o/=worldScale;
     float3 n=normalize(d);
     // Sky, with something to see in it.
     float3 c=lerp(float3(.25,.42,.7),float3(.05,.12,.4),saturate(n.y))+.06*sin(n.x*40)*sin(n.y*40);
@@ -39,7 +41,11 @@ Out ps(float4 p:SV_Position){
         float q=pole(o,d,float2(-.35,-1.1),.012);if(q<t){t=q;c=float3(.02,.02,.02);}
         q=pole(o,d,float2(.25,-.7),.03);if(q<t){t=q;c=float3(.9,.85,.2);}
     }
-    Out r;r.c=float4(saturate(c),1);r.z=t<1e8?.08/t:0;
+    if(size.w>0) {
+        float q=(-.18-o.z)/d.z;
+        if(q>0 && q<t && abs(o.x+q*d.x)<.013) {t=q;c=float3(.02,.02,.02);}
+    }
+    Out r;r.c=float4(saturate(c),1);r.z=t<1e8?.08/(worldScale*t):0;
     return r;}
 )";
 struct Rows {float across[4],up[4],back[4],lens[4],size[4];};
@@ -76,12 +82,12 @@ struct Bench {
         nearest=image(n.width,n.height,DXGI_FORMAT_R32_FLOAT);kept=image(side,side,DXGI_FORMAT_R16_FLOAT);
         if(!warp.init(d.Get()))throw std::runtime_error("warp shaders");
     }
-    void render(const vr::Eye& e,Image& rgb,Image& z,bool poles) {
+    void render(const vr::Eye& e,Image& rgb,Image& z,bool poles,bool close=false,float worldScale=1) {
         const float x=e.orientation[0],y=e.orientation[1],q=e.orientation[2],w=e.orientation[3];
         const Rows r{{1-2*(y*y+q*q),2*(x*y+q*w),2*(x*q-y*w),e.position[0]},
                      {2*(x*y-q*w),1-2*(x*x+q*q),2*(y*q+x*w),e.position[1]},
                      {2*(x*q+y*w),2*(y*q-x*w),1-2*(x*x+y*y),e.position[2]},
-                     {e.left,e.right,e.down,e.up},{float(side),float(side),poles?1.f:0.f,0}};
+                     {e.left,e.right,e.down,e.up},{float(side),float(side),poles?1.f:0.f,close?1.f:-worldScale}};
         c->UpdateSubresource(cb.Get(),0,nullptr,&r,0,0);
         ID3D11RenderTargetView* t[]{rgb.target.Get(),z.target.Get()};
         const D3D11_VIEWPORT vp{0,0,float(side),float(side),0,1};
@@ -122,7 +128,7 @@ vr::Eye eye(float yaw=0,float pitch=0,float roll=0,float x=0,float y=0,float z=0
     e.left=-1.05f;e.right=.95f;e.down=-1.02f;e.up=.98f;
     return e;
 }
-int cost(bool software) {
+int cost(bool software,bool orbit,bool extreme) {
     side=software?640:2125;
     Bench b(software?D3D_DRIVER_TYPE_WARP:D3D_DRIVER_TYPE_HARDWARE);
     const auto from=eye(3,-4,2,.02f,.01f,-.03f);
@@ -134,20 +140,22 @@ int cost(bool software) {
     std::vector<double> keep,move,both,extra,wet;
     const auto solid=b.image(side,side,DXGI_FORMAT_R16_FLOAT);
     for(int i=0;i<40;++i) {
-        const auto to=eye(3+.05f*i,-4,2,.02f+.001f*i,.01f,-.03f);
+        const auto to=extreme?eye(3-.26f*i,-4,2,.02f-.064f*i,.01f+.002f*i,-.03f-.000145f*i*i):
+                      orbit?eye(3-.05f*i,-4,2,.02f-.012f*i,.01f+.002f*i,-.03f+.001f*i):
+                            eye(3+.05f*i,-4,2,.02f+.001f*i,.01f,-.03f);
         b.c->Begin(clock.Get());b.c->End(at[0].Get());
         for(int k=0;k<2;++k)b.warp.store(b.c.Get(),b.depth.view.Get(),{side,side},b.kept.target.Get(),b.nearest.target.Get());
         b.c->End(at[1].Get());
         // Take turns, the clock of the card still rises between the two.
         for(int part=0;part<2;++part) {
-            for(int k=0;k<8;++k)b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},from},(i+part)&1?b.moved.target.Get():nullptr);
+            for(int k=0;k<8;++k)if(!b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},from,nullptr,extreme},(i+part)&1?b.moved.target.Get():nullptr))return 5;
             if(!part)b.c->End(at[2].Get());
         }
         b.c->End(at[3].Get());
         // What a picture with water adds: a second depth, and reading it.
         for(int k=0;k<2;++k)b.warp.copy(b.c.Get(),b.depth.view.Get(),{side,side},solid.target.Get());
         b.c->End(at[4].Get());
-        for(int k=0;k<8;++k)b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},from,solid.view.Get()},b.moved.target.Get());
+        for(int k=0;k<8;++k)if(!b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,{b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},from,solid.view.Get(),extreme},b.moved.target.Get()))return 5;
         b.c->End(at[5].Get());b.c->End(clock.Get());b.c->Flush();
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT f{};UINT64 t[6]{};
         const auto until=GetTickCount64()+500;
@@ -174,7 +182,8 @@ int cost(bool software) {
 }
 }
 int main(int argc,char** argv) try {
-    if(argc>1 && !std::strcmp(argv[1],"--cost"))return cost(argc>2 && !std::strcmp(argv[2],"--warp"));
+    if(argc>1 && !std::strcmp(argv[1],"--cost"))return cost(argc>2 && !std::strcmp(argv[2],"--warp"),
+        argc>2 && !std::strcmp(argv[2],"--orbit"),argc>2 && !std::strcmp(argv[2],"--extreme"));
     if(!vr::test::software(std::min(argc,2),argv))return 77;
     Bench b;
     const auto from=eye(3,-4,2,.02f,.01f,-.03f);
@@ -189,6 +198,27 @@ int main(int argc,char** argv) try {
     };
     int failed=0;
     const auto need=[&](bool ok,const char* what) {if(!ok) {std::printf("FAIL: %s\n",what);++failed;}};
+    {
+        // Odd-sized partial tiles, single-pixel occluders and all four
+        // gather lanes have to give the same conservative maximum as a
+        // scalar scan, even in the last row or column.
+        const vr::EyeExtent dim{79,77};
+        const auto grid=vr::EyeWarp::tiles(dim);
+        auto source=b.image(dim.width,dim.height,DXGI_FORMAT_R32_FLOAT);
+        auto tiles=b.image(grid.width,grid.height,DXGI_FORMAT_R32_FLOAT);
+        std::vector<float> z(dim.width*dim.height),expected(grid.width*grid.height);
+        for(unsigned y=0;y<dim.height;++y)for(unsigned x=0;x<dim.width;++x) {
+            float& v=z[y*dim.width+x];
+            v=float(((x+7)*(y+14)*23)%257)/512;
+            if(x==dim.width-1 || y==dim.height-1)v+=.5f;
+            auto& value=expected[(y/16)*grid.width+x/16];
+            value=std::max(value,v);
+        }
+        b.c->UpdateSubresource(source.texture.Get(),0,nullptr,z.data(),dim.width*4,0);
+        need(b.warp.summarize(b.c.Get(),source.view.Get(),dim,tiles.target.Get()),"summarize an incomplete depth tile");
+        const auto raw=b.read(tiles);
+        need(!std::memcmp(raw.data(),expected.data(),raw.size()),"exact extrema including partial depth tiles");
+    }
     // The same pose gives the same picture, bit for bit.
     need(warp(from)==old,"unchanged pose");
     struct Case {const char* name;vr::Eye to;unsigned border;double mean,bad;};
@@ -218,6 +248,46 @@ int main(int argc,char** argv) try {
         need(e.mean<k.mean && e.bad<k.bad && e.mean<still.mean*.6 && e.bad<still.bad*.6,k.name);
     }
     {
+        // Keep the eye fixed and move its lens window across a texel.
+        // The end points must match the original picture. Hard depth
+        // choices can jump between them even when a full-pixel comparison
+        // is perfect. Test both axes including positions on a texel center.
+        for(bool vertical:{false,true}) {
+            const auto dx=(from.right-from.left)/float(side);
+            const auto dy=(from.down-from.up)/float(side);
+            auto last=warp(from);
+            std::vector<unsigned char> peak(side*side);
+            for(unsigned step=1;step<=8;++step) {
+                auto to=from;
+                const float f=float(step)/8;
+                if(vertical){to.up+=dy*f;to.down+=dy*f;}
+                else {to.left+=dx*f;to.right+=dx*f;}
+                auto now=warp(to);
+                for(unsigned i=0;i<side*side;++i)for(unsigned channel=0;channel<3;++channel) {
+                    const unsigned j=i*4+channel;
+                    peak[i]=std::max(peak[i],(unsigned char)std::abs(int(now[j])-last[j]));
+                }
+                last.swap(now);
+            }
+            unsigned edges=0,large=0,wrong=0;
+            for(unsigned y=8;y+8<side;++y)for(unsigned x=8;x+8<side;++x) {
+                const unsigned i=y*side+x,neighbor=i+(vertical?side:1u);
+                int contrast=0,error=0;
+                for(unsigned c=0;c<3;++c) {
+                    const auto target=old[neighbor*4+c];
+                    contrast=std::max(contrast,std::abs(int(old[i*4+c])-target));
+                    error=std::max(error,std::abs(int(last[i*4+c])-target));
+                }
+                edges+=contrast>64;
+                large+=peak[i]>64;
+                wrong+=error>4;
+            }
+            std::printf("%s lens sweep, %u strong edges, %u large steps, %u missed end points.\n",
+                        vertical?"Vertical":"Horizontal",edges,large,wrong);
+            need(edges>150 && large*100<edges && wrong==0,"smooth subpixel movement at the original eye");
+        }
+    }
+    {
         // The thin dark pole stays one pole of its own width and lands
         // where it belongs. Count it along rows that show it on the wall.
         const auto to=eye(3,-4,2,.05f,.01f,-.03f);
@@ -239,6 +309,49 @@ int main(int argc,char** argv) try {
         }
         std::printf("Thin pole over %u rows, width off by at most %.0f px, place by %.2f px, %u parts.\n",rows,most,shift,parts);
         need(rows>100 && most<=2 && shift<1.5 && parts==1,"thin pole");
+    }
+    {
+        // Translation on a long orbit boom can be much larger than the
+        // headset translation. Compare only the part in both frusta.
+        for(float dx : {-.12f,-.24f,-.41f,-.65f}) {
+            const auto to=eye(3+dx*4,-4,2,.02f+dx,.01f,-.03f);
+            b.render(to,b.truth,b.unused,true);
+            const auto truth=b.read(b.truth),got=warp(to);
+            const auto e=compare(got,truth,48);
+            unsigned misses=0,extra=0,actor=0;
+            for(unsigned y=side/4;y<side*3/4;++y)for(unsigned x=side/8;x<side*3/4;++x) {
+                const auto i=(y*side+x)*4;
+                bool actual=got[i]<70 && got[i+2]<70,ref=truth[i]<70 && truth[i+2]<70;
+                misses+=!actual && ref;extra+=actual && !ref;actor+=ref;
+            }
+            std::printf("Shift %.2f m. Mean %.2f, errors %.3f%%. Thin pole missing %u/%u, extra %u.\n",
+                        dx,e.mean,e.bad,misses,actor,extra);
+            need(actor>2000 && misses<.35*actor && extra<.25*actor,"keep the near pole on an orbit");
+            need(e.bad<(dx<-.5f?4.7:3.),"orbit foreground does not streak across the scene");
+        }
+    }
+    {
+        // A close object moves beyond the far-angle tile. Include an
+        // axial component and pitch so the displacement varies by row.
+        const auto a=eye();
+        b.render(a,b.color,b.depth,false,true);
+        need(b.warp.store(b.c.Get(),b.depth.view.Get(),{side,side},b.kept.target.Get(),b.nearest.target.Get()),"store near scene");
+        for(float dx:{-.065f,.065f}) {
+            auto to=eye(15*dx,2,0,dx,.004f,-.012f);
+            b.render(to,b.truth,b.unused,false,true);
+            need(b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,
+                 {b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},a}),"warp near scene");
+            auto got=b.read(b.output),truth=b.read(b.truth);
+            unsigned count=0,wrong=0;
+            for(unsigned y=side/3;y<side*2/3;++y)for(unsigned x=side/8;x<side*7/8;++x) {
+                const auto i=(y*side+x)*4;
+                const bool ref=truth[i]<55 && truth[i+1]<55 && truth[i+2]<55;
+                const bool actual=got[i]<55 && got[i+1]<55 && got[i+2]<55;
+                count+=ref;wrong+=actual!=ref;
+            }
+            std::printf("At 18 cm, movement %.3f m, %u errors for %u near pixels.\n",dx,wrong,count);
+            need(count>3000 && wrong<.10*count,"18 cm object covers the same rays as a fresh view");
+        }
     }
     {
         // Sky only, straight up. Walking about must not move it.
@@ -300,7 +413,84 @@ int main(int argc,char** argv) try {
         vr::EyeWarp::Constants k{};
         auto away=eye(0,0,0,2);auto odd=eye();odd.orientation[3]=std::nanf("");
         need(!vr::EyeWarp::constants(away,side,side,eye(),{side,side},k),"a jump is refused");
+        const auto fast=eye(7.7f,0,0,1.88f,0,-.126f);
+        need(!vr::EyeWarp::constants(fast,side,side,eye(),{side,side},k) &&
+              vr::EyeWarp::constants(fast,side,side,eye(),{side,side},k,true),"large motion needs a verified pivot");
+        need(!vr::EyeWarp::constants(eye(0,0,0,3.1f),side,side,eye(),{side,side},k,true),"orbit also has a bound");
         need(!vr::EyeWarp::constants(odd,side,side,eye(),{side,side},k),"a broken pose is refused");
+        auto collapsed=eye();collapsed.up=collapsed.down+.00001f;
+        need(!vr::EyeWarp::constants(eye(),side,side,collapsed,{side,side},k),"a degenerate lens is refused");
+    }
+    {
+        // Moving the virtual camera along the 14 metre boom past the old
+        // cutoff must not shift an object back to its rotation-only image.
+        const auto begin=eye();
+        b.render(begin,b.color,b.depth,true,false,10.f);
+        need(b.warp.store(b.c.Get(),b.depth.view.Get(),{side,side},b.kept.target.Get(),b.nearest.target.Get()),"pivot depth");
+        for(float x:{-2.6f,-1.88f,-1.51f,-1.47f,1.47f,1.51f,1.88f,2.6f}) {
+            const auto to=eye(57.29578f*std::asin(x/14.f),0,0,x,0,std::sqrt(196.f-x*x)-14.f);
+            b.render(to,b.truth,b.unused,true,false,10.f);
+            need(b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,
+                 {b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},begin,nullptr,true}),"verified orbit");
+            const auto truth=b.read(b.truth),got=b.read(b.output);
+            const auto e=compare(got,truth,100);
+            std::printf("Orbit arc %.2f m, %.3f%% wrong.\n",x,e.bad);
+            need(e.bad<4.0,"orbit depth test failed");
+        }
+    }
+    {
+        // Reuse each finished picture for three refreshes while turning.
+        // A still image score can miss a false silhouette that appears for
+        // only one refresh. Measure changes in error against an independent
+        // render at every display time, including the handoff to a new pair.
+        using Pixels=std::vector<unsigned char>;
+        for(const bool pivot : {false,true}) {
+            const auto pose=[&](float frame) {
+                constexpr float radians=.01745329252f;
+                const float a=frame*.0872664626f;
+                const float yaw=12*std::sin(a),pitch=6*std::cos(a);
+                const float arm=pivot?14.f:.09f;
+                const float radius=arm*std::cos(pitch*radians);
+                return eye(yaw,pitch,2*std::sin(a+.4f),radius*std::sin(yaw*radians)+.03f*std::sin(a+.25f),
+                    -arm*std::sin(pitch*radians),radius*std::cos(yaw*radians)-arm);
+            };
+            vr::Eye drawn;
+            Pixels last,prior,flat,source;
+            double change=0,stuck=0;
+            uint64_t wrong=0,flash=0,stable=0,count=0;
+            const float distance=pivot?10.f:1.f;
+            for(int frame=0;frame<=72;++frame) {
+                if(!(frame%3)) {
+                    drawn=pose(float(frame)+.75f);
+                    b.render(drawn,b.color,b.depth,true,false,distance);
+                    need(b.warp.store(b.c.Get(),b.depth.view.Get(),{side,side},b.kept.target.Get(),b.nearest.target.Get()),
+                         "keep a moving source");
+                    source=b.read(b.color);
+                }
+                const auto to=pose(float(frame));
+                b.render(to,b.truth,b.unused,true,false,distance);
+                need(b.warp.draw(b.c.Get(),b.output.target.Get(),side,side,to,
+                     {b.color.view.Get(),b.kept.view.Get(),b.nearest.view.Get(),{side,side},drawn}),"move to the display pose");
+                auto truth=b.read(b.truth),got=b.read(b.output);
+                if(frame)for(unsigned y=48;y+48<side;++y)for(unsigned x=48;x+48<side;++x) {
+                    int delta=0,error=0,held=0;
+                    for(unsigned c=0;c<3;++c) {
+                        const unsigned i=(y*side+x)*4+c;
+                        const int expected=int(truth[i])-prior[i];
+                        delta=std::max(delta,std::abs(expected));
+                        error=std::max(error,std::abs(int(got[i])-last[i]-expected));
+                        held=std::max(held,std::abs(int(source[i])-flat[i]-expected));
+                    }
+                    change+=error;stuck+=held;wrong+=error>32;++count;
+                    if(delta<=4){++stable;flash+=error>32;}
+                }
+                last.swap(got);prior.swap(truth);flat=source;
+            }
+            const double bad=100.*double(wrong)/double(count),flashes=100.*double(flash)/double(stable);
+            std::printf("%s circle over 72 intervals, error in display steps %.3f (held %.3f), >32 %.3f%%, stable flashes %.4f%%.\n",
+                        pivot?"Orbit":"Fixed",change/double(count),stuck/double(count),bad,flashes);
+            need(count && stable && change<stuck*.5 && bad<1.1 && flashes<.5,"motion through a scene handoff");
+        }
     }
     if(failed)return 1;
     std::printf("PASS: eye warp.\n");

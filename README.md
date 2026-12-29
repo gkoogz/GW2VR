@@ -1,5 +1,7 @@
 # GW2VR
 
+**0.9.51.25 test build.** [Smooth head motion](docs/SmoothHeadMotion.md) in True VR now takes a fresher stereo view, keeps Orbit on its pivot through a turn and updates mouse steering between renders. Improved depth checks reduce foreground outlines on distant scenery. To try it, enable **Smooth head motion** in Advanced, then stop and start VR. See the [measurements and limits](docs/SmoothHeadMotion.md#evidence) for what the headset rate means.
+
 **0.9.51.24 test build.** The [character-select model](docs/MapTravel.md) has 30% less stereo depth. Its lighting and the shift you see when you lean follow the same 1.4× scale. The background, portraits, controls, map, loading screens and gameplay keep their previous depth.
 
 **0.9.51.23 test build.** In the standalone install, [head turns keep steering GW2](docs/Desk.md#aim-the-game-camera-with-your-head) while you use VR Settings in Fixed or Orbit. **Picture → World** shows the [combined effect of World size and Stereo depth](docs/StereoDepth.md). Both apply as you drag. Leave World size at **1.00×** and compare **100%** with **120%** while looking past a nearby object. The view stays at the same zoom.

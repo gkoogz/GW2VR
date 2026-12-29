@@ -9,6 +9,38 @@
 #include <cstdint>
 
 namespace vr {
+// A view of the existing mouse trajectory, never a second input source.
+// A cut starts a new clock. Its time must match on both sides of a pair
+// before a newer mouse observation may move the displayed camera.
+struct PanWindow {
+    static constexpr double maxAge=80;
+    double clock{},sample{},drag{};
+    MotionSegment segment{};
+    float age{};
+    bool dragging{};
+    bool steering() const noexcept {return drag>0 && sample>=drag && sample-drag<=100;}
+    // Only locate the native reference along a segment GW2VR already owns.
+    // No change to the trajectory, input, physical head pose or game camera.
+    float advance(float ahead) const noexcept {
+        if(!steering() || !(ahead>0 && age>=0 && age<100))return 0;
+        const float end=age+std::min({ahead,32.f,100.f-age});
+        const float delta=segment.at(end).offset-segment.at(age).offset;
+        constexpr float limit=.07853982f; // 4.5 degrees in the reference only
+        return std::isfinite(delta)?std::clamp(delta,-limit,limit):0.f;
+    }
+    bool meets(const PanWindow& newer) const noexcept {
+        if(!(clock>0 && clock==newer.clock && newer.sample>=sample))return false;
+        const auto ageMs=newer.sample-sample;
+        if(ageMs<=maxAge)return steering() || newer.steering();
+        // A slow render may overlap a second window of measured steering.
+        // Require a new GW2 drag packet after this picture. Repeated XR
+        // poses cannot extend the window. Spatial limits stay the same.
+        return ageMs<=2*maxAge && dragging && newer.dragging && steering() &&
+               newer.drag>sample && newer.drag<=newer.sample &&
+               newer.sample-newer.drag<=maxAge;
+    }
+};
+
 // CPU-only source poses, independent of the texture and mesh queues.
 // The depth texture must keep its ORIGINAL lens and camera. Change only
 // the observer around it. Never apply filtering to an input pixel.
@@ -24,6 +56,45 @@ struct TrackedView {
     // Preserve those lengths across a turn instead of interpolating a
     // chord between two out-of-date world positions.
     OrbitSample arm{};
+    PanWindow turn{};
+};
+
+// The display can see the same pair many times. When it becomes too
+// old for new mouse input, retain the last turn approved for this pair.
+// The tracked head, lean, lens and IPD are still located on every refresh.
+// When another pair is already late on arrival, a sampled desk heading
+// may belong to both exposures. Recheck it against the new pair and
+// recompute the motion from that pair. Never carry a pose or a delta.
+class PairTurn {
+    PanWindow reference_{};
+    float desk_=DeskTurn::unset;
+    double request_{},source_{};
+public:
+    TrackedView forDisplay(double request,const PanWindow& picture,
+                           const TrackedView& latest,bool active) noexcept {
+        if(request!=request_ && !(request>request_ && picture.sample>source_ &&
+                                  picture.meets(reference_))) *this={};
+        if(!active || !(request>0 && std::isfinite(request)) || !latest.valid || !std::isfinite(latest.desk) || !std::isfinite(latest.turn.sample) ||
+           !(picture.clock>0) || picture.clock!=latest.turn.clock || latest.turn.sample<picture.sample ||
+           latest.turn.sample<reference_.sample) {
+            *this={};
+            return {};
+        }
+        if(picture.meets(latest.turn)) {
+            desk_=latest.desk;
+            reference_=latest.turn;
+        } else if(!(latest.turn.sample-picture.sample>PanWindow::maxAge && picture.meets(reference_))) {
+            *this={};
+            return {};
+        }
+        request_=request;
+        source_=picture.sample;
+        TrackedView turn{};
+        turn.valid=true;
+        turn.desk=desk_;
+        turn.turn=reference_;
+        return turn;
+    }
 };
 
 class CameraTrack {
@@ -145,7 +216,11 @@ public:
                                 std::remainder(desk-old.desk,6.28318530718f),mousePan);
         else pan_={};
         feet_.record(ms,p,feet,generation_==generation && dt>0 && dt<=100);
+        const double clock=adjacent?old.turn.clock:ms;
+        const double drag=mousePan?ms:(adjacent?old.turn.drag:0.);
         current_={ms,{{p[0],p[1],p[2]},desk,x,y,true}};
+        current_.view.turn={clock,ms,drag};
+        current_.view.turn.dragging=mousePan;
         current_.view.sourceTick=tick;
         if(feet_.valid()) current_.view.arm=arm;
         generation_=generation;
@@ -154,7 +229,10 @@ public:
         const auto age=ms-current_.time;
         if(generation!=generation_ || !(age>=0 && age<=100) || !current_.view.valid) return {};
         auto view=current_.view;
+        view.turn.sample=ms;
         if(previous_.view.valid) {
+            view.turn.segment=pan_.segment;
+            view.turn.age=float(age);
             // One source interval of interpolation fills the gaps between
             // game frames with a coherent position and yaw. No extrapolation
             // across stalls, teleports, map loads, or changes of reference.

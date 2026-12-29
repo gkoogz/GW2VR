@@ -13,6 +13,9 @@
 #endif
 #ifdef GW2VR_LAB
 #include "WorldObserver.h"
+#ifdef GW2VR_MOTION_AUDIT
+#include "MotionCoverage.h"
+#endif
 #include "HudQuads.h"
 #include "PanelCapture.h"
 #ifdef GW2VR_FRAME_AUDIT
@@ -170,8 +173,21 @@ struct Command {
     uint16_t id{};
     bool sampled{};
     vr::ledger::Observer* sink{};
+#ifdef GW2VR_MOTION_AUDIT
+    ID3D11DeviceContext* probe{};
+    ~Command() {
+        if(probe) {Drawing scope;vr::audit::motion::coverageSeries.current().submitted(probe);}
+    }
+#endif
     Command(ID3D11DeviceContext* c,UINT n,bool indexed,bool instanced) noexcept {
         auto* log=vr::ledger::observer;
+#ifdef GW2VR_MOTION_AUDIT
+        if(!log && n && !inDraw && phase==Phase::Color &&
+           c==arming.load() && GetCurrentThreadId()==renderThread) {
+            Drawing scope;
+            if(vr::audit::motion::coverageSeries.current().start(c,n,width,height,indexed,instanced))probe=c;
+        }
+#endif
         if(!log || !n || inDraw) return;
         const bool native=c==arming.load() && GetCurrentThreadId()==renderThread;
         if((!native && !log->desktopThread()) || !log->watching(c)) return;
@@ -653,6 +669,9 @@ inline void poll() {
     if(ctx && GetCurrentThreadId()==renderThread) {
 #ifdef GW2VR_RIG
         try {graphics().outlineCensus.frame(ctx,graphics().lightDump);} catch(...) {}
+#endif
+#ifdef GW2VR_MOTION_AUDIT
+        vr::audit::motion::coverageSeries.post(ctx);
 #endif
         graphics().batch.post(ctx);
         graphics().batch.frame();

@@ -213,14 +213,14 @@ void otherExperiments(Settings& s,const MenuView& v,MenuWish& out) {
     const auto& head=v.state.head;
     const bool pending=v.busy && !head.failed && head.active!=s.headThread;
     out.changed|=check("Smooth head motion",s.headThread,nullptr);
-    note("If turning feels choppy, move the last picture with your head while the next one renders. Edges can shimmer or show gaps.");
+    note("True VR keeps head turns and mouse drags responsive between renders. Animations can update more slowly. Fast turns may expose gaps at the edges.");
     if(head.failed)
         note(("Off for this session. "+(head.reason?*head.reason:std::string())).c_str(),amber);
     else if(!pending && head.active && head.serial)
-        ImGui::TextDisabled("Headset %.0f per second, world %.0f per second",head.shown,head.world);
+        ImGui::TextDisabled("Headset %.0f/s, new stereo views %.0f/s",head.shown,head.world);
     note("Changing this requires stopping and starting VR.");
     out.changed|=check("Prepare the next scene early",s.sceneSlots,nullptr);
-    note("If scenery lags as you move, start collecting the next view while the last one finishes. Uses more graphics memory and may have no benefit.");
+    note("Collect the next scene while the last one finishes. This can improve motion but uses more graphics memory and may slow GW2. Turn it off if skills feel delayed.");
     out.changed|=check("Keep scenery outside the view",s.keepScenery,nullptr);
     note("If you see gaps when you turn, keep buildings and terrain you just saw. Changed objects can briefly look out of date.");
     note("These last two switches apply during play. Leave them off unless you see the problem.");

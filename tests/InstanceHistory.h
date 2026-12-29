@@ -85,7 +85,7 @@ class InstanceHistory {
         if(!s.vs || !s.material || !s.material->program || s.material->program->needsDiffuse ||
            s.surfaceOnly || s.overlay!=OverlayBlend::None || s.material->screenInputs ||
            s.material->refractive || s.transientGeometry || s.extendedShadow || skinned(s) ||
-           s.indices.size()<12 || s.indices.size()>InstancePlan::maxIndices ||
+           s.triangles().size()<12 || s.triangles().size()>InstancePlan::maxIndices ||
            !s.instanceCount || s.instanceCount>groupLimit || s.splitVertices || s.singlePlacement ||
            (s.instanceStride!=48 && s.instanceStride!=64) ||
            s.instances.size()!=size_t(s.instanceStride)*s.instanceCount) return false;
@@ -258,7 +258,7 @@ public:
         for(auto pick:offers_) {
             auto& old=next_[pick.record];
             if(changed(old.world)) {old.count=0;continue;}
-            const auto n=draws[pick.draw].indices.size();
+            const auto n=draws[pick.draw].triangles().size();
             if(plan.placements>=InstancePlan::maxPlacements || n>InstancePlan::maxIndices-plan.indices)
                 continue;
             offers_[count++]=pick;

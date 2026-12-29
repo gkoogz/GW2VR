@@ -141,7 +141,20 @@ public:
         // Keep the small contiguous payload in the same page as instances.
         const bool streamed=!inspectVertices && !shape.direct && streaming_ && !(vb.first%4) && !(vb.bytes%4) &&
             publisher_->append(ctx,vb.source,vb.first,vb.bytes,gpuOffset);
-        const auto bytes=UINT(bytes64)-(streamed?vb.bytes:0);
+        return append(ctx,pool,budget,ib,indexSize,vb,instances,s,shape,streamed?gpuOffset:UINT_MAX);
+    }
+    // Only the immutable indexed mesh can live longer than the draw. Stage
+    // slot 1 at every invocation, even when a ring buffer is rebound.
+    bool stageInstances(ID3D11DeviceContext* ctx,StagePool& pool,UINT budget,Range instances,Slice& s) {
+        if(!ctx || !views_.empty() || !instances.source || !instances.bytes ||
+           instances.first>UINT_MAX-instances.bytes || instances.bytes>budget || reserved_>budget) return false;
+        return append(ctx,pool,budget,{},0,{},instances,s,{},UINT_MAX);
+    }
+private:
+    bool append(ID3D11DeviceContext* ctx,StagePool& pool,UINT budget,Range ib,UINT indexSize,
+                Range vb,Range instances,Slice& s,DrawShape shape,UINT gpuOffset) {
+        const bool streamed=gpuOffset!=UINT_MAX;
+        const auto bytes=ib.bytes+(streamed?0:vb.bytes)+instances.bytes;
         // Preserve natural IB alignment even with an odd vertex stride.
         auto at=pages_.empty()?0u:((pages_.back().used+15u)&~15u);
         if(pages_.empty() || uint64_t(at)+bytes>pages_.back().size) {
@@ -174,6 +187,7 @@ public:
         return true;
     }
 
+public:
     // An individual page can contain hundreds of unrelated draws. A busy
     // page in the primary scene must not look like a hundred objects vanished.
     // Return every borrowed view before deferring, retaining the checkouts
@@ -227,9 +241,22 @@ public:
             auto& out=draws[d];
             if(out.reuseMesh) {
                 if(!out.meshRange || !out.meshRange->ready.load(std::memory_order_acquire) ||
-                   !out.meshRange->vertex || out.instanceStride || out.meshRange->bytes!=out.vbBytes ||
-                   out.meshRange->offset!=out.vbOffset || out.meshRange->indices.empty()) continue;
-                out.indices=out.meshRange->indices;
+                   !out.meshRange->vertex || out.meshRange->bytes!=out.vbBytes ||
+                   out.meshRange->offset!=out.vbOffset || !out.meshRange->topology || out.meshRange->topology->values.empty() ||
+                   out.meshRange->topology->stride!=out.stride || out.borrowed || !out.indices.empty() ||
+                   out.streamedVB || out.splitVertices || out.singlePlacement ||
+                   s.indexBytes || s.indexSize || s.vertexBytes || s.gpuOffset!=UINT_MAX ||
+                   !out.instanceCount || (!out.instanceStride && out.instanceCount!=1) ||
+                   s.instanceBytes!=uint64_t(out.instanceStride)*out.instanceCount) continue;
+                if(s.instanceBytes) {
+                    if(s.page>=views_.size() || s.instanceBytes>(8u<<20) || out.instanceStride>256) continue;
+                    const auto& view=views_[s.page];
+                    if(!view.data || uint64_t(s.at)+s.instanceBytes>view.size) continue;
+                    out.instances.assign(view.data+s.at,view.data+s.at+s.instanceBytes);
+                    if(!out.validInputRows()) continue;
+                    stats.payload+=s.instanceBytes;
+                }
+                out.borrowed=out.meshRange->topology;
                 if(d!=accepted) draws[accepted]=std::move(out);
                 ++accepted;
                 continue;

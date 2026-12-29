@@ -37,9 +37,11 @@ Leave these off unless you see a specific problem. They remain independent of th
 
 | Option | When it can help | What to watch for |
 | --- | --- | --- |
-| Smooth head motion | Head turns feel choppy. The headset can move the last picture while the next one renders. | Fine edges can shimmer or reveal gaps. Stop and start VR after changing this switch. |
+| [Smooth head motion](SmoothHeadMotion.md) | Head turns or mouse drags feel choppy. Each eye can use a fresh pose while the next stereo view renders. | Fine edges can shimmer or reveal gaps. Stop and start VR after changing this switch. |
 | Prepare the next scene early | Scenery lags while moving. Allows the next view to start before the last one is finished. Called **Faster world updates** in 0.9.51.9. | Needs more graphics memory and can make no difference. |
 | Keep scenery outside the view | You see gaps when you turn. Remember recently seen terrain and buildings. | A changed object can briefly look out of date. It cannot recover an area you have never seen. |
+
+Starting with 0.9.51.25, enabling both **Smooth head motion** and **Prepare the next scene early** lets True VR take consecutive game frames when there is room. It backs off when the game or headset slows. A steadier view can still have slower animation.
 
 **Prepare the next scene early** and **Favor character animation** can work together. One allows two updates to overlap when a new scene is needed. The other decides when a new scene is needed in the first place.
 

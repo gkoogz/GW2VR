@@ -227,6 +227,39 @@ struct WalkObserver {
         return true;
     }
 
+    // A desk turn changes the reference frame, including the camera arm
+    // and shoulder offset. Rotate around the avatar in the finished scene.
+    // Neither old pixels nor an avatar sampled from a different game tick
+    // can supply the pivot. Commit the new heading and the seat together.
+    bool pan(const good_render::Camera& source,float delta,float& yaw) noexcept {
+        if(!valid || !std::isfinite(yaw) || !(std::abs(delta)>1.e-7f && std::abs(delta)<.08f))return false;
+        auto next=*this;
+        const float s=std::sin(delta),c=std::cos(delta);
+        const float x=pos[0]-avatar[0],z=pos[2]-avatar[2];
+        const float target[]{avatar[0]+x*c-z*s,pos[1],avatar[2]+z*c+x*s};
+        next.forward[0]=forward[0]*c-forward[2]*s;
+        next.forward[2]=forward[2]*c+forward[0]*s;
+        if(!next.place(source,target))return false;
+        yaw=std::remainder(yaw+delta,6.28318530718f);
+        *this=next;
+        return true;
+    }
+    bool presentPan(const good_render::Camera& source,const PanWindow& pair,
+                    const TrackedView& latest,float& yaw,float room) noexcept {
+        if(!latest.valid || !pair.meets(latest.turn) || !(room>0))return false;
+        const float delta=std::remainder(latest.desk-yaw,6.28318530718f);
+        if(!(std::abs(delta)<.55f))return false;
+        // Spend at most four degrees and one metre of remaining coverage.
+        // Long arms and near-full head turns leave less room. Ease into
+        // the bound, with a 1:1 response for small corrections.
+        const float radius=std::hypot(pos[0]-avatar[0],pos[2]-avatar[2]);
+        const float limit=std::min(.06981317f,std::min(1.f,room)/(std::max(.01f,radius)+.15f));
+        const float direct=limit*.7f,tail=limit-direct;
+        const float extra=std::max(0.f,std::abs(delta)-direct);
+        const float amount=extra>0?std::copysign(direct+tail*(extra/(extra+tail)),delta):delta;
+        return pan(source,amount,yaw);
+    }
+
     // Rebuild the orbit at the same time as the eyes. Use the binocular
     // forward direction so that opposite cants cancel. Moving the pivot
     // once leaves both eyes' pose, roll, separation and lean unchanged.
@@ -264,6 +297,33 @@ struct WalkObserver {
             const float trust=t*t*(3-2*t);
             for(int i=0;i<3;++i) target[i]=pos[i]+trust*(target[i]-pos[i]);
         }
+        return place(source,target);
+    }
+
+    // Move a finished orbit pair to the latest binocular direction. A
+    // 14 m boom moves 1.7 m in a seven degree turn even if the headset
+    // hasn't moved a millimetre. Only that known pivot motion may exceed
+    // the normal jump guard. Keep both eyes and the pointing rig together.
+    bool lateOrbit(const good_render::Camera& source,const OrbitSample& arm,
+                   const Eye (&drawn)[2],const Eye (&now)[2]) noexcept {
+        if(!valid || !arm.valid) return false;
+        auto before=*this;
+        const bool wasOrbit=before.orbit(source,arm,drawn[0],drawn[1]);
+        if(!orbit(source,arm,now[0],now[1]) || !wasOrbit) return false;
+        for(unsigned i=0;i<2;++i) {
+            const auto& a=drawn[i].position;
+            const auto& b=now[i].position;
+            if(!(std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])<.28f)) return false;
+        }
+        const float length=std::hypot(pos[0]-before.pos[0],pos[1]-before.pos[1],pos[2]-before.pos[2]);
+        if(!(length>2.f)) return true;
+        // Beyond the measured fast-turn envelope, smoothly approach 2.7 m.
+        // Leave room for independent lean inside the 3 m warp bound. Never
+        // clamp the actual head rotation, cant, or stereo separation.
+        const float over=length-2.f;
+        const float scale=(2.f+.7f*over/(over+.7f))/length;
+        float target[3];
+        for(int i=0;i<3;++i) target[i]=before.pos[i]+(pos[i]-before.pos[i])*scale;
         return place(source,target);
     }
 

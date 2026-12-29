@@ -43,4 +43,41 @@ public:
         return ready;
     }
 };
+
+// The extra lane helps when the game can feed the renderer and it
+// would otherwise redraw the same scene. Measure game posts independently
+// of headset submissions. Only release the spacing limit. Ownership,
+// visibility, map and memory checks still apply to both lanes.
+class SceneOpportunity {
+    GamePostTiming posts_;
+    double last_{};
+    unsigned serial_{};
+    bool open_{};
+public:
+    template<class Head>
+    bool observe(double now,bool live,float period,const Head& head) noexcept {
+        if(!live || !head.active || head.failed || head.ease || !head.serial ||
+           !(period>=4 && period<=50 && head.shown*period>=950 && head.world>=24) ||
+           !std::isfinite(now)) {
+            *this={};
+            return false;
+        }
+        if(now<last_ || now-last_>=100 || (head.serial!=serial_ && head.serial!=serial_+1)) *this={};
+        last_=now;
+        serial_=head.serial;
+        const auto game=posts_.observe(serial_,now);
+        if(game.elapsed>0 && (game.elapsed<1500 || game.elapsed>2500)) {
+            // A stall can leave only a fraction of the two-second report.
+            // Wait for a complete interval before spending more time here.
+            open_=false;
+        } else if(game.elapsed>0) {
+            const double hz=1000*game.intervals/game.elapsed;
+            // Begin after a clean window with enough headroom for the
+            // extra recording work. Back off below 30 game frames per
+            // second, or when the producer already outruns two lanes.
+            open_=hz>=(open_?30.:36.) && hz<(open_?2.:1.8)*head.world && !game.gaps100;
+        }
+        return open_;
+    }
+};
 } // namespace vr

@@ -487,6 +487,9 @@ private:
         std::vector<uint8_t> bytes;
         Buffer gpu;
         unsigned frame{};
+        // Weak identity is sufficient only after exact bytes have matched.
+        // Eviction of a mesh range does not keep its CPU copy alive here.
+        std::weak_ptr<const VerifiedIndices> verified;
     };
     std::unordered_multimap<uint64_t,BufferEntry> buffers_;
     std::vector<uint8_t> constantScratch_;
@@ -640,15 +643,22 @@ private:
     static void check(HRESULT hr) {
         if(FAILED(hr)) throw std::runtime_error("Material resource on private device");
     }
-    Buffer buffer(UINT flags,size_t bytes,const void* data) {
+    Buffer buffer(UINT flags,size_t bytes,const void* data,
+                  const std::shared_ptr<const VerifiedIndices>& indices={}) {
         if(!bytes || bytes>8*1024*1024) throw std::runtime_error("Invalid material input length");
+        if(indices && (flags!=D3D11_BIND_INDEX_BUFFER || indices->values.data()!=data ||
+                       indices->values.size()*4!=bytes)) throw std::runtime_error("Wrong index identity");
         const auto* srcBytes=static_cast<const uint8_t*>(data);
         const auto key=data?fingerprint(srcBytes,bytes,flags):0;
         if(data) {
             const auto range=buffers_.equal_range(key);
             for(auto it=range.first;it!=range.second;++it) {
                 auto& b=it->second;
-                if(b.flags!=flags || b.bytes.size()!=bytes || std::memcmp(b.bytes.data(),data,bytes)!=0) continue;
+                if(b.flags!=flags || b.bytes.size()!=bytes) continue;
+                if(!indices || b.verified.lock()!=indices) {
+                    if(std::memcmp(b.bytes.data(),data,bytes)!=0) continue;
+                    if(indices) b.verified=indices;
+                }
                 b.frame=serial_;
                 ++bufferHits_;
                 payload_+=bytes;
@@ -665,7 +675,7 @@ private:
         if(data) {
             ++bufferCreates_;
             if(bufferCacheBytes_+bytes<=64ull*1024*1024 && buffers_.size()<4096) {
-                buffers_.emplace(key,BufferEntry{flags,std::vector<uint8_t>(srcBytes,srcBytes+bytes),b,serial_});
+                buffers_.emplace(key,BufferEntry{flags,std::vector<uint8_t>(srcBytes,srcBytes+bytes),b,serial_,indices});
                 bufferCacheBytes_+=bytes;
             }
         }
@@ -963,17 +973,21 @@ private:
     }
     void prepare(const Snapshot& s,const ClipSource& source,BatchCache& cache,unsigned drawIndex,
                  uint8_t interval=0) {
+        const auto& faces=s.triangles();
         const bool custom=s.overlay==OverlayBlend::Captured && s.surfaceOnly && s.factors.valid();
         if((unsigned(s.overlay)>=blend_.size() && !custom) || !source.valid() || !s.vs || !s.material || !s.material->program ||
            s.material->program->needsDiffuse || (!s.material->program->textures &&
-           !(s.surfaceOnly && s.material->program->colorOnly)) || s.indices.empty() || s.indices.size()%3 ||
+           !(s.surfaceOnly && s.material->program->colorOnly)) || faces.empty() || faces.size()%3 ||
            s.layout.empty() || s.layout.size()>32 ||
            !s.stride)
             throw std::runtime_error("Incomplete original material draw");
         const bool instanced=!s.instances.empty();
         if(!s.validInputRows()) throw std::runtime_error("Incomplete vertex or instance stream");
         Call d;
-        const auto last=*std::max_element(s.indices.begin(),s.indices.end());
+        if(s.borrowed && (!s.reuseMesh || !s.meshRange || !s.meshRange->ready.load(std::memory_order_acquire) ||
+           s.meshRange->topology!=s.borrowed || s.borrowed->stride!=s.stride || !s.indices.empty()))
+            throw std::runtime_error("Unverified mesh topology");
+        const auto last=s.borrowed?s.borrowed->last:*std::max_element(faces.begin(),faces.end());
         if(last>=(s.vertexRange()?s.vbBytes:s.vb.size())/s.stride)
             throw std::runtime_error("Incomplete original material draw");
         d.vertices=last+1;
@@ -1027,7 +1041,7 @@ private:
         d.retainable=s.overlay==OverlayBlend::None && (!instanced || s.instanceCount>=2) && !skeletal && !s.vertexSample;
         d.instanceCount=s.instanceCount;
         d.instanceStride=s.instanceStride;
-        d.source=source; d.count=UINT(s.indices.size()); d.stride=s.stride;
+        d.source=source; d.count=UINT(faces.size()); d.stride=s.stride;
         const auto& data=*s.material;
         using Ms=std::chrono::duration<double,std::milli>;
         const auto programs=Clock::now();
@@ -1100,13 +1114,13 @@ private:
             d.vb=page->vertices;d.vbOffset=row->vertices;
         } else d.vb=buffer(D3D11_BIND_VERTEX_BUFFER,s.vb.size(),s.vb.data());
         if(row) {d.ib=page->indices;d.firstIndex=row->indices;}
-        else d.ib=buffer(D3D11_BIND_INDEX_BUFFER,s.indices.size()*4,s.indices.data());
+        else d.ib=buffer(D3D11_BIND_INDEX_BUFFER,faces.size()*4,faces.data(),s.borrowed);
         const bool matrixRows=instanced && !s.splitVertices && !skeletal && s.overlay==OverlayBlend::None &&
                               (s.instanceStride==48 || s.instanceStride==64);
         if(instanced && (d.retainable || matrixRows)) {
             // A group can return after the buffer cache has expired. Its
             // signature may suppress stale copies, never authorize a draw.
-            uint64_t key=fingerprint(reinterpret_cast<const uint8_t*>(s.indices.data()),s.indices.size()*4,s.stride);
+            uint64_t key=fingerprint(reinterpret_cast<const uint8_t*>(faces.data()),faces.size()*4,s.stride);
             key=key*131+fingerprint(s.vs->code.data(),s.vs->code.size(),s.instanceStride);
             key=key*131+fingerprint(data.program->code.data(),data.program->code.size(),d.rasterIndex);
             key=key*131+(s.vertexRange()?s.vbBytes:s.vb.size());

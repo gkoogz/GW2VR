@@ -188,7 +188,7 @@ public:
         for(const auto& part:mesh.parts) {
             if(part.draw>=draws.size()) continue;
             const auto& s=draws[part.draw];
-            if(s.surfaceOnly || s.instanceStride || !s.vs || s.indices.size()<12) continue;
+            if(s.surfaceOnly || s.instanceStride || !s.vs || s.triangles().size()<12) continue;
             auto& item=samples_.emplace_back();
             // A change between a CPU copy and a GPU page may not
             // conceal a moving copy of the same part from conflict checks.

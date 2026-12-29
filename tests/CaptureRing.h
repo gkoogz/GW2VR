@@ -42,11 +42,8 @@ class CaptureRing final : private DrawBatch {
     unsigned age_{},checked_{};   // game frames since it was started
     unsigned retrying_{}; // do not replace a camera retry before its outcome
     bool tight_{};
-    // Game frames per scene. Two lanes at two frames can never beat one
-    // lane that is free again after a frame (the real game on 24 December:
-    // every second game frame became a scene with the option off AND on).
-    // The rig can try one frame through the switch, in the same minute.
-    static unsigned spacing() noexcept {return switches::captureSpacing.on()?2u:1u;}
+    bool adjacent_{};
+    unsigned spacing() const noexcept {return adjacent_ || !switches::captureSpacing.on()?1u:2u;}
     static constexpr uint64_t headroom=1024ull<<20;
     DrawBatch* older() noexcept {
         return !second_ ? nullptr : front_==second_.get() ? this : second_.get();
@@ -90,6 +87,8 @@ public:
 #endif
     ~CaptureRing() {single();}
     unsigned slots() const noexcept {return second_?2:1;}
+    // Producer only. This permission never overrides a scene still in use.
+    void allowAdjacent(bool allow) noexcept {adjacent_=allow;}
     // Once per game frame, at PostRender.
     void frame() noexcept {
         prelight_.endFrame();

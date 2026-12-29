@@ -17,6 +17,28 @@
 #include <string>
 #include <iostream>
 namespace {
+bool viewPrediction() {
+    vr::WorldLead lead;
+    if(lead.ahead(900,10,0,0)!=25 || lead.ahead(900,10,800,20)!=60)return false;
+    // The same pair can occupy more than one refresh. Its ideal target
+    // lies between them, even when the GPU timestamps are very short.
+    for(int i=0;i<120;++i) {
+        const double time=1000+10*i;
+        lead.observe(time,time-20-10*(i%2),10);
+        lead.observe(time,time-60,10); // two eyes contribute one observation
+    }
+    auto ahead=lead.ahead(2200,10,3,5);
+    if(std::abs(ahead-25)>.5f)return false;
+    lead.observe(2200,100,10);
+    if(lead.ahead(2210,10,3,5)!=ahead)return false;
+    if(lead.ahead(2210,20,16,40)!=36 || lead.ahead(2500,10,16,24)!=28)return false;
+    lead.observe(2500,2490,10);
+    if(lead.ahead(2510,10,90,13)!=10)return false;
+    lead.observe(1000,940,10);
+    if(lead.ahead(1010,10,12,22)!=60)return false;
+    lead.observe(1000,1060,10);
+    return lead.ahead(1010,10,12,22)==60;
+}
 // The owner's session of 24 December, 11:41:00, head thread on, 90 Hz: a
 // world pair measured 25.2 ms on the GPU, its stages 24.92 ms in the mean
 // and 11.31 ms at their cheapest, and the world came at 18.9 pairs a second.
@@ -38,11 +60,28 @@ bool worldPace() {
     if(std::abs(pace.own()-.46f)>.02f)return false;
     const float after=pace.interval(25.2f,refresh,0);
     if(after<22.f || after>24.f)return false;
+    if(pace.readyInterval(25.2f,refresh,0)!=after ||
+       pace.readyInterval(10,refresh,0)>=pace.interval(10,refresh,0) ||
+       pace.readyInterval(10,refresh,0)<1.25f*refresh ||
+       pace.readyInterval(0,refresh,0)!=pace.interval(0,refresh,0) ||
+       pace.readyInterval(10,refresh,1)!=pace.interval(10,refresh,1))return false;
     // While the headset thread misses refreshes the old interval holds, and
     // half of the room comes back with half of the easing.
     if(std::abs(pace.interval(25.2f,refresh,2)-50.4f)>.5f)return false;
     const float half=pace.interval(25.2f,refresh,1);
     if(half<=after+10.f || half>=50.4f-10.f)return false;
+    // A 12 ms setup stage paid only once every 4 pairs costs 3 per
+    // pair. Account for that before deciding how much work can fit.
+    vr::GpuParts occasional{};
+    occasional.pairs=16;
+    occasional.ms[2]=3;occasional.quiet[2]=12;occasional.runs[2]=4;
+    occasional.ms[9]=17;occasional.quiet[9]=7;occasional.runs[9]=16;
+    vr::WorldPace counted;
+    for(unsigned i=0;i<12;++i)counted.window(occasional);
+    if(std::abs(counted.own()-.5f)>.001f || counted.interval(20,refresh,2)<39.9f)return false;
+    occasional.runs[2]=0;
+    for(unsigned i=0;i<12;++i)counted.window(occasional);
+    if(std::abs(counted.own()-.95f)>.001f)return false;
     // Never sooner than every second refresh, later while the headset
     // thread misses, and never slower than ten pairs a second.
     if(std::abs(pace.interval(8.f,refresh,0)-(2*refresh-1.5f))>.01f ||
@@ -77,6 +116,37 @@ bool gamePostTiming() {
     for(unsigned i=1;i<100;++i)timer.observe(7,7000+50*i);
     a=timer.observe(8,12000);
     return a.intervals==100 && a.elapsed==5000 && a.longest==50 && !a.gaps100;
+}
+bool sceneOpportunity() {
+    vr::SceneOpportunity flow;
+    struct Head {bool active=true,failed=false;unsigned ease{},serial=1;float shown=90,world=40;} h;
+    double t=1000;
+    const auto post=[&] {return flow.observe(t,true,1000.f/90,h);};
+    const auto window=[&](unsigned frames) {
+        for(unsigned i=0;i<frames;++i) {post();t+=2000./frames;}
+        ++h.serial;
+        return post();
+    };
+    if(post() || window(60) || !window(88) || !window(64) || window(54) || !window(80))return false;
+    if(flow.observe(t,false,11,h) || post() || !window(80))return false;
+    if(window(170) || !window(80))return false;
+    t+=150;
+    if(post())return false;
+    for(int k=0;k<10;++k) {t+=25.;post();}
+    ++h.serial;
+    if(post() || !window(80))return false;
+    h.ease=1;
+    if(post())return false;
+    h.ease=0;
+    if(post() || !window(80))return false;
+    h.shown=78;
+    if(post())return false;
+    h.shown=90;h.world=22;
+    if(window(80))return false;
+    h.world=40;
+    if(!window(80))return false;
+    h.active=false;
+    return !post();
 }
 bool importTiming() {
     vr::ImportWindow q;
@@ -254,7 +324,7 @@ bool orderTrial() {
     const auto work=fs::temp_directory_path()/(L"GW2VROrder-"+std::to_wstring(GetCurrentProcessId())+
                                              L"-"+std::to_wstring(GetTickCount64()));
     if(!fs::create_directory(work)) return false;
-    const auto file=work/"settings.ini",request=work/"image-order-0.9.51.24.once",used=work/"image-order-0.9.51.24.used";
+    const auto file=work/"settings.ini",request=work/"image-order-0.9.51.25.once",used=work/"image-order-0.9.51.25.used";
     // Never pick up an unclaimed marker for a previous version.
     const auto old=work/"image-order-0.9.51.12.once";
     std::ofstream(old,std::ios::trunc).close();
@@ -601,6 +671,7 @@ static bool motionCosts() {
 int main() {
     if(!motionCosts())return 53;
     if(!worldPace())return 37;
+    if(!viewPrediction())return 78;
     if(!importTiming())return 31;
     if(!boundedWait())return 35;
     if(!steadyBlock())return 48;
@@ -613,6 +684,7 @@ int main() {
     if(!cadence())return 32;
     if(!holdDetails())return 33;
     if(!gamePostTiming())return 34;
+    if(!sceneOpportunity())return 41;
     if(!eyeDraws())return 35;
     vr::StereoPacing pace;
     vr::StereoPacing::Report result;

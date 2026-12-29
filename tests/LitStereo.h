@@ -5763,8 +5763,8 @@ public:
     }
     int effectCount(unsigned eye) const {return eye<2?effectCounters_[eye].count:-1;}
     bool denseActive() const {return dense_;}
-#ifdef GW2VR_TEST_MIRROR_INPUTS
-    // Offline only. Replay can associate a proposed gap fill with the
+#if defined(GW2VR_TEST_MIRROR_INPUTS) || defined(GW2VR_MOTION_AUDIT)
+    // Test only. Replay can associate a proposed gap fill with the
     // original camera ray and check it against both depth images.
     ID3D11ShaderResourceView* repairSources() const noexcept {
         return dense_ ? candidateView_.Get() : nullptr;

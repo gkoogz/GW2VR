@@ -20,17 +20,19 @@ public:
         EyeExtent size{};
         Eye eye;                             // the eye it was drawn for
         ID3D11ShaderResourceView* solid{};   // depth without water and glass, null without any
+        bool orbitMotion{};                 // verified motion about the same pivot
     };
     struct Constants {
         float across[4],up[4],back[4];       // new eye axes in the old eye, w is the new position
         float fresh[4],drawn[4];             // left, right, down, up tangents
         float size[4];                       // output, then source
-        float limits[4];                     // longest path, edge fade, tile radius, scale to inverse metres
+        float limits[4];                     // longest path, edge fade, near metres, scale to inverse metres
         float clear[4];                      // 1 with a depth of what lies behind water and glass
     };
     static_assert(sizeof(Constants)%16==0);
     // Both eyes must be given in the same frame of reference.
-    static bool constants(const Eye& fresh,unsigned w,unsigned h,const Eye& drawn,EyeExtent source,Constants& out) noexcept;
+    static bool constants(const Eye& fresh,unsigned w,unsigned h,const Eye& drawn,EyeExtent source,Constants& out,
+                          bool orbitMotion=false) noexcept;
 
     bool init(ID3D11Device*) noexcept;
     // Once per picture, on whichever device drew it. store() also keeps the

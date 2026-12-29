@@ -341,8 +341,8 @@ public:
             ++t.n;
             t.extended+=s.extendedShadow;
             t.instanced+=!s.instances.empty();
-            if(wide_.enabled?wide_.hint.count(UINT(s.indices.size()))!=0:priority(UINT(s.indices.size())))
-                out<<"\nShadow extra hint "<<s.indices.size()<<" | stride "<<s.stride
+            if(wide_.enabled?wide_.hint.count(UINT(s.triangles().size()))!=0:priority(UINT(s.triangles().size())))
+                out<<"\nShadow extra hint "<<s.triangles().size()<<" | stride "<<s.stride
                 <<" | tile "<<s.cascade<<" | instance count "<<(s.instances.empty()?0u:s.instanceCount)
                 <<" | camera stream "<<std::any_of(camera.begin(),camera.end(),[&](const Snapshot& d){return d.shadowId==s.shadowId;});
             if(s.vs) ++t.vs;
@@ -352,7 +352,7 @@ public:
             }
             t.cbytes=std::max(t.cbytes,UINT(s.cb.size()));
             if(std::any_of(camera.begin(),camera.end(),[&](const Snapshot& d){return d.shadowId==s.shadowId;})) ++t.pairs;
-            if(s.indices.size()==33375 || s.indices.size()==4206) ++t.hints;
+            if(s.triangles().size()==33375 || s.triangles().size()==4206) ++t.hints;
         }
         for(auto& [key,t]:groups) out<<"\nShadow group "<<key.first<<" | stride "<<key.second<<" | draws "<<t.n
             <<" | vs "<<t.vs<<" | layout "<<t.layout<<" | camera pairs "<<t.pairs<<" | hint counts "<<t.hints
@@ -392,7 +392,7 @@ class ShadowRenewal {
             auto it=matches.find(d.shadowId);
             if(it==matches.end()) continue;
             const auto& s=*it->second;
-            if(s.stride!=d.stride || s.indices!=d.indices) continue;
+            if(s.stride!=d.stride || s.triangles()!=d.triangles()) continue;
             d.vb=s.vb;
             ++paired;
         }
@@ -451,7 +451,7 @@ public:
             pair.stride=d.stride;
             pair.layout=d.layout;
             pair.cb=d.cb;
-            pair.indices=d.indices;
+            pair.indices=d.triangles();
             pair.shadowId=d.shadowId;
             pair.instances=d.instances;
             pair.instanceCount=d.instanceCount;

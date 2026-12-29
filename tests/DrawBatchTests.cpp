@@ -130,6 +130,24 @@ static_assert(vr::DrawBatch::layoutFits(8191,(8u<<20)-512,512));
 static_assert(!vr::DrawBatch::layoutFits(8192,0,512));
 static_assert(!vr::DrawBatch::layoutFits(2048,(8u<<20)-511,512));
 static_assert(!vr::DrawBatch::layoutFits(0,SIZE_MAX,512));
+// A calibration draw materializes every corner. A calibrated draw uploads
+// a single triangle list and can repeat it with independent placements.
+static_assert([]{
+    vr::GeometryBudget b{};
+    if(b.fits(3,6'000'000) || b.fits(0,6) || b.fits(6,5) || b.fits(9,6) ||
+       b.fits(6,UINT64_MAX) || !b.fits(300,1'200'000) || b.fits(300,1'200'300)) return false;
+    b.separated=true;
+    if(!b.fits(300,2'400'000) || b.fits(300,2'400'300) || b.fits(1'200'003,1'200'003)) return false;
+    for(unsigned i=0;i<10;++i) {
+        if(!b.fits(300'000,2'400'000)) return false;
+        b.add(300'000,2'400'000);
+    }
+    if(b.fits(300,600) || !b.fits(300,300) || !b.overlayFits(300)) return false;
+    for(unsigned i=0;i<7;++i) b.add(1'050'000,1'050'000);
+    if(b.overlayFits(6) || b.fits(150'003,150'003) || !b.fits(150'000,150'000)) return false;
+    b.add(150'000,150'000);
+    return !b.fits(6,6) && !b.overlayFits(UINT64_MAX) && b.invoked()==31'500'000;
+}());
 static_assert(vr::SurfaceLimits::accepts(570,999996,3));
 static_assert(!vr::SurfaceLimits::accepts(vr::SurfaceLimits::draws,0,3));
 static_assert(!vr::SurfaceLimits::accepts(1,vr::SurfaceLimits::elements-1,3));

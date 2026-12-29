@@ -27,6 +27,8 @@ struct HeadRoom {
 };
 struct WorldRequest {
     uint64_t tick{};      // one per refresh, 0 for none
+    double requestMs{};   // display time of the refresh that posted this request
+    float leadMs{};
     bool prepare{};       // a live source exists, keep the scene moving
     bool geometry{};      // True VR is selected
     bool hold{};          // without a live scene, draw the last one again
@@ -60,6 +62,8 @@ struct WorldPair {
     lab::Eyes::Seat seat{};
     uint64_t serial{},generation{};
     uint64_t visit{};     // sequence numbers start again with each visit
+    double requestMs{};
+    float leadMs{};
     unsigned sequence{};
     bool held{},heading{};
     double started{};
@@ -267,7 +271,7 @@ private:
             ~Finish(){StereoGpuTime::split(nullptr);c->ClearState();c->Flush();}
         } finish{ctx.Get()};
         int flying=-1;
-        double started=0,submitted=0,due=0;
+        double started=0,submitted=0,due=0,first=0;
         uint64_t used=0;
         float cost=0,latency=0,interval=0;
         unsigned drawn=0;
@@ -311,7 +315,9 @@ private:
                 std::lock_guard guard(lock_);
                 status_.live=false;status_.canHold=eyes.canHold();status_.serial=serial;status_.at=now;
             }
-            if(wanted && q.tick!=used && flying<0 && now>=due) {
+            if(wanted && q.tick!=used && flying<0 &&
+               (now>=due || (now>=first && q.prepare && q.geometry && !ease_.load() &&
+                             lab::ownLoad && !lab::discard && eyes.packetReady()))) {
                 const int index=pairs.begin();
                 if(index>=0) {
                     used=q.tick;
@@ -342,7 +348,9 @@ private:
                         if(lab::ownLoad)
                             budget.sample(GetTickCount64(),std::min(22.f,1.5f*q.periodMs),measured,gpu.tag(),gpu.pixels());
                         const float refresh=std::clamp(q.periodMs,4.f,25.f);
-                        due=started+pace.interval(cost,refresh,ease_.load());
+                        const auto ease=ease_.load();
+                        due=started+pace.interval(cost,refresh,ease);
+                        first=measured>0 ? started+pace.readyInterval(cost,refresh,ease) : due;
                         std::lock_guard guard(lock_);
                         status_.pairs=drawn;status_.gpuMs=cost;status_.latencyMs=latency;status_.intervalMs=interval;
                         status_.queries=gpu.counts();status_.priority=priority;
@@ -351,7 +359,7 @@ private:
                         if(gpu.partCount()>=16)pace.window(status_.parts=gpu.takeParts());
                     } else {
                         pairs.drop(unsigned(index));
-                        due=now+4;
+                        first=due=now+4;
                     }
                 }
             }
@@ -359,7 +367,7 @@ private:
                 eyes.afterProjection(device.Get(),ctx.Get());
             check(device->GetDeviceRemovedReason(),"World device");
             now=CameraTrack::now();
-            const double nap=flying>=0?1.:std::clamp(due-now,1.,4.);
+            const double nap=flying>=0?1.:std::clamp(first-now,1.,4.);
             std::unique_lock guard(batchMutex);
             if(!stop_)batchChanged.wait_for(guard,std::chrono::duration<double,std::milli>(nap));
         }
@@ -381,6 +389,7 @@ private:
             pair.visit=status_.visit;
         }
         if(live) {
+            eyes.frameTurn(q.leadMs);
             if(eyes.orbiting())eyes.locateOrbit(q.stereo.eyes[0],q.stereo.eyes[1]);
         } else if(!q.hold || !eyes.hold(q.stereo.eyes[0],q.stereo.eyes[1]))return false;
         const auto tick=GetTickCount64();
@@ -388,6 +397,7 @@ private:
         budget.configure(q.output,q.limits,adaptive,q.info.generation,tick,s.leastWorld(),budgetShare(s.level()));
         images(device,pair,adaptive?budget.world():q.output,q.format);
         pair.room=q.room;pair.serial=serial;pair.generation=q.info.generation;
+        pair.requestMs=q.requestMs;pair.leadMs=q.leadMs;
         pair.held=!live;pair.started=now;pair.heading=false;
         if(live)gpu.start(ctx,q.info.generation,budget.revision(),adaptive?tick:0);
         StereoGpuTime::split(ctx);
@@ -407,7 +417,7 @@ private:
         pair.packet=eyes.takeImport();
         {
             std::lock_guard guard(lock_);
-            // Pairs come at most every second refresh, so this stays short.
+            // Bound the history even if the consumer pauses during a map change.
             if(imports_.size()>=16)imports_.erase(imports_.begin());
             imports_.push_back(pair.packet);
         }

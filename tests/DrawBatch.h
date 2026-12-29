@@ -1,5 +1,9 @@
 #pragma once
 #include "GeometryStart.h"
+#include "GeometryBudget.h"
+#ifdef GW2VR_MOTION_AUDIT
+#include "MotionCoverage.h"
+#endif
 #include "DeviceDirectory.h"
 #include <cstring>
 #include "Snapshot.h"
@@ -408,7 +412,8 @@ class DrawBatch {
     CompletionSignal signal_;
     double retryAt_{};
     std::shared_ptr<Calibration> camera_;
-    UINT bytes_{}, totalIndices_{}, known_{}, knownLayout_{}, rejected_{}, polls_{};
+    GeometryBudget geometry_{};
+    UINT bytes_{}, known_{}, knownLayout_{}, rejected_{}, polls_{};
     bool sealed_{}, enabled_{}, delivered_{};
     enum class Pickup : unsigned char { None, AfterBridge, NextDraw };
     Pickup pickup_{};
@@ -936,7 +941,7 @@ class DrawBatch {
                 const auto beforeUnpack=monotonicMs();
                 indices_.finish(frame->draws);
                 for(const auto& s:frame->draws) {
-                    if(s.indices.empty()) continue;
+                    if(s.triangles().empty()) continue;
                     if(s.vertexSample && s.vertexSample->complete())
                         ++frame->evidence.inputs.vertexReady;
                     s.witness.add(ledger::Resolved);
@@ -1236,7 +1241,8 @@ public:
         returningPrimary_=learning_=interrupted_=sealed_=delivered_=false;
         unknownDraws_=constantBytes_=0;
         instanceCalls_=instancedVS_=instancedLayouts_=instancedCaptured_=expanded_=0;
-        bytes_=totalIndices_=known_=knownLayout_=rejected_=polls_=0;
+        geometry_={};
+        bytes_=known_=knownLayout_=rejected_=polls_=0;
         learnedShapes_=0;completed_=false;
         startMs_=stageMs_=0;time_=0;
         pose_={};fullView_.reset();avatar_={};travel_.reset();result_.clear();
@@ -1399,6 +1405,11 @@ public:
         animation_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single,primaryCalibration_.reference(),peer_!=nullptr);
         particles_.scene(dev,sequence_,enabled_ && !recalibrate_ && layer_.single);
         // With two captures under way scenes no longer measure time evenly.
+#ifdef GW2VR_MOTION_AUDIT
+        audit::motion::Coverage::eligible=residency_.report.draws;
+        audit::motion::Coverage::reused=residency_.report.reused;
+        audit::motion::Coverage::saved=UINT(residency_.report.saved);
+#endif
         residency_.start(sequence_,enabled_ && !recalibrate_ && layer_.single && streamTransferEnabled,
                          peer_ ? unsigned(GetTickCount64()/115) : 0);
         materials_.shareComparison(enabled_ && !recalibrate_ && sequence_>1 && layer_.single);
@@ -1569,7 +1580,11 @@ private:
         pages_.enableGpu(!recalibrate_ && streamTransferEnabled);
         constantBytes_=0;
         instanceCalls_=instancedVS_=instancedLayouts_=instancedCaptured_=expanded_=0;
-        bytes_=totalIndices_=known_=knownLayout_=rejected_=polls_=0;
+        geometry_={};
+#ifdef GW2VR_LAB
+        geometry_.separated=!recalibrate_;
+#endif
+        bytes_=known_=knownLayout_=rejected_=polls_=0;
         normals_.reset();
         sealed_=enabled_=delivered_=false;
         time_=0;
@@ -2021,9 +2036,14 @@ public:
         ledger::mark(ledger::Ceiling);
         if(enabled_ && !sealed_ && !surfaceOnly) ++eligible_;
         if(copies && !interval) ++instanceCalls_;
-        if(!enabled_ || (interval ? (!surfaceOnly || !sealed_) : sealed_) || (!surfaceOnly && queue.size()>=1200+charge.count) ||
-           expanded>1200000 || (!surfaceOnly && (expanded<6 || totalIndices_+expanded>10500000)) ||
-           (shape.direct && base) || c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE) return;
+        const bool rejected=!enabled_ || (interval ? (!surfaceOnly || !sealed_) : sealed_) || (!surfaceOnly && queue.size()>=1200+charge.count) ||
+           (surfaceOnly?expanded>1200000:!geometry_.fits(shape.elements(n,1),expanded)) ||
+           (shape.direct && base) || c->GetType()!=D3D11_DEVICE_CONTEXT_IMMEDIATE;
+#ifdef GW2VR_MOTION_AUDIT
+        audit::motion::coverageSeries.current().consent(copies,expanded,geometry_.invoked(),inputUsed,queue.size()-charge.count,
+            surfaceOnly?3u:(overlay!=OverlayBlend::None?2u:1u),!rejected);
+#endif
+        if(rejected) return;
         Pending p;
         p.draw.surfaceOnly=surfaceOnly;
         p.draw.strictDepth=strict;
@@ -2035,7 +2055,7 @@ public:
             ++overlays_.original;
             // Leave headroom for any remaining opaque geometry.
             if(overlays_.staged>=128 || expanded+overlays_.elements>320000 ||
-               queue.size()>=960 || expanded+totalIndices_>9000000) return;
+               queue.size()>=960 || !geometry_.overlayFits(expanded)) return;
             p.draw.overlay=overlay;
         }
         const auto stageStart=monotonicMs();
@@ -2228,13 +2248,16 @@ public:
         c->GetDevice(&device);
         ledger::mark(ledger::Allocation);
 #ifdef GW2VR_LAB
-        if(!interval && !surfaceOnly && !copies && !p.draw.vertexSample && !shape.shift && !shape.direct && !shape.strip)
-            residency_.acquire(p.draw,vb.Get(),v,UINT(startV),vbSize,ib.Get(),i,UINT(startI),indexSize,n);
+        const bool refreshInstances=copies && explicitInstances && instanceBytes;
+        if(!interval && !surfaceOnly && !p.draw.vertexSample && !shape.shift && !shape.direct && !shape.strip)
+            residency_.acquire(p.draw,vb.Get(),v,UINT(startV),vbSize,ib.Get(),i,UINT(startI),indexSize,n,refreshInstances);
 #endif
-        if(!p.draw.reuseMesh &&
-           !pages.stage(c,staging,interval ? BetweenFrame::geometryBytes : 192u*1024*1024-constantBytes_-b.ByteWidth,
-                         {ib.Get(),UINT(startI),ibSize},indexSize,{vb.Get(),UINT(startV),vbSize},
-                         {perInstance.Get(),instanceStart,instanceBytes},p.slice,shape,inspectVertices)) return;
+        const UINT available=interval?BetweenFrame::geometryBytes:192u*1024*1024-constantBytes_-b.ByteWidth;
+        const GeometryPages::Range placements{perInstance.Get(),instanceStart,instanceBytes};
+        if(p.draw.reuseMesh) {
+            if(instanceBytes && !pages.stageInstances(c,staging,available,placements,p.slice)) return;
+        } else if(!pages.stage(c,staging,available,{ib.Get(),UINT(startI),ibSize},indexSize,
+                               {vb.Get(),UINT(startV),vbSize},placements,p.slice,shape,inspectVertices)) return;
         // Intervening effects have independent lifetimes and keep
         // their private buffers. A full scene has one pair of readers.
         if(interval || !vertexReadback_.copy(device.Get(),c,cb.Get(),b.ByteWidth,p.vertex)) {
@@ -2308,7 +2331,7 @@ public:
             inputEvidence_.vertexStaged+=bool(p.draw.vertexSample);
         }
         if(copies && explicitInstances && !interval){++instancedCaptured_;expanded_+=UINT(expanded);}
-        if(!surfaceOnly) totalIndices_+=UINT(expanded);
+        if(!surfaceOnly) geometry_.add(shape.elements(n,1),expanded);
         if(!interval) bytes_+=vbSize+ibSize+b.ByteWidth+instanceBytes;
         p.draw.witness=ledger::current;
         queue.push_back(std::move(p));
@@ -2484,7 +2507,7 @@ public:
         std::lock_guard guard(registry_);
         std::ostringstream out;
         out << "Transient staging | eligible VS " << programs_.size() << " | known layouts " << layouts_.size()
-            << " | draw hits " << known_ << " | layout hits " << knownLayout_ << " | indices " << totalIndices_
+            << " | draw hits " << known_ << " | layout hits " << knownLayout_ << " | indices " << geometry_.invoked()
             << " | rejected snapshots " << rejected_ << '\n'
             << "Staged geometry bytes " << bytes_ << '\n'
             << "Geometry " << pool_.report() << '\n'

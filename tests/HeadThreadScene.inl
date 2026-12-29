@@ -276,7 +276,69 @@ void step(const char* what) {
     std::printf("%6.1f s  %s\n",double(GetTickCount64()-began)*.001,what);
     std::fflush(stdout);
 }
+// A worker can be displaying a pair from before the latest mouse count.
+// Both stereo origins, the camera arm and the angle given to aiming must
+// still describe the same pose. Neither lag nor a headset turn is input.
+void fromDesk() {
+    auto storage=std::make_unique<WorldPair>();
+    auto& pair=*storage;
+    const WalkAvatar player{{4,3,7},true};
+    auto& c=pair.seat.source;
+    c.aspect=16.f/9;c.fov=1.1f;c.front[2]=c.up[1]=1;
+    c.position[0]=4;c.position[1]=5;c.position[2]=-7;
+    WalkAnchor boom;
+    for(int i=0;i<2;++i) {
+        auto& eye=pair.seats[i];
+        eye.position[0]=i?.03776f:-.03776f;eye.orientation[3]=1;
+    }
+    for(unsigned mode:{0u,2u}) for(float sign:{-1.f,1.f}) {
+        constexpr float pi=3.14159265f;
+        const float start=sign*(pi-.003f),delta=.012f*sign;
+        const auto heading=std::remainder(start+delta,2*pi);
+        pair.seat.desk=start;
+        pair.seat.observer=boom.measure(c,player,14.f,2.f,start,mode);
+        pair.seat.orbit=mode?OrbitSample{14,2,.21f,true}:OrbitSample{};
+        pair.seat.turn={120,150,145};
+        auto before=pair.seat.observer;
+        if(mode)expect(before.orbit(c,pair.seat.orbit,pair.seats[0],pair.seats[1]),"Original pivot");
+        Eye fresh[2]{pair.seats[0],pair.seats[1]},out[2]{};
+        for(unsigned i=0;i<2;++i) {
+            pair.seat.placed[i]=pair.seats[i];
+            expect(before.apply(c,pair.seat.placed[i]),"Original eye");
+            fresh[i].orientation[1]=.014f;
+            fresh[i].orientation[3]=std::sqrt(1-.014f*.014f);
+            fresh[i].position[1]=.04f;
+        }
+        auto reference=boom.measure(c,player,14.f,2.f,heading,mode);
+        if(mode)expect(reference.orbit(c,pair.seat.orbit,fresh[0],fresh[1]),"Reference pivot");
+        float yaw=0;
+        WalkObserver observer{};
+        TrackedView view;
+        view.valid=true;view.desk=heading;view.turn={120,179,175};
+        expect(HeadView::place(pair,fresh,out,observer,view,&yaw)==bool(mode),"Wrong permission for orbit");
+        expect(std::abs(yaw-heading)<2.e-6f,"Pointer followed the old yaw");
+        for(unsigned i=0;i<2;++i) {
+            auto test=fresh[i];
+            expect(reference.apply(c,test),"Reference eye");
+            for(int j=0;j<3;++j)
+                expect(std::abs(test.position[j]-out[i].position[j])<.0001f,"Mouse turn lost the pivot");
+            float dot=0;
+            for(int j=0;j<4;++j)dot+=test.orientation[j]*out[i].orientation[j];
+            expect(std::abs(dot)>.999999f,"Head turn was applied twice");
+        }
+        const auto untouched=[&] {
+            HeadView::place(pair,fresh,out,observer,view,&yaw);
+            expect(yaw==start,"Turn crossed a cut, expired, held or delayed pair");
+        };
+        pair.held=true;untouched();pair.held=false;
+        pair.seat.delayed=true;untouched();pair.seat.delayed=false;
+        view.turn.clock=170;untouched();view.turn.clock=120;
+        view.turn.sample=280;untouched();view.turn.sample=179;
+        view.turn.drag=0;pair.seat.turn.drag=0;untouched();
+    }
+}
 void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
+    fromDesk();
     pace();
     step("Pictures from the ordinary renderer");
     const auto id=adapterId(device);
@@ -312,6 +374,16 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     expect(session.status().head.active && !session.status().head.failed,"The thread did not start");
     fake::setHead(poses[0]);
     Sleep(300);
+    // Exactly one lease for both eyes, taken after the runtime has
+    // released the app from its wait. A finished pair may arrive inside it.
+    static std::atomic<unsigned> atBegin{},picked{};
+    picked=0;
+    fake::onNextBegin([]{
+        atBegin=HeadView::testSelections.load();
+        fake::onNextPair([]{picked=1+HeadView::testSelections.load()-atBegin.load();});
+    });
+    waitFor(session,[]{return picked.load()!=0;},"No complete pair followed the wait");
+    expect(picked==2,"A stale or split stereo pair was selected around the frame wait");
     const auto settled=visit(session,false,500);
     expect(std::abs(separation(settled.front())-75.52f)<4.f,"Wrong reprojected baseline");
     liveSliders(session,settings);

@@ -171,7 +171,7 @@ public:
         if(!old_.empty()) {
             for(size_t i=0;i<draws.size();++i) {
                 const auto& s=draws[i];
-                if(out.tags[i]==unlocated && s.vs && s.indices.size()>=36 && !s.surfaceOnly)
+                if(out.tags[i]==unlocated && s.vs && s.triangles().size()>=36 && !s.surfaceOnly)
                     unplaced_.push_back(signature(s));
             }
             std::sort(unplaced_.begin(),unplaced_.end());
@@ -198,7 +198,7 @@ public:
                 const auto p=m.placement.model.p;
                 if(!view.nearby(p) || !rigidDraw(s) || !s.material->program ||
                    !s.material->program->fixedCoverage || s.transientGeometry ||
-                   s.indices.size()<36 || next_.size()>=capacity) {
+                   s.triangles().size()<36 || next_.size()>=capacity) {
                     changed=true;
                     continue;
                 }

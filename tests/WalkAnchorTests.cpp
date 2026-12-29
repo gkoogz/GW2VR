@@ -807,6 +807,234 @@ void orbitLimits() {
         }
     }
 }
+// The native renderer draws on an irregular clock. Read the same mouse
+// segment on each display refresh while the game advances independently.
+void turnBetweenPairs() {
+    constexpr float degree=XM_PI/180;
+    const WalkAvatar a{{29,5,6},true};
+    const auto source=camera(a,0,0,14.f);
+    const int intervals[]{23,19,37,26,28,18,32,21,24,58,29,16};
+    const int holds[]{2,3,2,2,3,2,1,3,2,2,3,3,2};
+    for(float rate:{34.f,76.f,155.f}) for(float sign:{-1.f,1.f}) {
+        struct Clock {CameraTrack path;double post=1000;int game{};} display,worker;
+        WalkAnchor arm;
+        WalkObserver drawn{};
+        PanWindow window{};
+        double tick=1050,ready=0;
+        int scene=0;
+        float yaw=0,now=0,left=0,late=0,heldYaw=0;
+        double previousStep=0,lateStep=0;
+        int stalls=0,held=0,samples=0;
+        // Keep the expected delay causal. Prepare all pairs before their
+        // first display and vary the amount of time for which they last.
+        for(int i=0;i<630;++i,tick+=1000./90) {
+            const auto until=[&](Clock& clock,double t) {
+                auto& [timeline,post,game]=clock;
+                while(post<=t) {
+                    const auto t0=float(post-1450)*.001f;
+                    const auto delta=.5f*rate*std::sin(2.f*t0);
+                    const auto target=sign*degree*(155.f+.22f*std::round(delta/.22f));
+                    timeline.record(1,post,source.position,std::remainder(target,XM_2PI),0,0,
+                                    a.position,uint64_t(post),source.front,true);
+                    post+=intervals[(game++)%std::size(intervals)];
+                }
+                return timeline.at(1,t);
+            };
+            if(tick>=ready) {
+                // Reconstruct the information available to that worker.
+                const auto t=tick-(22.+(scene%4)*2.);
+                const auto before=until(worker,t);
+                window=before.turn;
+                yaw=before.desk;
+                drawn=arm.measure(source,a,14,2,yaw);
+                drawn.pan(source,window.advance(35),yaw);
+                ready=tick+holds[(scene++)%std::size(holds)]*(1000./90)-.01;
+                left=before.desk;
+            }
+            const auto fresh=until(display,tick);
+            auto actual=drawn;
+            float result=yaw;
+            actual.presentPan(source,window,fresh,result,1.4f);
+            if(i>100 && std::abs(std::remainder(fresh.desk-now,XM_2PI))>.001f) {
+                const auto delta=std::remainder(fresh.desk-now,XM_2PI);
+                const auto prior=std::remainder(left-heldYaw,XM_2PI);
+                const auto corrected=std::remainder(result-late,XM_2PI);
+                previousStep+=std::abs(prior-delta);
+                lateStep+=std::abs(corrected-delta);
+                held+=std::abs(prior)<.0003f;
+                stalls+=std::abs(corrected)<.0003f;
+                ++samples;
+                require(std::hypot(actual.pos[0]-drawn.pos[0],actual.pos[2]-drawn.pos[2])<=1.0001f &&
+                        std::abs(std::remainder(result-yaw,XM_2PI))<=4.001f*degree,
+                        "Overspent the remaining pan range");
+            }
+            now=fresh.desk;late=result;heldYaw=left;
+        }
+        std::printf("Turn %+.0f deg/s, %d frames, held %d -> %d, step error %.3f -> %.3f degrees.\n",
+                    sign*rate,samples,held,stalls,previousStep/samples/degree,lateStep/samples/degree);
+        require(samples>300 && held>samples/3 && stalls<samples/12 && lateStep<previousStep*.8,
+                "The display still waited on the worker during a drag");
+    }
+    // An old worker image must not hold through a fast turn and snap
+    // when its successor lands. Test both directions, a long boom, a
+    // small correction budget and loss of the reference clock.
+    for(float radius:{3.f,14.f,16.f})for(float sign:{-1.f,1.f}) {
+        WalkAnchor pivot;
+        auto drawn=pivot.measure(source,a,radius,2,0);
+        require(drawn.valid,"Test radius outside the supported camera range");
+        const PanWindow pair{1200,1210,1209};
+        TrackedView latest;
+        latest.valid=true;latest.desk=sign*3.f*degree;
+        latest.turn={1200,1270,1260};
+        float yaw=0;
+        auto moved=drawn;
+        require(moved.presentPan(source,pair,latest,yaw,1.4f) && sign*yaw>0 &&
+                (radius!=14.f || std::abs(yaw-latest.desk)<.05f*degree),"Dropped a fast turn between pairs");
+        for(float room:{.15f,.45f,1.f,1.4f}) {
+            latest.desk=sign*20*degree;
+            yaw=0;moved=drawn;
+            require(moved.presentPan(source,pair,latest,yaw,room) && sign*yaw>0 &&
+                    std::abs(yaw)<=4.001f*degree && std::hypot(moved.pos[0]-drawn.pos[0],
+                    moved.pos[2]-drawn.pos[2])<=std::min(room,1.f)+.0001f,"Pan crossed the head reserve");
+        }
+        latest.turn.sample=1300;
+        yaw=0;
+        require(!drawn.presentPan(source,pair,latest,yaw,1.4f) && yaw==0,"Pan used a stale image");
+    }
+    // A real missed tick took the same image from 76 to 87 and
+    // 99 ms old. Keep its last valid heading across those refreshes.
+    PairTurn latch;
+    const PanWindow shown{100,3000,2998};
+    TrackedView candidate;
+    candidate.valid=true;
+    candidate.desk=.04f;
+    candidate.turn={100,3076,3075};
+    require(latch.forDisplay(1,shown,candidate,true).desk==.04f,"Pair missed its initial turn");
+    for(double time:{3087.,3099.}) {
+        candidate.desk=.08f;candidate.turn.sample=time;
+        auto keep=latch.forDisplay(1,shown,candidate,true);
+        require(keep.valid && keep.desk==.04f && keep.turn.sample==3076,
+                "Expired correction rewound the displayed turn");
+    }
+    // One live hitch finished two consecutive requests late. The second
+    // was already 105 ms old on its very first presentation. It's still
+    // entitled to the same actual sample taken 54 ms after that request.
+    auto delayed=latch;
+    candidate.turn.sample=3127;
+    auto handoff=delayed.forDisplay(23,{100,3022,3021},candidate,true);
+    require(handoff.valid && handoff.desk==.04f && handoff.turn.sample==3076,
+            "Late native pair rewound a turn shared by both exposures");
+    require(!delayed.forDisplay(45,{100,3077,3076},candidate,false).valid,
+            "A hidden frame kept the last turn alive");
+    auto older=latch;
+    require(!older.forDisplay(.5,{100,3022,3021},candidate,true).valid,
+            "Presentation clock rollback crossed requests");
+    auto restarted=latch;
+    candidate.turn.clock=201;
+    require(!restarted.forDisplay(23,{201,3022,3021},candidate,true).valid,
+            "Another camera received the previous requested turn");
+    candidate.turn.clock=100;candidate.turn.sample=3099;
+    // The same long exposure during a continuous drag. Only a new
+    // game-side measurement may renew the window, never a repeated
+    // headset refresh or a release. Stay inside the spatial limits.
+    auto livePair=shown;
+    livePair.dragging=true;
+    auto live=candidate;
+    live.turn={100,3122,3100};
+    live.turn.age=22;
+    live.turn.dragging=true;
+    live.desk=3.47f*degree;
+    PairTurn uninterrupted;
+    auto renewed=uninterrupted.forDisplay(1,livePair,live,true);
+    require(renewed.valid && renewed.desk==live.desk,
+            "Camera held despite an ongoing measured turn");
+    WalkAnchor hitch;
+    auto scene=hitch.measure(source,a,14,2,0);
+    float heading=0;
+    require(scene.presentPan(source,livePair,renewed,heading,1.44f) &&
+            heading>3.f*degree && heading<4.001f*degree,
+            "Late angle was dropped or passed the spatial limit");
+    auto old=live.turn;
+    old.drag=2998;
+    require(!livePair.meets(old),"A repeated input packet renewed a turn");
+    auto released=live.turn;
+    released.dragging=false;
+    require(!livePair.meets(released),"A release renewed a turn");
+    auto staleGame=live.turn;
+    staleGame.sample=3150;staleGame.drag=3060;
+    require(!livePair.meets(staleGame),"A stalled game renewed a turn");
+    auto distant=live.turn;
+    distant.sample=3161;distant.drag=3155;
+    require(!livePair.meets(distant),"Renewal outlived two observation windows");
+    require(!shown.meets(live.turn),"New drag renewed a picture with no active turn");
+    require(livePair.meets({100,3055,3030}),
+            "Release interrupted a normal short exposure");
+    require(!latch.forDisplay(2,shown,candidate,true).valid,"Stale turn crossed to a new pair");
+    candidate.turn.sample=3077;
+    require(latch.forDisplay(2,shown,candidate,true).desk==.08f,"New pair was never admitted");
+    candidate.turn={110,3087,3087};
+    require(!latch.forDisplay(2,shown,candidate,true).valid,"Expired turn followed a cut");
+    candidate.turn={100,3078,3078};
+    require(latch.forDisplay(2,shown,candidate,true).valid &&
+            !latch.forDisplay(2,shown,candidate,false).valid,"Held turn followed a mode change");
+    candidate.turn.sample=3090;
+    require(!latch.forDisplay(2,shown,candidate,true).valid,"Turn survived after a hidden frame");
+    CameraTrack cuts;
+    const auto record=[&](uint64_t gen,double time,float heading,bool pan) {
+        cuts.record(gen,time,source.position,heading,0,0,a.position,uint64_t(time),source.front,pan);
+        return cuts.at(gen,time);
+    };
+    const auto first=record(1,2000,.2f,true);
+    const auto next=record(1,2025,.25f,true);
+    const auto cut=record(1,2050,1.f,true);
+    const auto zone=record(2,2070,1.f,true);
+    const auto pause=record(2,2210,1.f,true);
+    require(first.turn.meets(next.turn) && !next.turn.meets(first.turn) && !next.turn.meets(cut.turn) &&
+            !cut.turn.meets(zone.turn) && !zone.turn.meets(pause.turn),"Mouse reference bridged an interruption");
+    const auto calm=record(2,2230,1.f,false);
+    const auto idle=record(2,2470,.99f,false);
+    require(!calm.turn.meets(idle.turn) && idle.turn.advance(40)==0,"Mouse response without a drag");
+}
+void lateOrbitLimits() {
+    const WalkAvatar avatar{{29,5,6},true};
+    const auto source=camera(avatar,.2f,-.45f,14.f);
+    const OrbitSample arm{14.f,6.f,.3f,true};
+    WalkAnchor anchor;
+    const auto origin=anchor.measure(source,avatar,2.8f,1.9f,.1f,2);
+    const auto distance=[](const float* a,const float* b) {
+        return std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+    };
+    Eye drawn[2]{},fresh[2]{};
+    for(float sign:{-1.f,1.f}) {
+        for(unsigned j=0;j<2;++j) {
+            drawn[j].orientation[3]=1;
+            drawn[j].position[0]=(j?1.f:-1.f)*.03776f;
+        }
+        auto start=origin;
+        require(start.orbit(source,arm,drawn[0],drawn[1]),"Missing starting pivot");
+        auto last=start;
+        for(int i=0;i<=420;++i) {
+            const float yaw=XMConvertToRadians(sign*.05f*i);
+            for(int j=0;j<2;++j) {
+                fresh[j]=drawn[j];
+                fresh[j].orientation[1]=std::sin(yaw*.5f);
+                fresh[j].orientation[3]=std::cos(yaw*.5f);
+            }
+            auto exact=origin,bounded=origin;
+            require(exact.orbit(source,arm,fresh[0],fresh[1]) && bounded.lateOrbit(source,arm,drawn,fresh),
+                    "Legitimate orbit rejected");
+            if(distance(start.pos,exact.pos)<=2.f)same(vec(exact.pos),vec(bounded.pos),"Reduced a normal pivot");
+            require(distance(bounded.pos,start.pos)<2.701f && distance(bounded.pos,last.pos)<.0124f,
+                    "Dropped the pivot at the translation limit");
+            require(bounded.apply(source,fresh[0]) && bounded.apply(source,fresh[1]) &&
+                    std::abs(distance(fresh[0].position,fresh[1].position)-.07552f)<1.e-5f,"Modified eye separation");
+            last=bounded;
+        }
+        fresh[0]=drawn[0];fresh[1]=drawn[1];fresh[1].position[1]=.3f;
+        auto moved=origin;
+        require(!moved.lateOrbit(source,arm,drawn,fresh),"Accepted a room jump as a pivot");
+    }
+}
 void orbitTiming() {
     const WalkAvatar a{{29,5,6},true};
     float worst=0,control=0,ipdError=0;
@@ -1267,7 +1495,7 @@ void orbit() {
 }
 }
 int main() {
-    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();nativeRange();cameraModes();orbitLimits();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
+    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();nativeRange();cameraModes();orbitLimits();lateOrbitLimits();turnBetweenPairs();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
     catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
     std::puts("WalkAnchor passed 360 headings, paired orbit projections, camera cone overlap and avatar travel bounds");
 }

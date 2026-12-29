@@ -213,7 +213,7 @@ struct NameCoverTest {
             for(int i=0;i<2;++i) {
                 const Image out(headset.Get(),size[i],format);
                 const auto e=eye(i);
-                expect(head.draw(c.Get(),out.target.Get(),size[i].width,size[i].height,*got,unsigned(i),e),"Pair not shown");
+                expect(head.draw(c.Get(),out.target.Get(),size[i].width,size[i].height,*got,unsigned(i),e,false),"Pair not shown");
                 head.front(c.Get(),out.target.Get(),size[i].width,size[i].height,unsigned(i),*got,e,e,later,shown,nullptr,0,1,GetTickCount64());
                 seen[1][i]=out.lit(headset.Get(),c.Get());
             }
@@ -1961,6 +1961,46 @@ void residentGeometry(const Snapshot& base) {
     expect(!read(fresh,9),"Reused a different index range");
     expect(read(fresh) && fresh.reuseMesh && bank.report.reused==1 &&
            bank.report.saved==v.ByteWidth+i.ByteWidth,"Failed to reuse a private page");
+    // Use the same VB/IB range with two different placement slices.
+    // Only the mesh may be borrowed. Positions, count and order belong to
+    // this draw and a missing placement must drop it, not repeat old rows.
+    {
+        auto placed=base;
+        placed.vb.clear();placed.indices.clear();placed.instanceStride=16;placed.instanceCount=2;
+        placed.layout.push_back({"OFFSET",0,DXGI_FORMAT_R32G32B32A32_FLOAT,0,1,1});
+        auto reuse=[&](Snapshot& s,UINT length){
+            return bank.acquire(s,vb.Get(),v,0,length,ib.Get(),i,0,4,12,true);
+        };
+        placed.splitVertices=true;
+        expect(!reuse(placed,v.ByteWidth),"Borrowed a split vertex stream");
+        placed.splitVertices=false;placed.singlePlacement=true;
+        expect(!reuse(placed,v.ByteWidth),"Borrowed a normalized placement");
+        placed.singlePlacement=false;
+        expect(!reuse(placed,v.ByteWidth-base.stride),"Borrowed from an incomplete source prefix");
+        expect(reuse(placed,v.ByteWidth),"Did not borrow an immutable instanced mesh");
+        auto next=placed;next.instanceCount=1;
+        const float rows[12]{11,12,13,14,21,22,23,24,31,32,33,34};
+        auto source=immutable(game,D3D11_BIND_VERTEX_BUFFER,rows,sizeof rows);
+        StagePool pool;
+        GeometryPages transfers;
+        GeometryPages::Indices jobs;
+        std::vector<GeometryPages::Slice> spans(4);
+        std::vector<Snapshot> batch{placed,next,placed,placed};
+        expect(!transfers.stageInstances(game.ctx.Get(),pool,15,{source.Get(),0,16},spans[0]),"Exceeded placement budget");
+        expect(transfers.stageInstances(game.ctx.Get(),pool,1024,{source.Get(),16,32},spans[0]) &&
+               transfers.stageInstances(game.ctx.Get(),pool,1024,{source.Get(),0,16},spans[1]),"Stage current instance rows");
+        spans[2]=spans[1];
+        spans[3]=spans[0];spans[3].at=UINT_MAX;
+        game.wait();
+        expect(transfers.mapReady(game.ctx.Get()),"Map placement page");
+        expect(transfers.resolve(batch,spans,jobs)==2 && batch.size()==2 &&
+               !std::memcmp(batch[0].instances.data(),rows+4,32) && !std::memcmp(batch[1].instances.data(),rows,16) &&
+               batch[0].borrowed && batch[0].borrowed==batch[1].borrowed &&
+               batch[0].triangles()==base.indices && batch[1].triangles()==base.indices &&
+               transfers.stats.payload==48 && !transfers.stats.gpuBytes && jobs.jobs.empty(),
+               "Stale, incomplete or misaligned instance rows");
+        transfers.unmap(game.ctx.Get(),pool);
+    }
     // Simulate a gap in captures while the consumer still owns the page.
     bank.start(5,true);
     auto gap=base;
@@ -1971,7 +2011,8 @@ void residentGeometry(const Snapshot& base) {
     GeometryPages::Indices jobs;
     std::vector<Snapshot> current{fresh};
     pages.resolve(current,std::vector<GeometryPages::Slice>(1),jobs);
-    expect(current.size()==1 && current.front().indices==base.indices && jobs.jobs.empty(),
+    expect(current.size()==1 && current.front().indices.empty() && current.front().triangles()==base.indices &&
+           current.front().borrowed==fresh.meshRange->topology && jobs.jobs.empty(),
            "Missed or double-rebased resident indices");
     SurfaceMesh mesh;
     mesh.parts={{0,ClipSource::perspective(lens,1,n,f)}};
