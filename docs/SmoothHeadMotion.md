@@ -179,6 +179,8 @@ A second filter experiment tracked partly covered surfaces along the depth searc
 
 ### What remains
 
+[The source projection experiment](SourceProjection.md) reconstructs an eye directly from GW2's flat depth and checks what disappears, stretches or lands in front of the real geometry.
+
 A single colored surface and depth cannot reveal what was completely hidden behind it. A glow, a particle or a reflection may have no independent depth. A very fast turn can reach beyond the edge of the last view. Additional widening in a timing replay improved the extreme turns but spread the same pixels over up to 17% more area. The normal lens margin is unchanged. SteamVR, headset streaming, desktop panes, other maps and combat can give different results.
 
 ## Reproducing the check
