@@ -704,6 +704,9 @@ private:
         if(included<2) return;
         auto page=packed.upload(device_.Get());
         if(!page) return;
+#ifdef GW2VR_MOTION_AUDIT
+        packed.observe(false);
+#endif
         cache.packed=std::move(page);
         cache.ranges=std::move(ranges);
         ++bufferCreates_;

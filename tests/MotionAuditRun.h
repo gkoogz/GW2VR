@@ -3,6 +3,7 @@
 #error "Only in the storage-guarded motion host"
 #endif
 #include "MotionPose.h"
+#include "PageTraffic.h"
 #include "CameraObservation.h"
 #include "MotionLayers.h"
 #include "MotionCoverage.h"
@@ -46,6 +47,7 @@ inline bool timedOut() noexcept {
     return seconds>=duration || (cameraTest && cameraObservation.failed());
 }
 inline void close() noexcept {
+    pageTraffic.arm(false);
 #ifdef GW2VR_TEST_SIBLING_AUDIT
     siblingLog.close();
 #endif
@@ -110,6 +112,7 @@ inline bool begin() noexcept {
     pixelDelta.enabled=marker("uniform");
 #endif
     LiveSwitch::set("resident-indices",marker("resident"));
+    pageTraffic.arm(marker("pages"));
     LiveSwitch::set("compare-blocks",marker("delta"));
     bcDelta.pair=marker("pair");
     prebuildStreams=marker("prebuild");
@@ -150,6 +153,7 @@ inline bool begin() noexcept {
     shadeStats.header(stream);
 #endif
     pairTotals.header(stream);
+    pageTraffic.header(stream);
     ActorDelta::header(stream);
 #ifdef GW2VR_TEST_DRAW_BINDINGS
     drawBindings.header(stream);
@@ -229,6 +233,7 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     shadeStats.record(stream);
 #endif
     pairTotals.record(stream);
+    pageTraffic.record(stream);
     actorDelta.record(stream);
 #ifdef GW2VR_TEST_DRAW_BINDINGS
     drawBindings.record(stream);

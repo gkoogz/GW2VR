@@ -1,6 +1,9 @@
 #pragma once
 #include "Snapshot.h"
 #include "SurfaceMesh.h"
+#ifdef GW2VR_MOTION_AUDIT
+#include "PageTraffic.h"
+#endif
 #include <d3d11_1.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -77,6 +80,9 @@ public:
         }
     }
     size_t bytes() const {return store_.size();}
+#ifdef GW2VR_MOTION_AUDIT
+    void observe(bool surface) const noexcept {audit::pageTraffic.observe(surface,store_);}
+#endif
     size_t unique() const {return locations_.size();}
     bool add(const std::vector<uint8_t>& data,ConstantRanges& row,UINT slot
 #ifdef GW2VR_TEST_PIXEL_DELTA
@@ -212,6 +218,9 @@ public:
         indices=upload(device,D3D11_BIND_INDEX_BUFFER,ib);
         if(!indices) return false;
         if(offsetting && (constants=packed.upload(device))) {
+#ifdef GW2VR_MOTION_AUDIT
+            packed.observe(true);
+#endif
             constantBytes=packed.bytes();constantCount=packed.unique();
         }
         geometryBytes=bytes+count*sizeof(uint32_t);
