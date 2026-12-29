@@ -687,10 +687,16 @@ private:
     // Build one immutable buffer for the whole packet. Never change an
     // earlier packet's constants while the XR thread is rendering it.
     // A failure here leaves all draws on their original per-buffer path.
-    void packConstants(const std::vector<Snapshot>& batch,const SurfaceMesh& mesh,BatchCache& cache) {
-        if(!canOffset_ || mesh.parts.size()<2 || batch.size()>8192) return;
+    struct PackedInputs {
+        Buffer packed;
+        std::vector<Ranges> ranges;
+        size_t bytes{},unique{};
+    };
+    static void makeConstants(ID3D11Device* device,const std::vector<Snapshot>& batch,
+                              const SurfaceMesh& mesh,std::vector<uint8_t>* reuse,PackedInputs& out) {
+        if(mesh.parts.size()<2 || batch.size()>8192) return;
         std::vector<Ranges> ranges(batch.size());
-        ConstantPage packed(16u<<20,scratch());
+        ConstantPage packed(16u<<20,reuse);
         size_t included=0;
         for(const auto& part:mesh.parts) if(part.draw<batch.size()) {
             const auto& s=batch[part.draw];
@@ -702,17 +708,27 @@ private:
             ++included;
         }
         if(included<2) return;
-        auto page=packed.upload(device_.Get());
+        auto page=packed.upload(device);
         if(!page) return;
 #ifdef GW2VR_MOTION_AUDIT
         packed.observe(false);
 #endif
-        cache.packed=std::move(page);
-        cache.ranges=std::move(ranges);
+        out={std::move(page),std::move(ranges),packed.bytes(),packed.unique()};
+    }
+    void useConstants(PackedInputs& packed,BatchCache& cache) {
+        if(!packed.packed)return;
+        cache.packed=std::move(packed.packed);
+        cache.ranges=std::move(packed.ranges);
         ++bufferCreates_;
-        packedBytes_+=packed.bytes();
-        packedRanges_+=packed.unique();
-        payload_+=packed.bytes();
+        packedBytes_+=packed.bytes;
+        packedRanges_+=packed.unique;
+        payload_+=packed.bytes;
+    }
+    void packConstants(const std::vector<Snapshot>& batch,const SurfaceMesh& mesh,BatchCache& cache) {
+        if(!canOffset_)return;
+        PackedInputs packed;
+        makeConstants(device_.Get(),batch,mesh,scratch(),packed);
+        useConstants(packed,cache);
     }
     static void check(HRESULT hr) {
         if(FAILED(hr)) throw std::runtime_error("Material resource on private device");
@@ -1304,6 +1320,42 @@ private:
         if(s.overlay!=OverlayBlend::None) ++overlayDraws_;
     }
 public:
+#ifdef GW2VR_MOTION_AUDIT
+    // Only immutable inputs and the device. No views, stream tickets,
+    // keyed mutexes, mesh-cache publications or immediate-context calls.
+    struct PreparedPages {
+        PackedInputs opaque;
+        PlacementPage placements;
+        SurfacePages late;
+        std::vector<uint8_t> scratch;
+        ID3D11Device* owner{};
+        const std::vector<Snapshot>* draws{};
+        const SurfaceMesh* geometry{};
+        double ms{};
+        void prepare(ID3D11Device* device,const std::vector<Snapshot>& batch,const SurfaceMesh& mesh,
+                     const scenery::InstancePlan& extra,const std::vector<Snapshot>* surfaces) {
+            const auto start=Clock::now();
+            auto* reuse=switches::reuseConstants.on()?&scratch:nullptr;
+            makeConstants(device,batch,mesh,reuse,opaque);
+            const auto placed=Clock::now();
+            if(switches::placementPages.on())placements.build(device,batch,mesh,extra);
+            const auto surface=Clock::now();
+            if(surfaces && !late.build(device,*surfaces,true,true,reuse))late={};
+            const auto end=Clock::now();
+            auto& costs=audit::updateCost;
+            costs.elapsed(costs.pack,start,placed);
+            costs.elapsed(costs.placements,placed,surface);
+            costs.elapsed(costs.surface,surface,end);
+            ms=std::chrono::duration<double,std::milli>(end-start).count();
+            owner=device;draws=&batch;geometry=&mesh;
+        }
+    };
+    bool canPrepareAhead(ID3D11Device* device) const noexcept {
+        return device && device==device_.Get() && canOffset_ &&
+               !(device->GetCreationFlags()&D3D11_CREATE_DEVICE_SINGLETHREADED);
+    }
+    std::vector<uint8_t> takeScratch() noexcept {return std::move(constantScratch_);}
+#endif
     struct LightViews {
         std::shared_ptr<const TransientImage> source;
         LightLease view;
@@ -1409,7 +1461,11 @@ public:
               LightViews lights={},bool allowPacking=true,const std::vector<Snapshot>* surfaces=nullptr,
               ClipSource projection={},const std::vector<BetweenFrame>* gaps=nullptr,SurfacePages* positions=nullptr,
               scenery::Fringe fringe={},std::shared_ptr<MaterialLinkCache> sessionLinks={},
-              std::shared_ptr<AnimationFeed> animation={}) {
+              std::shared_ptr<AnimationFeed> animation={}
+#ifdef GW2VR_MOTION_AUDIT
+              ,PreparedPages* prepared=nullptr
+#endif
+              ) {
         if(positions) *positions={};
         if(device_.Get()!=device || !raster_.back()) {
             const bool still=keepStill;
@@ -1485,6 +1541,12 @@ public:
         bufferMs_=programMs_=imageMs_=0;
 #ifdef GW2VR_MOTION_AUDIT
         instanceMs_=meshMs_=indexMs_=groupMs_=0;
+        if(prepared && (!allowPacking || !canOffset_ || prepared->owner!=device ||
+           prepared->draws!=&batch || prepared->geometry!=&mesh))prepared=nullptr;
+        if(prepared) {
+            constantScratch_=std::move(prepared->scratch);
+            bufferMs_+=prepared->ms;
+        }
 #endif
         bufferBytesReused_=0;
         ++serial_;
@@ -1570,7 +1632,13 @@ public:
         packedDraws_=packedBytes_=packedRanges_=0;
         if(allowPacking && canOffset_) {
             const auto start=Clock::now();
-            try { packConstants(batch,mesh,cache); }
+            try {
+#ifdef GW2VR_MOTION_AUDIT
+                if(prepared && prepared->opaque.packed)useConstants(prepared->opaque,cache);
+                else
+#endif
+                packConstants(batch,mesh,cache);
+            }
             catch(const std::bad_alloc&) {} // retain ordinary per-draw creation
 #ifdef GW2VR_MOTION_AUDIT
             vr::audit::updateCost.elapsed(vr::audit::updateCost.pack,start,Clock::now());
@@ -1581,7 +1649,10 @@ public:
         if(allowPacking && switches::placementPages.on()) {
             const auto start=Clock::now();
             try {
-                if(cache.placements.build(device,batch,mesh,fringe_.instances)) {
+#ifdef GW2VR_MOTION_AUDIT
+                if(prepared && prepared->placements.rows())cache.placements=std::move(prepared->placements);
+#endif
+                if(cache.placements.rows() || cache.placements.build(device,batch,mesh,fringe_.instances)) {
                     ++bufferCreates_;
                     placementRows_=cache.placements.rows();
                     placementBytes_=cache.placements.bytes();
@@ -1722,7 +1793,10 @@ public:
         if(allowPacking) {
             const auto start=Clock::now();
             try {
-                if(page.build(device,*surfaces,canOffset_,true,scratch())) {
+#ifdef GW2VR_MOTION_AUDIT
+                if(prepared && prepared->late.matches(device,*surfaces))page=std::move(prepared->late);
+#endif
+                if(page.matches(device,*surfaces) || page.build(device,*surfaces,canOffset_,true,scratch())) {
                     cache.pages=&page;
                     cache.packed=page.constants;
                     bufferCreates_+=1+unsigned(page.vertices.Get()!=nullptr)+unsigned(page.constants.Get()!=nullptr);

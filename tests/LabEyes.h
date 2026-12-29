@@ -29,6 +29,7 @@
 #include "WorldParity.h"
 #ifdef GW2VR_MOTION_AUDIT
 #include "MotionLayers.h"
+#include "PrepareAhead.h"
 #endif
 #ifdef GW2VR_EYE_AUDIT
 #include "EyeAudit.h"
@@ -240,6 +241,52 @@ class Eyes {
     // material links through scene retirement and map transitions.
     std::shared_ptr<MaterialLinkCache> programs_=std::make_shared<MaterialLinkCache>();
     std::future<std::unique_ptr<NativeStereo>> pending_;
+    struct BuildScene {
+        Microsoft::WRL::ComPtr<ID3D11Device> dev;
+        ClipSource clip;
+        std::shared_ptr<MaterialLinkCache> programs;
+        std::shared_ptr<SurfacePages> positions;
+        NativeStereo::LightViews lights;
+        std::shared_ptr<CapturedBatch> batch;
+        std::unique_ptr<NativeStereo> old;
+        std::atomic<float>* built;
+#ifdef GW2VR_EYE_AUDIT
+        std::atomic<ULONGLONG>* finished;
+#endif
+        std::unique_ptr<NativeStereo> operator()(
+#ifdef GW2VR_MOTION_AUDIT
+            NativeStereo::PreparedPages* pages=nullptr,double prefixMs=0
+#endif
+        ) {
+            const auto from=monotonicMs();
+            auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
+            result->keepStill=keepScenery.load();
+#ifdef GW2VR_RIG
+            result->keepStill=result->keepStill || keepSceneryTest.on();
+#endif
+            result->init(dev.Get(),batch->draws,batch->mesh,std::move(lights),true,&batch->surfaces,clip,
+                         &batch->between,positions.get(),std::move(batch->fringe),std::move(programs),
+                         std::move(batch->animation)
+#ifdef GW2VR_MOTION_AUDIT
+                         ,pages
+#endif
+                         );
+            double elapsed=monotonicMs()-from;
+#ifdef GW2VR_MOTION_AUDIT
+            elapsed+=prefixMs; // active time only, handoff wait is not build work
+            audit::motion::costs.finished=monotonicMs();
+#endif
+            built->store(float(elapsed),std::memory_order_relaxed);
+#ifdef GW2VR_EYE_AUDIT
+            finished->store(GetTickCount64());
+#endif
+            return result;
+        }
+    };
+#ifdef GW2VR_MOTION_AUDIT
+    using Ahead=audit::PrepareAhead<NativeStereo::PreparedPages,BuildScene,std::unique_ptr<NativeStereo>>;
+    Ahead ahead_;
+#endif
     std::unique_ptr<NativeStereo> live_, spare_;
 #ifdef GW2VR_MOTION_AUDIT
     PoseBlend::ActorSlots actorSlots_[2]{};
@@ -389,6 +436,9 @@ class Eyes {
     // Visibility and the current pair always change in prepare(), never here.
     void beginImport(ID3D11Device* device,ID3D11DeviceContext* ctx,bool prefetch) {
         if(importedThisFrame_ || pending_.valid() || failed || discard) return;
+#ifdef GW2VR_MOTION_AUDIT
+        if(!ahead_.drain())return;
+#endif
         auto batch=takeBatch();
         if(!batch) return;
         importedThisFrame_=true;
@@ -451,6 +501,21 @@ class Eyes {
             stage(10);
             const auto lane=batch->lane&1;
 #ifdef GW2VR_MOTION_AUDIT
+            Ahead::Permit approval;
+            if(audit::motion::prepareAhead && !displays && live_ && !panorama && !refreshing_ &&
+               continuous && rememberTurns && followAvatar && !menuActive_ && sequence_>mapThrough.load() &&
+               !(withholdDisputed && batch->evidence.fit.conflict) && live_->canPrepareAhead(device)) {
+                // Hold a read-only reference to this exact packet through the
+                // prefix. Only BuildScene moves fringe/animation, after approval.
+                Microsoft::WRL::ComPtr<ID3D11Device> workerDevice=device;
+                const bool surfaces=projection && batch->fx.color && batch->fx.colorPair;
+                ahead_.start(approval,[workerDevice,batch,surfaces,scratch=live_->takeScratch()]
+                             (NativeStereo::PreparedPages& pages) mutable {
+                    pages.scratch=std::move(scratch);
+                    pages.prepare(workerDevice.Get(),batch->draws,batch->mesh,batch->fringe.instances,
+                                  surfaces?&batch->surfaces:nullptr);
+                });
+            }
             auto& stream=streams_[lane];
             stream.prebuild=streamPrebuild;
             stream.cost={};
@@ -571,30 +636,17 @@ class Eyes {
 #ifdef GW2VR_EYE_AUDIT
                 auditBuild_=GetTickCount64();
 #endif
-                pending_=std::async(std::launch::async,[dev,clip,programs=programs_,positions=pendingSurfaces_.positions,
-                    lights=std::move(lights),batch=std::move(batch),old=std::move(spare_),built=&buildMs_
+                BuildScene job{dev,clip,programs_,pendingSurfaces_.positions,
+                    std::move(lights),std::move(batch),std::move(spare_),&buildMs_
 #ifdef GW2VR_EYE_AUDIT
-                    ,finished=&auditFinished_
+                    ,&auditFinished_
 #endif
-                ]() mutable {
-                    const auto from=monotonicMs();
-                    auto result=old ? std::move(old) : std::make_unique<NativeStereo>();
-                    result->keepStill=keepScenery.load();
-#ifdef GW2VR_RIG
-                    result->keepStill=result->keepStill || keepSceneryTest.on();
-#endif
-                    result->init(dev.Get(),batch->draws,batch->mesh,std::move(lights),true,&batch->surfaces,clip,
-                                 &batch->between,positions.get(),std::move(batch->fringe),std::move(programs),
-                                 std::move(batch->animation));
-                    built->store(float(monotonicMs()-from),std::memory_order_relaxed);
+                };
 #ifdef GW2VR_MOTION_AUDIT
-                    audit::motion::costs.finished=monotonicMs();
+                if(approval)pending_=ahead_.commit(approval,std::move(job));
+                else
 #endif
-#ifdef GW2VR_EYE_AUDIT
-                    finished->store(GetTickCount64());
-#endif
-                    return result;
-                });
+                pending_=std::async(std::launch::async,std::move(job));
                 if(continuous && (!panorama || refreshing_) && live_) importedBatch=building_;
             }
         } catch(...) {
@@ -736,6 +788,9 @@ public:
     // to Screen. Drain a late build without waiting on the display worker.
     void retireIfClosed() {
         if(!discard.load() || retired.load() || !retiredBatch_.ready() || !withheldBatch_.ready()) return;
+#ifdef GW2VR_MOTION_AUDIT
+        if(!ahead_.drain())return;
+#endif
         if(pending_.valid()) {
             if(pending_.wait_for(std::chrono::seconds(0))!=std::future_status::ready) return;
             pending_={};
@@ -784,6 +839,9 @@ public:
     // builder is idle, let it run during the normal wait for the next
     // headset frame. Neither a map pause nor a manual sweep can start it.
     bool acceptsEarlyPacket() const {
+#ifdef GW2VR_MOTION_AUDIT
+        if(!ahead_.idle())return false;
+#endif
         return !importedThisFrame_ && !pending_.valid() && !failed && !discard &&
             sequence_ && live_ && show && continuous && rememberTurns && followAvatar &&
             !panorama && !liveFront && !menuActive_ && (!displays || shown.load()==sequence_) &&

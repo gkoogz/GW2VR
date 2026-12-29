@@ -512,6 +512,23 @@ struct Control {
         const bool due=sceneDue(now);
         const bool overlap=waiting && walking() && show && sourceReady && !parked && !learnNext && !shadowScenery &&
             !scanning() && due && drawsurvey::graphics().batch.canOverlap();
+#ifdef GW2VR_MOTION_AUDIT
+        if(walking() && sourceReady && !parked && !learnNext && !shadowScenery && !scanning()) {
+            auto& in=audit::motion::intake;
+            ++in.posts;
+            if(due) {
+                ++in.due;
+                if(!waiting)++in.early;
+                else if(overlap)++in.dual;
+                else switch(drawsurvey::graphics().batch.admission()) {
+                case CaptureRing::Admission::Spacing: ++in.limited;break;
+                case CaptureRing::Admission::Busy: ++in.busy;break;
+                case CaptureRing::Admission::Retired: ++in.released;break;
+                default: ++in.other;break;
+                }
+            }
+        }
+#endif
         bool skip=false;
         if(pace!=scenery::SceneryCadence::Rate::Unrestricted) {
             const auto h=headSample.read();
@@ -575,8 +592,26 @@ struct Control {
                 auto& c=*static_cast<Control*>(owner);
                 const auto at=GetTickCount64();
                 if(!c.sceneDue(at) || c.request || !show || failed || !continuous || drawsurvey::graphics().batch.needsShadowFrame() ||
-                   !c.autoRefresh || (c.merge && !c.atStart) || c.closed || !canRecapture(c.captures) ||
-                   c.deferLate(at) || !drawsurvey::refresh()) return false;
+                   !c.autoRefresh || (c.merge && !c.atStart) || c.closed) return false;
+#ifdef GW2VR_MOTION_AUDIT
+                auto& in=audit::motion::intake;
+                auto& ring=drawsurvey::graphics().batch;
+                ++in.marker;
+                const bool plain=canRecapture(c.captures);
+                if(!plain) {
+                    if(!c.waiting || !c.walking() || c.parked || c.mapPaused || c.learnNext || c.scanning() ||
+                       c.retryAfterMap || shadowScenery || c.changes.load() || !ring.markerOverlap())return false;
+                    ++in.candidate;
+                    if(!in.retry)return false;
+                }
+                if(c.deferLate(at))return false;
+                if(!drawsurvey::refresh()) {++in.refused;return false;}
+                if(in.credit)ring.startedAtMarker();
+                if(plain)++in.late;
+                else ++in.extra;
+#else
+                if(!canRecapture(c.captures) || c.deferLate(at) || !drawsurvey::refresh())return false;
+#endif
                 ++c.captures;
                 c.pacing.started(at);
                 drawsurvey::graphics().batch.allowEffects(c.startup.beginLayer(c.captures,surfaceReport.load().id));

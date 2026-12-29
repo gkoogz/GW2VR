@@ -554,6 +554,44 @@ void workerTail() {
         vr::test::holdWorkerMs=0;
     }
 }
+void markerRelease() {
+    Game g;
+    g.calibrate();
+    auto& b=g.batch;
+    vr::lab::sceneSlots=true;
+    b.allowAdjacent(true);
+    expect(!b.markerOverlap(),"A depth marker opened a lane during calibration");
+    Loop loop(g);
+    while(loop.next<5)loop.frame();
+    loop.drain();
+    loop.take=false;
+    loop.run(16);
+    if(loop.next!=7 || b.slots()!=2 || !b.backlog()) {
+        std::fprintf(stderr,"Expected two pending scenes. Next %u, slots %u, backlog %d, admission %d\n",
+                     loop.next,b.slots(),int(b.backlog()),int(b.admission()));
+        throw std::runtime_error("Did not fill both lanes");
+    }
+    expect(!b.markerOverlap(),"The marker may not evict an unacknowledged scene");
+    const auto until=GetTickCount64()+4000;
+    loop.take=true;
+    while(loop.scenes.back()->sequence<5 && GetTickCount64()<until) {
+        drawsurvey::poll();loop.headset();Sleep(1);
+    }
+    expect(loop.scenes.back()->sequence==5,"First publication did not arrive");
+    b.allowAdjacent(false);
+    expect(!b.markerOverlap(),"A marker bypassed spacing policy");
+    b.allowAdjacent(true);
+    while(!b.markerOverlap() && GetTickCount64()<until) {drawsurvey::poll();Sleep(1);}
+    expect(b.markerOverlap() && b.refresh(g.gpu.Get()),"No depth-marker restart on the free lane");
+    expect(b.admission()==vr::CaptureRing::Admission::Spacing,"Fresh marker lane has the wrong age");
+    b.startedAtMarker();
+    expect(!b.canOverlap() && b.admission()!=vr::CaptureRing::Admission::Spacing,
+           "Marker age either dropped its recording frame or bypassed the seal");
+    loop.cameras[loop.next++]=.13f;
+    g.record(.13f);
+    loop.drain();loop.ordered();
+    b.allowAdjacent(false);
+}
 void stalledHeadset() {
     // Nobody takes a scene. The game carries on, two scenes wait in order,
     // and nothing is overwritten or recorded on top.
@@ -711,6 +749,8 @@ int main(int argc,char** argv) try {
     std::puts("PASS: a full graphics card keeps the single capture.");
     stalledHeadset();
     std::puts("PASS: a stalled headset neither loses scenes nor holds the game.");
+    markerRelease();
+    std::puts("PASS: the depth marker can start only on a freed lane, preserving scene order.");
     shutdown();
     std::puts("PASS: cancel, restart and shutdown with two open captures leave nothing behind.");
     return 0;

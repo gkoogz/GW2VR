@@ -4,6 +4,7 @@
 #endif
 #include "MotionPose.h"
 #include "PageTraffic.h"
+#include "PrepareAhead.h"
 #include "CameraObservation.h"
 #include "MotionLayers.h"
 #include "MotionCoverage.h"
@@ -121,6 +122,8 @@ inline bool begin() noexcept {
     fineClock=marker("clock");
     importFirst=marker("intake");
     widerSupply=marker("supply");
+    prepareAhead=marker("prep");
+    intake.arm(marker("credit"),marker("second"));
     bcDelta.immutable=bcDelta.unpredicate=marker("keep");
 #ifdef GW2VR_TEST_WRITES
     bcDelta.checkReceipt=marker("receipt") && !switches::compareBlocks.on();
@@ -156,6 +159,8 @@ inline bool begin() noexcept {
 #endif
     pairTotals.header(stream);
     pageTraffic.header(stream);
+    intake.header(stream);
+    std::fputs(" prepStarted prepCompleted prepAborted prepUs prepHiddenUs",stream);
     ActorDelta::header(stream);
 #ifdef GW2VR_TEST_DRAW_BINDINGS
     drawBindings.header(stream);
@@ -236,6 +241,9 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
 #endif
     pairTotals.record(stream);
     pageTraffic.record(stream);
+    intake.record(stream);
+    std::fprintf(stream," %llu %llu %llu %llu %llu",packetPrep.started.load(),
+                 packetPrep.completed.load(),packetPrep.aborted.load(),packetPrep.earlyUs.load(),packetPrep.hiddenUs.load());
     actorDelta.record(stream);
 #ifdef GW2VR_TEST_DRAW_BINDINGS
     drawBindings.record(stream);

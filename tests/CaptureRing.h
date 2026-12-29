@@ -43,6 +43,7 @@ class CaptureRing final : private DrawBatch {
     unsigned retrying_{}; // do not replace a camera retry before its outcome
     bool tight_{};
     bool adjacent_{};
+    void forgetBudget() noexcept {tight_=false;checked_=0;adjacent_=false;}
     unsigned spacing() const noexcept {return adjacent_ || !switches::captureSpacing.on()?1u:2u;}
     static constexpr uint64_t headroom=1024ull<<20;
     DrawBatch* older() noexcept {
@@ -101,18 +102,36 @@ public:
     }
     // The first scenes compile shaders and prove the calibration. Leave
     // them alone, as well as a view that is not yet on the headset.
-    bool canOverlap() const noexcept {
-        if(!lab::sceneSlots.load() || tight_ || age_<spacing() || consumedBatch.load()<4 ||
-           !front_->sealedLive() || front_->idle() || front_->emptyResult() || !settled()) return false;
+    enum class Admission { Allow, Closed, Spacing, Unsealed, Retired, Busy, Retry };
+    Admission admission() const noexcept {
+        if(!lab::sceneSlots.load() || tight_ || consumedBatch.load()<4)return Admission::Closed;
+        if(age_<spacing())return Admission::Spacing;
+        if(!front_->sealedLive())return Admission::Unsealed;
+        if(front_->idle() || front_->emptyResult())return Admission::Retired;
+        if(!settled())return Admission::Busy;
         // If the former lens stopped fitting, an already queued partner
         // can still deliver the new view. Give it a chance to finish. If
         // it fails too, keep the retry at the front until Control sees
         // its result. Otherwise each empty lane can silently be reused
         // while the other is being processed, starving recalibration.
         const auto* prior=older();
-        return front_->sequence()!=retrying_ &&
-            !(prior && prior->sequence()+1==front_->sequence() && prior->emptyResult());
+        if(front_->sequence()==retrying_ ||
+           (prior && prior->sequence()+1==front_->sequence() && prior->emptyResult()))return Admission::Retry;
+        return Admission::Allow;
     }
+    bool canOverlap() const noexcept {return admission()==Admission::Allow;}
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_SIGNAL)
+    // A normal start runs just before frame(). A depth-marker start runs
+    // just after it. Count the same recording frame in both cases.
+    void startedAtMarker() noexcept {age_=1;}
+    // Single-threaded devices capture ordered surfaces without the
+    // off-screen preparatory draw. The other lane must already exist.
+    // Use only the normal adjacent-frame permit and never arm a new
+    // shadow, calibration or repair frame partway through the world.
+    bool markerOverlap() const noexcept {
+        return adjacent_ && second_ && front_->effects().single && !front_->needsShadowFrame() && canOverlap();
+    }
+#endif
     // An older scene that has not reached the headset yet.
     bool backlog() const noexcept {return !settled();}
     bool refresh(ID3D11Device* dev,bool recalibrate=false,bool learn=false) {
@@ -176,12 +195,16 @@ public:
         }
         if(!DrawBatch::resetCapture()) return false;
         single();
+        // The next session may use another GPU or have much more room.
+        // Always query its budget before the first overlapping scene.
+        forgetBudget();
         return true;
     }
     std::string finish() {
         prelight_.clear();
         if(second_) second_->cancelCapture();
         single();
+        forgetBudget();
         return DrawBatch::finish();
     }
     // Both lanes. The older one first, because the newer waits for it.

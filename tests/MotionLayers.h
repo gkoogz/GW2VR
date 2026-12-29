@@ -10,6 +10,7 @@
 #include <DirectXMath.h>
 #include "View.h"
 #include "MotionDesk.h"
+#include "IntakeAudit.h"
 #include <wrl/client.h>
 
 namespace vr::audit::motion {
@@ -21,6 +22,7 @@ inline std::atomic<bool> prebuildStreams{};
 inline std::atomic<bool> fineClock{};
 inline std::atomic<bool> importFirst{};
 inline std::atomic<bool> widerSupply{};
+inline std::atomic<bool> prepareAhead{};
 inline std::atomic<unsigned long long> timeGain{}, timeHold{};
 inline std::atomic<unsigned long long> streamRequests{},streamHits{},streamCreateUs{};
 // Measurement only. For one synthetic session draw two known viewpoints
