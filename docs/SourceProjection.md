@@ -34,6 +34,22 @@ Rejecting breaks reduced the fraction of false foreground in every view. It also
 - The test excludes invalid or far-plane depths, triangles crossing the eye near plane and individual triangles spanning more than 2,048 clipped pixels in either dimension. The two controls share those exclusions. No mask, dilation, sky substitute, motion history or eye-to-eye transfer fills a hole.
 - The reference is a useful check on correspondence, with its own possible omissions. This sample contains repeated locations, several camera offsets, different builds and different target sizes. These measurements describe geometry. They cannot establish the rate of visible glitches or predict speed. They do not test the physical headset.
 
+### Can smooth regions safely replace stereo geometry?
+
+The optional patch test makes its decision using the reconstructed image alone. It starts with the guarded depth mesh. A sample qualifies only if every pixel in a square around it has a depth and the farthest depth is at most 1.05 times the nearest. A window touching the outside of the image fails. The independent eye enters only when scoring that decision.
+
+| Required square | Coverage of visible geometry | Match among accepted pixels | Large error among accepted pixels | Worst view, large error |
+| --- | ---: | ---: | ---: | ---: |
+| One pixel | 81.57% | 93.59% | 1.15% | 6.89% |
+| 17 × 17 | 51.09% | 98.81% | 0.017% | 1.90% |
+| 33 × 33 | 36.00% | 99.71% | 0.0001% | 1.33% |
+
+The first three numeric columns are independent medians across the same 68 views. A large error exceeds the larger of 14 cm and 6% of the reference depth, in either direction. Coverage uses all nonempty reference pixels as its denominator. Match and error here use only the accepted nonempty pixels. Windows are in eye pixels, so their angular width varies with the capture. The 33-pixel rule covered between 0.45% and 51.24% of individual views. Even with that rule, 17 views had large errors in over 0.1% of accepted pixels.
+
+One Kaineng flight illustrates the problem. The 17-pixel rule accepted 2,264,833 pixels with nonempty reference geometry. Of those, 43,047 differed substantially. The 33-pixel rule still accepted 19,846 large errors among 1,491,483 pixels. At one accepted point on the edge of a moving wing, reconstructed depth was 10.86 m and the independently rendered eye saw a surface 172.98 m away.
+
+In that saved view the projected silhouette of the body aligns much more closely than the two wings. A nearby surface can be entirely consistent within the desktop image while the stereo renderer has the actor in a different pose. The comparison cannot by itself establish the cause of that difference, which pose is newer, or what the final composed image showed. Rendering both eyes from one coherent animation sample and excluding moving silhouettes from source substitution remain important. A large smooth patch alone cannot certify a fast path. Coverage is also a pixel count. It does not predict savings on draw calls, material preparation or lighting.
+
 ### Why depth agreement is necessary but insufficient
 
 A particle can change the finished color without writing depth. For a ray through a wing effect, the depth may describe grass behind it. Moving those colors at grass depth puts a wing-shaped patch on the ground. Newer desktop frames can also contain an actor at a new position. Applying all of those colors to an older stereo mesh risks showing the actor twice.
@@ -45,3 +61,5 @@ A useful hybrid should distinguish opaque input from effects, check visibility a
 In a test build, build the `SourceProjection` target and run `SourceProjection.exe --test`. The self-test needs no GPU, game or recordings. To use private local frame captures, pass individual `NN-E-native-depth.f32` files in the desired order. Each needs the matching `NN-0-depth.f32`, an `eyes.tsv` pose and a matching `NN-E-native.ppm` or `NN-E-final.ppm` header for dimensions. Supply the original unmodified files. Only the PPM header is read. The current reader accepts dimensions from 2 through 4,096.
 
 The tool prints two rows per input with a one-based input number, eye, guard flag and raw counts. It emits no image, location, filename or timestamp. Compare the same input number with guard on and off. Divide `match`, `missing`, `tooNear` and `tooFar` by `valid`, `centerMatch` by `center`, `edgeMatch` by `edge` and `overEmpty` by `empty`. Skip a ratio if its denominator is zero. Compute percentages before taking the median of the per-view values.
+
+For the patch test, add `--patches` before the input paths. Each input yields three rows with window radius 0, 8 or 16. Divide `retained` by `valid` for coverage, `match` by `retained` for agreement, and the sum of `tooNear` and `tooFar` by `retained` for large errors. Exclude views with zero accepted pixels from the last two ratios. The separate `overEmpty` column counts accepted projections where the reference had no depth. The self-test checks the sliding window implementation against an exhaustive square scan, including holes, borders, sloped depths and a sharp discontinuity.

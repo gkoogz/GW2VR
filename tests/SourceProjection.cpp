@@ -186,7 +186,42 @@ Depth readDepth(const fs::path& path,Lens lens) {
     return out;
 }
 
-void inspect(const fs::path& input,int index) {
+// Test a decision made from the reprojected desktop alone. A gap anywhere
+// in the square disqualifies its centre. Sliding extrema keep work linear
+// in the number of pixels, even for a large guard band. Transpose each
+// pass so both read complete rows. Discard incomplete border windows.
+template<bool minimum>
+Depth rowExtrema(const Depth& in,int w,int h,int radius) {
+    Depth out(in.size());
+    std::array<int,limit> queue;
+    for(int y=0;y<h;++y) {
+        const auto* row=in.data()+y*w;
+        int first=0,end=0;
+        for(int x=0;x<w;++x) {
+            if(first<end && queue[first]<x-2*radius) ++first;
+            while(first<end) {
+                const float last=row[queue[end-1]];
+                if(minimum ? last<row[x] : last>row[x]) break;
+                --end;
+            }
+            queue[end++]=x;
+            if(x>=2*radius) out[(x-radius)*h+y]=row[queue[first]];
+        }
+    }
+    return out;
+}
+Depth smoothPatches(Lens lens,const Depth& mesh,int radius) {
+    const int w=lens.w,h=lens.h;
+    if(w<1 || h<1 || w>limit || h>limit || radius<0 || radius>limit || mesh.size()!=size_t(w)*h)
+        throw std::runtime_error("Invalid patch extent");
+    auto lo=rowExtrema<true>(rowExtrema<true>(mesh,w,h,radius),h,w,radius);
+    auto hi=rowExtrema<false>(rowExtrema<false>(mesh,w,h,radius),h,w,radius);
+    for(size_t i=0;i<mesh.size();++i)
+        lo[i]=lo[i]>0 && hi[i]<=lo[i]*1.05f ? mesh[i] : 0;
+    return lo;
+}
+
+void inspect(const fs::path& input,int index,bool patches) {
     std::string name=input.filename().string();
     if(name.size()!=std::string("00-0-native-depth.f32").size() || name.substr(4)!="-native-depth.f32" ||
        name[2]!='-' || name[0]<'0' || name[0]>'9' || name[1]<'0' || name[1]>'9' ||
@@ -207,6 +242,14 @@ void inspect(const fs::path& input,int index) {
     auto game=readDepth(dir/(name.substr(0,3)+"0-depth.f32"),camera.game);
     auto mesh=draw(camera,game,true);
     auto reference=readDepth(input,camera.eye);
+    if(patches) {
+        for(int radius:{0,8,16}) {
+            auto s=score(camera.eye,radius?smoothPatches(camera.eye,mesh,radius):mesh,reference);
+            std::cout<<index<<' '<<side<<' '<<radius<<' '<<s.valid<<' '<<s.valid-s.missing<<' '
+                     <<s.match<<' '<<s.tooNear<<' '<<s.tooFar<<' '<<s.overEmpty<<'\n';
+        }
+        return;
+    }
     for(bool guard:{true,false}) {
         if(!guard) mesh=draw(camera,game,false);
         auto scores=score(camera.eye,mesh,reference);
@@ -217,6 +260,30 @@ void inspect(const fs::path& input,int index) {
 
 void selfTest() {
     auto check=[](bool pass){if(!pass) throw std::runtime_error("Projection self-test failed");};
+    // Compare every pixel with a direct square scan, including the border,
+    // an incomplete window, small slopes, an uncovered pixel and a near edge.
+    {
+        Lens tile{51,43};
+        Depth plane(tile.w*tile.h);
+        for(int y=0;y<tile.h;++y) for(int x=0;x<tile.w;++x)
+            plane[y*tile.w+x]=.5f+.0001f*float((x*17+y*9)%23);
+        plane[15*tile.w+18]=0;
+        plane[27*tile.w+34]=1;
+        for(int r:{0,1,8,16,26}) {
+            auto mask=smoothPatches(tile,plane,r);
+            for(int y=0;y<tile.h;++y) for(int x=0;x<tile.w;++x) {
+                float lo=2,hi=0;
+                if(y>=r && x>=r && y+r<tile.h && x+r<tile.w) {
+                    for(int j=y-r;j<=y+r;++j) for(int i=x-r;i<=x+r;++i) {
+                        const float d=plane[j*tile.w+i];
+                        lo=std::min(lo,d);hi=std::max(hi,d);
+                    }
+                } else lo=0;
+                int k=y*tile.w+x;
+                check(mask[k]==(lo>0 && hi<=lo*1.05f ? plane[k] : 0));
+            }
+        }
+    }
     constexpr int w=256,h=192;
     Lens lens{w,h,-1,1,-.75f,.75f};
     Camera c{lens,lens,500,{},1,{}};
@@ -265,9 +332,12 @@ void selfTest() {
 int wmain(int argc,wchar_t** argv) {
     try {
         if(argc==2 && std::wstring(argv[1])==L"--test") {selfTest();std::cout<<"PASS\n";return 0;}
-        if(argc<2) throw std::runtime_error("Pass --test or individual NN-E-native-depth.f32 paths");
-        std::cout<<"sample eye guard valid match center centerMatch edge edgeMatch missing tooNear tooFar empty overEmpty\n";
-        for(int i=1;i<argc;++i) inspect(argv[i],i);
+        const bool patches=argc>=2 && std::wstring(argv[1])==L"--patches";
+        const int first=patches?2:1;
+        if(argc<=first) throw std::runtime_error("Pass --test or [--patches] NN-E-native-depth.f32 ...");
+        if(patches) std::cout<<"sample eye radius valid retained match tooNear tooFar overEmpty\n";
+        else std::cout<<"sample eye guard valid match center centerMatch edge edgeMatch missing tooNear tooFar empty overEmpty\n";
+        for(int i=first;i<argc;++i) inspect(argv[i],i-first+1,patches);
         return 0;
     } catch(const std::exception& e) {
         std::cerr<<e.what()<<'\n';
