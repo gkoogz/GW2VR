@@ -5,6 +5,7 @@
 #include "LiveSwitch.h"
 #ifdef GW2VR_MOTION_AUDIT
 #include "ActorDelta.h"
+#include "PoseArrival.h"
 #endif
 #include <bitset>
 #include <cmath>
@@ -63,6 +64,9 @@ private:
     ClipSource clip_{};
     Point fromPlayer_{},player_{},here_{};
     double fromClock_{},goalClock_{},begun_{},span_{};
+#ifdef GW2VR_MOTION_AUDIT
+    PoseArrival arrival_;
+#endif
     float gap_{40},spread_{8};
     bool wide_{true}; // switches::longGlide, read once per pair
     float shown_{1};
@@ -235,6 +239,9 @@ public:
         goal_.reset();scene_=0;span_=0;shown_=1;moves_=goalMoves_=refused_=false;
         stride_={};strideSample_={};strideEnabled_=false;
         parts_.fill({});from_.clear();vertices_.clear();gap_=40;spread_=8;
+#ifdef GW2VR_MOTION_AUDIT
+        arrival_={};
+#endif
         report_={};
     }
     // His parts and everybody else may be at different moments.
@@ -247,6 +254,18 @@ public:
         return strideEnabled_ ? stride_.recorded(game,feet) : feet;
     }
     bool refused() const noexcept {return refused_;}
+#ifdef GW2VR_MOTION_AUDIT
+    void arrival(audit::ActorDelta& out,double now) const noexcept {
+        if(!goal_)return;
+        out.time=now;
+        out.pose=content();
+        out.sample=goalClock_;
+        out.offered=goal_->offeredMs;
+        out.shadow=arrival_.value(now);
+        out.credit=arrival_.credit();
+        if(blending()) for(const auto& p:parts_) if(p.follow>0 && p.blend) {out.sliding=1;break;}
+    }
+#endif
     // The moment the shown body belongs to, on the clock of the draws.
     // Where none of his parts glides he shows the new pose itself, whatever
     // the clock says.
@@ -303,6 +322,10 @@ public:
         if(!smooth) settle();
         wide_=switches::longGlide.on();
         if(fresh && !renumber(feed,frame)) adopt(feed,frame,clock,smooth);
+#ifdef GW2VR_MOTION_AUDIT
+        if(!smooth)arrival_.snap(goalClock_);
+        arrival_.pair(clock);
+#endif
         const float t=progress(clock);
         const float before=shown_;
         shown_=t;
@@ -748,6 +771,9 @@ private:
         begun_=clock;
         if(!joined || from_.empty()) {
             fromPlayer_=feet;fromClock_=content;span_=0;
+#ifdef GW2VR_MOTION_AUDIT
+            arrival_.snap(content);
+#endif
             for(auto& p:parts_) p.blend=p.held=false;
             return;
         }
@@ -773,6 +799,9 @@ private:
         const float reserve=std::clamp(gap_+1.6f*spread_,12.f,wide_?std::max(100.f,gap_):100.f);
         const float remaining=float(content-shownClock);
         span_=remaining/std::clamp(remaining/reserve,.8f,4.f);
+#ifdef GW2VR_MOTION_AUDIT
+        arrival_.adopt(content,clock,f.offeredMs,reserve);
+#endif
     }
     // A tick between the reported player and his draws shakes the body on
     // its feet while he runs. Compare both readings, change nothing.

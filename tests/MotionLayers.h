@@ -23,6 +23,7 @@ inline std::atomic<bool> fineClock{};
 inline std::atomic<bool> importFirst{};
 inline std::atomic<bool> widerSupply{};
 inline std::atomic<bool> prepareAhead{};
+inline std::atomic<bool> prepareLate{};
 // Cost controls. Size changes only affect the worker, keeping display and HUD fixed.
 inline std::atomic<bool> fixedPixels{},halfPixels{},onArrival{},captureAlone{},matchedLight{};
 inline std::atomic<bool> independentPace{};

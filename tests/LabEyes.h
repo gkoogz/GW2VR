@@ -328,6 +328,9 @@ class Eyes {
     WalkFollow walkFollow_;
     SeatPose seatPose_;
     PanWindow panWindow_{};
+#ifdef GW2VR_MOTION_AUDIT
+    unsigned panGate_{};
+#endif
     BoomProbe boom_;
     ZoomSmoothing zoomSmoothing_;
     bool boomContact_{};
@@ -508,7 +511,7 @@ class Eyes {
                 // Hold a read-only reference to this exact packet through the
                 // prefix. Only BuildScene moves fringe/animation, after approval.
                 Microsoft::WRL::ComPtr<ID3D11Device> workerDevice=device;
-                const bool surfaces=projection && batch->fx.color && batch->fx.colorPair;
+                const bool surfaces=audit::motion::prepareLate && projection && batch->fx.color && batch->fx.colorPair;
                 ahead_.start(approval,[workerDevice,batch,surfaces,scratch=live_->takeScratch()]
                              (NativeStereo::PreparedPages& pages) mutable {
                     pages.scratch=std::move(scratch);
@@ -874,6 +877,9 @@ public:
 #endif
         presentation_.begin();
         panWindow_={};
+#ifdef GW2VR_MOTION_AUDIT
+        panGate_=audit::motion::PanGate::NoWorld;
+#endif
         importedThisFrame_=replay_=false;
         if(discard.load()) {
             // Another thread first has to disown the pairs it still shows.
@@ -1301,6 +1307,15 @@ public:
            (fixed || (orbit && pairOrbit_.valid)) && tracked.valid && tracked.hasFeet &&
            tracked.sourceTick==seatPose_.tick && tracked.desk==pairDeskYaw_)
             panWindow_=tracked.turn;
+#ifdef GW2VR_MOTION_AUDIT
+        using G=audit::motion::PanGate;
+        panGate_=(!active?G::NoWorld:0u) | (!followSeat?G::NoSeat:0u) | (!aligned?G::NoAlignment:0u) |
+            (delayed_?G::Delayed:0u) | (boomContact_?G::Wall:0u) |
+            (!(fixed || (orbit && pairOrbit_.valid))?G::Mode:0u) |
+            (!tracked.valid || !tracked.hasFeet?G::NoView:0u) |
+            (tracked.sourceTick!=seatPose_.tick?G::DifferentFeet:0u) |
+            (tracked.desk!=pairDeskYaw_?G::DifferentYaw:0u) | (!(tracked.turn.clock>0)?G::NoClock:0u);
+#endif
         held_={sequence_,manual_,history_,combined_,overlays_,level_,recover_,dense_,soften_,aerial_,
                mode_,shadowPair_,advance_,pairDeskYaw_,pairTime_,observer_,pairOrbit_,offset_,heading_};
         return true;
@@ -1348,13 +1363,20 @@ public:
         bool aim{},lit{},delayed{};
         bool complete[2]{}; // no depth means sky, see HudDraw::Scene
         PanWindow turn{};
+#ifdef GW2VR_MOTION_AUDIT
+        unsigned panGate{};
+#endif
     };
 #ifdef GW2VR_RIG
     const auto& cameraCheck() const noexcept {return lastImport_.evidence.fit;}
 #endif
     Seat seat() const noexcept {
         return {held_.observer,held_.orbit,anchor_,{placed_[0],placed_[1]},pairDeskYaw_,
-                pointerReady_ && !delayed_,hasLighting && mode_,delayed_,{complete_[0],complete_[1]},panWindow_};
+                pointerReady_ && !delayed_,hasLighting && mode_,delayed_,{complete_[0],complete_[1]},panWindow_
+#ifdef GW2VR_MOTION_AUDIT
+                ,panGate_
+#endif
+        };
     }
     ID3D11ShaderResourceView* depth() const noexcept {return live_?live_->depthView():nullptr;}
     // The same without water and glass, which never hide a name.

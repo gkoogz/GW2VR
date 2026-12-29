@@ -1266,6 +1266,12 @@ public:
     bool idle() const noexcept {
         return !enabled_ || (!busy() && (!published_ || wasTaken(sequence_)));
     }
+    // At a render callback we may reap an exited worker, never wait for
+    // it. The last publication precedes actual thread exit and unmapping.
+    bool reusableNow() noexcept {
+        return idle() && (!mappedContext_ || readersDone_.load()) &&
+            (!renderer_.joinable() || WaitForSingleObject(renderer_.native_handle(),0)==WAIT_OBJECT_0);
+    }
     bool sealedLive() const noexcept {return enabled_ && sealed_ && !recalibrate_ && !learning_ && !shadowFrame() && SUCCEEDED(fenceStatus_);}
     bool shadowFrame() const noexcept {
 #if defined(GW2VR_LAB) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_FASTWALK))

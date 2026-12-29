@@ -343,8 +343,14 @@ private:
         // Above the game, well below the headset thread.
         Ptr<IDXGIDevice> scheduler;
         INT priority=0;
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+        if(SUCCEEDED(device.As(&scheduler)) &&
+           SUCCEEDED(scheduler->SetGPUThreadPriority(audit::pairLead.requested.load())) &&
+           SUCCEEDED(scheduler->GetGPUThreadPriority(&priority)))audit::pairLead.applied=priority;
+#else
         if(SUCCEEDED(device.As(&scheduler)) && SUCCEEDED(scheduler->SetGPUThreadPriority(2)))
             scheduler->GetGPUThreadPriority(&priority);
+#endif
         EyeWarp warp;
         if(!warp.init(device.Get()))throw std::runtime_error("Prepare world depth");
         Ptr<ID3D11Query> done;

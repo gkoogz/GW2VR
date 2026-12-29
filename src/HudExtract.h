@@ -47,6 +47,9 @@ private:
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext1> ctx_;
     ComPtr<ID3D11ComputeShader> extract_;
+#ifdef GW2VR_TEST_HUD_BLANK
+    ComPtr<ID3D11ComputeShader> blank_;
+#endif
     ComPtr<ID3D11SamplerState> linear_;
     ComPtr<ID3D11Buffer> constants_;
     Image world_,final_,depth_,panels_,startInk_,endInk_;

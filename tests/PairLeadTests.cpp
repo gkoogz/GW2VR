@@ -42,5 +42,8 @@ int main() {
     CHECK(state.canStart(2,future,4,6,7,12.5f,416.,413.,406.,true));
     counters.arm(7);
     CHECK(counters.mode==0 && !counters.totals[PairLead::Late]);
+    counters.arm(1,4);CHECK(counters.requested==4 && counters.applied==-1);
+    counters.arm(0,0);CHECK(!counters.requested);
+    counters.arm(0,7);CHECK(counters.requested==2);
     return 0;
 }

@@ -1,4 +1,7 @@
 #pragma once
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+#include "PairLead.h"
+#endif
 #include <d3d11_4.h>
 #include <wrl/client.h>
 #include <chrono>
@@ -60,6 +63,12 @@ public:
         if(after<target || after>serial_) return false;
         const double delta=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
         ++waits_;total_+=delta;max_=std::max(max_,delta);
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+        if(!drain) {
+            ++pairLead.displayWaits;
+            pairLead.displayUs+=PairLead::us(delta);
+        }
+#endif
         return true;
     }
     UINT64 retired() const noexcept {return fence_?fence_->GetCompletedValue():0;}

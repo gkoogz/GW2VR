@@ -16,3 +16,20 @@ The same conditions as [the world tests](WorldWork.md) apply. The two hardware a
 The other four takes bracketed two trials of the HUD change alone. HUD time per post was 1.943, 0.706, 0.681 and 2.020 ms respectively. Only 23 of 32 candidate seconds matched the normal criteria. Game posts rose from 32.18 to 32.83 per second but new scenes fell from 30.66 to 29.84 and fresh pairs from 38.23 to 36.10. Mean queue time rose from 5.96 to 8.19 ms. We cannot infer that a shorter HUD stage reliably increases stereo delivery. Repeat under other scheduling policies and keep the scanner experimental until it benefits overall delivery.
 
 Use `tools/SplitCost.py` for the within-take costs, `tools/PostTiming.py` for per-post times and the comparison parameters in [lighting continuation](LightingContinuation.md) for active seconds. All control markers live only in the simulator.
+
+## Testing a second scan of unchanged pixels
+
+The ordinary HUD extractor clears its ink target and tests each 4 by 4
+cell for changes before fitting opacity. The `hudblank` trial also records
+any change within either native name pass. Only a cell with zero control
+evidence, no altered name, no minimap or private glyph overlap, and full
+coverage of any separate window input may omit the final ink scan.
+The shader still emits depth, actor flags, history and a zero statistics
+cell. The original kernel remains the player shader.
+
+Build `HudBlankTests` and pass `src/HudExtract.hlsl` as the first argument.
+`--warp` runs software comparisons. `--timing` adds a 2560 by 1440 case and
+balanced hardware measurements. The two variants consume the same inputs
+and independent histories. In the first software run, all 39,932,672
+bytes of ink, metadata and history matched across 26 synthetic frames,
+including a scaled world and partial cells.

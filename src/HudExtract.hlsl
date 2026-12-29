@@ -94,18 +94,38 @@ float changeFloor(){return (flags&1)!=0?1.5/255.:4.5/255.;}
 bool windowRow(uint y,uint extra){return y+extra>=size.y;}
 // The picture under the current layer. Controls stay on their own plane
 // even where they cover a complete nameplate.
+#ifdef GW2VR_TEST_HUD_BLANK
+float3 beneath(uint2 p,inout bool names){
+#else
 float3 beneath(uint2 p){
+#endif
     float3 b=background(p);
     [branch] if((flags&8)!=0){
         float3 under=beforeNames.Load(int3(p,0)).rgb,printed=afterNames.Load(int3(p,0)).rgb;
-        if(peak(abs(under-printed))>.5/255.)b=printed;
+        if(peak(abs(under-printed))>.5/255.){
+            b=printed;
+#ifdef GW2VR_TEST_HUD_BLANK
+            names=true;
+#endif
+        }
         [branch] if((flags&16)!=0){
             float3 prior=beforeMoreNames.Load(int3(p,0)).rgb,next=afterMoreNames.Load(int3(p,0)).rgb;
-            if(peak(abs(next-prior))>.5/255.)b=next;
+            if(peak(abs(next-prior))>.5/255.){
+                b=next;
+#ifdef GW2VR_TEST_HUD_BLANK
+                names=true;
+#endif
+            }
         }
     }
     return b;
 }
+#ifdef GW2VR_TEST_HUD_BLANK
+float3 beneath(uint2 p){
+    bool unused=false;
+    return beneath(p,unused);
+}
+#endif
 struct Fit {
     float3 back,front,sums;
     float tallest;
@@ -196,7 +216,13 @@ Proof recall(Evidence e,float3 back,float3 front,Proof old){
     p.wobble=moved+kept*old.wobble;
     return p;
 }
+#ifdef GW2VR_TEST_HUD_BLANK
+void measure(int2 tile,uint slot,uint extra,bool keep,out bool blank){
+    bool names=false;
+    blank=false;
+#else
 void measure(int2 tile,uint slot,uint extra,bool keep){
+#endif
     int2 last=int2((size+3)/4)-1;
     uint2 start=uint2(clamp(tile,0,last))*4;
     Fit hud=(Fit)0,win=(Fit)0;
@@ -214,12 +240,22 @@ void measure(int2 tile,uint slot,uint extra,bool keep){
             if(peak(abs(a-bar))>2./255.){touched=true;break;}
             if(windowRow(p.y,extra))a=bar;
         }
+#ifdef GW2VR_TEST_HUD_BLANK
+        float3 under=beneath(p,names);
+        if(peak(abs(a-under))>changeFloor()){touched=true;break;}
+#else
         if(peak(abs(a-beneath(p)))>changeFloor()){touched=true;break;}
+#endif
     }
     [branch] if(!touched){
         if(keep)proving[clamp(tile,0,last)]=0;
         hudEvidence[slot]=(Evidence)0;
         windowEvidence[slot]=(Evidence)0;
+#ifdef GW2VR_TEST_HUD_BLANK
+        // A printed name can replace the backdrop without changing
+        // either control layer. It still needs its own ink and mask.
+        blank=!names;
+#endif
         return;
     }
     [loop] for(uint i=0;i<16;i++){
@@ -325,18 +361,30 @@ float opacity(uint2 p,uint2 origin,float3 a,float3 b,bool window,float threshold
 void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_GroupID,uint index:SV_GroupIndex){
     uint2 start=tid.xy*4;
     const uint2 origin=gid.xy*(groupTiles*4);
+#ifdef GW2VR_TEST_HUD_BLANK
+    bool blank;
+#endif
     {
         const uint room=(flags&64)!=0?size.y:(size.y+2)/3;
         const int2 corner=int2(gid.xy)*groupTiles-2;
         int2 own=int2(lane.xy)+2;
+#ifdef GW2VR_TEST_HUD_BLANK
+        measure(corner+own,uint(own.y*sharedTiles+own.x),room,all(tid.xy*4<size),blank);
+#else
         measure(corner+own,uint(own.y*sharedTiles+own.x),room,all(tid.xy*4<size));
+#endif
         // The first 144 threads also measure the border.
         if(index<144){
             const uint wide=uint(sharedTiles),skip=uint(groupTiles);
             uint row=index/wide,side=(index-80)&3;
             uint2 rim=index<80 ? uint2(index%wide,row<2?row:row+skip) :
                 uint2(side<2?side:side+skip,((index-80)>>2)+2);
+#ifdef GW2VR_TEST_HUD_BLANK
+            bool unused;
+            measure(corner+int2(rim),rim.y*wide+rim.x,room,false,unused);
+#else
             measure(corner+int2(rim),rim.y*wide+rim.x,room,false);
+#endif
         }
     }
     GroupMemoryBarrierWithGroupSync();
@@ -364,6 +412,19 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
             tags|=actor;
         }
     }
+#ifdef GW2VR_TEST_HUD_BLANK
+    // The central evidence is zero and both comparisons passed at every
+    // texel. Neither opacity branch can run. The private glyph sheet and
+    // opaque minimap have independent inputs. A short window strip also
+    // leaves upper rows outside the comparisons, so use the full path.
+    [branch] if(blank && !compass && ((flags&64)!=0 || (flags&4)==0) &&
+                (start.y>=256 || start.x>=(flags>>8))){
+        uint z=depth<.998?f32tof16(min(65504.,depth*farPlane)):0;
+        if((flags&128)!=0)cells[tid.xy+uint2(0,(size.y+3)/4)]=0;
+        cells[tid.xy]=z|(tags<<29);
+        return;
+    }
+#endif
     [loop] for(uint y=0;y<4;y++) [loop] for(uint x=0;x<4;x++){
         uint2 p=start+uint2(x,y);
         if(any(p>=size))continue;

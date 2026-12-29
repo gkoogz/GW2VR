@@ -25,6 +25,9 @@
 #endif
 #ifdef GW2VR_TEST_HUD_SCAN
 #include "HudScanTrial.h"
+#ifdef GW2VR_TEST_HUD_BLANK
+#include "HudBlankTrial.h"
+#endif
 #endif
 #ifdef GW2VR_TEST_CB_FACTS
 #include "ConstantFacts.h"
@@ -150,7 +153,8 @@ inline bool begin() noexcept {
     matCache.arm(marker("matcache"),marker("matsplit"),marker("matverify"));
 #endif
 #ifdef GW2VR_TEST_PAIR_TIMELINE
-    pairLead.arm(marker("tailready") ? 3u : marker("tail") ? 2u : marker("timeline") ? 1u : 0u);
+    pairLead.arm(marker("tailready") ? 3u : marker("tail") ? 2u : marker("timeline") ? 1u : 0u,
+                 marker("world0") ? 0 : marker("world4") ? 4 : 2);
 #endif
 #ifdef GW2VR_TEST_LAYOUT_SHARE
     layoutShare.arm(marker("layoutshare"));
@@ -166,6 +170,9 @@ inline bool begin() noexcept {
 #endif
 #ifdef GW2VR_TEST_HUD_SCAN
     hudScan.arm(marker("hudscan"),marker("hudsplit"),marker("hudverify"));
+#ifdef GW2VR_TEST_HUD_BLANK
+    hudBlank.arm(marker("hudblank"));
+#endif
 #endif
 #ifdef GW2VR_TEST_CB_FACTS
     cbFacts.arm(marker("cbfacts"),marker("cbsplit"),marker("cbverify"));
@@ -197,7 +204,8 @@ inline bool begin() noexcept {
     fineClock=marker("clock");
     importFirst=marker("intake");
     widerSupply=marker("supply");
-    prepareAhead=marker("prep");
+    prepareLate=marker("prep");
+    prepareAhead=prepareLate.load() || marker("preplite");
     intake.arm(marker("credit"),marker("second"));
     halfPixels=marker("halfpx");
     onArrival=marker("newonly");
@@ -247,6 +255,7 @@ inline bool begin() noexcept {
     shadeStats.header(stream);
 #endif
     pairTotals.header(stream);
+    std::fputs(" panGate",stream);
     pageTraffic.header(stream);
     intake.header(stream);
 #ifdef GW2VR_TEST_MAT_CACHE
@@ -269,6 +278,9 @@ inline bool begin() noexcept {
 #endif
 #ifdef GW2VR_TEST_HUD_SCAN
     hudScan.header(stream);
+#ifdef GW2VR_TEST_HUD_BLANK
+    hudBlank.header(stream);
+#endif
 #endif
 #ifdef GW2VR_TEST_CB_FACTS
     cbFacts.header(stream);
@@ -360,6 +372,7 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     shadeStats.record(stream);
 #endif
     pairTotals.record(stream);
+    std::fprintf(stream," %u",deskTrial.gate);
     pageTraffic.record(stream);
     intake.record(stream);
 #ifdef GW2VR_TEST_MAT_CACHE
@@ -382,6 +395,9 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
 #endif
 #ifdef GW2VR_TEST_HUD_SCAN
     hudScan.record(stream);
+#ifdef GW2VR_TEST_HUD_BLANK
+    hudBlank.record(stream);
+#endif
 #endif
 #ifdef GW2VR_TEST_CB_FACTS
     cbFacts.record(stream);

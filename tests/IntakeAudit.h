@@ -14,7 +14,7 @@ struct IntakeAudit {
     Count posts{}, due{}, early{}, dual{}, limited{}, busy{}, other{}, released{},
           marker{}, candidate{}, late{}, extra{}, refused{};
     void arm(bool countEach,bool secondChance) noexcept {
-        credit=countEach || secondChance;
+        credit=countEach;
         retry=secondChance;
     }
     static void header(FILE* f) noexcept {

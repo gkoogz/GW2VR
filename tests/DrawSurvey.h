@@ -151,6 +151,16 @@ inline unsigned opaqueBoundaries{};
 // depth draw separating it from the normal/mask pass. No target is retained.
 enum class Phase { Off, Pending, WaitingForDepth, Color };
 inline Phase phase=Phase::Off;
+// Context queries can synchronously report the end of opaque rendering.
+// Do not start a world after its one-shot camera event has already gone by.
+template<class Query>
+inline bool markerStillOpen(ID3D11DeviceContext* c,Query&& query) noexcept {
+    auto* owner=retryOwner;
+    const auto attempt=retry;
+    return attempt && phase==Phase::Off && !afterOpaque && query() &&
+           phase==Phase::Off && !afterOpaque && retry==attempt && retryOwner==owner &&
+           arming.load()==c && GetCurrentThreadId()==renderThread;
+}
 inline UINT width{},height{};
 inline unsigned intervals{},markers{},eligible{},eligibleInstanced{},late{},rejectedState{};
 inline bool linearDepth(ID3D11DeviceContext* c,UINT expectedWidth=width,UINT expectedHeight=height) noexcept {
@@ -392,7 +402,7 @@ inline bool inspect(ID3D11DeviceContext* c,UINT n,UINT first,INT base,UINT copie
            (phase==Phase::WaitingForDepth || (retry && phase==Phase::Off && !afterOpaque)))
             graphics().batch.prelight(c,{n,first,base,copies,start},width,height);
 #endif
-        if(retry && phase==Phase::Off && !afterOpaque && !copies && n==4 && linearDepth(c)) {
+        if(!copies && n==4 && markerStillOpen(c,[&]{return linearDepth(c);})) {
             const auto attempt=retry;
             retry=nullptr;
             try {
@@ -703,6 +713,20 @@ inline bool start(ID3D11Device* dev, IDXGISwapChain* swap,bool requireCalibratio
 #endif
     return true;
 }
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_SIGNAL)
+inline bool tryMarkerOverlap(void* owner,unsigned expected,const std::atomic<unsigned>& changes) {
+    auto ctx=arming.load();
+    if(!ctx || GetCurrentThreadId()!=renderThread)return false;
+    ComPtr<ID3D11Device> device;
+    ctx->GetDevice(&device);
+    if(arming.load()!=ctx || GetCurrentThreadId()!=renderThread || retry || retryOwner!=owner ||
+       phase!=Phase::Off || afterOpaque || changes.load() ||
+       !graphics().batch.tryMarkerOverlap(device.Get(),expected))return false;
+    graphics().probe.restart();
+    phase=Phase::Pending;
+    return true;
+}
+#endif
 inline bool refresh(bool recalibrate=false,bool learn=false,bool resume=false) {
     auto ctx=arming.load();
     if(!ctx || GetCurrentThreadId()!=renderThread) return false;

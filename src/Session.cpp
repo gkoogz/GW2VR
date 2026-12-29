@@ -935,7 +935,11 @@ struct Runtime {
         const bool orbitMotion=HeadView::place(*pair,currentEyes.eyes,placed,observer,visibleTurn,
                                               sameSeat?&displayedDesk:nullptr);
 #ifdef GW2VR_MOTION_AUDIT
-        audit::motion::deskTrial.record(tracked.desk,pair->seat.desk,displayedDesk);
+        using Gate=audit::motion::PanGate;
+        audit::motion::deskTrial.record(tracked.desk,pair->seat.desk,displayedDesk,pair->seat.panGate |
+            (!sameSeat?Gate::ChangedSeat:0u) | (!visibleTurn.valid?Gate::NoHeading:0u) |
+            (!pair->seat.turn.meets(tracked.turn)?Gate::Expired:0u) |
+            (!observer.valid?Gate::NoObserver:0u) | (pair->held?Gate::Held:0u));
         if(audit::motion::cameraTest && audit::motion::first)
             audit::motion::cameraObservation.observe(audit::motion::seconds,*pair,frame.info,placed,observer,displayedDesk);
         sight.sample(device.Get(),ctx.Get(),*pair,placed);

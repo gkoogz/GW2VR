@@ -605,8 +605,10 @@ struct Control {
                     if(!in.retry)return false;
                 }
                 if(c.deferLate(at))return false;
-                if(!drawsurvey::refresh()) {++in.refused;return false;}
-                if(in.credit)ring.startedAtMarker();
+                if(!(plain ? drawsurvey::refresh() : drawsurvey::tryMarkerOverlap(owner,c.captures,c.changes))) {
+                    ++in.refused;return false;
+                }
+                if(plain && in.credit)ring.startedAtMarker();
                 if(plain)++in.late;
                 else ++in.extra;
 #else

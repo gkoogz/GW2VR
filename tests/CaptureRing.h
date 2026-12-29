@@ -131,6 +131,19 @@ public:
     bool markerOverlap() const noexcept {
         return adjacent_ && second_ && front_->effects().single && !front_->needsShadowFrame() && canOverlap();
     }
+    // The current frame already passed frame(). Only reuse the older lane.
+    // A concurrent acknowledgement must never redirect us into refresh(),
+    // which can block reaping the newer worker in the middle of a draw.
+    bool tryMarkerOverlap(ID3D11Device* dev,unsigned expected) {
+        if(!expected || expected+1==0 || front_->sequence()!=expected ||
+           !markerOverlap() || !wanted(dev))return false;
+        auto* lane=older();
+        if(!lane || !lane->reusableNow() || !markerOverlap() ||
+           canRecapture(expected) || !lane->capture(dev,expected+1))return false;
+        front_=lane;
+        startedAtMarker();
+        return true;
+    }
 #endif
     // An older scene that has not reached the headset yet.
     bool backlog() const noexcept {return !settled();}

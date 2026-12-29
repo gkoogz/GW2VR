@@ -6,6 +6,10 @@
 #include "../tests/HudScanTrial.h"
 #endif
 #include "HudPrograms.h"
+#ifdef GW2VR_TEST_HUD_BLANK
+#include "HudBlankProgram.h"
+#include "../tests/HudBlankTrial.h"
+#endif
 #ifdef GW2VR_TEST_POST_COST
 #include "../tests/PostCost.h"
 #endif
@@ -68,6 +72,9 @@ bool HudExtract::initialize(ID3D11DeviceContext* c) {
     s.ComparisonFunc=D3D11_COMPARISON_NEVER;s.MaxAnisotropy=1;
     valid_=SUCCEEDED(d->CreateComputeShader(hudProgram::cs,sizeof(hudProgram::cs),nullptr,&extract_)) &&
         SUCCEEDED(d->CreateBuffer(&cb,nullptr,&constants_)) && SUCCEEDED(d->CreateSamplerState(&s,&linear_));
+#ifdef GW2VR_TEST_HUD_BLANK
+    if(valid_)d->CreateComputeShader(hudProgram::csBlank,sizeof(hudProgram::csBlank),nullptr,&blank_);
+#endif
     return valid_;
 }
 
@@ -409,7 +416,15 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
     {
         ComputeBindings saved(ctx_.Get());
         static_assert(inputCount==std::size(saved.inputs) && std::size(destinations)==std::size(saved.outputs));
-        c->CSSetShader(extract_.Get(),nullptr,0);
+        auto* program=extract_.Get();
+#ifdef GW2VR_TEST_HUD_BLANK
+        auto& trial=audit::hudBlank;
+        if(trial.enabled.load(std::memory_order_relaxed)) {
+            if(blank_) {program=blank_.Get();++trial.applied;}
+            else ++trial.fallback;
+        }
+#endif
+        c->CSSetShader(program,nullptr,0);
         c->CSSetUnorderedAccessViews(0,UINT(std::size(destinations)),destinations,nullptr);
         c->CSSetShaderResources(0,inputCount,sources);
         ID3D11Buffer* buffers[]{constants_.Get(),native_.compass()};

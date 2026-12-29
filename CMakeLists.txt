@@ -550,6 +550,8 @@ if(BUILD_TESTING)
     # It also draws a pair with the eyes of the lab, for the names behind water.
     target_compile_definitions(MaterialTests PRIVATE GW2VR_LAB)
     add_executable(PoseBlendTests tests/PoseBlendTests.cpp)
+    add_executable(PoseArrivalTests tests/PoseArrivalTests.cpp)
+    add_test(NAME PoseArrival COMMAND PoseArrivalTests)
     target_link_libraries(PoseBlendTests PRIVATE video)
     add_test(NAME PoseBlend COMMAND PoseBlendTests)
     add_executable(PlayerPartsTests tests/PlayerPartsTests.cpp)
@@ -989,6 +991,12 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_compile_definitions(HudScanTests PRIVATE GW2VR_TEST_HUD_SCAN)
     target_link_libraries(HudScanTests PRIVATE video)
     add_test(NAME HudScan COMMAND HudScanTests)
+    add_executable(HudBlankTests tests/HudBlankTests.cpp)
+    target_compile_definitions(HudBlankTests PRIVATE NOMINMAX)
+    target_compile_options(HudBlankTests PRIVATE /W4)
+    target_link_libraries(HudBlankTests PRIVATE d3d11 d3dcompiler)
+    add_test(NAME HudBlankSoftware COMMAND HudBlankTests "${CMAKE_CURRENT_SOURCE_DIR}/src/HudExtract.hlsl" --warp)
+    add_test(NAME HudBlankHardware COMMAND HudBlankTests "${CMAKE_CURRENT_SOURCE_DIR}/src/HudExtract.hlsl")
     target_link_libraries(HudTests PRIVATE video)
     add_test(NAME HudHardware COMMAND HudTests)
     add_test(NAME HudSoftware COMMAND HudTests --warp)
@@ -1109,6 +1117,14 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_compile_options(MotionTimingHost PRIVATE /W4)
     target_link_libraries(MotionTimingHost PUBLIC imgui minhook d3dcompiler user32 bcrypt)
     target_sources(GW2VRMotionHost PRIVATE src/HudExtract.cpp "${hud_dir}/HudPrograms.h")
+    add_custom_command(OUTPUT "${hud_dir}/HudBlankProgram.h"
+        COMMAND ${CMAKE_COMMAND} -E make_directory "${hud_dir}"
+        COMMAND BakeHud "${CMAKE_CURRENT_SOURCE_DIR}/src/HudExtract.hlsl" - -
+            "${hud_dir}/HudBlankProgram.tmp" --test-blank
+        COMMAND ${CMAKE_COMMAND} -E rename "${hud_dir}/HudBlankProgram.tmp" "${hud_dir}/HudBlankProgram.h"
+        DEPENDS BakeHud src/HudExtract.hlsl VERBATIM)
+    target_sources(GW2VRMotionHost PRIVATE "${hud_dir}/HudBlankProgram.h")
+    target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_HUD_BLANK)
     target_include_directories(GW2VRMotionHost PRIVATE "${hud_dir}")
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_POST_COST GW2VR_TEST_MAT_CACHE)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_CB_FACTS)

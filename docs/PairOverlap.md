@@ -71,3 +71,32 @@ nested material sample estimated 0.43 ms/post for block staging and 0.26
 ms/post across light, normals and atlas publication, including about 0.13
 ms/post inside key release. The measurements sample rare events and cannot
 establish a win for either layout sharing or delayed publication.
+
+## GPU thread priority
+
+A second trial kept the same work and changed just the stereo device's
+priority. The headset device retained its usual +7. We recorded six
+30-second stationary True VR runs on the same character at 60%, 1,821
+pixels per eye side, with simulated head and mouse turns at 80 Hz.
+The table covers seconds 10 through 26. Waits count delayed display
+texture retirements. Long gaps exceed 18.75 ms.
+
+| Take | Pair priority | Waits | Wait ms | Long gaps | Pairs/s | Scenes/s |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| 1 | +2 | 2 | 4.44 | 0 | 33.46 | 29.34 |
+| 2 | 0 | 15 | 83.03 | 6 | 34.03 | 29.71 |
+| 3 | +4 | 6 | 24.23 | 2 | 33.99 | 28.61 |
+| 4 | +4 | 8 | 40.56 | 2 | 33.40 | 28.71 |
+| 5 | 0 | 7 | 18.95 | 1 | 33.34 | 28.46 |
+| 6 | +2 | 3 | 15.51 | 1 | 35.40 | 29.21 |
+
+Take 5 is compromised for a smoothness comparison. In 248 of 1,207
+requested changes over 0.1 degrees the displayed desk yaw advanced by
+less than 0.02 degrees. The cause could not be inferred from the old
+columns. The recorder now reports the turn gate mask at both pair and
+display time. Run `python tools/PanGateTiming.py pace-01.tsv pace-02.tsv` on individual
+paths to count the reasons. Concurrent flags can overlap. A turn limited
+by collision or a held frame may be intentional.
+
+Neither alternative demonstrated a joint gain in throughput and display
+delivery. Keep +2 in the player. Priority overrides are test-only.

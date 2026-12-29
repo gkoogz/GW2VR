@@ -6,6 +6,9 @@
 #include "LiveSwitch.h"
 #include <atomic>
 #include <memory>
+#ifdef GW2VR_MOTION_AUDIT
+#include <chrono>
+#endif
 
 namespace vr {
 // A channel belongs to exactly one complete capture. A fresh scene
@@ -53,6 +56,9 @@ struct AnimationFrame {
     WalkAvatar player{};
     uint64_t time{},offeredAt{},liveOrigin{};
     double clock{}; // the same instant on the fine clock, to pace motion only
+#ifdef GW2VR_MOTION_AUDIT
+    double offeredMs{};
+#endif
     Capture capture{Capture::Base};
     unsigned scene{},ordinal{},count{},repeated{},matched{};
     unsigned game{}; // the game frame it was drawn in, for PoseJournal
@@ -595,6 +601,9 @@ struct AnimationFeed {
         // One immutable timestamp shared by both inboxes. The measured
         // age and motion still use the time of the original game draw.
         frame->offeredAt=GetTickCount64();
+#ifdef GW2VR_MOTION_AUDIT
+        frame->offeredMs=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
+#endif
         if(frame->ordinal==1) base=frame;
         if(frame->capture==Capture::Early) {
             if(overlapped && front && front->scene+1==scene && !front->ready.load(std::memory_order_acquire)) {
@@ -632,6 +641,9 @@ struct AnimationFeed {
         auto f=std::make_shared<AnimationFrame>();
         f->camera=newer.camera;f->player=newer.player;f->time=newer.time;f->clock=newer.clock;
         f->offeredAt=newer.offeredAt;f->capture=early?Capture::Early:Capture::Update;f->travel=newer.travel;
+#ifdef GW2VR_MOTION_AUDIT
+        f->offeredMs=newer.offeredMs;
+#endif
         f->registered=newer.registered;f->retried=newer.retried;f->earlyFence=newer.earlyFence;
         f->compact=newer.compact;f->opaque=newer.opaque;f->game=newer.game;f->instant=newer.instant;
         // Continue the count of this scene's own poses.

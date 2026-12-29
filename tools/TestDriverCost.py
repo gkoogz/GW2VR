@@ -70,6 +70,15 @@ class TestDriverCost(TestCase):
             row["sfCalls"] = row["sfMarks"]
         self.assertEqual(analyze(rows, 0, 1)["calls"], 34)
 
+    def test_priority_receipt(self):
+        rows=fixture()
+        for i,r in enumerate(rows):
+            r.update(tlRequested=0,tlApplied=0,tlSwapWaits=i,tlSwapUs=i*1500)
+        self.assertEqual(analyze(rows,0,1)["swapMs"],118.5)
+        rows[34]["tlApplied"]=2
+        with self.assertRaises(ValueError):
+            analyze(rows,0,1)
+
 
 if __name__ == "__main__":
     main()

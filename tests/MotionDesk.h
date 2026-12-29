@@ -7,6 +7,12 @@
 #include <atomic>
 
 namespace vr::audit::motion {
+// Why a pair could not borrow a newer mouse sample. Flags can coexist.
+enum PanGate : unsigned {
+    NoWorld=1, NoSeat=2, NoAlignment=4, Delayed=8, Wall=16, Mode=32,
+    NoView=64, DifferentFeet=128, DifferentYaw=256, NoClock=512,
+    ChangedSeat=1024, NoHeading=2048, Expired=4096, NoObserver=8192, Held=16384
+};
 // Exercise the presentation path with actual game cadence, uploads and
 // stereo geometry. These angles are confined to private copies of the view
 // returned by Bridge. No clicks, input packets or game state are changed.
@@ -28,11 +34,12 @@ class DeskTrial {
 public:
     // Only the display thread records the three headings.
     float wanted{},drawn{},shown{};
+    unsigned gate{};
     void start(bool requested,bool original) {
         std::lock_guard guard(lock_);
         ready_=false;original_=original;
         first_=post_=0;curve_={};
-        wanted=drawn=shown=0;
+        wanted=drawn=shown=0;gate=0;
         run_=requested;
     }
     void startClock() {
@@ -61,8 +68,9 @@ public:
         }
         return v;
     }
-    void record(float target,float nativeYaw,float displayedYaw) noexcept {
+    void record(float target,float nativeYaw,float displayedYaw,unsigned flags) noexcept {
         if(!run_)return;
+        gate=flags;
         wanted=std::isfinite(target)?target:0.f;
         drawn=std::isfinite(nativeYaw)?nativeYaw:0.f;
         shown=std::isfinite(displayedYaw)?displayedYaw:0.f;

@@ -19,18 +19,24 @@ struct PairLead {
     enum Field : unsigned { Init, Unsupported, Sent, Proven, PriorLeft, Overlap, Blocked, Intervals,
                             Cycle, Submitted, Observed, Late, Backoff, Count };
     std::atomic<unsigned> mode{};
+    std::atomic<int> requested{2},applied{-1};
+    std::atomic<Value> displayWaits{},displayUs{};
     std::array<std::atomic<Value>,Count> totals{};
-    void arm(unsigned m) noexcept {
+    void arm(unsigned m,int priority=2) noexcept {
         for(auto& n:totals)n.store(0,std::memory_order_relaxed);
+        displayWaits=0;displayUs=0;applied=-1;
+        requested=(priority==4 || priority==0)?priority:2;
         mode=m<=Early?m:Ordinary;
     }
     static void header(FILE* f) noexcept {
         std::fputs(" tlMode tlInit tlUnsupported tlSent tlProven tlPriorLeft tlOverlap tlBlocked tlIntervals"
-                   " tlCycleUs tlSubmittedUs tlObservedUs tlLate tlBackoff",f);
+                   " tlCycleUs tlSubmittedUs tlObservedUs tlLate tlBackoff"
+                   " tlRequested tlApplied tlSwapWaits tlSwapUs",f);
     }
     void record(FILE* f) const noexcept {
         std::fprintf(f," %u",mode.load(std::memory_order_relaxed));
         for(const auto& n:totals)std::fprintf(f," %llu",n.load(std::memory_order_relaxed));
+        std::fprintf(f," %d %d %llu %llu",requested.load(),applied.load(),displayWaits.load(),displayUs.load());
     }
     void add(Field field,Value value=1) noexcept {
         totals[field].fetch_add(value,std::memory_order_relaxed);

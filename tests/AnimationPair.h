@@ -195,6 +195,8 @@ public:
         audit::ActorDelta out{};
         out.bound=unsigned(submitted.count());
         if(!out.bound || !feed_ || !active() || !(glideClock_>0 && period>0 && std::isfinite(period))) return out;
+        if(player_.enabled && !player_.pending && player_.blending())
+            player_.blend->arrival(out,glideClock_);
         for(unsigned i=1;i<PoseBlend::slots;++i) if(submitted[i]) {
             const auto& s=side(i);
             if(s.enabled && s.mixed && !s.pending && s.blend && s.frame)

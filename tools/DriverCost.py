@@ -60,6 +60,14 @@ def analyze(rows, start=10, end=26):
     if "lsCopied" in x[0]:
         for k in ("Copied","Shared","Detached"):
             out[k] = delta("ls"+k)
+    if "tlRequested" in x[0]:
+        actual = x[0]["tlApplied"]
+        if (actual not in (0, 2, 4) or
+                any(r["tlRequested"] != actual or r["tlApplied"] != actual for r in x)):
+            raise ValueError("World priority unavailable or unstable")
+        out["priority"] = actual
+        out["swapWaits"] = delta("tlSwapWaits")
+        out["swapMs"] = delta("tlSwapUs")/1000
     for family in ("New", "Again"):
         n = delta("pi"+family+"N")
         out[family+"N"] = n

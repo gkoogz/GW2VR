@@ -571,7 +571,8 @@ void markerRelease() {
                      loop.next,b.slots(),int(b.backlog()),int(b.admission()));
         throw std::runtime_error("Did not fill both lanes");
     }
-    expect(!b.markerOverlap(),"The marker may not evict an unacknowledged scene");
+    expect(!b.markerOverlap() && !b.tryMarkerOverlap(g.gpu.Get(),6),
+           "The marker may not evict an unacknowledged scene");
     const auto until=GetTickCount64()+4000;
     loop.take=true;
     while(loop.scenes.back()->sequence<5 && GetTickCount64()<until) {
@@ -579,12 +580,35 @@ void markerRelease() {
     }
     expect(loop.scenes.back()->sequence==5,"First publication did not arrive");
     b.allowAdjacent(false);
-    expect(!b.markerOverlap(),"A marker bypassed spacing policy");
+    expect(!b.markerOverlap() && !b.tryMarkerOverlap(g.gpu.Get(),6),"A marker bypassed spacing policy");
     b.allowAdjacent(true);
     while(!b.markerOverlap() && GetTickCount64()<until) {drawsurvey::poll();Sleep(1);}
-    expect(b.markerOverlap() && b.refresh(g.gpu.Get()),"No depth-marker restart on the free lane");
-    expect(b.admission()==vr::CaptureRing::Admission::Spacing,"Fresh marker lane has the wrong age");
-    b.startedAtMarker();
+    auto* ctx=g.scene->ctx.Get();
+    drawsurvey::afterOpaque=false;
+    drawsurvey::schedule([](void*){return true;},&g);
+    expect(drawsurvey::markerStillOpen(ctx,[]{return true;}),"Fresh retry was lost");
+    expect(!drawsurvey::markerStillOpen(ctx,[]{drawsurvey::afterOpaque=true;return true;}),
+           "Nested opaque callback left a stale retry open");
+    drawsurvey::retry=nullptr;
+    std::atomic<unsigned> changes{};
+    expect(!drawsurvey::tryMarkerOverlap(&g,6,changes),"Armed after the camera boundary");
+    drawsurvey::afterOpaque=false;
+    changes=1;
+    expect(!drawsurvey::tryMarkerOverlap(&g,6,changes),"Armed during a map transition");
+    changes=0;
+    expect(!drawsurvey::tryMarkerOverlap(&b,6,changes) && !drawsurvey::tryMarkerOverlap(&g,5,changes),
+           "Wrong owner or stale sequence reused a lane");
+    vr::importedBatch=6;
+    expect(!drawsurvey::tryMarkerOverlap(&g,6,changes),"An acknowledgement redirected a marker to the front lane");
+    vr::importedBatch=5;
+    bool armed=false;
+    while(!armed && GetTickCount64()<until) {
+        armed=drawsurvey::tryMarkerOverlap(&g,6,changes);
+        if(!armed)Sleep(1);
+    }
+    expect(armed && drawsurvey::phase==drawsurvey::Phase::Pending,"No depth-marker restart on the free lane");
+    drawsurvey::retryOwner=nullptr;
+    drawsurvey::phase=drawsurvey::Phase::Off;
     expect(!b.canOverlap() && b.admission()!=vr::CaptureRing::Admission::Spacing,
            "Marker age either dropped its recording frame or bypassed the seal");
     loop.cameras[loop.next++]=.13f;
