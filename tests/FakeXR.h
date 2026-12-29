@@ -12,6 +12,7 @@ struct Head {
     float x = 0, y = 0, z = 0; // metres in LOCAL space
     bool valid = true;
     float turnSeconds = 0; // positive for a simulated full turn
+    float roll = 0; // radians about local +Z after yaw and pitch
 };
 enum class Layer { Empty, Mono, Stereo, Projection };
 struct Frame {
@@ -36,6 +37,7 @@ void display(Display state);
 // Called on the XR worker. Retire after submitting the last complete pair.
 void finishAudit();
 #endif
+float horizontalRay(unsigned eye,float u) noexcept;
 float currentYaw();
 float currentPitch();
 int currentToken(); // Frame thread only after xrWaitFrame

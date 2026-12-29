@@ -1,6 +1,8 @@
 # GW2VR
 
-**0.9.51.21 test build.** [Character select, loading screens and the world map](docs/MapTravel.md) have twice the layer separation. Supported character previews also have twice the stereo depth. Gameplay and HUD depth stay the same.
+**0.9.51.22 test build.** Use **Picture → World → Stereo depth** for [stronger 3D](docs/StereoDepth.md). At **100%** the game uses the spacing your headset reports. Try **118%** for more separation. Objects can look smaller and nearer. Fixed and Orbit share this setting. Depth Mode remembers a separate value. The slider leaves the HUD, hand and headset settings alone. Character select now lights the model separately for each eye, including while you tilt your head.
+
+**0.9.51.21 test build.** [Character select, loading screens and the world map](docs/MapTravel.md) have twice the layer separation. Supported character previews also have twice the stereo depth. That change left gameplay and HUD depth alone.
 
 **0.9.51.20 test build.** Fixed Mode now [zooms out with GW2](docs/Desk.md#camera-position-and-pointer). Under **Interface → Aspect ratio**, use [GW2's own narrower layouts](docs/Interface.md#bring-the-corners-closer) to see chat and the minimap with less head turning. This build also fixes [ground effects flashing on alternate captures](docs/GroundEffects.md) and a brief blank scene when the world map opens. See [Windows and display checks](docs/DisplayCompatibility.md) for the tested configurations and remaining limits.
 

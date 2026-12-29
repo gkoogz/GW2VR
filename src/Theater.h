@@ -1,5 +1,6 @@
 #pragma once
 #include "View.h"
+#include "WorldStereo.h"
 #include "Settings.h"
 #include <algorithm>
 #include <cmath>
@@ -13,6 +14,11 @@ struct Theater {
     Lens aperture{};
     HudPlacement panel{};
     float center[3]{};
+    // Convert only the reconstructed world's Z to viewing distance.
+    // At depth Z the extra disparity comes from 1 / (Z * sceneScale).
+    // The eye positions, opening, HUD and infinity stay physical. Labels
+    // and the world contact on the ray must use this same conversion.
+    float sceneScale=1.f;
     float head[4]{0,0,0,1};
     static constexpr float distance=2.f;
     struct Vector { float x,y,z; };
@@ -26,6 +32,7 @@ struct Theater {
         aperture={};
         panel={};
         if(!(aspect>.05f && aspect<=16 && scale>0 && std::isfinite(scale))) return false;
+        sceneScale=scale/WorldStereo::gain(layout.stereoDepth);
         const auto* a=left.orientation;
         const auto* b=right.orientation;
         const float sign=a[0]*b[0]+a[1]*b[1]+a[2]*b[2]+a[3]*b[3]<0?-1.f:1.f;

@@ -31,6 +31,9 @@ class PanelEyes {
         if(pose==3)head={0,-.58f};
         if(pose==4)head={1.45f,0};
         if(pose==5)head={3.12f,.07f};
+        if(pose==6){head.y=.105f;head.roll=.38f;}
+        if(pose==7){head.y=-.105f;head.roll=-.38f;}
+        if(pose==8)head.roll=.60f;
         fake::setHead(head);
     }
 public:

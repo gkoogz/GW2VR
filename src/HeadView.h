@@ -212,11 +212,11 @@ public:
     // to follow for this eye once everything in between is drawn.
     bool front(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,unsigned w,unsigned h,unsigned index,const WorldPair& pair,
                const Eye& eye,const Eye& desk,const HudDraw& hud,const HudDraw::Pair& overlay,const Sample* pointer,
-               float eyeOffset,float worldScale,uint64_t now,bool late=false) {
+               WorldStereo::Offset offset,float worldScale,uint64_t now,bool late=false) {
         const auto& source=pair.seat.source;
         const HudDraw::Scene scene{reachedBy_==int(index)?shownDepth_->view.Get():nullptr,shownFrom_,pair.seat.complete[index]};
-        const bool displayed=hud.draw(ctx,rt,w,h,desk,eye,source,overlay,eyeOffset,&scene);
-        if(!late)point(ctx,rt,w,h,index,pair,eye,desk,overlay,pointer,eyeOffset,worldScale,now,displayed,false);
+        const bool displayed=hud.draw(ctx,rt,w,h,desk,eye,source,overlay,offset.scene,&scene);
+        if(!late)point(ctx,rt,w,h,index,pair,eye,desk,overlay,pointer,offset.hand,worldScale,now,displayed,false);
         return displayed;
     }
     // late: drawn above the opening for the keyboard as well.

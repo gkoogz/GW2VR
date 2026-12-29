@@ -645,6 +645,8 @@ void persistence() {
            !s.depthLayout.bulge,"An older profile must keep its view");
     s.hudLift=.42f;s.hudBulge=76;s.depthLayout.lift=-.63f;s.depthLayout.bulge=41;
     expect(s.fullZoom && !s.hudAspect,"A profile without the new keys had invalid defaults");
+    expect(s.stereoDepth==100 && s.depthLayout.stereoDepth==100,"Old profiles must use headset spacing");
+    s.stereoDepth=118;s.depthLayout.stereoDepth=106;
     s.hudAspect=ClientAspect::square;s.fullZoom=false;
     s.hudForward=.75f;s.dynamicLevel=3;
     for(int pct=50;pct<=200;pct+=5) {
@@ -656,6 +658,7 @@ void persistence() {
         expect(!s.eyePixels && !pair.limited && pair.eye[0]==EyeExtent{side,side} &&
             pair.eye[0]==pair.eye[1],"slider scale did not round trip");
     }
+    expect(s.stereoDepth==118 && s.depthLayout.stereoDepth==106,"Lost independent stereo depth settings");
     expect(s.hudAspect==ClientAspect::square && !s.fullZoom,"Camera distance and client aspect did not round trip");
     expect(!s.gameHud && s.worldLabels && s.hudSize==83.f && s.skillDrop==54.f && s.hudCurve==47.f && s.nameSize==170.f,
            "HUD settings changed during resolution adjustment");

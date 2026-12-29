@@ -14,7 +14,7 @@ public:
               const HudPlacement* panel=nullptr,bool cursorOnly=false);
     bool rayReady() const noexcept {return rayVs_ && rayPs_ && rayParams_;}
     bool drawRay(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,
-                 const Eye&,const Sample&,const Theater&,float scale,const TheaterRay&,
+                 const Eye&,const Sample&,const Theater&,const TheaterRay&,
                  bool desktopFallback=false);
 private:
     ComPtr<ID3D11VertexShader> vs_,theaterVs_;

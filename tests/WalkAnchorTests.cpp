@@ -1,4 +1,5 @@
 #include "WalkAnchor.h"
+#include "WorldStereo.h"
 #include "FrameLens.h"
 #include "BoomClearance.h"
 #include "CameraTrack.h"
@@ -850,7 +851,16 @@ void orbitTiming() {
                 store(e.position,XMVector3Rotate(XMVectorSet(side*.032f,0,0,0),headQ));
             };
             pose(left,-1);pose(right,1);
+            WorldStereo wide(left,right,118);
+            auto boosted=eye;
+            require(boosted.orbit(c,tracked.arm,wide.eyes[0],wide.eyes[1]),"Stereo orbit lost under rapid movement");
             require(eye.orbit(c,tracked.arm,left,right),"Orbit lost under rapid movement");
+            same(vec(boosted.pos),vec(eye.pos),"Extra stereo moved the boom");
+            require(boosted.apply(c,wide.eyes[0]) && boosted.apply(c,wide.eyes[1]),"Stereo orbit placement failed");
+            const auto lo=vec(wide.eyes[0].position),hi=vec(wide.eyes[1].position);
+            require(std::abs(distance(lo,hi)-.07552f)<.00002f,"Stereo separation lost on orbit");
+            const auto center=XMVectorScale(XMVectorAdd(lo,hi),.5f);
+            same(XMVectorAdd(vec(c.position),world(c,center)),target,"Extra stereo displaced orbit");
             worst=std::max(worst,distance(vec(eye.pos),target));
             require(eye.apply(c,left) && eye.apply(c,right),"Late orbit transform failed");
             ipdError=std::max(ipdError,std::abs(distance(vec(left.position),vec(right.position))-.064f));

@@ -8,6 +8,7 @@
 #include "PairExchange.h"
 #include "StereoGpuTime.h"
 #include "WorldBudget.h"
+#include "WorldStereo.h"
 #include "WorldPace.h"
 #include "host/SystemD3D.h"
 #include <atomic>
@@ -22,6 +23,7 @@ namespace vr {
 // The recentred room a pose was measured in.
 struct HeadRoom {
     float origin[3]{},yaw{},scale=1;
+    unsigned stereoDepth=WorldStereo::normal;
 };
 struct WorldRequest {
     uint64_t tick{};      // one per refresh, 0 for none
@@ -30,9 +32,9 @@ struct WorldRequest {
     bool hold{};          // without a live scene, draw the last one again
     FrameInfo info{};
     Settings settings{};
-    Eye seats[2];         // predicted, in the room
+    WorldStereo stereo;   // predicted scene eyes and their offsets
     HeadRoom room{};
-    float halfIpd{},periodMs{};
+    float periodMs{};
     StereoFraming optics{};
     EyeSizePair output{};
     EyeLimits limits{};
@@ -215,7 +217,7 @@ private:
     }
     // One eye with its depth, and with the depth without water for the names.
     void draw(ID3D11Device* device,ID3D11DeviceContext* ctx,lab::Eyes& eyes,EyeWarp& warp,WorldPair& pair,unsigned i,
-              const Eye& eye,float offset,const Settings& s) {
+              const Eye& eye,WorldStereo::Offset offset,const Settings& s) {
         auto& out=pair.eye[i];
         const auto size=pair.size.eye[i];
         out.clear=false;
@@ -379,8 +381,8 @@ private:
             pair.visit=status_.visit;
         }
         if(live) {
-            if(eyes.orbiting())eyes.locateOrbit(q.seats[0],q.seats[1]);
-        } else if(!q.hold || !eyes.hold(q.seats[0],q.seats[1]))return false;
+            if(eyes.orbiting())eyes.locateOrbit(q.stereo.eyes[0],q.stereo.eyes[1]);
+        } else if(!q.hold || !eyes.hold(q.stereo.eyes[0],q.stereo.eyes[1]))return false;
         const auto tick=GetTickCount64();
         const bool adaptive=s.adaptiveWorld && eyes.canResolveWorld();
         budget.configure(q.output,q.limits,adaptive,q.info.generation,tick,s.leastWorld(),budgetShare(s.level()));
@@ -390,12 +392,12 @@ private:
         if(live)gpu.start(ctx,q.info.generation,budget.revision(),adaptive?tick:0);
         StereoGpuTime::split(ctx);
         for(unsigned i=0;i<2;++i) {
-            pair.seats[i]=wider(q.seats[i]);
+            pair.seats[i]=wider(q.stereo.eyes[i]);
             auto eye=pair.seats[i];
             if(s.lockHeading)pair.heading=eyes.align(eye);
             else if(live)eyes.unlockHeading();
             eyes.lensCover(i,nullptr);
-            draw(device,ctx,eyes,warp,pair,i,eye,i?q.halfIpd:-q.halfIpd,s);
+            draw(device,ctx,eyes,warp,pair,i,eye,q.stereo.offset(i),s);
         }
         StereoGpuTime::split(nullptr);
         if(live)gpu.finish(ctx);

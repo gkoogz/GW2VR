@@ -271,8 +271,9 @@ void Project::draw(ID3D11DeviceContext* c, ID3D11RenderTargetView* target, unsig
     if(overHistory||cursorOnly) c->OMSetBlendState(nullptr,nullptr,0xffffffff);
 }
 bool Project::drawRay(ID3D11DeviceContext* c,ID3D11RenderTargetView* target,unsigned width,unsigned height,
-                      const Eye& eye,const Sample& src,const Theater& room,float scale,
+                      const Eye& eye,const Sample& src,const Theater& room,
                       const TheaterRay& ray,bool desktopFallback) {
+    const float scale=room.sceneScale;
     if(!c || !target || !rayReady() || !ray.ready() || !width || !height || !src.depth ||
        !src.world || !src.color || !(scale>0 && std::isfinite(scale)))return false;
     HudProjection panel{};

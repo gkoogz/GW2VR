@@ -156,8 +156,13 @@ XrPosef trackedPose(float eyeOffset = 0) {
     const auto& h = runtime.current.head;
     const float sy = std::sin(h.yaw * .5f), cy = std::cos(h.yaw * .5f);
     const float sp = std::sin(h.pitch * .5f), cp = std::cos(h.pitch * .5f);
-    return {{cy * sp, sy * cp, -sy * sp, cy * cp},
-            {h.x + std::cos(h.yaw) * eyeOffset, h.y, h.z - std::sin(h.yaw) * eyeOffset}};
+    const float sr = std::sin(h.roll * .5f), cr = std::cos(h.roll * .5f);
+    const XrQuaternionf q{cy*sp*cr+sy*cp*sr, sy*cp*cr-cy*sp*sr,
+                          cy*cp*sr-sy*sp*cr, cy*cp*cr+sy*sp*sr};
+    // Rotate the two eye centres by exactly the orientation reported to XR.
+    return {q, {h.x+(1-2*(q.y*q.y+q.z*q.z))*eyeOffset,
+                h.y+2*(q.x*q.y+q.z*q.w)*eyeOffset,
+                h.z+2*(q.x*q.z-q.y*q.w)*eyeOffset}};
 }
 
 bool matches(const XrCompositionLayerProjectionView& view, const XrView& expected) {
@@ -310,6 +315,11 @@ int setHead(Head head) {
         pending.start=nowMs();
     pending.head = head;
     return ++pending.token;
+}
+float horizontalRay(unsigned eye,float u) noexcept {
+    const auto& f=fovs[eye];
+    const float lo=std::tan(f.angleLeft),hi=std::tan(f.angleRight);
+    return lo+u*(hi-lo);
 }
 void observeProjection(ProjectionProbe observer) noexcept {probeProjection.store(observer);}
 void observePixels(PixelProbe observer) noexcept {probePixels.store(observer);}

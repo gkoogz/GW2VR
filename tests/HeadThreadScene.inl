@@ -34,6 +34,39 @@ double difference(const Shot& a,const Shot& b) {
         for(int c=0;c<3;++c) {const size_t i=(size_t(y)*a.width+x)*4+c;sum+=std::abs(int(a.eye[e][i])-b.eye[e][i]);++n;}
     return sum/n;
 }
+// Recover the virtual baseline from the *submitted* pictures. The 2.8 m
+// panel has 16 alternating bands. Fit all 15 transitions in tangent space
+// so asymmetric lenses, the distance of the boom and pixel rounding do not
+// turn the result into an estimate from the requested camera settings.
+float separation(const Shot& s) {
+    float center[2]{},span[2]{};
+    for(unsigned eye=0;eye<2;++eye) {
+        const auto& image=s.eye[eye];
+        expect(image.size()==size_t(s.width)*s.height*4,"Incomplete stereo readback");
+        int lastSign=0;
+        unsigned count=0,previous=0;
+        float lastValue=0;
+        for(unsigned x=0;x<s.width;++x) {
+            const auto* p=&image[(size_t(s.height/2)*s.width+x)*4];
+            const float value=float(p[0])-float(p[2]);
+            if(p[1]<85 || std::abs(value)<8)continue;
+            const int sign=value<0?-1:1;
+            if(lastSign && lastSign!=sign) {
+                const float pixel=previous+.5f+(x-previous)*lastValue/(lastValue-value);
+                const float slope=fake::horizontalRay(eye,pixel/s.width);
+                center[eye]+=slope/15.f;
+                span[eye]+=slope*(float(count)-7.f)*(16.f/280.f);
+                ++count;
+            }
+            lastSign=sign;lastValue=value;previous=x;
+        }
+        std::printf("Eye %u, %u edges, centre %.6f, width %.6f.\n",eye,count,center[eye],span[eye]);
+        expect(count==15 && span[eye]>.1f,"The calibration panel was not visible in both eyes");
+    }
+    const float mm=2800*(center[0]-center[1])/(.5f*(span[0]+span[1]));
+    std::printf("World separation measured from the two submitted images %.2f mm.\n",mm);
+    return mm;
+}
 struct World {
     ID3D11DeviceContext* ctx;
     ReferenceFrame& frame;
@@ -220,6 +253,7 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     frame.init(device,ctx);
     Settings settings;
     settings.staticSource=settings.immersive=true;
+    expect(settings.stereoDepth==100,"Headset spacing must be the default");
     settings.hud=settings.cursor=settings.worldCursor=settings.gameHud=false;
     World world{ctx,frame,frame.sample().info.lens};
     fake::observePixels(look);
@@ -230,7 +264,12 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         Session session;
         start(session,id,settings,world,false);
         expect(!session.status().head.active,"The thread started without its setting");
+        const auto original=visit(session,false,60);
+        expect(std::abs(separation(original.front())-64.f)<4.f,"Wrong headset baseline");
+        settings.stereoDepth=118;
+        session.configure(settings);
         truth=visit(session,false,60);
+        expect(std::abs(separation(truth.front())-75.52f)<4.f,"Wrong direct-view baseline");
         stop(session);
     }
     step("The same poses with the thread");
@@ -242,6 +281,7 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     fake::setHead(poses[0]);
     Sleep(300);
     const auto settled=visit(session,false,500);
+    expect(std::abs(separation(settled.front())-75.52f)<4.f,"Wrong reprojected baseline");
     for(size_t i=0;i<settled.size();++i) {
         const double e=difference(settled[i],truth[i]);
         std::printf("Pose %zu at rest differs by %.2f from the direct picture.\n",i,e);

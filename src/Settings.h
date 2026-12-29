@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 #include "HudPlacement.h"
+#include "WorldStereo.h"
 #include "ClientAspect.h"
 #include "DeskWindow.h"
 #include "DynamicLevels.h"
@@ -40,6 +41,7 @@ struct Settings {
     bool staticSource = false; // standalone chart and courtyard reference never expire
     bool hud = true; // The game interface in Depth Mode.
     float worldScale = 1.f;
+    unsigned stereoDepth=WorldStereo::normal; // True VR, independent of the theater and physical tracking
     float renderScale = .80f;
     bool lockHeading = false;
     bool desk = true; // Lab only, with lockHeading. Hold yaw during headset-driven free look.
@@ -75,6 +77,7 @@ struct Settings {
         float size=100.f,down=0.f,forward=0.f,curve=0.f,nameSize=100.f;
         bool worldLabels=true;
         float lift{},bulge{};
+        unsigned stereoDepth=WorldStereo::normal;
     } depthLayout;
     bool adaptiveWorld = true; // Dynamic resolution. Menus, names and the pointer always stay sharp.
     unsigned dynamicLevel = 2; // How far it may go: 1 light, 2 medium, 3 strong.

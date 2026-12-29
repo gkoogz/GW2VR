@@ -432,6 +432,17 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
     section("World");
     out.changed|=slide("World size",s.worldScale,.5f,2.f,"%.2fx","At 1.00x one step of your head is one step in the world. Higher makes the world smaller.");
     if(v.trueVr) {
+        const bool theater=(v.running>=0?v.running:int(s.mode))==int(Mode::Depth);
+        auto& depth=theater?s.depthLayout.stereoDepth:s.stereoDepth;
+        int percent=int(depth);
+        field("Stereo depth","Changes depth in the game world. Your headset, menus and pointer handle stay at their normal spacing.");
+        if(ImGui::SliderInt(theater?"##depthStereo":"##worldStereo",&percent,
+                            int(WorldStereo::normal),int(WorldStereo::maximum),"%d%%",clampSlider)) {
+            depth=unsigned(percent);
+            out.changed=true;
+        }
+        note(theater?"Depth Mode only. 100% matches your headset. Increase for stronger 3D inside the screen.":
+                     "Fixed and Orbit. 100% matches your headset. Higher values add depth and can make the world look smaller.");
         if((v.running>=0 ? v.running : int(s.mode))==int(Mode::Fixed)) {
             out.changed|=check("Match GW2 zoom",s.fullZoom,nullptr);
             note("Scroll out as far as GW2 allows. Turn this off for a closer view with less pop-in on head turns.");

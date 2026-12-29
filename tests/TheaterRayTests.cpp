@@ -95,12 +95,12 @@ struct Test {
         double disparity=0;
         for(unsigned i=0;i<2;++i) {
             const auto& e=t.eyes[i];
-            project.draw(ctx.Get(),target.Get(),W,H,e,frame,panel,false,false,t.aperture,scale,t.center,&t.panel);
+            project.draw(ctx.Get(),target.Get(),W,H,e,frame,panel,false,false,t.aperture,t.sceneScale,t.center,&t.panel);
             const auto mark=measure();
             require(mark.weight>6,"Reference mark outside the visible picture");
             const float black[4]{};
             ctx->ClearRenderTargetView(target.Get(),black);
-            require(project.drawRay(ctx.Get(),target.Get(),W,H,e,frame,t,scale,ray,fallback),"Ray draw failed");
+            require(project.drawRay(ctx.Get(),target.Get(),W,H,e,frame,t,ray,fallback),"Ray draw failed");
             const auto ring=measure(&mark);
             const auto error=std::hypot(mark.u()-ring.u(),mark.v()-ring.v());
             if(!(error<=1.15 && ring.weight>8))std::printf("Trial %u eye %u layer %d mark %.2f %.2f ring %.2f %.2f weight %.1f\n",
@@ -116,8 +116,10 @@ struct Test {
     }
     void run() {
         using Layer=TheaterRay::Layer;
-        for(unsigned k=0;k<8;++k) {
+        double normalNear=0,normalFar=0,normalHud=0;
+        for(unsigned strength:{100u,118u})for(unsigned k=0;k<8;++k) {
             Settings::DepthLayout layout{};
+            layout.stereoDepth=strength;
             scale=k==1?.7f:k==2?1.3f:1;
             layout.curve=k==1?45.f:k==2?100.f:k==3?70.f:0.f;
             layout.size=k==3?83.f:k==1?110.f:100.f;
@@ -156,6 +158,13 @@ struct Test {
             if(!k) {
                 std::printf("Ring disparity near %.2f, HUD %.2f, far %.2f px\n",nearMark,sheet,farMark);
                 require(nearMark>sheet+9 && sheet>farMark+8,"Theater ray is flat");
+                if(strength==100) {
+                    normalNear=nearMark;normalFar=farMark;normalHud=sheet;
+                } else {
+                    require(std::abs(sheet-normalHud)<.1,"Stereo boost moved the physical HUD");
+                    require(std::abs((nearMark-farMark)/(normalNear-normalFar)-1.18)<.045,
+                            "Stereo boost missed the gold ring");
+                }
             }
             auto hud=std::make_shared<HudFrame>();
             hud->width=X;hud->height=Y;frame.hud=hud;

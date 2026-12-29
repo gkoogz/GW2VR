@@ -8,6 +8,7 @@
 #include "SceneClock.h"
 #include "StereoPacing.h"
 #include "NativeStereo.h"
+#include "WorldStereo.h"
 #include "SurfaceReplay.h"
 #include "LitStereo.h"
 #include "EdgeSmooth.h"
@@ -1253,7 +1254,7 @@ public:
         return own_[use].prepare(device.Get(),view.Format,sizes) ? own_[use].get(0) : WorldSurface::Target{};
     }
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& pose,unsigned index,
-              const Sample* pointer=nullptr,float eyeOffset=0,
+              const Sample* pointer=nullptr,WorldStereo::Offset offsets={},
               const HudDraw* hud=nullptr,const HudDraw::Pair* overlay=nullptr,const Eye* deskEye=nullptr,
               float worldScale=1,WorldSurface::Target scene={},bool* later=nullptr) {
         // later: the pointer is left out, point() has to follow for this eye.
@@ -1331,7 +1332,7 @@ public:
             bool captured=false;
             const ShineInput shine=live_->encodedOutput() && !basicGeometry.load() ?
                 ShineInput::from(live_->field(),live_->primaryLight(),live_->normals(),
-                                 eye,eyeOffset,stableLight_.value()).with(live_->lamps(),live_->sunShadow(),live_->lightPatterns()):ShineInput{};
+                                 eye,offsets.scene,stableLight_.value()).with(live_->lamps(),live_->sunShadow(),live_->lightPatterns()):ShineInput{};
             const bool ready=lit_.measureReference(ctx,rt,w,h,lighting_,[&](auto* reference,const Eye& camera) {
                 captured=true;
                 ID3D11ShaderResourceView* normals=nullptr;
@@ -1761,15 +1762,15 @@ public:
 #ifdef GW2VR_NAME_PROBE
         if(hud && overlay && deskEye)
             audit_.names.measure(ctx,w,h,audit_.labelRun(),audit_.labelPicture(),index,
-                                 *hud,*overlay,*deskEye,eye,anchor_,eyeOffset,surroundings);
+                                 *hud,*overlay,*deskEye,eye,anchor_,offsets.scene,surroundings);
         // No label, panel or pointer may enter the movie or the world proof.
         const bool displayed=false;
         pointer=nullptr;
 #else
         const bool displayed=hud && overlay && deskEye &&
-            hud->draw(ctx,rt,w,h,*deskEye,eye,anchor_,*overlay,eyeOffset,&surroundings);
+            hud->draw(ctx,rt,w,h,*deskEye,eye,anchor_,*overlay,offsets.scene,&surroundings);
 #endif
-        const bool pointed=!later && point(ctx,rt,w,h,eye,index,pointer,eyeOffset,overlay,deskEye,worldScale,displayed,false);
+        const bool pointed=!later && point(ctx,rt,w,h,eye,index,pointer,offsets.hand,overlay,deskEye,worldScale,displayed,false);
         if(later)*later=displayed;
 #ifdef GW2VR_EYE_AUDIT
         if(index) audit_.observe(sequence_,liveTime_,pairDeskYaw_,observer_,anchor_,

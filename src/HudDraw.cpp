@@ -312,7 +312,7 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
         if((!fresh && d.Get()!=device_.Get()) || !init(d.Get()) || !partition(c,hud,panel.mesh())) {++without;return {};}
     } catch(...) {++without;return {};}
     if(fresh)lastFreshPair_=now;
-    Pair result{&sample,panel,s.worldScale,enabled,labels,
+    Pair result{&sample,panel,theater?theater->sceneScale:s.worldScale,enabled,labels,
                 std::isfinite(size)?std::clamp(size,75.f,200.f)*.01f:1.f,!fresh};
     result.theater=theater;
     return result;

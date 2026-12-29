@@ -8,7 +8,9 @@ namespace {
 // One small reduction per character-select frame. The native prepass already
 // contains the visible surface of the *current* model. Prefer the torso over
 // projected weapons and islands of hair. The background is cleared to 1.
-// No CPU wait, guessed character height, history or readback is needed.
+// A lit portrait needs its lens before this depth becomes readable. Keep
+// one focal distance for that case. Both passes still use this frame's pose,
+// vertex animation and materials. The CPU never reads the GPU result.
 //
 // For perspective z/w = A + B/w. Add shift.xy*(z - focus*w) to clip XY.
 // After division this is a parallel, off-axis pair with a common zero plane.
@@ -19,18 +21,21 @@ Texture2D<float> nativeZ : register(t0);
 Buffer<float4> observer : register(t1);
 RWBuffer<float4> leftEye : register(u0);
 RWBuffer<float4> rightEye : register(u1);
+RWBuffer<float> previous : register(u2);
 groupshared float2 sum[256];
 [numthreads(16,16,1)]
 void main(uint2 id:SV_GroupThreadID,uint ix:SV_GroupIndex) {
-    uint w,h;nativeZ.GetDimensions(w,h);
-    float aspect=(float)w/h;
+    float mode=observer[1].x,aspect=observer[1].y;
     float2 acc=0;
-    [unroll] for(uint i=0;i<4;++i) [unroll] for(uint j=0;j<4;++j) {
-        float2 q=(id+float2(16*i,16*j)+.5)/64-.5;
-        float2 uv=float2(.5,.465)+q*float2(min(.7,.50/aspect),.68);
-        float depth=nativeZ.Load(int3(uv*float2(w,h),0));
-        float weight=saturate(1-3*dot(q,q));
-        if(depth>0 && depth<.99999) acc+=weight*float2(1-depth,1);
+    if(mode!=1) {
+        uint w,h;nativeZ.GetDimensions(w,h);
+        [unroll] for(uint i=0;i<4;++i) [unroll] for(uint j=0;j<4;++j) {
+            float2 q=(id+float2(16*i,16*j)+.5)/64-.5;
+            float2 uv=float2(.5,.465)+q*float2(min(.7,.50/aspect),.68);
+            float depth=nativeZ.Load(int3(uv*float2(w,h),0));
+            float weight=saturate(1-3*dot(q,q));
+            if(depth>0 && depth<.99999) acc+=weight*float2(1-depth,1);
+        }
     }
     sum[ix]=acc;
     GroupMemoryBarrierWithGroupSync();
@@ -39,13 +44,15 @@ void main(uint2 id:SV_GroupThreadID,uint ix:SV_GroupIndex) {
         GroupMemoryBarrierWithGroupSync();
     }
     if(ix!=0)return;
-    float mean=sum[0].x/max(1,sum[0].y);
+    float mean=sum[0].y>30 ? sum[0].x/sum[0].y : 0;
+    if(mode==1)mean=previous[0];
+    if(mode==2)previous[0]=mean;
     // A small forward bias keeps the visible surface ahead of the art.
     // The selection camera's measured vertical focal length is ~4.92.
     // Scale the two physical eye offsets by a common factor. Preserve
     // both separation and roll while leaning. Leave Z and W unchanged.
     float focus=1-.98*mean;
-    float k=sum[0].y>30 && mean>.001 && mean<.5 ?
+    float k=mean>.001 && mean<.5 ?
         min(700.,4.92/max(.001,mean)):0;
     float4 shift=observer[0]*float4(1/aspect,1,1/aspect,1)*k;
     leftEye[0]=rightEye[0]=float4(1,0,0,0);
@@ -59,10 +66,10 @@ static_assert(sizeof(MaterialTransform)==13*16);
 } // namespace
 
 void PortraitStereo::reset() noexcept {
-    finish();
+    finish();releaseLights();
     shaders_.clear();replace_=0;links_=MaterialLinkCache{};
     for(auto& t:eyes_)t={};
-    positions_.Reset();observer_.Reset();calibrate_.Reset();dev_.Reset();w_=h_=0;
+    focus_.Reset();positions_.Reset();observer_.Reset();calibrate_.Reset();dev_.Reset();w_=h_=0;
 }
 
 bool PortraitStereo::init(ID3D11Device* dev,unsigned w,unsigned h) {
@@ -75,13 +82,22 @@ bool PortraitStereo::init(ID3D11Device* dev,unsigned w,unsigned h) {
     for(auto& t:eyes_) {
         D3D11_TEXTURE2D_DESC d{};
         d.Width=w;d.Height=h;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
-        d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;d.BindFlags=D3D11_BIND_RENDER_TARGET;
+        d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+        d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
         if(FAILED(dev->CreateTexture2D(&d,nullptr,&t.image)) ||
+           FAILED(dev->CreateShaderResourceView(t.image.Get(),nullptr,&t.view)) ||
            FAILED(dev->CreateRenderTargetView(t.image.Get(),nullptr,&t.color)))return false;
         Ptr<Tex> depth;
-        d.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+        d.Format=DXGI_FORMAT_R24G8_TYPELESS;
+        d.BindFlags=D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE;
+        D3D11_DEPTH_STENCIL_VIEW_DESC ds{};
+        ds.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;ds.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+        D3D11_SHADER_RESOURCE_VIEW_DESC zs{};
+        zs.Format=DXGI_FORMAT_R24_UNORM_X8_TYPELESS;zs.ViewDimension=D3D11_SRV_DIMENSION_TEXTURE2D;
+        zs.Texture2D.MipLevels=1;
         if(FAILED(dev->CreateTexture2D(&d,nullptr,&depth)) ||
-           FAILED(dev->CreateDepthStencilView(depth.Get(),nullptr,&t.z)))return false;
+           FAILED(dev->CreateDepthStencilView(depth.Get(),&ds,&t.z)) ||
+           FAILED(dev->CreateShaderResourceView(depth.Get(),&zs,&t.depth)))return false;
         D3D11_BUFFER_DESC b{};
         b.ByteWidth=sizeof(MaterialTransform);b.BindFlags=D3D11_BIND_UNORDERED_ACCESS;
         D3D11_UNORDERED_ACCESS_VIEW_DESC u{};
@@ -93,12 +109,19 @@ bool PortraitStereo::init(ID3D11Device* dev,unsigned w,unsigned h) {
         if(FAILED(dev->CreateBuffer(&b,nullptr,&t.transform)))return false;
     }
     D3D11_BUFFER_DESC b{};
-    b.BindFlags=D3D11_BIND_SHADER_RESOURCE;b.ByteWidth=sizeof(PortraitView);
+    b.BindFlags=D3D11_BIND_SHADER_RESOURCE;b.ByteWidth=sizeof(PortraitView)+16;
     D3D11_SHADER_RESOURCE_VIEW_DESC view{};
     view.Format=DXGI_FORMAT_R32G32B32A32_FLOAT;view.ViewDimension=D3D11_SRV_DIMENSION_BUFFER;
-    view.Buffer.NumElements=1;
+    view.Buffer.NumElements=2;
     if(FAILED(dev->CreateBuffer(&b,nullptr,&observer_)) ||
        FAILED(dev->CreateShaderResourceView(observer_.Get(),&view,&positions_)))return false;
+    Ptr<ID3D11Buffer> focus;
+    b.BindFlags=D3D11_BIND_UNORDERED_ACCESS;b.ByteWidth=sizeof(float);
+    D3D11_UNORDERED_ACCESS_VIEW_DESC u{};
+    u.ViewDimension=D3D11_UAV_DIMENSION_BUFFER;u.Format=DXGI_FORMAT_R32_FLOAT;
+    u.Buffer.NumElements=1;
+    if(FAILED(dev->CreateBuffer(&b,nullptr,&focus)) ||
+       FAILED(dev->CreateUnorderedAccessView(focus.Get(),&u,&focus_)))return false;
     return SUCCEEDED(dev->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&calibrate_));
 }
 
@@ -119,37 +142,48 @@ void PortraitStereo::sample(ID3D11DeviceContext* c,unsigned w,unsigned h,Portrai
     Ptr<ID3D11Device> dev;c->GetDevice(&dev);
     if(!init(dev.Get(),w,h))return;
 
+    bool prepared=false;
+    const auto lens=matchingDepth(depth.Get(),prepared)?Lens::Store:Lens::Measure;
+    ready_=build(c,pose,depth.Get(),lens,!prepared);
+} catch(...) { ready_=false; }
+
+bool PortraitStereo::build(ID3D11DeviceContext* c,PortraitView pose,ID3D11ShaderResourceView* depth,
+                           Lens lens,bool commit) {
     // No compute program or write targets may be active. Restore even an
     // unused texture binding. Do not touch the game's depth or uniforms.
     Ptr<ID3D11ComputeShader> cs;c->CSGetShader(&cs,nullptr,nullptr);
-    if(cs)return;
-    ID3D11UnorderedAccessView* bound[2]{};
-    c->CSGetUnorderedAccessViews(0,2,bound);
-    if(bound[0] || bound[1]) {
+    if(cs)return false;
+    ID3D11UnorderedAccessView* bound[3]{};
+    c->CSGetUnorderedAccessViews(0,3,bound);
+    if(bound[0] || bound[1] || bound[2]) {
         for(auto* item:bound)if(item)item->Release();
-        return;
+        return false;
     }
     Ptr<ID3D11ShaderResourceView> prior,other;
     c->CSGetShaderResources(0,1,&prior);c->CSGetShaderResources(1,1,&other);
-    ID3D11ShaderResourceView* inputs[]{depth.Get(),positions_.Get()};
+    ID3D11ShaderResourceView* inputs[]{depth,positions_.Get()};
     ID3D11ShaderResourceView* restore[]{prior.Get(),other.Get()};
     // Multiply the off-axis shift about the measured convergence plane.
     // Apply once, after the physical lean limit, to both axes of both
     // eyes. The projection at the focus depth stays exactly stationary.
     constexpr float k=PanelSurface::depthGain;
-    const PortraitView preview{pose.lx*k,pose.ly*k,pose.rx*k,pose.ry*k};
+    const struct { PortraitView eyes;float mode,aspect,pad[2]; } preview{
+        {pose.lx*k,pose.ly*k,pose.rx*k,pose.ry*k},float(lens),float(w_)/h_,{}};
+    static_assert(sizeof(preview)==32);
     c->UpdateSubresource(observer_.Get(),0,nullptr,&preview,0,0);
-    ID3D11UnorderedAccessView* outputs[]{eyes_[0].output.Get(),eyes_[1].output.Get()};
+    ID3D11UnorderedAccessView* outputs[]{eyes_[0].output.Get(),eyes_[1].output.Get(),focus_.Get()};
     c->CSSetShader(calibrate_.Get(),nullptr,0);
     c->CSSetShaderResources(0,2,inputs);
-    c->CSSetUnorderedAccessViews(0,2,outputs,nullptr);
+    c->CSSetUnorderedAccessViews(0,3,outputs,nullptr);
     c->Dispatch(1,1,1);
-    c->CSSetUnorderedAccessViews(0,2,bound,nullptr);
+    c->CSSetUnorderedAccessViews(0,3,bound,nullptr);
     c->CSSetShaderResources(0,2,restore);
     c->CSSetShader(nullptr,nullptr,0);
-    for(auto& t:eyes_)c->CopyResource(t.transform.Get(),t.result.Get());
-    ready_=true;
-} catch(...) { ready_=false; }
+    // Do not change the geometry matrix between the surface and colour
+    // passes. Store the new calibration separately for the next preview.
+    if(commit)for(auto& t:eyes_)c->CopyResource(t.transform.Get(),t.result.Get());
+    return true;
+}
 
 bool PortraitStereo::start(ID3D11DeviceContext* c,Tex* painting) noexcept {
     if(!ready_ || !painting || active_)return false;
@@ -234,16 +268,21 @@ bool PortraitStereo::replay(ID3D11DeviceContext* c,const Call& call,unsigned n,b
     if(!card && !opaque_ && ds.DepthFunc==D3D11_COMPARISON_EQUAL)return false;
     auto* gs=card?nullptr:link(c,call.lookup);
     if(!card && !gs)return false;
+    LightInput light;
+    if(!card && !lightInput(c,light))return false;
 
     // All potentially failing steps precede the first pipeline change.
     // The original draw runs after these copies with its exact targets.
     // Foreground paint uses its own shader and stays at the plane.
     if(gs)c->GSSetShader(gs,nullptr,0);
-    for(auto& t:eyes_) {
+    for(unsigned eye=0;eye<2;++eye) {
+        auto& t=eyes_[eye];
         c->OMSetRenderTargets(1,t.color.GetAddressOf(),z?t.z.Get():nullptr);
         if(gs)c->GSSetConstantBuffers(0,1,t.transform.GetAddressOf());
+        if(light.original)c->PSSetShaderResources(light.slot,1,&light.view[eye]);
         call.issue(c,n,call.first,call.base);
     }
+    if(light.original)c->PSSetShaderResources(light.slot,1,light.original.GetAddressOf());
     c->OMSetRenderTargets(1,color.GetAddressOf(),z.Get());
     if(gs) {
         c->GSSetConstantBuffers(0,1,cb.GetAddressOf());

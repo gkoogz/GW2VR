@@ -41,6 +41,7 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("skillDrop",&s.skillDrop); at("hudCurve",&s.hudCurve); at("nameSize",&s.nameSize);
     at("hudForward",&s.hudForward);
     at("hudLift",&s.hudLift); at("hudBulge",&s.hudBulge); at("hudAspect",&s.hudAspect);
+    at("stereoDepth",&s.stereoDepth); at("depth.stereoDepth",&s.depthLayout.stereoDepth);
     at("depth.size",&s.depthLayout.size); at("depth.down",&s.depthLayout.down);
     at("depth.lift",&s.depthLayout.lift); at("depth.bulge",&s.depthLayout.bulge);
     at("depth.forward",&s.depthLayout.forward); at("depth.curve",&s.depthLayout.curve);
@@ -191,6 +192,8 @@ void Settings::clamp() {
     theater.nameSize=safe(theater.nameSize,75.f,200.f,initial.nameSize);
     strength = safe(strength, 0.f, 1.f, defaults.strength);
     focus = safe(focus, 1.f, 20.f, defaults.focus);
+    stereoDepth=WorldStereo::valid(stereoDepth);
+    depthLayout.stereoDepth=WorldStereo::valid(depthLayout.stereoDepth);
     worldScale = safe(worldScale, .5f, 2.f, defaults.worldScale);
     renderScale = safe(renderScale, .42f, 2.f, defaults.renderScale);
     if(eyePixels<minCustomSide || eyePixels>maxEyeSide) eyePixels=0;

@@ -2,6 +2,7 @@
 #include "Blit.h"
 #include "Project.h"
 #include "Theater.h"
+#include "WorldStereo.h"
 #include "Heading.h"
 #include "Surround.h"
 #include "Scene.h"
@@ -813,16 +814,16 @@ struct Runtime {
 #ifdef GW2VR_HEAD_THREAD
     bool current() const noexcept {return pair && pair->visit==worldState.visit;}
     static HeadRoom room(const Anchor& anchor,const Settings& s) noexcept {
-        return {{anchor.origin.x,anchor.origin.y,anchor.origin.z},anchor.yaw,s.worldScale};
+        return {{anchor.origin.x,anchor.origin.y,anchor.origin.z},anchor.yaw,s.worldScale,s.stereoDepth};
     }
     // The eyes in the room the shown pair was drawn for.
-    void seats(const XrView (&poses)[2],Eye (&out)[2]) const {
+    WorldStereo worldViews(const XrView (&poses)[2]) const {
         Anchor then;
         then.origin={pair->room.origin[0],pair->room.origin[1],pair->room.origin[2]};
         then.yaw=pair->room.yaw;
         Settings scale;
         scale.worldScale=pair->room.scale;
-        for(unsigned i=0;i<2;++i)out[i]=then.relative(poses[i],scale);
+        return {then.relative(poses[0],scale),then.relative(poses[1],scale),pair->room.stereoDepth};
     }
     // Ask for a pair at the pose expected when it will be on display.
     void ask(XrTime when,const Anchor& anchor,const Settings& settings,const FrameInfo& info,
@@ -845,11 +846,10 @@ struct Runtime {
         q.tick=++ticks;
         q.prepare=prepare;q.geometry=geometry;q.hold=hold;
         q.info=info;q.settings=settings;
-        for(unsigned i=0;i<2;++i)q.seats[i]=anchor.relative(known?later[i]:poses[i],settings);
+        const auto& predicted=known?later:poses;
+        q.stereo=WorldStereo(anchor.relative(predicted[0],settings),anchor.relative(predicted[1],settings),
+                             geometry?settings.stereoDepth:WorldStereo::normal);
         q.room=room(anchor,settings);
-        const auto& a=poses[0].pose.position;
-        const auto& b=poses[1].pose.position;
-        q.halfIpd=.5f*std::hypot(b.x-a.x,b.y-a.y,b.z-a.z)/settings.worldScale;
         q.periodMs=refresh;
         q.optics=StereoFraming::from(poses[0].fov.angleDown,poses[0].fov.angleUp,
                                      poses[1].fov.angleDown,poses[1].fov.angleUp,
@@ -898,10 +898,10 @@ struct Runtime {
         frame.info.pointerPhase=float((when%6400000000LL)*(6.283185307179586/6400000000.));
         const Eye desk[]{anchor.relative(poses[0],settings),anchor.relative(poses[1],settings)};
         placeNotice(desk[0],desk[1],settings,when,now);
-        Eye before[2],placed[2];
+        const auto currentEyes=worldViews(poses);
+        Eye placed[2];
         WalkObserver observer;
-        seats(poses,before);
-        HeadView::place(*pair,before,placed,observer);
+        HeadView::place(*pair,currentEyes.eyes,placed,observer);
         PointerRig rig{};
         if(pair->seat.aim && observer.valid)
             rig=PointerRig::locate(headSample.read(),desk[0],desk[1],pair->seat.desk,observer.pos,observer.avatar,
@@ -929,9 +929,6 @@ struct Runtime {
                 pointer.depth=frame.depth;
             else pointer.info.mapped=false;
         }
-        const auto& a=poses[0].pose.position;
-        const auto& b=poses[1].pose.position;
-        const float halfIpd=.5f*std::hypot(b.x-a.x,b.y-a.y,b.z-a.z)/settings.worldScale;
         headingActive=pair->heading;
         worldSize=pair->size;
         gpuTime.start(ctx.Get(),frame.info.generation,0,now);
@@ -943,12 +940,12 @@ struct Runtime {
             coverage+=.5f*rotationCoverage(placed[i],frame.info.lens);
             target.draw([&](ID3D11RenderTargetView* rt) {
                 if(warpEye(rt,w,h,i,placed[i]))shadeCone(rt,w,h,placed[i],pair->seat.source,headView.depth(i));
-                const float side=i?halfIpd:-halfIpd;
+                const auto side=currentEyes.offset(i);
                 const bool late=paneRoom.drawn();
                 const bool shown=headView.front(ctx.Get(),rt,w,h,i,*pair,placed[i],desk[i],hud,overlay,aimed,
                                                 side,settings.worldScale,now,late);
-                if(late)drawRoom(rt,w,h,desk[i],settings,stage,true,side,[&] {
-                    headView.point(ctx.Get(),rt,w,h,i,*pair,placed[i],desk[i],overlay,aimed,side,settings.worldScale,now,shown,true);
+                if(late)drawRoom(rt,w,h,desk[i],settings,stage,true,side.hand,[&] {
+                    headView.point(ctx.Get(),rt,w,h,i,*pair,placed[i],desk[i],overlay,aimed,side.hand,settings.worldScale,now,shown,true);
                 });
                 else {
                     foreground(rt,w,h,desk[i],settings,stage,true,i==1);
@@ -1002,10 +999,9 @@ struct Runtime {
         if(world) {
             if(!asked)ask(when,anchor,settings,{},poses,false,true,stage.room<1);
             if(kept) {
-                Eye before[2];
+                const auto currentEyes=worldViews(poses);
                 WalkObserver observer;
-                this->seats(poses,before);
-                HeadView::place(*pair,before,warped,observer);
+                HeadView::place(*pair,currentEyes.eyes,warped,observer);
             }
         }
 #endif
@@ -1013,7 +1009,8 @@ struct Runtime {
         // could not be seen at all, for example under a loading picture.
         bool scene=false;
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
-        scene=stage.room<1 && materialEyes.hold(seats[0],seats[1]);
+        const WorldStereo held(seats[0],seats[1],settings.stereoDepth);
+        scene=stage.room<1 && materialEyes.hold(held.eyes[0],held.eyes[1]);
         armCone();
         const bool adaptive=scene && settings.adaptiveWorld && materialEyes.canResolveWorld();
         const bool scaled=adaptive && budget.percent()<100 && budget.world().eye[0].valid() &&
@@ -1042,7 +1039,7 @@ struct Runtime {
 #endif
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
                 if(scene) {
-                    auto eye=seats[i];
+                    auto eye=held.eyes[i];
                     if(settings.lockHeading) materialEyes.align(eye);
                     const auto* visible=visibility.forEye(session,i,poses[i].fov);
                     // A recording build always draws the world on this
@@ -1052,7 +1049,7 @@ struct Runtime {
 #endif
                         visible=shaded(i,settings,poses[i].fov,visible);
                     materialEyes.lensCover(i,visible);
-                    materialEyes.draw(ctx.Get(),rt,w,h,eye,i,nullptr,0,nullptr,nullptr,nullptr,settings.worldScale,
+                    materialEyes.draw(ctx.Get(),rt,w,h,eye,i,nullptr,held.offset(i),nullptr,nullptr,nullptr,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
                 } else
 #endif
@@ -1167,11 +1164,13 @@ struct Runtime {
         // into the pair. Repeated packets retain the original hand and
         // range, never a correction calculated for the preceding pair.
         Sample pointer;
+        WorldStereo gameplay;
         if(inspecting) {
             const auto left=anchor.relative(poses[0],settings);
             const auto right=anchor.relative(poses[1],settings);
             placeNotice(left,right,settings,when,GetTickCount64());
-            if(materialEyes.orbiting()) materialEyes.locateOrbit(left,right);
+            gameplay=WorldStereo(left,right,geometrySelected?settings.stereoDepth:WorldStereo::normal);
+            if(materialEyes.orbiting()) materialEyes.locateOrbit(gameplay.eyes[0],gameplay.eyes[1]);
             auto rig=materialEyes.locateHand(left,right,frame.info.generation);
             // Use the same transform on the game, input and stereo paths.
             // A missed HUD capture must not change the angular mouse field.
@@ -1213,6 +1212,7 @@ struct Runtime {
                         settings.worldScale,float(frame.info.width)/frame.info.height,settings.depthLayout);
 #endif
         const bool seated=theater.aperture.valid();
+        const float sceneScale=seated?theater.sceneScale:settings.worldScale;
         bool split=false;
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
         if(seated && !geometrySelected && settings.depthLayout.worldLabels){
@@ -1296,12 +1296,10 @@ struct Runtime {
                 if(inspecting) {
                     // Native geometry uses its own capture camera. Never
                     // apply the orientation of a later live frame to it.
-                    auto materialEye=recordedEye;
+                    auto materialEye=geometrySelected?gameplay.eyes[i]:recordedEye;
                     if(settings.lockHeading) headingActive=materialEyes.align(materialEye);
                     else materialEyes.unlockHeading();
-                    const auto& a=poses[0].pose.position;
-                    const auto& b=poses[1].pose.position;
-                    const float halfIpd=.5f*std::hypot(b.x-a.x,b.y-a.y,b.z-a.z)/settings.worldScale;
+                    const auto side=gameplay.offset(i);
                     // The angular mask comes from this eye's actual
                     // projection. Never trim evidence or reference surfaces.
                     const auto* visible=geometrySelected ? visibility.forEye(session,i,poses[i].fov):nullptr;
@@ -1311,13 +1309,12 @@ struct Runtime {
 #ifdef GW2VR_PANES
                     if(geometrySelected && paneRoom.drawn()) {
                         const auto* aimed=settings.worldCursor && !paneRoom.pointer().on?&pointer:nullptr;
-                        const float side=i?halfIpd:-halfIpd;
                         bool shown=false;
                         materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,aimed,side,&hud,&overlay,&recordedEye,settings.worldScale,
                                           scaled?sceneBuffer.get(i):WorldSurface::Target{},&shown);
                         if(taken)rt=taken();
-                        drawRoom(rt,w,h,recordedEye,settings,stage,true,side,[&] {
-                            materialEyes.point(ctx.Get(),rt,w,h,materialEyes.placed(i),i,aimed,side,&overlay,&recordedEye,
+                        drawRoom(rt,w,h,recordedEye,settings,stage,true,side.hand,[&] {
+                            materialEyes.point(ctx.Get(),rt,w,h,materialEyes.placed(i),i,aimed,side.hand,&overlay,&recordedEye,
                                                settings.worldScale,shown,true);
                         });
                         drawNotice(rt,w,h,recordedEye,settings);
@@ -1329,7 +1326,7 @@ struct Runtime {
                     aim=aim && !menuRay.ready();
 #endif
                     materialEyes.draw(ctx.Get(),rt,w,h,materialEye,i,aim ? &pointer : nullptr,
-                                      i?halfIpd:-halfIpd,&hud,&overlay,&recordedEye,settings.worldScale,
+                                      side,&hud,&overlay,&recordedEye,settings.worldScale,
                                       scaled?sceneBuffer.get(i):WorldSurface::Target{});
                     if(taken)rt=taken();
                     foreground(rt,w,h,recordedEye,settings,stage,true,i==1);
@@ -1348,14 +1345,14 @@ struct Runtime {
                     // difference mask. Never draw both copies of a name.
                     const bool separate=split || (seated && !settings.hud);
                     project.draw(ctx.Get(),rt,w,h,eye,frame,!split && settings.hud,!separate && !golden && settings.cursor,filled,
-                                 theater.aperture,settings.worldScale,theater.center,&theater.panel);
+                                 theater.aperture,sceneScale,theater.center,&theater.panel);
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
                     bool desktop=false;
                     if(separate){
                         desktop=split && !hud.draw(ctx.Get(),rt,w,h,eye,eye,frame.info.camera,overlay) && settings.hud;
                         if(desktop)
                             project.draw(ctx.Get(),rt,w,h,eye,frame,true,false,false,theater.aperture,
-                                         settings.worldScale,theater.center,&theater.panel);
+                                         sceneScale,theater.center,&theater.panel);
                         CurvedScreen::Sheet sheet;
                         if(!desktop && windows.sheet(sheet) && screen.init(device.Get())){
                             sheet.panel=theater.panel;
@@ -1369,7 +1366,7 @@ struct Runtime {
 #ifdef GW2VR_PANES
                     const auto depthPoint=[&] {
                         if(paneRoom.pointer().on)needMark=false;
-                        else if(golden)needMark=!project.drawRay(ctx.Get(),rt,w,h,eye,frame,theater,settings.worldScale,theaterRay,desktop);
+                        else if(golden)needMark=!project.drawRay(ctx.Get(),rt,w,h,eye,frame,theater,theaterRay,desktop);
                     };
                     if(seated && !geometrySelected && paneRoom.drawn()) {
                         const auto seat=anchor.relative(poses[i],settings);
@@ -1380,7 +1377,7 @@ struct Runtime {
 #endif
                     if(needMark && settings.cursor && frame.info.cursorX>=0)
                         project.draw(ctx.Get(),rt,w,h,eye,frame,false,true,false,theater.aperture,
-                                     settings.worldScale,theater.center,&theater.panel,true);
+                                     sceneScale,theater.center,&theater.panel,true);
 #ifdef GW2VR_EYE_AUDIT
                     if(seated && settings.hud && settings.cursor)
                         theaterAudit.theater(ctx.Get(),rt,i,frame.info,eye,theater.aperture);

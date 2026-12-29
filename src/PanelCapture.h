@@ -106,8 +106,14 @@ class PanelCapture {
         const FirstBatch batch{n,call.first,s,call.base};
         if(opening && z) {
             if(!view && !p_.depth.count)p_.depth=batch;
-            else if(t && t!=paint_ && full(d) && batch.matches(p_.depth))
-                p_.prepass=batch;
+            else if(t && t!=paint_ && full(d)) {
+                // The model's surface pass precedes the readable depth.
+                // Run the same geometry while its inputs are still bound.
+                if(batch.matches(p_.depth))p_.prepass=batch;
+                if((p_.prepass.count || (!p_.depth.count && (s==40 || s==56))) &&
+                   validLayers(PanelLayers::StereoPortrait,GamePanel::CharacterSelect,w_,h_))
+                    model_.surface(c,call,n,s,t.Get(),z.Get(),eyes_);
+            }
         }
         // The character's prepass reads full-size D24 into a float
         // target. The later, similar resolve between paint cards is not
@@ -118,8 +124,10 @@ class PanelCapture {
             else {
                 p_.expected=p_.prepass;
                 p_.depth=p_.prepass={};
-                if(validLayers(PanelLayers::StereoPortrait,GamePanel::CharacterSelect,w_,h_))
+                if(validLayers(PanelLayers::StereoPortrait,GamePanel::CharacterSelect,w_,h_)) {
                     model_.sample(c,w_,h_,eyes_);
+                    model_.resolve(c,call,t.Get());
+                }
             }
         }
         if(!t || !full(d)) {
@@ -129,6 +137,9 @@ class PanelCapture {
             }
             return;
         }
+        // The original full-screen triangle reads those surfaces before
+        // any model material uses its output. Verify the actual texture.
+        if(opening && !z && s==12 && n==3 && t!=paint_)model_.shade(c,call,t.Get());
         if(p_.mapCopy) {
             if(t==resolve_) {save(t.Get(),PanelLayers::Map,1);done(PanelLayers::Map);}
             return;
@@ -251,6 +262,7 @@ public:
             if(device)device->GetImmediateContext(&context_);
         }
         if(map && !map_)model_.reset();
+        model_.nextFrame();
         map_=map;eyes_=eyes;
         if(context_ && w && h)active_=this;
     }

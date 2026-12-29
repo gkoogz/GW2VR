@@ -645,6 +645,15 @@ void menu() {
     d.v.busy=false;
     d.tab("Picture");
     d.s.mode=2;d.v.running=-1;d.frame();
+    require(d.s.stereoDepth==100 && d.s.depthLayout.stereoDepth==100,"New user depth");
+    d.s.stereoDepth=118;
+    d.click("GW2 VR",{"##Tabs","Picture","##worldStereo"});
+    require(d.s.stereoDepth<118 && d.s.depthLayout.stereoDepth==100,"World depth control changed the theater");
+    d.s.stereoDepth=118;
+    d.v.running=0;d.s.depthLayout.stereoDepth=115;d.frame();
+    d.click("GW2 VR",{"##Tabs","Picture","##depthStereo"});
+    require(d.s.stereoDepth==118 && d.s.depthLayout.stereoDepth<115,"Theater depth control changed True VR");
+    d.v.running=-1;d.frame();
     d.click("GW2 VR",{"##Tabs","Picture","Match GW2 zoom"});
     require(!d.s.fullZoom,"Fixed Mode zoom switch ignored");
     d.v.running=1;d.frame();

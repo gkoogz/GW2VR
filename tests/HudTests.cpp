@@ -1401,8 +1401,11 @@ struct Fixture {
         auto prep=[&]{return draw.prepare(c.Get(),data,s,1210,&theater);};
         expect(!prep().image,"Theater without an aperture accepted names");
         float worst=0;
-        for(int trial=0;trial<4;++trial){
+        for(unsigned strength:{100u,118u})for(int trial=0;trial<4;++trial){
             auto& t=s.depthLayout;
+            if(!trial){t={};s.worldScale=1.f;}
+            t.stereoDepth=strength;
+            s.stereoDepth=strength==100?118:100;
             if(trial) {
                 s.worldScale=trial==1?.8f:1.25f;
                 t.size=trial==3?77.f:106.f;t.down=trial==2?-6.f:8.f;
@@ -1419,7 +1422,7 @@ struct Fixture {
             for(unsigned i=0;i<2;++i){
                 const auto& e=theater.eyes[i];
                 project.draw(c.Get(),rt.Get(),W,H,e,data,false,false,false,theater.aperture,
-                             s.worldScale,theater.center,&theater.panel);
+                             theater.sceneScale,theater.center,&theater.panel);
                 const auto world=imageResult();
                 labels[i]=eye(e,e,f->camera,pair);
                 const auto compare=[&](Color a,Color b){
@@ -1435,10 +1438,13 @@ struct Fixture {
             if(!trial) {
                 const auto& a=labels[0];const auto& b=labels[1];
                 const float pixels=.064f*W/3.5f;
+                const float scenePixels=pixels*(float(strength)/100.f);
+                std::printf("Depth %u%%. Skill %.3f, near %.3f, far %.3f px.\n",strength,
+                            a.skill.cx()-b.skill.cx(),a.nearName.cx()-b.nearName.cx(),a.farName.cx()-b.farName.cx());
                 expect(a.skill.count>100 && b.skill.count>100 &&
                        std::abs(a.skill.cx()-b.skill.cx()-pixels/Theater::distance)<1 &&
-                       std::abs(a.nearName.cx()-b.nearName.cx()-pixels/2.25f)<1 &&
-                       std::abs(a.farName.cx()-b.farName.cx()-pixels/12.f)<1,
+                       std::abs(a.nearName.cx()-b.nearName.cx()-scenePixels/2.25f)<1 &&
+                       std::abs(a.farName.cx()-b.farName.cx()-scenePixels/12.f)<1,
                        "Flat copy, missing skill bar or incorrect theater stereo");
                 s.hud=false;
                 const auto alone=eye(l,l,f->camera,prep());

@@ -6,6 +6,7 @@
 #include "MenuFeed.h"
 #include "PanelCapture.h"
 #include "VrStage.h"
+#include "WorldStereo.h"
 #include "imgui.h"
 #include <algorithm>
 #include <cmath>
@@ -20,6 +21,68 @@ using namespace vr;
 using Microsoft::WRL::ComPtr;
 namespace {
 void expect(bool ok,const char* message) {if(!ok)throw std::runtime_error(message);}
+
+void testWorldStereo() {
+    // Upright, rolled onto the side, facing back and moving diagonally.
+    // Use different eye frusta to catch accidentally replacing the optics.
+    unsigned checks=0;
+    for(float scale:{.6f,1.f,1.45f})for(int i=0;i<360;++i) {
+        const float yaw=.0174532925f*i, roll=.7f*yaw;
+        const float right[]{std::cos(yaw)*std::cos(roll),std::sin(roll),-std::sin(yaw)*std::cos(roll)};
+        const float middle[]{.11f*std::sin(roll),.07f*std::sin(yaw),.21f*std::cos(yaw)};
+        Eye a,b;
+        a.left=-1.15f;b.right=1.05f;
+        a.orientation[1]=std::sin(.5f*yaw);a.orientation[3]=std::cos(.5f*yaw);
+        b.orientation[2]=std::sin(.5f*roll);b.orientation[3]=std::cos(.5f*roll);
+        for(unsigned j=0;j<3;++j) {
+            a.position[j]=(middle[j]-.032f*right[j])/scale;
+            b.position[j]=(middle[j]+.032f*right[j])/scale;
+        }
+        const WorldStereo pair(a,b,118),flat(a,b,100);
+        const auto& l=pair.eyes[0];
+        const auto& r=pair.eyes[1];
+        expect(std::abs(scale*pair.offset(0).scene+.03776f)<1e-6f &&
+               std::abs(scale*pair.offset(1).scene-.03776f)<1e-6f &&
+               std::abs(scale*pair.offset(1).hand-.032f)<1e-6f &&
+               std::abs(scale*pair.offset(0).hand+.032f)<1e-6f,
+               "The world and hand baselines were coupled");
+        expect(!std::memcmp(&flat.eyes[0],&a,sizeof a) && !std::memcmp(&flat.eyes[1],&b,sizeof b) &&
+               flat.offset(0).scene==flat.offset(0).hand && flat.offset(1).scene==flat.offset(1).hand,
+               "Non-game views changed their physical baseline");
+        for(unsigned j=0;j<3;++j) {
+            expect(std::abs(.5f*scale*(l.position[j]+r.position[j])-middle[j])<1e-6f,
+                   "Widening the eyes moved the head");
+            expect(std::abs(scale*(r.position[j]-l.position[j])-.07552f*right[j])<1e-6f,
+                   "True VR eye spacing changed during head motion");
+        }
+        expect(l.left==a.left && r.right==b.right &&
+               !std::memcmp(l.orientation,a.orientation,sizeof a.orientation) &&
+               !std::memcmp(r.orientation,b.orientation,sizeof b.orientation),
+               "Eye spacing changed the angle or optics");
+        ++checks;
+    }
+    // Different wearers, different view origins, and canted optics. The
+    // baseline comes from the two positions, never an assumed IPD or width.
+    for(float mm:{52.f,58.f,64.f,70.f,76.f})for(unsigned percent=100;percent<=120;++percent) {
+        Eye l,r;
+        const float half=mm*.0005f;
+        l.position[0]=.70f-half*.6f;r.position[0]=.70f+half*.6f;
+        l.position[2]=-.4f-half*.8f;r.position[2]=-.4f+half*.8f;
+        l.orientation[1]=-.05f;r.orientation[1]=.05f;
+        l.orientation[3]=r.orientation[3]=std::sqrt(.9975f);
+        const WorldStereo pair(l,r,percent);
+        const auto* p=pair.eyes[0].position;
+        const auto* q=pair.eyes[1].position;
+        expect(std::abs(1000.f*std::hypot(q[0]-p[0],q[2]-p[2])-mm*percent*.01f)<.0003f &&
+               pair.eyes[0].orientation[1]==l.orientation[1] && pair.eyes[1].orientation[1]==r.orientation[1],
+               "Stereo depth depends on one device");
+    }
+    expect(WorldStereo::gain(0)==1 && WorldStereo::gain(121)==1 && WorldStereo::gain(~0u)==1,
+           "An invalid profile value exaggerated the eye spacing");
+    const WorldStereo mono(Eye{},Eye{},118);
+    expect(!mono.offset(0).scene && !mono.offset(1).hand,"Invented a missing baseline");
+    std::printf("PASS: %u stereo poses at 75.52 mm in the world and 64 mm at the hand.\n",checks);
+}
 
 struct Gpu {
     ComPtr<ID3D11Device> device;
@@ -366,6 +429,26 @@ void test(Gpu& gpu) {
             Surface o;o.pos=p;o.rgb=rgb;return o;
         }
         float4 shade(Surface s):SV_Target {return s.rgb * (1.0 + MODEL_ID/512.0);}
+        cbuffer Tint:register(b0){float4 tint;};
+        Texture2D<float4> sheet:register(t0);
+        Texture2D<float> depth:register(t1);
+        Texture2D<float4> lit:register(t14);
+        float4 response(Surface s):SV_Target {return s.rgb*tint;}
+        float4 whole(uint id:SV_VertexID):SV_Position {
+            return float4((id==1)?3:-1,(id==2)?-3:1,0,1);
+        }
+        float distance(float4 p:SV_Position):SV_Target {return sheet.Load(int3(p.xy,0)).r;}
+        float4 illuminate(float4 p:SV_Position):SV_Target {
+            float3 rgb=sheet.Load(int3(p.xy,0)).rgb;
+            float d=depth.Load(int3(p.xy,0));
+            // Check that the bound depth moved with the colour at every edge.
+            float expected=dot(rgb,float3(.987,.9925,.994));
+            return abs(d-expected)>.00005 ? float4(1,1,0,1) : float4(rgb,1);
+        }
+        float4 costume(Surface s):SV_Target {
+            float3 light=lit.Load(int3(s.pos.xy,0)).rgb;
+            return any(abs(s.rgb.rgb-light)>.01) ? float4(1,1,0,1) : float4(light,1);
+        }
     )";
     const auto compile=[&](const char* entry,const char* profile,unsigned id=0) {
         char value[20]{};
@@ -567,6 +650,113 @@ void test(Gpu& gpu) {
         }
         expect(green>0 && red>0 && (i?sx/green>rx/red:sx/green<rx/red),"Sheet lost or reversed newly visible surface");
     }
+    // Reproduce the actual character-select pipeline. A second mask of
+    // the front plate from the unshifted view must never survive in the
+    // revealed surface, even if the game rewrites its material constants.
+    const auto lightTest=[&](PortraitView viewPose,bool broken,bool warm=false) {
+        const auto originalCode=code;
+        auto normal=render(format),lit=render(format);
+        auto surface=view(normal),linear=view(resolve),light=view(lit);
+        auto nativeZ=gpu.texture(w,h,DXGI_FORMAT_R24G8_TYPELESS,
+                                 D3D11_BIND_DEPTH_STENCIL|D3D11_BIND_SHADER_RESOURCE);
+        D3D11_DEPTH_STENCIL_VIEW_DESC ds{};
+        ds.Format=DXGI_FORMAT_D24_UNORM_S8_UINT;ds.ViewDimension=D3D11_DSV_DIMENSION_TEXTURE2D;
+        ComPtr<ID3D11DepthStencilView> preZ;
+        ComPtr<ID3D11ShaderResourceView> preRead;
+        expect(SUCCEEDED(device->CreateDepthStencilView(nativeZ.Get(),&ds,&preZ)) &&
+               SUCCEEDED(device->CreateShaderResourceView(nativeZ.Get(),&sv,&preRead)),"Lighting depth input");
+        const auto vs=compile("whole","vs_5_0");
+        ComPtr<ID3D11VertexShader> whole;
+        expect(SUCCEEDED(device->CreateVertexShader(vs->data(),vs->size(),nullptr,&whole)),"Lighting triangle");
+        const auto shader=[&](const char* name) {
+            code.ps=compile(name,"ps_5_0");
+            ComPtr<ID3D11PixelShader> s;
+            expect(SUCCEEDED(device->CreatePixelShader(code.ps->data(),code.ps->size(),nullptr,&s)),"Lighting material");
+            c->PSSetShader(s.Get(),nullptr,0);
+        };
+        c->ClearState();
+        panel.begin(device,w,h,false,viewPose);
+        c->IASetInputLayout(shape.Get());c->IASetIndexBuffer(ib.Get(),DXGI_FORMAT_R16_UINT,0);
+        c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};c->RSSetViewports(1,&vp);
+        const auto bind=[&](auto& target,UINT stride,auto& tex,ID3D11DepthStencilView* zt=nullptr){
+            const UINT start=0;
+            ComPtr<ID3D11RenderTargetView> rt;
+            expect(SUCCEEDED(device->CreateRenderTargetView(target.Get(),nullptr,&rt)),"Lighting target");
+            c->OMSetRenderTargets(1,rt.GetAddressOf(),zt);
+            c->PSSetShaderResources(0,1,tex.GetAddressOf());
+            c->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&start);
+            return rt;
+        };
+        const auto card=bind(color,72,painting);
+        const float black[4]={};
+        c->ClearRenderTargetView(card.Get(),black);
+        c->ClearDepthStencilView(preZ.Get(),D3D11_CLEAR_DEPTH,1,0);
+        c->ClearDepthStencilView(z.Get(),D3D11_CLEAR_DEPTH,1,0);
+        const PortraitStereo::Call model{issue,find,3,1},flat{issue,find,3,0};
+        for(int k=0;k<12;++k)PanelCapture::observe(c,6,model);
+        c->VSSetShader(vertex.Get(),nullptr,0);shader("response");
+        auto response=bind(normal,40,painting,preZ.Get());
+        c->ClearRenderTargetView(response.Get(),black);
+        c->OMSetRenderTargets(0,nullptr,preZ.Get());
+        PanelCapture::observe(c,18,model);
+        c->OMSetRenderTargets(1,response.GetAddressOf(),preZ.Get());
+        std::array<float,4> white{1,1,1,1};
+        auto tint=buffer(white,D3D11_BIND_CONSTANT_BUFFER);
+        c->PSSetConstantBuffers(0,1,tint.GetAddressOf());
+        available=!broken;
+        PanelCapture::observe(c,18,model);c->DrawIndexed(18,3,1);
+        available=true;
+        c->UpdateSubresource(tint.Get(),0,nullptr,black,0,0);
+        c->VSSetShader(whole.Get(),nullptr,0);shader("distance");
+        bind(resolve,20,preRead);
+        c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLESTRIP);
+        PanelCapture::observe(c,4,flat);c->DrawIndexed(4,3,0);
+        c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+        shader("illuminate");auto lightRT=bind(lit,12,surface);
+        c->PSSetShaderResources(1,1,linear.GetAddressOf());
+        PanelCapture::observe(c,3,flat);
+        ComPtr<ID3D11RenderTargetView> kept;
+        ComPtr<ID3D11ShaderResourceView> still;
+        c->OMGetRenderTargets(1,&kept,nullptr);c->PSGetShaderResources(0,1,&still);
+        expect(kept==lightRT && still==surface,"Offscreen surface replay changed the next game draw");
+        c->DrawIndexed(3,3,0);
+        c->VSSetShader(vertex.Get(),nullptr,0);shader("costume");
+        bind(color,40,painting,z.Get());
+        c->PSSetShaderResources(14,1,light.GetAddressOf());
+        PanelCapture::observe(c,18,model);
+        still.Reset();c->PSGetShaderResources(14,1,&still);
+        expect(still==light,"Leaked an eye light into the game");
+        c->DrawIndexed(18,3,1);
+        bind(result,12,background);
+        PanelCapture::observe(c,6,flat);c->CopyResource(result.Get(),color.Get());
+        bind(result,32,painting);
+        PanelCapture::observe(c,6,flat);panel.finish();
+        c->ClearState();code=originalCode;
+        if(broken || warm){
+            expect(panel.layers()==PanelLayers::Portrait,"Failed lighting left a broken stereo preview");
+            return;
+        }
+        expect(panel.layers()==PanelLayers::StereoPortrait,"Lost stereo while rebuilding light");
+        auto data=gpu.read(panel.pixels());
+        unsigned errors=0,visible=0,parallax=0;
+        for(size_t i=0;i<size_t(w)*h;++i) {
+            const auto left=data[3*w*h+i],right=data[5*w*h+i];
+            if(left!=right)++parallax;
+            for(auto value:{left,right}){
+                if(channel(value,0)>190 && channel(value,1)>190)++errors;
+                if(channel(value,0)>190 || channel(value,2)>190)++visible;
+            }
+        }
+        std::printf("Character light: %u visible, %u stereo changes, %u mismatches.\n",visible,parallax,errors);
+        expect(visible>12000 && parallax>800 && !errors,"A lighting silhouette stayed at the centre camera");
+    };
+    lightTest({},false,true);
+    lightTest({},false);
+    lightTest({-.013f,.075f,.013f,.099f},false);
+    lightTest({-.013f,-.075f,.013f,-.099f},true);
+    lightTest({-.013f,-.075f,.013f,-.099f},false);
+    copies=0;
     for(unsigned size:{48u,52u,56u,64u}) {
         vertexSize=size;
         run(true);
@@ -1039,6 +1229,7 @@ int main(int argc,char** argv) try {
     testCard(game,nullptr);
     testLogic();
     testCapture(game,headset);
+    testWorldStereo();
     portrait::test(game);
     testLayerDistances();
     for(unsigned w:{640u,480u,360u})testRelief(headset,w);
