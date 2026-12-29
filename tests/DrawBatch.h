@@ -4,6 +4,9 @@
 #ifdef GW2VR_TEST_POST_COST
 #include "PostCost.h"
 #endif
+#ifdef GW2VR_TEST_INPUT_BATCH
+#include "InputBatch.h"
+#endif
 #ifdef GW2VR_MOTION_AUDIT
 #include "MotionCoverage.h"
 #include "UpdateCost.h"
@@ -147,6 +150,9 @@ class DrawBatch {
     LayoutDirectory& layouts_=common_->layouts;
     size_t& layoutBytes_=common_->layoutBytes;
     std::vector<Pending> work_;
+#ifdef GW2VR_TEST_INPUT_BATCH
+    audit::InputRows<Snapshot,GeometryPages::Slice> inputRows_;
+#endif
     MaterialCapture materials_{common_->materials};
     OverlayCapture overlays_;
     StagePool pool_;
@@ -473,7 +479,21 @@ class DrawBatch {
         PixelCounts counts;
         const bool sharePixels=materials_.pixelTable.begin(sequence_);
 #endif
+#ifdef GW2VR_TEST_INPUT_BATCH
+        // The increment also handles a completed row with no material.
+        // Early returns for a busy VS or PS never reach it. Each lane keeps
+        // its partial destination private until ALL pages are ready.
+        const auto advance=[&] {
+            inputRows_.advance(stagedRows_,work_[stagedRows_],[this](Pending& row) {
+                row.draw.camera=camera_;
+                pool_.recycle(row.b);
+                row.draw.material=materials_.take(mappedContext_.Get(),row.material,read);
+            });
+        };
+        for(;stagedRows_<work_.size();advance()) {
+#else
         for(;stagedRows_<work_.size();++stagedRows_) {
+#endif
             auto& p=work_[stagedRows_];
             if(p.draw.cb.empty()) {
                 const auto hr=p.vertex.page ? vertices.read(p.vertex,p.draw.cb) : readBuffer(ctx,p.b.Get(),p.draw.cb);
@@ -765,6 +785,9 @@ class DrawBatch {
             // All mapped textures and geometry pages stay private to this
             // sealed batch. A later poll reads only incomplete resources.
             // Cancellation can drain immediately until a CPU reader starts.
+#if defined(GW2VR_TEST_INPUT_BATCH) && !defined(GW2VR_EYE_AUDIT)
+            const bool initial=!mappedContext_;
+#endif
             if(!mappedContext_) {
                 ownerThread_=GetCurrentThreadId();
                 mappedContext_=ctx;
@@ -776,6 +799,12 @@ class DrawBatch {
             const auto inputs=monotonicMs();
 #ifdef GW2VR_TEST_POST_COST
             PostCost::Scope inputCost(PostCost::MapInputs);
+#endif
+#if defined(GW2VR_TEST_INPUT_BATCH) && !defined(GW2VR_EYE_AUDIT)
+            // Calibration and the optional projection probe keep their
+            // regular staging-pool order. Do not change a decision on retry.
+            if(initial)inputRows_.begin(work_.size(),!stagedRows_ && !recalibrate_ &&
+                !(probing_ && probe_.copied),materials_.readbackReady());
 #endif
             const bool ready=stageInputs(reader);
 #ifdef GW2VR_TEST_POST_COST
@@ -792,7 +821,12 @@ class DrawBatch {
             inputMs_+=retry-inputs;
             imageMs_+=(inputs-before)+(monotonicMs()-retry);
             if(!images) ++inputEvidence_.textureWait;
-            if(!ready || !images) {fenceStatus_=S_FALSE;return;}
+            if(!ready || !images) {
+#ifdef GW2VR_TEST_INPUT_BATCH
+                inputRows_.retry();
+#endif
+                fenceStatus_=S_FALSE;return;
+            }
             readersDone_=false;
             finished_=false;
             startCopy(ctx);
@@ -919,18 +953,23 @@ class DrawBatch {
 #ifdef GW2VR_TEST_POST_COST
         PostCost::Scope gatherCost(PostCost::Gather);
 #endif
-        batch.reserve(work_.size());
         std::vector<GeometryPages::Slice> slices;
-        slices.reserve(work_.size());
         const auto geometryMapMs=inputMs_;
-        for(auto& p:work_) {
-            auto& data=p.draw;
-            data.camera=camera_;
-            if(data.cb.empty()) {++rejected_;continue;}
-            pool_.recycle(p.b);
-            slices.push_back(p.slice);
-            data.material=materials_.take(ctx,p.material,read);
-            batch.push_back(std::move(data));
+#ifdef GW2VR_TEST_INPUT_BATCH
+        if(!inputRows_.finish(stagedRows_,work_.size(),batch,slices,rejected_))
+#endif
+        {
+            batch.reserve(work_.size());
+            slices.reserve(work_.size());
+            for(auto& p:work_) {
+                auto& data=p.draw;
+                data.camera=camera_;
+                if(data.cb.empty()) {++rejected_;continue;}
+                pool_.recycle(p.b);
+                slices.push_back(p.slice);
+                data.material=materials_.take(ctx,p.material,read);
+                batch.push_back(std::move(data));
+            }
         }
         work_.clear(); depth_.Reset(); fence_.Reset(); camera_.reset();
 #ifdef GW2VR_TEST_POST_COST
@@ -1259,6 +1298,9 @@ public:
 #endif
         materials_.unmapReadback(mappedContext_.Get());
         if(mappedGap_) {mappedGap_->unmap(mappedContext_.Get());mappedGap_.reset();}
+#ifdef GW2VR_TEST_INPUT_BATCH
+        inputRows_.cancel(); // an interrupted poll or a failed allocation
+#endif
         mappedContext_.Reset();
         lastUnmapMs_=monotonicMs()-start;
         unmapMs_+=lastUnmapMs_;

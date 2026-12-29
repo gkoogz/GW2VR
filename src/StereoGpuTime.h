@@ -1,6 +1,10 @@
 #pragma once
 #include "CardTime.h"
 #include "SceneryPacing.h"
+#ifdef GW2VR_TEST_WORLD_SPLIT
+#include "WorldSplit.h"
+#include <optional>
+#endif
 #include <d3d11.h>
 #include <wrl/client.h>
 #include <algorithm>
@@ -108,6 +112,10 @@ private:
     std::array<bool,GpuParts::limit> seen_{};
     inline static thread_local StereoGpuTime* current_{};
     inline static thread_local ID3D11DeviceContext* split_{};
+#ifdef GW2VR_TEST_WORLD_SPLIT
+    uint64_t healthyGeneration_{};
+    inline static thread_local std::optional<audit::WorldSplit::Pair> splitSample_;
+#endif
     bool init(ID3D11DeviceContext* ctx) noexcept {
         Microsoft::WRL::ComPtr<ID3D11Device> dev;
         ctx->GetDevice(&dev);
@@ -117,6 +125,10 @@ private:
         return SUCCEEDED(dev->CreateQuery(&d,&start_)) && SUCCEEDED(dev->CreateQuery(&d,&end_));
     }
     void collect(ID3D11DeviceContext* ctx,uint64_t generation) noexcept {
+#ifdef GW2VR_TEST_WORLD_SPLIT
+        // A late, lost or incomplete sample restores ordinary handoffs.
+        healthyGeneration_=0;
+#endif
         constexpr UINT flags=D3D11_ASYNC_GETDATA_DONOTFLUSH;
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT freq{};
         const HRESULT hr=ctx->GetData(clock_.Get(),&freq,sizeof freq,flags);
@@ -152,6 +164,9 @@ private:
             }
         }
         if(whole) {
+#ifdef GW2VR_TEST_WORLD_SPLIT
+            healthyGeneration_=generation;
+#endif
             if(lightTrial_ && litEyes==2) lightResult_={lightTrial_,span[13]};
             for(unsigned i=0;i<GpuParts::limit;++i) if(ran[i]) {
                 parts_.ms[i]+=span[i];
@@ -190,11 +205,34 @@ public:
     }
     // Hand over the work of this thread after every stage, so that another
     // device of higher priority can go in between. Null for one piece.
-    static void split(ID3D11DeviceContext* ctx) noexcept {split_=ctx;}
+    static void split(ID3D11DeviceContext* ctx) noexcept {
+#ifdef GW2VR_TEST_WORLD_SPLIT
+        splitSample_.reset(); // also discard an interrupted pair on shutdown
+#endif
+        split_=ctx;
+    }
+#ifdef GW2VR_TEST_WORLD_SPLIT
+    void beginSplitSample(uint64_t generation,bool live,const std::atomic<unsigned>& ease) const noexcept {
+        if(split_)splitSample_.emplace(audit::worldSplit.mode.load(std::memory_order_relaxed),
+            live && generation && generation==healthyGeneration_ && !unavailable_,ease);
+    }
+    static void endSplitSample() noexcept {
+        if(splitSample_)audit::worldSplit.add(*splitSample_);
+        splitSample_.reset();
+    }
+#endif
     // The stage that just ended. Free unless this very pair is timed.
     static void mark(unsigned part) noexcept {
         if(auto* t=current_) t->stamp(part);
-        if(auto* c=split_) {c->Flush();CardStamps::handed();}
+        if(auto* c=split_) {
+#ifdef GW2VR_TEST_WORLD_SPLIT
+            if(splitSample_) {
+                if(splitSample_->handoff(part,[c]{c->Flush();}))CardStamps::handed();
+                return;
+            }
+#endif
+            c->Flush();CardStamps::handed();
+        }
     }
     void stamp(unsigned part) noexcept {
         if(!active_ || !recording_ || used_>=marks || part>=GpuParts::limit) return;

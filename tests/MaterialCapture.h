@@ -1,5 +1,8 @@
 #pragma once
 #include "ConstantReadback.h"
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+#include "MaterialTiming.h"
+#endif
 #ifdef GW2VR_TEST_MAT_CACHE
 #include "MatCache.h"
 #endif
@@ -146,6 +149,24 @@ private:
     unsigned capture_{1};
     bool own_{true}; // switches::ownMaterial, read once per capture
     std::vector<Plane> planes_;
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+    MaterialTiming::Lane matTiming_;
+    static bool ordinaryTiming() noexcept {
+#ifdef GW2VR_TEST_MAT_CACHE
+        if(matCache.mode.load(std::memory_order_relaxed))return false;
+#endif
+#ifdef GW2VR_TEST_CB_FACTS
+        if(cbFacts.mode.load(std::memory_order_relaxed))return false;
+#endif
+#ifdef GW2VR_TEST_BOUND_RUNS
+        if(boundRuns.enabled.load(std::memory_order_relaxed) || boundRuns.split.load(std::memory_order_relaxed))return false;
+#endif
+#ifdef GW2VR_TEST_DRAW_BINDINGS
+        if(drawBindings.enabled.load(std::memory_order_relaxed) || drawBindings.split.load(std::memory_order_relaxed))return false;
+#endif
+        return true;
+    }
+#endif
 #ifdef GW2VR_TEST_MAT_CACHE
     friend struct MatCacheFixture;
     MatRun* matRun_{};
@@ -241,6 +262,9 @@ private:
     unsigned positionPlanes_{},positionLimit_{};
     scenery::PositionEvidence position_;
     void clearTiles() noexcept {
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        matTiming_.flush();
+#endif
 #ifdef GW2VR_TEST_MAT_CACHE
         for(auto& light:matLights_)light={};
 #endif
@@ -408,6 +432,9 @@ private:
         for(UINT l=0;l<mips;++l) rows+=6*cubes::rows(srv.Format,std::max(1u,side>>l));
         const size_t bytes=size_t(cubes::pitch(srv.Format,side))*rows;
         if(overlayBytes_+bytes>stagingLimit || !fits(bytes,true,false)) return {};
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        MaterialTiming::Span freshClock(matTiming_,MaterialTiming::Fresh);
+#endif
         Plane p;
         p.immutable=!intervalLimit_ && d.Usage==D3D11_USAGE_IMMUTABLE;
         d.Width=side;d.Height=packed?4*rows:rows;d.ArraySize=d.MipLevels=1;d.Usage=D3D11_USAGE_STAGING;
@@ -444,6 +471,9 @@ private:
         if(comparisonView_) return comparisonView_.Get()==view?comparisonImage_:nullptr;
         const auto bytes=4ull*d.Width*d.Height;
         if(planes_.size()>=2048 || !fits(bytes,false,false)) return {};
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        MaterialTiming::Span freshClock(matTiming_,MaterialTiming::Fresh);
+#endif
         Ptr<ID3D11Device> device;
         c->GetDevice(&device);
         d.BindFlags=0;d.Usage=D3D11_USAGE_STAGING;d.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -613,6 +643,11 @@ private:
         d.Width=std::max(1u,d.Width>>level);d.Height=std::max(1u,d.Height>>level);
         const UINT limit=light?4096:2048;
         if(d.Width>limit || d.Height>limit) return {};
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        // Includes allocation, budget failures and submission of new images.
+        // Existing tiles, shared lights, atlases and immutable hits end above.
+        MaterialTiming::Span freshClock(matTiming_,MaterialTiming::Fresh);
+#endif
         Plane p;
         auto img=std::shared_ptr<TransientImage>(new TransientImage,[pool=scratch_](TransientImage* t){
             pool->put(t->pixels); delete t;
@@ -1104,6 +1139,10 @@ public:
                 ,const Ptr<ID3D11PixelShader>* checked=nullptr
 #endif
                 ) {
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        MaterialTiming::Draw timing(matTiming_,!overlay && !surface && !programsFrom && !intervalLimit_,
+                                    pending.data,ordinaryTiming);
+#endif
 #ifdef GW2VR_TEST_MAT_CACHE
         MatRun trial(matRun_,!overlay && !surface && !programsFrom && !intervalLimit_,pending.data);
 #endif
@@ -1159,6 +1198,9 @@ public:
     }
     template<class Inputs> bool tryPolished(Inputs& inputs) {
         if(!own_) return false;
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        MaterialTiming::Span directoryClock(matTiming_,MaterialTiming::Program);
+#endif
         const auto& ps=inputs.shader();
         std::lock_guard guard(guard_);
         const auto it=programs_.find(ps.Get());
@@ -1182,6 +1224,9 @@ public:
         recordPolished(inputs,kept);
     }
     template<class Inputs> void recordPolished(Inputs& inputs,bool kept) {
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        MaterialTiming::Span directoryClock(matTiming_,MaterialTiming::Program);
+#endif
         const auto& ps=inputs.shader();
         std::lock_guard guard(guard_);
         if(programs_.find(ps.Get())) {
@@ -1244,6 +1289,9 @@ public:
 #endif
         if(!visited_) quality_=textureQuality.load(std::memory_order_relaxed);
         ++visited_;
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        MaterialTiming::Span directoryClock(matTiming_,MaterialTiming::Program);
+#endif
         const auto& ps=inputs.shader();
         std::shared_ptr<PixelProgram> program,opaque;
         {
@@ -1272,6 +1320,10 @@ public:
         if(intervalLimit_ && (!surface || !overlay || program->cubes)) return;
         if(!surface && program->colorOnly) return;
         const bool refractive=opaque && !opaque->needsDiffuse && sceneReader(c,*opaque,inputs);
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        if(refractive)matTiming_.refractive=true;
+        directoryClock.finish();
+#endif
         if(refractive) program=std::move(opaque);
         ++matched_;
         if(program->needsDiffuse) {
@@ -1280,10 +1332,19 @@ public:
             const unsigned why=program->refusal<refusals?program->refusal:0;
             ++simpleWhy_[overlay && (why==Accepted || why==SceneDepth) ? Blended : why];
         }
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        MaterialTiming::Span allocationClock(matTiming_,MaterialTiming::Alloc);
+#endif
         auto data=std::make_shared<Material>();
         data->program=program;
         data->refractive=refractive;
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+        allocationClock.finish();
+#endif
         auto captureConstants=[&](auto& bindings) {
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+            MaterialTiming::Span constantsClock(matTiming_,MaterialTiming::Constants,program->constants!=0);
+#endif
             const auto& newer=bindings.context(program->constants);
             for(UINT i=0;i<4;++i) if(program->constants&(1u<<i)) {
                 UINT first{},count{};
@@ -1318,13 +1379,29 @@ public:
             // If t13 aliases t14, freeze the light under its primary slot.
             const UINT i=slotIndex==13 ? 14 : slotIndex==14 ? 13 : slotIndex;
             if(program->samplers&(1u<<i)) {
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+                MaterialTiming::Span samplerClock(matTiming_,MaterialTiming::Sampler);
+#endif
                 const auto& sampler=inputs.sampler(i,program->samplers);
                 if(!sampler) return;
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+                samplerClock.next(MaterialTiming::Desc);
+#endif
                 sampler->GetDesc(&data->samplers[i]);
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+                samplerClock.finish();
+#endif
                 if(program->needsDiffuse && D3D11_DECODE_IS_COMPARISON_FILTER(data->samplers[i].Filter)) return;
             }
             if(program->textures&(1u<<i)) {
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+                // Declared before v so the last interval includes its Release.
+                MaterialTiming::Span viewClock(matTiming_,MaterialTiming::View);
+#endif
                 const auto& v=inputs.view(i,program->textures);
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+                viewClock.next(MaterialTiming::Stage);
+#endif
                 if(refractive && i==10 && v && !(program->cubes&Material::reflection)) {
                     Ptr<ID3D11Resource> res;
                     v->GetResource(&res);
@@ -1380,6 +1457,9 @@ public:
 #endif
                 data->textures[i]=(program->cubes&(1u<<i)) ? cube(c,v.Get()) :
                     stage(c,v.Get(),i,program->needsDiffuse,overlay,data->viewLight14,data->viewLight13,surface,refractive);
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+                viewClock.next(MaterialTiming::ViewTail);
+#endif
                 if(!data->textures[i]) {
 #ifdef GW2VR_EYE_AUDIT
                     if(surface) ++audit_.lost[i];
@@ -1554,6 +1634,9 @@ public:
         // duration to finish. Never wait solely for an optional delta.
         blocks_.resolveDeltas(c);
     }
+#ifdef GW2VR_TEST_INPUT_BATCH
+    bool readbackReady() const noexcept {return !busy_;}
+#endif
     // An event can finish slightly before a staging texture is mappable.
     // The primary scene can continue at a subsequent host callback.
     // Never touch a successful map, failed resource or keyed view.

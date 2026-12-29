@@ -8,6 +8,15 @@
 #ifdef GW2VR_TEST_MAT_CACHE
 #include "MatCache.h"
 #endif
+#ifdef GW2VR_TEST_WORLD_SPLIT
+#include "WorldSplit.h"
+#endif
+#ifdef GW2VR_TEST_INPUT_BATCH
+#include "InputBatch.h"
+#endif
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+#include "MaterialTiming.h"
+#endif
 #ifdef GW2VR_TEST_HUD_SCAN
 #include "HudScanTrial.h"
 #endif
@@ -64,6 +73,15 @@ inline void close() noexcept {
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.arm(false);
 #endif
+#ifdef GW2VR_TEST_WORLD_SPLIT
+    worldSplit.arm(false);
+#endif
+#ifdef GW2VR_TEST_INPUT_BATCH
+    inputBatch.arm(false);
+#endif
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+    materialTiming.arm(false);
+#endif
 #ifdef GW2VR_TEST_HUD_SCAN
     hudScan.arm(false);
 #endif
@@ -118,6 +136,15 @@ inline bool begin() noexcept {
     actorProbe=marker("actors");
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.arm(marker("matcache"),marker("matsplit"),marker("matverify"));
+#endif
+#ifdef GW2VR_TEST_WORLD_SPLIT
+    worldSplit.arm(marker("spliteye") ? 2u : marker("splitstage") ? 1u : 0u);
+#endif
+#ifdef GW2VR_TEST_INPUT_BATCH
+    inputBatch.arm(marker("inputbatch"));
+#endif
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+    materialTiming.arm(marker("mattime"));
 #endif
 #ifdef GW2VR_TEST_HUD_SCAN
     hudScan.arm(marker("hudscan"),marker("hudsplit"),marker("hudverify"));
@@ -206,6 +233,15 @@ inline bool begin() noexcept {
     intake.header(stream);
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.header(stream);
+#endif
+#ifdef GW2VR_TEST_WORLD_SPLIT
+    worldSplit.header(stream);
+#endif
+#ifdef GW2VR_TEST_INPUT_BATCH
+    inputBatch.header(stream);
+#endif
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+    materialTiming.header(stream);
 #endif
 #ifdef GW2VR_TEST_HUD_SCAN
     hudScan.header(stream);
@@ -304,6 +340,15 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     intake.record(stream);
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.record(stream);
+#endif
+#ifdef GW2VR_TEST_WORLD_SPLIT
+    worldSplit.record(stream);
+#endif
+#ifdef GW2VR_TEST_INPUT_BATCH
+    inputBatch.record(stream);
+#endif
+#ifdef GW2VR_TEST_MATERIAL_TIMING
+    materialTiming.record(stream);
 #endif
 #ifdef GW2VR_TEST_HUD_SCAN
     hudScan.record(stream);

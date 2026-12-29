@@ -1,0 +1,57 @@
+from unittest import TestCase, main
+
+from DriverCost import analyze
+
+
+def fixture():
+    rows = []
+    for i in range(81):
+        r = dict(s=i/80, submit=100+12.5*i, stage=0, projected=1, geometry=1,
+                 failed=0, thread=1, sfMode=2, pcDropped=0, pcPosts=i,
+                 sfPairs=i, sfCalls=2*i, sfMarks=34*i, sfGuard=0, sfUs=3000*i,
+                 pcMapInputsUs=600*i, pcGatherUs=400*i, pcMapImagesUs=150*i,
+                 pcHudLabelsUs=640*i, prPeriods=i, prSubmitUs=7000*i,
+                 prTotalUs=26000*i, prFlightUs=18000*i, prIdleUs=1000*i)
+        for family in ("New", "Again"):
+            n = i if family == "New" else 0
+            for field, k in zip(("N", "PrepareUs", "LeftUs", "RightUs", "FlushUs"),
+                                (1, 1800, 3100, 1800, 300)):
+                r["pi"+family+field] = k*n
+        for k in ("Fused", "Rows", "Skipped", "Busy", "Retries", "Cancelled"):
+            r["ib"+k] = 0
+        rows.append(r)
+    return rows
+
+
+class TestDriverCost(TestCase):
+    def test_compare(self):
+        out = analyze(fixture(), 0, 1)
+        for k, v in dict(mode=2, submitted=80, calls=2, marks=34, inputMs=1, flushMs=3,
+                         SubmitMs=7, FlightMs=18, NewLeft=3.1, AgainLeft=0).items():
+            self.assertAlmostEqual(out[k], v, msg=k)
+
+    def test_reject(self):
+        for k, v in (("sfMode", 0), ("stage", 1), ("sfUs", 0), ("sfMarks", 0),
+                     ("failed", 1), ("thread", 0), ("submit", 0), ("sfCalls", 9000),
+                     ("piAgainLeftUs", 12), ("pcDropped", 1), ("sfGuard", 100),
+                     ("prIdleUs", float("nan"))):
+            rows = fixture()
+            rows[79][k] = v
+            with self.assertRaises(ValueError, msg=k):
+                analyze(rows, 0, 1)
+
+    def test_require_full_interval_and_control(self):
+        rows = fixture()
+        with self.assertRaises(ValueError):
+            analyze(rows[:60], 0, 1)
+        for row in rows:
+            row["sfMode"] = 0
+        with self.assertRaises(ValueError):
+            analyze(rows, 0, 1)
+        for row in rows:
+            row["sfCalls"] = row["sfMarks"]
+        self.assertEqual(analyze(rows, 0, 1)["calls"], 34)
+
+
+if __name__ == "__main__":
+    main()

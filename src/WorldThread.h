@@ -597,6 +597,10 @@ private:
         pair.held=!live;pair.started=now;pair.heading=false;
         if(live)gpu.start(ctx,q.info.generation,budget.revision(),adaptive?tick:0);
         StereoGpuTime::split(ctx);
+#ifdef GW2VR_TEST_WORLD_SPLIT
+        gpu.beginSplitSample(q.info.generation,live && q.prepare && q.geometry &&
+            lab::ownLoad && !lab::failed && !lab::discard && q.periodMs>=4 && q.periodMs<=25,ease_);
+#endif
 #ifdef GW2VR_MOTION_AUDIT
         audit::issuing[audit::PairIssue::Images]=CameraTrack::now();
 #endif
@@ -615,6 +619,9 @@ private:
             audit::issuing[audit::PairIssue::Left+i]=CameraTrack::now();
 #endif
         }
+#ifdef GW2VR_TEST_WORLD_SPLIT
+        StereoGpuTime::endSplitSample();
+#endif
         StereoGpuTime::split(nullptr);
         if(live)gpu.finish(ctx);
         pair.seat=eyes.seat();
