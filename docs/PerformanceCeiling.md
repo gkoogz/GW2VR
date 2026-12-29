@@ -79,3 +79,35 @@ One hardware run used 864 draws per eye and 540,000 source vertices. Times are m
 | Same copies, refresh all | 0.096 | 2.077 |
 
 Paired submission saved CPU work in this fixture. Even the best case barely changed GPU time. Copying into the lighting inputs lost the gain. A viable successor needs array-aware downstream stages and timing on real material programs before the added memory or shader work is justified. The live renderer continues to use independent eye draws. See [resident updates](ResidentUpdates.md) for the complementary experiment with real scene traffic.
+
+## Skipping hidden pixels during the final warp
+
+**Test only.** `EyeWarpTests --cover-warp` and `--cover` compare the full
+screen against a 64-band cover of two synthetic, asymmetric lens outlines.
+The fixture retains the complete source and spread passes. It clears the
+output to black and the optional name depth to invalid before drawing the
+bands. With ordinary turns, broad translations, glass, a size change and
+the depth attachment toggled, all 762,344 software and 21,874,436 hardware
+visible samples matched. It checked another 138,476 and 4,140,928 hidden
+samples for stale output.
+
+`EyeWarpTests --cover-cost` times the final warp for a pair of 1821-square
+eyes, including the clears and bindings. Each run interleaves 32 samples
+per arm in ABBA BAAB order. These are the medians of three run medians on
+the RX 7900 XT, in milliseconds per displayed pair.
+
+| View | Full | Covered |
+|---|---:|---:|
+| Stationary | 0.245 | 0.243 |
+| Small turn and translation | 0.455 | 0.470 |
+| Large turn and translation | 0.856 | 0.814 |
+
+The roughly 16% reduction in pixels does not pay consistently. Keep this
+out of the player. A real runtime might have different or absent masks.
+Even a successful display test would not justify the same cut in the scene
+worker. The warp searches along a depth-dependent line in the older view.
+Near surfaces can bring a hidden corner back into view, and even a sky
+pixel can supply colour after the ray passes behind a near edge. For a
+future display experiment, mask only after resolving the actual submitted
+view, retain the full orientation-only retry and check the runtime's late
+reprojection at long display intervals.

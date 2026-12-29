@@ -1,5 +1,8 @@
 #pragma once
 #include "EyeResolution.h"
+#ifdef GW2VR_WARP_COVER_TRIAL
+#include "WarpCover.h"
+#endif
 #include "View.h"
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -46,6 +49,9 @@ public:
     // shows a name through them.
     bool draw(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,const Eye& fresh,const Picture&,
               ID3D11RenderTargetView* reached=nullptr) noexcept;
+#ifdef GW2VR_WARP_COVER_TRIAL
+    WarpCover::Draw displayTrial{};
+#endif
 private:
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
     void pass(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,ID3D11PixelShader*,

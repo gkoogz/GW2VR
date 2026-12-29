@@ -310,10 +310,26 @@ void EyeWarp::pass(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     c->OMSetBlendState(nullptr,nullptr,~0u);c->OMSetDepthStencilState(nullptr,0);
     c->RSSetViewports(1,&vp);c->RSSetState(raster_.Get());
     c->IASetInputLayout(nullptr);c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
-    c->VSSetShader(vs_.Get(),nullptr,0);c->GSSetShader(nullptr,nullptr,0);
+    auto* vertex=vs_.Get();
+#ifdef GW2VR_WARP_COVER_TRIAL
+    const auto cover=ps==warp_.Get()?displayTrial:WarpCover::Draw{};
+    if(cover)vertex=cover.program;
+#endif
+    c->VSSetShader(vertex,nullptr,0);c->GSSetShader(nullptr,nullptr,0);
     c->HSSetShader(nullptr,nullptr,0);c->DSSetShader(nullptr,nullptr,0);
     c->PSSetShader(ps,nullptr,0);c->PSSetConstantBuffers(0,1,params_.GetAddressOf());
-    c->Draw(3,0);
+#ifdef GW2VR_WARP_COVER_TRIAL
+    if(cover) {
+        constexpr float black[]{0,0,0,1},outside[]{-1,-1,-1,-1};
+        c->ClearRenderTargetView(rt,black);
+        if(second)c->ClearRenderTargetView(second,outside);
+        c->VSSetConstantBuffers(0,1,&cover.rectangles);
+        c->Draw(cover.vertices,0);
+        ID3D11Buffer* unbind=nullptr;
+        c->VSSetConstantBuffers(0,1,&unbind);
+    } else
+#endif
+        c->Draw(3,0);
     ID3D11ShaderResourceView* empty[4]{};
     c->PSSetShaderResources(0,4,empty);
     c->OMSetRenderTargets(0,nullptr,nullptr);

@@ -180,8 +180,12 @@ int cost(bool software,bool orbit,bool extreme) {
     show("Keep the depth without water",extra);show("Move picture and the depth without water",wet);
     return 0;
 }
+#include "WarpCoverFixture.h"
 }
 int main(int argc,char** argv) try {
+    if(argc==2 && !std::strcmp(argv[1],"--cover-warp"))return coverTest(true,false);
+    if(argc==2 && !std::strcmp(argv[1],"--cover"))return coverTest(false,false);
+    if(argc==2 && !std::strcmp(argv[1],"--cover-cost"))return coverTest(false,true);
     if(argc>1 && !std::strcmp(argv[1],"--cost"))return cost(argc>2 && !std::strcmp(argv[2],"--warp"),
         argc>2 && !std::strcmp(argv[2],"--orbit"),argc>2 && !std::strcmp(argv[2],"--extreme"));
     if(!vr::test::software(std::min(argc,2),argv))return 77;
