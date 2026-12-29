@@ -1,6 +1,7 @@
 // Offline replay of one neutral measurement. Run inside a recorded series:
 // GainCost --gpu [--plain] 12 0 7      or    GainCost --warp [--plain] 1 0
 // GainCost --compile checks the source variants without creating a device.
+// Add --focus to keep only production, source, split4 and serialMath4.
 // Only the three half-float outputs and only this PS draw are compared.
 // Replays use recorded buffers; they do not time neutral geometry or a pair.
 #include <d3d11.h>
@@ -10,6 +11,7 @@ namespace vr::audit {void probeGain(ID3D11DeviceContext*,const char*);}
 #define GW2VR_TEST_SPARSE_LIGHT // read-only access to the joined HLSL for --compile
 #include "LitStereo.h"
 #include <d3d11shader.h>
+#include "../tools/ShaderCache.h"
 #include <algorithm>
 #include <array>
 #include <cstdio>
@@ -36,8 +38,8 @@ void change(std::string& s,const char* old,const std::string& replacement) {
     s.replace(i,std::strlen(old),replacement);
 }
 
-enum class Variant { Source, Neutral, Slope, Ahead, Batch, Split, SplitBatch };
-constexpr const char* names[]{"production","source","neutral","slope","ahead","batch","split","split4"};
+enum class Variant { Source, Neutral, Slope, Ahead, Batch, Split, SplitBatch, SerialMath4 };
+constexpr const char* names[]{"production","source","neutral","slope","ahead","batch","split","split4","serialMath4"};
 constexpr size_t arms=std::size(names);
 std::string variant(Variant kind) {
     const std::string full=LitStereo::sparseShaderSource();
@@ -48,14 +50,19 @@ std::string variant(Variant kind) {
     // pixel centres, z scaling, perspective divide and integer truncation.
     change(s,"const bool neutral=(flags&512u)==0;","const bool neutral=true;");
     change(s,"if((flags&512u)==0 && count>=8)","if(count>=8)");
-    change(s,"float3 r=sourceToEye(at,depth*zFar);",R"(
+    // serialMath4 alters the load and anchor schedule only. Leave both
+    // original projection and distance expressions in the generated source.
+    if(kind!=Variant::SerialMath4) {
+        change(s,"float3 r=sourceToEye(at,depth*zFar);",R"(
         float2 neutralSlope=((float2(at)+.5)/sourceSize*float2(2,-2)+float2(-1,1))*lens;
         float3 r=float3(neutralSlope,-1)*(depth*zFar);)");
-    // gameDistance uses the opposite Y convention. Length squares Y.
-    if(kind!=Variant::Neutral)
-        change(s,"gameDistance(at,depth)","(length(float3(neutralSlope,1))*depth*zFar)");
+        // gameDistance uses the opposite Y convention. Length squares Y.
+        if(kind!=Variant::Neutral)
+            change(s,"gameDistance(at,depth)","(length(float3(neutralSlope,1))*depth*zFar)");
+    }
 
-    if(kind==Variant::Split || kind==Variant::SplitBatch) {
+    const bool split4=kind==Variant::SplitBatch || kind==Variant::SerialMath4;
+    if(kind==Variant::Split || split4) {
         // Four light anchors are accumulated independently of exposure,
         // in original order. Repeat only their visibility tests, outside
         // the 64-iteration loop, to shorten the lifetime of light registers.
@@ -99,7 +106,7 @@ std::string variant(Variant kind) {
         aheadMixed=mixedTexel(aheadAt);)");
         change(s,"|| mixedTexel(at)) continue;","|| excluded) continue;");
     }
-    if(kind==Variant::Batch || kind==Variant::SplitBatch) {
+    if(kind==Variant::Batch || split4) {
         // Groups of four stay in one eight-pixel row. Load four depth
         // and mix values together, but never reassociate a running sum.
         s.replace(loop,after-loop,R"(
@@ -126,13 +133,16 @@ std::string variant(Variant kind) {
     return full.substr(0,begin)+s+full.substr(end);
 }
 
-using Programs=std::array<ComPtr<ID3D11PixelShader>,arms>;
-Programs compile(ID3D11Device* device) {
-    Programs shaders;
+struct Program {const char* label;ComPtr<ID3D11PixelShader> ps;};
+using Programs=std::vector<Program>;
+Programs compile(ID3D11Device* device,bool focus) {
+    Programs shaders{{names[0],{}}}; // actual production PS, filled by inspect()
     for(size_t k=1;k<arms;++k) {
-        const auto src=variant(static_cast<Variant>(k-1));
+        const auto kind=static_cast<Variant>(k-1);
+        if(focus && kind!=Variant::Source && kind!=Variant::SplitBatch && kind!=Variant::SerialMath4)continue;
+        const auto src=variant(kind);
         ComPtr<ID3DBlob> code,error;
-        if(FAILED(D3DCompile(src.data(),src.size(),"LitStereo",nullptr,nullptr,"measureGain","ps_5_0",
+        if(FAILED(vr::cache::exact(src.data(),src.size(),"LitStereo",nullptr,nullptr,"measureGain","ps_5_0",
                 D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error)))
             throw std::runtime_error(error?static_cast<const char*>(error->GetBufferPointer()):"compile gain");
         ComPtr<ID3D11ShaderReflection> info;
@@ -142,7 +152,8 @@ Programs compile(ID3D11Device* device) {
         require(desc.OutputParameters==3,"expected three gain outputs");
         std::fprintf(stderr,"%s: %u instruction slots, %u temporary registers, %u texture loads\n",
             names[k],desc.InstructionCount,desc.TempRegisterCount,desc.TextureLoadInstructions);
-        if(device)check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shaders[k]),"gain PS");
+        shaders.push_back({names[k],{}});
+        if(device)check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shaders.back().ps),"gain PS");
     }
     return shaders;
 }
@@ -195,8 +206,8 @@ struct Pilot {
             ctx->PSGetShaderResources(slot,1,&input);
             require(input!=nullptr,"missing source, depth, mixed visibility or lighting inputs");
         }
-        ctx->PSGetShader(&shaders[0],nullptr,nullptr);
-        require(shaders[0]!=nullptr,"missing production gain PS");
+        ctx->PSGetShader(&shaders[0].ps,nullptr,nullptr);
+        require(shaders[0].ps!=nullptr,"missing production gain PS");
         ctx->OMGetRenderTargets(3,targets,nullptr);
         for(int i=0;i<3;++i)rt[i].Attach(targets[i]);
         for(int i=0;i<3;++i) {
@@ -214,7 +225,7 @@ struct Pilot {
         }
     }
     void draw(size_t k) {
-        ctx->PSSetShader(shaders[k].Get(),nullptr,0);
+        ctx->PSSetShader(shaders[k].ps.Get(),nullptr,0);
         ctx->Draw(3,0);
     }
     Words read(size_t k) {
@@ -254,14 +265,15 @@ struct Pilot {
         unsigned active=0;
         for(size_t j=3;j<baseline[0].size();j+=4)if(baseline[0][j]&0x7fff)++active;
         require(active>0,"no valid gain receivers");
+        const size_t used=shaders.size();
         unsigned differences[arms][3]{};
-        for(size_t k=1;k<arms;++k) {
+        for(size_t k=1;k<used;++k) {
             const auto result=read(k);
             for(int field=0;field<3;++field)for(size_t j=0;j<baseline[field].size();++j) {
                 if(baseline[field][j]==result[field][j])continue;
                 if(!differences[k][field]++)std::fprintf(stderr,
                     "pose %u %s first difference: field %d (%zu,%zu).%zu %04x vs %04x\n",
-                    pose,names[k],field,(j/4)%width,(j/4)/width,j%4,
+                    pose,shaders[k].label,field,(j/4)%width,(j/4)/width,j%4,
                     unsigned(baseline[field][j]),unsigned(result[field][j]));
                 failed=true;
             }
@@ -272,21 +284,21 @@ struct Pilot {
             D3D11_QUERY_DESC d{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
             check(dev->CreateQuery(&d,&interval),"gain disjoint query");
             d.Query=D3D11_QUERY_TIMESTAMP;
-            for(auto& q:stamp)check(dev->CreateQuery(&d,&q),"gain timestamp");
-            for(int n=0;n<2;++n)for(size_t k=0;k<arms;++k)draw(k);
+            for(size_t k=0;k<=used;++k)check(dev->CreateQuery(&d,&stamp[k]),"gain timestamp");
+            for(int n=0;n<2;++n)for(size_t k=0;k<used;++k)draw(k);
             for(unsigned r=0,retry=0;r<rounds;) {
                 std::array<size_t,arms> order{};
-                for(size_t k=0;k<arms;++k)order[k]=(((r&1)?arms-1-k:k)+r/2)%arms;
+                for(size_t k=0;k<used;++k)order[k]=(((r&1)?used-1-k:k)+r/2)%used;
                 ctx->Begin(interval.Get());
                 ctx->End(stamp[0].Get());
-                for(size_t k=0;k<arms;++k){draw(order[k]);ctx->End(stamp[k+1].Get());}
+                for(size_t k=0;k<used;++k){draw(order[k]);ctx->End(stamp[k+1].Get());}
                 ctx->End(interval.Get());
                 const auto window=wait<D3D11_QUERY_DATA_TIMESTAMP_DISJOINT>(interval.Get());
                 if(window.Disjoint || !window.Frequency) {
                     require(++retry<4,"repeated disjoint timestamps");continue;
                 }
                 auto t=wait<UINT64>(stamp[0].Get());
-                for(size_t k=0;k<arms;++k) {
+                for(size_t k=0;k<used;++k) {
                     const auto next=wait<UINT64>(stamp[k+1].Get());
                     require(next>=t,"gain timestamp reversed");
                     times[order[k]].push_back(double(next-t)*1.e6/double(window.Frequency));
@@ -295,11 +307,11 @@ struct Pilot {
                 ++r;
             }
         }
-        ctx->PSSetShader(shaders[0].Get(),nullptr,0); // original draw immediately follows
-        for(size_t k=0;k<arms;++k) {
+        ctx->PSSetShader(shaders[0].ps.Get(),nullptr,0); // original draw immediately follows
+        for(size_t k=0;k<used;++k) {
             auto& t=times[k];
             std::sort(t.begin(),t.end());
-            std::printf("%u,%s,%u,%u,%u,%u,%u,%u,%zu,",pose,names[k],width,height,active,
+            std::printf("%u,%s,%u,%u,%u,%u,%u,%u,%zu,",pose,shaders[k].label,width,height,active,
                 differences[k][0],differences[k][1],differences[k][2],t.size());
             if(t.empty())std::puts(",");
             else std::printf("%.4f,%.4f\n",(t[(t.size()-1)/2]+t[t.size()/2])*.5,t[(t.size()*9+9)/10-1]);
@@ -412,19 +424,28 @@ void vr::audit::probeGain(ID3D11DeviceContext* ctx,const char* source) {
     current->run();
 }
 int main(int argc,char** argv) try {
-    if(argc==2 && !std::strcmp(argv[1],"--compile")) {compile(nullptr);return 0;}
-    const bool hardware=argc>1 && !std::strcmp(argv[1],"--gpu");
-    const bool plain=argc>2 && !std::strcmp(argv[2],"--plain");
-    const int start=plain?3:2;
-    require(argc>start+1 && (hardware || !std::strcmp(argv[1],"--warp")),
-        "Usage: GainCost --compile | --gpu|--warp [--plain] rounds pose [pose ...]");
+    int start=1;
+    bool hardware=false,warp=false,compileOnly=false,plain=false,focus=false;
+    for(;start<argc;++start) {
+        const auto arg=argv[start];
+        if(!std::strcmp(arg,"--focus"))focus=true;
+        else if(!std::strcmp(arg,"--plain"))plain=true;
+        else if(!std::strcmp(arg,"--compile"))compileOnly=true;
+        else if(!std::strcmp(arg,"--gpu"))hardware=true;
+        else if(!std::strcmp(arg,"--warp"))warp=true;
+        else break;
+    }
+    require(int(hardware)+int(warp)+int(compileOnly)==1 &&
+            (compileOnly?(!plain && argc==start):argc>start+1),
+        "Usage: GainCost [--focus] (--compile | --gpu|--warp [--plain] rounds pose [pose ...])");
+    if(compileOnly) {compile(nullptr,focus);return 0;}
     const auto rounds=std::stoul(argv[start]);
-    require(rounds && rounds<=100,"invalid number of rounds");
+    require(rounds && rounds<=1000,"invalid number of rounds");
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> ctx;
     check(D3D11CreateDevice(nullptr,hardware?D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,nullptr,0,
         nullptr,0,D3D11_SDK_VERSION,&dev,nullptr,&ctx),"gain device");
-    const auto shaders=compile(dev.Get());
+    const auto shaders=compile(dev.Get(),focus);
     std::puts("pose,variant,grid_w,grid_h,active,gain_words_changed,ambient_words_changed,surface_words_changed,rounds,median_us,p90_us");
     bool failed=false;
     for(int i=start+1;i<argc;++i) {

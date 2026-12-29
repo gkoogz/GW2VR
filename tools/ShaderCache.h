@@ -105,7 +105,8 @@ inline std::string compilerFile() {
     return fingerprint({std::istreambuf_iterator<char>(f),{}});
 }
 inline HRESULT compile(LPCVOID data,SIZE_T size,LPCSTR name,const D3D_SHADER_MACRO* defines,ID3DInclude* include,
-                       LPCSTR entry,LPCSTR target,UINT flags,UINT effects,ID3DBlob** code,ID3DBlob** errors) {
+                       LPCSTR entry,LPCSTR target,UINT flags,UINT effects,ID3DBlob** code,ID3DBlob** errors,
+                       bool fullSource=false) {
     const char* folder=std::getenv("GW2VR_SHADER_CACHE");
     std::filesystem::path at;
     if(folder && *folder && !include) {
@@ -114,8 +115,9 @@ inline HRESULT compile(LPCVOID data,SIZE_T size,LPCSTR name,const D3D_SHADER_MAC
         if(!compiler.empty() && SUCCEEDED(D3DPreprocess(data,size,name,defines,nullptr,&text,&bad))) {
             std::string source(static_cast<const char*>(text->GetBufferPointer()),text->GetBufferSize());
             while(!source.empty() && !source.back()) source.pop_back();
-            const auto key=fingerprint("1\n"+compiler+"\n"+target+"\n"+entry+"\n"+std::to_string(flags)+","+std::to_string(effects)+"\n"+
-                                       reachable(plain(source),entry));
+            const auto key=fingerprint((fullSource?"all\n":"1\n")+compiler+"\n"+target+"\n"+entry+"\n"+
+                                       std::to_string(flags)+","+std::to_string(effects)+"\n"+
+                                       (fullSource?source:reachable(plain(source),entry)));
             if(!key.empty()) at=std::filesystem::path(folder)/(key+".dxbc");
         }
         std::error_code e;
@@ -147,5 +149,11 @@ inline HRESULT compile(LPCVOID data,SIZE_T size,LPCSTR name,const D3D_SHADER_MAC
         if(!written || e) std::filesystem::remove(aside,e);
     }
     return hr;
+}
+// Standalone comparisons deliberately vary shader branches and attributes.
+// Cache only byte-identical preprocessed inputs within this compiler build.
+inline HRESULT exact(LPCVOID data,SIZE_T size,LPCSTR name,const D3D_SHADER_MACRO* defines,ID3DInclude* include,
+                     LPCSTR entry,LPCSTR target,UINT flags,UINT effects,ID3DBlob** code,ID3DBlob** errors) {
+    return compile(data,size,name,defines,include,entry,target,flags,effects,code,errors,true);
 }
 }
