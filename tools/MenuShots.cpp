@@ -1,6 +1,7 @@
 // Draws every page of the menu, the icon, the quick menu and the small
 // performance display into PNG files. Software graphics only.
 #include "VrMenu.h"
+#include "host/MenuFonts.h"
 #include "panes/InputThread.h"
 #include "imgui.h"
 #include "imgui_internal.h"
@@ -182,7 +183,8 @@ ImGuiWindow* find(const char* name) {
 } // namespace
 
 int wmain(int argc,wchar_t** argv) try {
-    if(argc<2) return 2;
+    const bool displays=argc==3 && std::wcscmp(argv[2],L"--displays")==0;
+    if(argc!=2 && !displays) return 2;
     const std::filesystem::path out=argv[1];
     std::filesystem::create_directories(out);
     Canvas canvas;
@@ -192,8 +194,14 @@ int wmain(int argc,wchar_t** argv) try {
         ImGui::CreateContext();
         auto& io=ImGui::GetIO();
         io.IniFilename=nullptr;io.DisplaySize={1000,1000};
-        const char* face="C:\\Windows\\Fonts\\segoeui.ttf";
-        if(large && std::filesystem::exists(face)) io.Fonts->AddFontFromFileTTF(face,19);
+        wchar_t windows[MAX_PATH]{};
+        const UINT length=GetWindowsDirectoryW(windows,MAX_PATH);
+        const auto file=length && length<MAX_PATH ?
+            std::filesystem::path(windows)/"Fonts"/"segoeui.ttf":std::filesystem::path{};
+        const std::string face=std::filesystem::is_regular_file(file)?file.u8string():std::string{};
+        gw2vr::host::MenuFonts fonts;
+        if(displays)fonts.prepare(*io.Fonts,face.empty()?nullptr:face.c_str());
+        else if(large && !face.empty())io.Fonts->AddFontFromFileTTF(face.c_str(),19);
         canvas.atlas();
         const std::wstring suffix=large?L"-large":L"";
         const auto shoot=[&](Scene& x,const std::wstring& name,const char* only,unsigned zoom,bool bar=true) {
@@ -240,6 +248,29 @@ int wmain(int argc,wchar_t** argv) try {
             if(before) before();
             shoot(x,name,"GW2 VR",1,false);
         };
+        if(displays) {
+            // Select the production fonts and visit the pages as the same
+            // open menu moves between monitors and client shapes.
+            struct Display {unsigned w,h,dpi;};
+            for(const Display d:std::initializer_list<Display>{{1920,1080,96},{1082,1080,144},
+                    {1442,1440,120},{3840,2160,96},{2162,2160,192},{2162,2160,288}}) {
+                io.DisplaySize={float(d.w),float(d.h)};
+                io.FontDefault=fonts.select(d.w,d.h,d.dpi);
+                const auto prefix=std::to_wstring(d.w)+L"x"+std::to_wstring(d.h)+L"-"+std::to_wstring(d.dpi);
+                const auto prepare=[&](Scene& x){
+                    playing(x);
+                    x.s.mode=unsigned(Mode::Fixed);x.s.cameraOrigin=0;
+                    x.v.title="True VR Fixed is on";x.v.running=int(Mode::Fixed);
+                    x.s.hudAspect=d.w==d.h+2 ? ClientAspect::square : 1u;
+                    x.v.aspectState=ClientAspect::State::Applied;
+                    x.v.clientWidth=d.w;x.v.clientHeight=d.h;
+                };
+                page("Interface",prefix+L"-interface",prepare);
+                page("Picture",prefix+L"-picture",prepare);
+            }
+            ImGui::DestroyContext();
+            break;
+        }
         const auto unfold=[](const char* header) {
             auto* w=find("GW2 VR");
             const auto id=ImHashStr(header,0,ImHashStr("Advanced",0,ImHashStr("##Tabs",0,w->ID)));

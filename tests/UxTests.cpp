@@ -2,6 +2,7 @@
 // start, headset watch, performance numbers, and the menu itself driven
 // through a private ImGui context.
 #include "AutoStart.h"
+#include "host/MenuFonts.h"
 #include "FlatNotice.h"
 #include "GamePhase.h"
 #include "HeadsetWatch.h"
@@ -54,6 +55,16 @@ void icon() {
         }
     const std::string ini="[Window][Debug##Default]\nPos=60,60\nSize=400,400\nCollapsed=0\n\n"
         "[Window][QuickAccess]\nPos=0,33\nSize=38,38\nCollapsed=0\n\n[Window][Other]\nPos=5,6\nSize=7,8\n";
+    GameDpi game;
+    require(game.scale(192)==1.f,"Missing game option doubled the bar");
+    game.observe(R"(<OPTION Name="dpiScaling" Registered="True" Type="Bool" Value="true"/>)");
+    for(unsigned dpi:{96u,120u,144u,168u,192u,240u,288u})
+        require(game.scale(dpi)==float(dpi)/96,"Game option did not follow the monitor");
+    game.observe(R"(<OPTION Name="dpiScaling" Value="false")");
+    game.observe(R"(<OPTION Name="dpiScaling"/><OPTION Name="another" Value="false"/>)");
+    require(game.scale(192)==2.f,"Unrelated or incomplete option changed the bar");
+    game.observe(R"(<OPTION Name="dpiScaling" Value="false"/>)");
+    require(game.scale(192)==1.f,"Disabling DPI in GW2 did not restore the bar");
     const auto r=iniWindow(ini,"QuickAccess");
     require(r.x==0 && r.y==33 && r.w==38 && r.h==38,"Reading the other bar's place");
     require(!iniWindow(ini,"Missing") && !iniWindow("[Window][QuickAccess]\n\n[Window][Other]\nPos=5,6\nSize=7,8\n","QuickAccess"),
@@ -377,12 +388,24 @@ struct Desk {
     bool open=true;
     IconRect iconAt{0,33,38,38};
     bool quick{},floating{};
-    Desk() {
+    gw2vr::host::MenuFonts fonts;
+    Desk(bool standalone=false) {
         ImGui::CreateContext();
         auto& io=ImGui::GetIO();
         io.IniFilename=nullptr;io.DisplaySize={1920,1080};io.DeltaTime=1.f/60;
+        if(standalone) {
+            wchar_t windows[MAX_PATH]{};
+            const auto len=GetWindowsDirectoryW(windows,MAX_PATH);
+            require(len && len<MAX_PATH,"Windows font directory");
+            const auto font=std::filesystem::path(windows)/"Fonts"/"segoeui.ttf";
+            fonts.prepare(*io.Fonts,std::filesystem::exists(font)?font.u8string().c_str():nullptr);
+        }
         unsigned char* p;int w,h;
         io.Fonts->GetTexDataAsRGBA32(&p,&w,&h);
+        if(standalone) {
+            std::printf("Windows font atlas %dx%d\n",w,h);
+            require(p && w>0 && h>0 && w<=4096 && h<=4096,"Menu fonts exceeded the atlas");
+        }
         v.title="Ready";
         for(int i=0;i<3;++i) frame();
     }
@@ -512,8 +535,8 @@ void experimentMenu() {
             !d.s.sceneryPace && !d.s.sceneryLighting,"Reset left some experiments on");
     require(d.s.sceneryMiB==1024 && d.s.smoothMotion && d.s.renderScale==.85f,"Reset changed picture settings");
 }
-void menuBounds() {
-    Desk d;
+void menuBounds(bool standalone=false) {
+    Desk d(standalone);
     d.v.busy=d.v.served=d.v.state.projected=d.v.state.passthrough=true;
     d.v.running=1;d.v.title="True VR Orbit is on";
     d.v.perf={true,true,true,true,77,80,23,58,14.7f,12.5f,173,1848,3072,PerfView::Hint::Heavy};
@@ -521,10 +544,30 @@ void menuBounds() {
     d.v.altTab=pane::AltTab::GameReads;
     auto* root=ImGui::FindWindowByName("GW2 VR");
     auto& io=ImGui::GetIO();
-    for(const auto screen:{ImVec2{1920,1080},ImVec2{1366,768},ImVec2{1280,720},ImVec2{1024,768}}){
+    d.s.hudAspect=ClientAspect::square;
+    for(const auto screen:{ImVec2{1920,1080},ImVec2{1440,1080},ImVec2{1082,1080},
+                           ImVec2{2560,1440},ImVec2{1442,1440},ImVec2{3840,2160},
+                           ImVec2{2880,2160},ImVec2{2162,2160},ImVec2{1366,768},
+                           ImVec2{1280,720},ImVec2{1024,768}}){
         io.DisplaySize=screen;
-        for(float scale:{1.f,1.5f,2.f}){
-            io.FontGlobalScale=scale;
+        for(float scale:{1.f,1.25f,1.5f,1.75f,2.f,2.5f,3.f}){
+            if(screen.y<2160 && scale>2.f)continue;
+            if(standalone) {
+                io.FontDefault=d.fonts.select(unsigned(screen.x),unsigned(screen.y),unsigned(96*scale));
+                if(d.fonts.normal.back())
+                    require(io.FontDefault->FontSize>=17.f && (screen.y<2160 || io.FontDefault->FontSize>=26.f),
+                            "4K font still at desktop minimum");
+                d.quick=true;
+                for(float x:{0.f,screen.x-38})for(float y:{0.f,screen.y-38}) {
+                    d.iconAt={x,y,38,38};
+                    d.v.countdown=x>0?0.f:2.f;
+                    d.frame();d.frame();d.frame();
+                    auto* q=ImGui::FindWindowByName("##GW2VRQuick");
+                    require(q && q->Active && q->Pos.x>=0 && q->Pos.y>=0 && q->Pos.x+q->Size.x<=screen.x &&
+                        q->Pos.y+q->Size.y<=screen.y && q->ScrollMax.x<=2,"Quick menu clipped at a corner");
+                }
+                d.v.countdown=0;d.quick=false;
+            } else io.FontGlobalScale=scale;
             ImGui::SetWindowPos(root,{screen.x-24,screen.y-28});
             float footer=-1;
             for(const auto name:{"Start","Picture","Interface","Mouse","Keys","Advanced"}){
@@ -601,6 +644,11 @@ void menu() {
     require(d.click("GW2 VR",{"##Tabs","Start","Stop VR"}).stop && d.click("GW2 VR",{"##Tabs","Start","Recenter"}).recenter,"Running VR");
     d.v.busy=false;
     d.tab("Picture");
+    d.s.mode=2;d.v.running=-1;d.frame();
+    d.click("GW2 VR",{"##Tabs","Picture","Match GW2 zoom"});
+    require(!d.s.fullZoom,"Fixed Mode zoom switch ignored");
+    d.v.running=1;d.frame();
+    require(!d.seen("GW2 VR",{"##Tabs","Picture","Match GW2 zoom"}),"Orbit borrowed the Fixed Mode switch");
     // Every level of Dynamic resolution draws its page with its own note.
     for(unsigned level=0;level<DynamicLevel::count;++level) {
         d.s.adaptiveWorld=level!=0;if(level)d.s.dynamicLevel=level;
@@ -611,11 +659,14 @@ void menu() {
     require(!d.seen("GW2 VR",{"##Tabs","Interface","Show add-on windows"}),"The removed switch is still present");
     d.v.running=1;d.s.mode=0;d.frame();
     d.click("GW2 VR",{"##Tabs","Interface","TrueVR","HUD curvature","##value"});
+    require(d.seen("GW2 VR",{"##Tabs","Interface","TrueVR","Aspect ratio","##value"}),"Missing game aspect choice");
+    d.s.hudAspect=ClientAspect::square;
     const float curve=d.s.hudCurve;
     require(curve!=HudPlacement::defaultCurve && !d.s.depthLayout.curve,"Editing the live Orbit HUD affected Depth");
     d.v.running=0;d.s.mode=2;d.frame();
     d.click("GW2 VR",{"##Tabs","Interface","Show the game HUD"});
-    require(!d.s.hud && d.s.gameHud,"Theater toggle changed True VR");
+    require(!d.s.hud && d.s.gameHud && d.s.hudAspect==ClientAspect::square,"Theater toggle changed True VR");
+    require(!d.seen("GW2 VR",{"##Tabs","Interface","Depth","Aspect ratio","##value"}),"Theater has a HUD-only control");
     for(const auto label:{"Size","Tilt","Height","Forward / back","HUD curvature","Bulge","Name size"})
         d.click("GW2 VR",{"##Tabs","Interface","Depth",label,"##value"});
     const auto edited=d.s.depthLayout;
@@ -623,7 +674,7 @@ void menu() {
         d.s.hudSize==100 && d.s.hudCurve==curve && d.s.nameSize==100,"Depth controls must remain independent even without the game HUD");
     d.v.running=2;d.frame();
     d.click("GW2 VR",{"##Tabs","Interface","TrueVR","Reset HUD position"});
-    require(d.s.hudCurve==HudPlacement::defaultCurve && d.s.depthLayout.size==edited.size,"Fixed and Orbit must share just their own HUD");
+    require(!d.s.hudAspect && d.s.hudCurve==HudPlacement::defaultCurve && d.s.depthLayout.size==edited.size,"Fixed and Orbit must share just their own HUD");
     d.v.running=-1;d.s.mode=0;d.frame();
     d.click("GW2 VR",{"##Tabs","Interface","Depth","Reset HUD position"});
     require(d.s.depthLayout.size==100 && d.s.depthLayout.down==0 && d.s.depthLayout.curve==0 &&
@@ -785,6 +836,7 @@ int main() {
     sceneryReports();
     experimentMenu();
     menuBounds();
+    menuBounds(true);
     dragNumbers();
     card();
     std::puts("PASS: icon, keys, phase, automatic start, headset watch, numbers and menu.");

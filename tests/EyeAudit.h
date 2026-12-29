@@ -48,6 +48,8 @@ class EyeAudit {
     audit::AvatarTrace torso;
     mutable audit::PassTrace passes_;
     bool passTrace_{},compareHits_{},traceOnly_{},micro_{},uncached_{},cached_{},noAnimation_{};
+    struct Ground {unsigned pair,seq,draws,runs,read,candidates,staged,submitted,ready,refused,lane;};
+    std::vector<Ground> ground_;
     struct LightStep {unsigned pair,eye,seq,action;};
     std::vector<LightStep> lightSteps_;
     struct LightUse {
@@ -132,6 +134,13 @@ private:
         if(pairs.empty()) return;
         FILE* fp=nullptr;
 #ifdef GW2VR_FRAME_AUDIT
+        if(!ground_.empty() && !append(&fp,"ground.tsv") && fp) {
+            std::fprintf(fp,"pair seq draws runs read candidates staged submitted ready refused lane\n");
+            for(auto g:ground_) std::fprintf(fp,"%u %u %u %u %u %u %u %u %u %u %u\n",
+                g.pair,g.seq,g.draws,g.runs,g.read,g.candidates,g.staged,g.submitted,g.ready,g.refused,g.lane);
+            std::fclose(fp);
+        }
+        ground_.clear();
         if(!applied_.empty() && !append(&fp,"illumination.tsv") && fp) {
             std::fprintf(fp,"pair seq active shadow near address lights other masks height center scale\n");
             for(const auto& a:applied_) std::fprintf(fp,"%u %u %u %u %u %u %u %u %u %u %.9g %.9g\n",
@@ -283,7 +292,10 @@ private:
             passTrace_=landscape_ && GetFileAttributesA((directory+"pass-trace").c_str())!=INVALID_FILE_ATTRIBUTES;
             compareHits_=passTrace_ && GetFileAttributesA((directory+"compare-hits").c_str())!=INVALID_FILE_ATTRIBUTES;
             traceOnly_=passTrace_ && GetFileAttributesA((directory+"trace-only").c_str())!=INVALID_FILE_ATTRIBUTES;
-            if(passTrace_) passes_.configure(directory);
+            if(passTrace_) {
+                passes_.configure(directory);
+                if(passes_.ground()) ground_.reserve(2048);
+            }
             circles=GetFileAttributesA((directory+"circles").c_str())!=INVALID_FILE_ATTRIBUTES;
             handTest=GetFileAttributesA((directory+"hand").c_str())!=INVALID_FILE_ATTRIBUTES;
             closeups=handTest && GetFileAttributesA((directory+"torso").c_str())!=INVALID_FILE_ATTRIBUTES;
@@ -566,6 +578,16 @@ public:
             if(incident_ && !lit.saveInputs(ctx,frame,shine,glass,inputsTape_[n?1:0],stem+"incident.bin")) imageError_=true;
             if(incident_) write(ctx,shine.normals,0,"normal-bgra");
         } catch(...) {imageError_=true;}
+    }
+    template<class S> void groundInputs(ID3D11DeviceContext* ctx,const Sample& f,const S& s) {
+        if(!running || !passTrace_ || !passes_.ground() || ground_.size()>=2048) return;
+        unsigned refused=0;
+        for(unsigned count:s.markRefused) refused+=count;
+        const unsigned pair=unsigned(pairs.size());
+        ground_.push_back({pair,s.id,s.markDraws,s.markRuns,s.marksRead,s.surfaceCandidates,
+                           s.surfaceStaged,s.surfaceSubmitted,s.nativeReady,refused,s.captureLane});
+        if(pair && pairs.back().now-pairs.front().now>=1200)
+            passes_.inputs(ctx,pair,s.id,f,directory);
     }
     bool tracingEye(unsigned index) const noexcept {
         return passTrace_ && running && (index==0 || (index==1 && passes_.stereo()));

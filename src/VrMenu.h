@@ -31,6 +31,8 @@ struct MenuView {
     float drift{-1};
     unsigned scenerySupply{scenery::SceneryBudget::base};
     SceneryFeedback::Report scenery{};
+    ClientAspect::State aspectState{};
+    unsigned clientWidth{},clientHeight{};
     bool saveError{};
     bool served{};
     bool watching{},surveying{};

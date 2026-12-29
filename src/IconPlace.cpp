@@ -46,17 +46,35 @@ void BarFinder::update(uint64_t now,const std::filesystem::path& addons) {
     bar_=iniWindow(text(file),"QuickAccess");
 }
 
-float monitorScale(HWND__* window) {
+void GameDpi::observe(const std::string& xml) noexcept {
+    const auto at=xml.find("\"dpiScaling\"");
+    if(at==std::string::npos)return;
+    const auto end=xml.find('>',at);
+    // A missing or partially rewritten option does not change the scale.
+    if(end==std::string::npos || xml.find('<',at)<end)return;
+    if(xml.find("Value=\"true\"",at)<end)follows_=true;
+    else if(xml.find("Value=\"false\"",at)<end)follows_=false;
+}
+float GameDpi::sample(HWND__* window,uint64_t now) noexcept {
     const UINT dpi=window ? GetDpiForWindow(window) : 0;
-    if(dpi<=96) return 1.f;
-    // GW2 follows the monitor scaling only while its own option is on.
-    static const bool follows=[] {
-        wchar_t base[MAX_PATH]{};
-        if(!GetEnvironmentVariableW(L"APPDATA",base,MAX_PATH)) return false;
-        const auto xml=text(std::filesystem::path(base)/L"Guild Wars 2"/L"GFXSettings.Gw2-64.exe.xml");
-        const auto at=xml.find("\"dpiScaling\"");
-        return at!=std::string::npos && xml.substr(at,xml.find('>',at)-at).find("Value=\"true\"")!=std::string::npos;
-    }();
-    return follows ? float(dpi)/96.f : 1.f;
+    // Moving between monitors takes effect in this frame. Only reread
+    // GW2's preference after a settings write, off the per-frame path.
+    if(dpi>96 && now>=next_) {
+        next_=now+5000;
+        try {
+            wchar_t base[MAX_PATH]{};
+            const DWORD n=GetEnvironmentVariableW(L"APPDATA",base,MAX_PATH);
+            if(n && n<MAX_PATH) {
+                const auto file=std::filesystem::path(base)/L"Guild Wars 2"/L"GFXSettings.Gw2-64.exe.xml";
+                std::error_code ec;
+                const auto stamp=std::filesystem::last_write_time(file,ec);
+                if(!ec && stamp!=stamp_) {
+                    const auto xml=text(file);
+                    if(!xml.empty()) {observe(xml);stamp_=stamp;}
+                }
+            }
+        } catch(...) {} // Optional alignment only. Keep the previous size.
+    }
+    return scale(dpi);
 }
 } // namespace vr

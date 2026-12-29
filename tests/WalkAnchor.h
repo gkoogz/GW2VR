@@ -293,6 +293,21 @@ class SeatFit {
     OrbitSample source_{};
     float pivot_{};
     StereoFraming optics_{};
+    double lastTime_{};
+    float match_{};
+
+    // Only a change in the menu can move between the two ranges. Do not
+    // let a head turn, a wall hit or an old source frame drive this blend.
+    float range(bool full,double time) noexcept {
+        const float target=full?1.f:0.f;
+        if(!(lastTime_>0 && time>=lastTime_ && time-lastTime_<=250.)) match_=target;
+        else {
+            const auto step=float((time-lastTime_)/400.);
+            match_+=std::clamp(target-match_,-step,step);
+        }
+        lastTime_=time;
+        return match_*match_*(3.f-2.f*match_);
+    }
 public:
     static constexpr float reserve=.20f;
     void reset() noexcept {*this={};}
@@ -307,7 +322,7 @@ public:
         return aim(eye,camera.fov,camera.aspect,orbit.valid?orbit.reach:0.f);
     }
     bool apply(const good_render::Camera& camera,WalkObserver& eye,OrbitSample zoom={},
-               StereoFraming optics={}) noexcept {
+               StereoFraming optics={},bool fullZoom=false,double time=0) noexcept {
         if(!eye.valid || !(camera.fov>.01f && camera.fov<3.14f && camera.aspect>.1f)) return false;
         if(!zoom.valid) zoom=source_.valid?source_:OrbitSample::read(camera.position,camera.front,eye.avatar);
         if(!zoom.valid || !(zoom.reach>=-.25f &&
@@ -358,8 +373,29 @@ public:
             const float spare=std::min({horizontal-radial,vertical-radial,nearLimit-base});
             back+=std::clamp(spare,0.f,std::min(.25f*(base-2.5f),1.1f));
         }
+        // The compact range above makes the observer fit even as GW2's
+        // frustum pivots across it. It shortens long zooms considerably.
+        // For full range, reconstruct GW2's orbit in the *desk* frame at
+        // level gaze. This is the same measured arm as Orbit, but neither
+        // the instantaneous camera pitch nor head yaw can move the seat.
+        // Leave the standard 2.8 m close seat (including small camera
+        // offsets) untouched. Ease into the native arm from 3 to 5 m,
+        // with no hard-coded long limit for mounts or maps.
+        const float t=std::clamp((zoom.reach-3.f)/2.f,0.f,1.f);
+        const float blend=range(fullZoom,time)*t*t*(3.f-2.f*t);
+        float up=height,side=0;
+        if(blend>0) {
+            const float pitch=optics_.deskPitch(camera.fov,camera.aspect);
+            const float arm=zoom.reach*std::cos(pitch);
+            const float high=std::max(shoulders,slope*arm);
+            const float top=std::clamp(pivot_-zoom.reach*std::sin(pitch),shoulders,high);
+            back+=blend*(arm-back);
+            up+=blend*(top-up);
+            side=blend*zoom.side;
+        }
         const auto& p=eye.avatar;
-        const float point[]={p[0]-back*eye.forward[0],p[1]+height,p[2]-back*eye.forward[2]};
+        const float point[]={p[0]-back*eye.forward[0]+side*eye.forward[2],p[1]+up,
+                             p[2]-back*eye.forward[2]-side*eye.forward[0]};
         return eye.place(camera,point,80.f);
     }
 };

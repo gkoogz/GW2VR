@@ -8,6 +8,8 @@ Starting with 0.9.51.18 the installer packages a separate player menu. The playe
 
 Run the Standalone_shipped test against the installer input. It checks the DLL for developer menu strings and recording controls before exercising startup. Use a separate diagnostic target for the procedures below.
 
+For rotating ground marks, see the [waypoint comparison](GroundEffects.md#reproduce). It records both eyes and the reference pixels from the same session.
+
 ## Configure a data folder
 
 Here is a PowerShell example for a configured build and a separate data drive. The folders must already exist when the tools run.

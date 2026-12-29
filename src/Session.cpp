@@ -1103,10 +1103,10 @@ struct Runtime {
         // Only Depth Mode comes here while the world has its own thread.
         if(world)bridge.latest(frame.info);
         const bool inspecting=!world && materialEyes.prepare(device.Get(),ctx.Get(),frame.info,bridge,settings.lockHeading,
-                                                  settings.cameraOrigin,geometrySelected);
+                                                  settings.cameraOrigin,geometrySelected,settings.fullZoom);
 #else
         const bool inspecting=materialEyes.prepare(device.Get(),ctx.Get(),frame.info,bridge,settings.lockHeading,
-                                                  settings.cameraOrigin,geometrySelected);
+                                                  settings.cameraOrigin,geometrySelected,settings.fullZoom);
 #endif
         if(!inspecting && (geometrySelected || !settings.depthLayout.worldLabels ||
                            settings.demo || !frame.hud))hud.interrupt();

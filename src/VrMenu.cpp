@@ -432,6 +432,10 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
     section("World");
     out.changed|=slide("World size",s.worldScale,.5f,2.f,"%.2fx","At 1.00x one step of your head is one step in the world. Higher makes the world smaller.");
     if(v.trueVr) {
+        if((v.running>=0 ? v.running : int(s.mode))==int(Mode::Fixed)) {
+            out.changed|=check("Match GW2 zoom",s.fullZoom,nullptr);
+            note("Scroll out as far as GW2 allows. Turn this off for a closer view with less pop-in on head turns.");
+        }
         out.changed|=check("Smooth character motion",s.smoothMotion,nullptr);
         note("Interpolates character poses to greatly increase the framerate of your player character. May cause occasional distortion.");
     }
@@ -447,6 +451,26 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
     // Different IDs prevent a held drag from editing the other layout
     // if the mode hotkey is used while a slider is active.
     ImGui::PushID(theater?"Depth":"TrueVR");
+    if(!theater) {
+        using Ratio=ClientAspect;
+        out.changed|=pick("Aspect ratio",s.hudAspect,Ratio::labels,int(Ratio::count),
+            "GW2 arranges the original HUD for the new shape. Black borders fill unused monitor space. Match game restores your usual window.");
+        if(s.hudAspect) {
+            if(v.aspectState==Ratio::State::Applied)
+                ImGui::TextDisabled("GW2 is drawing at %u x %u",v.clientWidth,v.clientHeight);
+            else if(v.aspectState==Ratio::State::Refused)
+                note("GW2 declined the resize. Choose Window in GW2, select Match game, then try the ratio again.");
+            else if(v.aspectState==Ratio::State::Waiting)
+                note("Waiting for GW2 to resize...");
+            else
+                note("In GW2, choose Graphics > Resolution > Window. True VR fills the screen and adds black borders.");
+            if(s.hudAspect==Ratio::square)
+                note(v.clientHeight && v.clientHeight<=1080 ?
+                    "At 1080p GW2 can squeeze the minimap. Try 4:3 for more space." :
+                    "1:1 adds two pixels to the width so GW2 keeps drawing the world.");
+            note("Narrower layouts bring chat and the minimap in. More objects may pop in at the sides. Eye resolution stays the same.");
+        }
+    }
     if(theater || shown) {
         auto& size=theater?depth.size:s.hudSize;
         auto& forward=theater?depth.forward:s.hudForward;
@@ -473,7 +497,7 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
             forward=lift=bulge=0;
             curve=theater?0.f:HudPlacement::defaultCurve;
             if(theater)depth.down=0;
-            else s.skillDrop=HudPlacement::defaultDrop;
+            else {s.skillDrop=HudPlacement::defaultDrop;s.hudAspect=0;}
             out.changed=true;
         }
     }
@@ -915,10 +939,18 @@ void VrMenu::quick(const IconRect& at,const Settings& s,const MenuView& v,MenuWi
     if(quickClosed_ && v.countdown<=0) return;
     const Look look;
     const float em=ImGui::GetFontSize();
-    ImGui::SetNextWindowPos({at.x+4.f,at.bottom()+4.f});
-    ImGui::SetNextWindowSizeConstraints({em*15.f,0},{em*15.f,em*20.f});
+    const auto screen=ImGui::GetIO().DisplaySize;
+    const float width=std::max(1.f,std::min(em*15.f,screen.x-8.f));
+    const float left=std::clamp(at.x+4.f,4.f,std::max(4.f,screen.x-width-4.f));
+    ImGui::SetNextWindowPos({left,at.bottom()+4.f});
+    ImGui::SetNextWindowSizeConstraints({width,0},{width,em*20.f});
     ImGui::SetNextWindowBgAlpha(.88f);
     if(ImGui::Begin("##GW2VRQuick",nullptr,quiet|ImGuiWindowFlags_AlwaysAutoResize)) {
+        // If the icon is near the bottom, open above it. Re-evaluate when
+        // the countdown changes the height or the desktop shape changes.
+        const auto height=ImGui::GetWindowHeight();
+        if(at.bottom()+height+8.f>screen.y)
+            ImGui::SetWindowPos({left,std::clamp(at.y-height-4.f,4.f,std::max(4.f,screen.y-height-4.f))});
         const float gap=ImGui::GetStyle().ItemSpacing.x,x=ImGui::GetFrameHeight();
         if(v.countdown>0) {
             ImGui::TextColored(mint,"Headset found");

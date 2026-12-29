@@ -24,8 +24,13 @@ class PassTrace {
     Ptr<ID3D11UnorderedAccessView> output_;
     StabilityTrace trace_{StabilityTrace::Data::Pass};
     static constexpr UINT side=192;
+    // 8 private inputs and 10 displayed fields at most per sample. Keep
+    // the whole take inside StabilityTrace's 4,096-record allocation.
+    static constexpr UINT groundLimit=200;
+    static_assert(groundLimit*(8+10)<=StabilityTrace::passLimit);
     UINT pair_{~0u},seq_{};
-    bool error_{},eachPair_{},stereo_{},opaqueSource_{};
+    bool error_{},eachPair_{},stereo_{},opaqueSource_{},ground_{};
+    unsigned inputs_{};
     UINT eyeOffset_{};
     UINT recorded_{};
     bool prepare(ID3D11Device* dev) {
@@ -91,8 +96,17 @@ public:
         eachPair_=GetFileAttributesA((directory+"trace-pairs").c_str())!=INVALID_FILE_ATTRIBUTES;
         stereo_=GetFileAttributesA((directory+"trace-stereo").c_str())!=INVALID_FILE_ATTRIBUTES;
         opaqueSource_=GetFileAttributesA((directory+"trace-opaque-source").c_str())!=INVALID_FILE_ATTRIBUTES;
+        // One row per adopted scene at the point the private before/after
+        // images are still valid. Read both eyes even on a repeated scene.
+        ground_=GetFileAttributesA((directory+"ground-trace").c_str())!=INVALID_FILE_ATTRIBUTES;
+        if(ground_) {
+            if(windows() || opaqueSource_ || eachPair_ ||
+               GetFileAttributesA((directory+"compare-hits").c_str())!=INVALID_FILE_ATTRIBUTES) error_=true;
+            stereo_=true;
+        }
+        inputs_=0;
         if(opaqueSource_ && !windows()) error_=true;
-        if((stereo_ && !eachPair_) || (sites_[1].windows.active() && !stereo_)) error_=true;
+        if((stereo_ && !eachPair_ && !ground_) || (sites_[1].windows.active() && !stereo_)) error_=true;
         eyeOffset_=0;
         // This mode samples eight fields per image in four native tiles.
         // Keep the same staging and storage limits even at high frame rates.
@@ -109,7 +123,10 @@ public:
             if(eye!=1 || !stereo_ || pair!=pair_ || seq!=seq_) pair_=~0u;
             return;
         }
-        if(eachPair_) {
+        if(ground_) {
+            if(error_ || elapsedMs<1200 || recorded_>=groundLimit) {pair_=~0u;return;}
+            ++recorded_;
+        } else if(eachPair_) {
             // Wait through warm-up. Include every intermediate projection of
             // the same game scene. A re-used scene can have a new eye pose.
             if(elapsedMs<3000 || recorded_>=(stereo_?250u:500u) || error_) {pair_=~0u;return;}
@@ -140,6 +157,31 @@ public:
                 const std::string& path) noexcept {
         if(pair!=pair_ || !target || error_ || (stage==Normals && opaqueSource_)) return;
         if(windows() && (stage==Desktop || stage==Separated || stage==Refracted || stage==Effects)) return;
+        if(ground_) {
+            const bool source=!eyeOffset_ && (stage==Desktop || stage==Separated);
+            if(!source && stage!=Opaque && stage!=Relit && stage!=Composed && stage!=Graded) return;
+        }
+        put(ctx,target,pair,eyeOffset_+stage,seq_,path);
+    }
+    bool ground() const noexcept {return ground_;}
+    template<class Frame> void inputs(ID3D11DeviceContext* ctx,UINT pair,UINT seq,
+                                      const Frame& f,const std::string& path) noexcept {
+        if(!ground_ || error_ || inputs_>=groundLimit || recorded_>=groundLimit) return;
+        ++inputs_;
+        // IDs 32/33 bound the whole late pass, 34..39 its isolated runs.
+        // Up to eight inputs per source plus ten fields per displayed pair
+        // (3,600 rows maximum). All use the original staging and file cap.
+        put(ctx,f.opaqueColor.Get(),pair,32,seq,path);
+        put(ctx,f.surfaceColor.Get(),pair,33,seq,path);
+        for(unsigned i=0;i<f.marks && i<3;++i) {
+            put(ctx,f.markBefore[i].Get(),pair,34+2*i,seq,path);
+            put(ctx,f.markAfter[i].Get(),pair,35+2*i,seq,path);
+        }
+    }
+private:
+    void put(ID3D11DeviceContext* ctx,ID3D11View* target,UINT pair,UINT field,UINT seq,
+             const std::string& path) noexcept {
+        if(!target || error_) return;
         Ptr<ID3D11Device> dev;ctx->GetDevice(&dev);
         Ptr<ID3D11ShaderResourceView> read;
         if(!output_ && !prepare(dev.Get())) {error_=true;return;}
@@ -175,8 +217,9 @@ public:
         UINT len=8;while(len && !rt[len-1]) --len;
         ctx->OMSetRenderTargets(len,rt,depth.Get());
         for(auto* view:rt) if(view) view->Release();
-        trace_.sample(ctx,output_.Get(),pair,eyeOffset_+stage,seq_,path);
+        trace_.sample(ctx,output_.Get(),pair,field,seq,path);
     }
+public:
     bool finish(ID3D11DeviceContext* ctx) noexcept {
         const bool ok=trace_.finish(ctx) && !error_;
         error_=false;pair_=~0u;seq_=0;

@@ -1,5 +1,7 @@
 # GW2VR
 
+**0.9.51.20 test build.** Fixed Mode now [zooms out with GW2](docs/Desk.md#camera-position-and-pointer). Under **Interface → Aspect ratio**, use [GW2's own narrower layouts](docs/Interface.md#bring-the-corners-closer) to see chat and the minimap with less head turning. This build also fixes [ground effects flashing on alternate captures](docs/GroundEffects.md) and a brief blank scene when the world map opens. See [Windows and display checks](docs/DisplayCompatibility.md) for the tested configurations and remaining limits.
+
 **0.9.51.19 test build.** [Character select](docs/MapTravel.md) now draws the selected model separately for each eye on supported previews. [Head tracking while mounted](docs/Desk.md#aim-the-game-camera-with-your-head) can recover automatically after a brief coincident turn. The installer linked below is the previous public release.
 
 [Session recovery](docs/SessionRecovery.md) keeps loading newly encountered materials after long play sessions and restores the camera when two overlapping captures lose their projection. It works automatically.

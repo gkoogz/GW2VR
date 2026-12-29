@@ -1,25 +1,26 @@
-; dxgi names keep the ordinals of Windows. The d3d11 ones differ between
-; Windows versions, so nobody can rely on them.
+; Ordinals are resolved against the real library for this machine.
+; Named imports always enter by name, independent of those numbers.
 EXPORTS
-    ApplyCompatResolutionQuirking=stub_ApplyCompatResolutionQuirking @1
-    CompatString=stub_CompatString @2
-    CompatValue=stub_CompatValue @3
-    DXGIDumpJournal=stub_DXGIDumpJournal @4
-    PIXBeginCapture=stub_PIXBeginCapture @5
-    PIXEndCapture=stub_PIXEndCapture @6
-    PIXGetCaptureState=stub_PIXGetCaptureState @7
-    SetAppCompatStringPointer=stub_SetAppCompatStringPointer @8
-    UpdateHMDEmulationStatus=stub_UpdateHMDEmulationStatus @9
-    CreateDXGIFactory=proxy_CreateDXGIFactory @10
-    CreateDXGIFactory1=proxy_CreateDXGIFactory1 @11
-    CreateDXGIFactory2=proxy_CreateDXGIFactory2 @12
-    DXGID3D10CreateDevice=stub_DXGID3D10CreateDevice @13
-    DXGID3D10CreateLayeredDevice=stub_DXGID3D10CreateLayeredDevice @14
-    DXGID3D10GetLayeredDeviceSize=stub_DXGID3D10GetLayeredDeviceSize @15
-    DXGID3D10RegisterLayers=stub_DXGID3D10RegisterLayers @16
-    DXGIDeclareAdapterRemovalSupport=proxy_DXGIDeclareAdapterRemovalSupport @17
-    DXGIGetDebugInterface1=proxy_DXGIGetDebugInterface1 @18
-    DXGIReportAdapterConfiguration=stub_DXGIReportAdapterConfiguration @19
+@ordinal_exports@
+    ApplyCompatResolutionQuirking=stub_ApplyCompatResolutionQuirking
+    CompatString=stub_CompatString
+    CompatValue=stub_CompatValue
+    DXGIDumpJournal=stub_DXGIDumpJournal
+    PIXBeginCapture=stub_PIXBeginCapture
+    PIXEndCapture=stub_PIXEndCapture
+    PIXGetCaptureState=stub_PIXGetCaptureState
+    SetAppCompatStringPointer=stub_SetAppCompatStringPointer
+    UpdateHMDEmulationStatus=stub_UpdateHMDEmulationStatus
+    CreateDXGIFactory=proxy_CreateDXGIFactory
+    CreateDXGIFactory1=proxy_CreateDXGIFactory1
+    CreateDXGIFactory2=proxy_CreateDXGIFactory2
+    DXGID3D10CreateDevice=stub_DXGID3D10CreateDevice
+    DXGID3D10CreateLayeredDevice=stub_DXGID3D10CreateLayeredDevice
+    DXGID3D10GetLayeredDeviceSize=stub_DXGID3D10GetLayeredDeviceSize
+    DXGID3D10RegisterLayers=stub_DXGID3D10RegisterLayers
+    DXGIDeclareAdapterRemovalSupport=proxy_DXGIDeclareAdapterRemovalSupport
+    DXGIGetDebugInterface1=proxy_DXGIGetDebugInterface1
+    DXGIReportAdapterConfiguration=stub_DXGIReportAdapterConfiguration
     DXGIDisableVBlankVirtualization=stub_DXGIDisableVBlankVirtualization
     CreateDirect3D11DeviceFromDXGIDevice=stub_CreateDirect3D11DeviceFromDXGIDevice
     CreateDirect3D11SurfaceFromDXGISurface=stub_CreateDirect3D11SurfaceFromDXGISurface

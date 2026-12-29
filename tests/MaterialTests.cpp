@@ -17,6 +17,49 @@
 #include <string>
 
 namespace vr {
+struct MapHandoffTest {
+    // Complete a second lane deterministically *after* the map starts.
+    // The cancelled game capture can be followed by a same-instance resume.
+    static void run(ID3D11Device* gpu,ID3D11DeviceContext* ctx,const Snapshot& draw,ClipSource clip) {
+        auto require=[](bool ok,const char* why){if(!ok)throw std::runtime_error(why);};
+        lab::Eyes eyes;
+        Bridge bridge;
+        FrameInfo info{};
+        lab::show=lab::continuous=lab::rememberTurns=true;
+        good_render::Camera camera{};
+        camera.front[2]=camera.up[1]=1;camera.fov=1.f;camera.aspect=1.5f;
+        auto finish=[&](unsigned seq) {
+            auto result=std::make_unique<NativeStereo>();
+            SurfaceMesh mesh;mesh.parts.push_back({0,clip});
+            result->init(gpu,{draw},mesh);
+            require(result->count()==1,"Bad handoff fixture");
+            eyes.building_=seq;eyes.nextTime_=GetTickCount64();eyes.incoming_=camera;
+            eyes.incoming_.position[0]=float(seq);
+            std::promise<std::unique_ptr<NativeStereo>> ready;
+            eyes.pending_=ready.get_future();ready.set_value(std::move(result));
+            return eyes.prepare(gpu,ctx,info,bridge);
+        };
+        require(finish(8) && eyes.canHold(),"Did not acquire the last live scene");
+        auto* original=eyes.live_.get();
+        lab::mapThrough=10;
+        Eye left{},right{};left.position[0]=-.032f;right.position[0]=.032f;
+        for(unsigned sequence:{9u,10u}) {
+            require(!finish(sequence),"A pre-map capture became live on the map");
+            require(consumedBatch==sequence,"Did not retire the completed pre-map packet");
+            require(!eyes.prepare(gpu,ctx,info,bridge) && consumedBatch==sequence,
+                    "A repeated map pair rewound retirement to the held picture");
+            require(eyes.hold(left,right) && eyes.pictureSequence()==8 && eyes.live_.get()==original &&
+                    eyes.anchor_.position[0]==8,
+                    "A late build displaced the held map scene");
+            require(!eyes.seat().aim && canRecapture(sequence) && !lab::shown,
+                    "Held map did not release the producer or incorrectly authorized aim");
+        }
+        require(finish(11) && eyes.canHold() && eyes.anchor_.position[0]==11,
+                "First new world not adopted after map");
+        std::puts("PASS: two delayed builds, held map, and same-instance resume.");
+    }
+};
+
 // The test of names against each eye on both ways to the headset, with the
 // real passes for solid things and for water before it.
 struct NameCoverTest {
@@ -2866,6 +2909,11 @@ int main(int argc,char** argv) try {
             expect(vr::LiveSwitch::set(names.substr(at,end-at).c_str(),false),"No live switch of that name");
             at=end+1;
         }
+    }
+    if(argc==2 && !std::strcmp(argv[1],"--map-handoff")) {
+        Device device;
+        vr::MapHandoffTest::run(device.gpu.Get(),device.ctx.Get(),fixture(),ClipSource::perspective(lens,1,n,f));
+        return 0;
     }
     const UINT requested=argc==2 && !std::strcmp(argv[1],"--frame-200")?6072:
                          argc==2 && !std::strcmp(argv[1],"--frame-100")?3036:0;

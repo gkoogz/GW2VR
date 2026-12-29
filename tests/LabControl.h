@@ -67,7 +67,7 @@ struct Control {
     WorldArrival arrival{};
     CaptureProjection worldProjection{};
     WorldContinuity continuity{};
-    enum Change : unsigned { incomplete=1, overlayOpen=2, changedWorld=4 };
+    enum Change : unsigned { incomplete=1, overlayOpen=2, changedWorld=4, changedSurface=8 };
     std::atomic<unsigned> changes{};
     bool acceptsWorld(const good_render::Moment& m) noexcept {
         const auto owner=drawsurvey::renderThread.load();
@@ -305,6 +305,10 @@ struct Control {
                 if(!mapPaused && (change&overlayOpen) && api->Log)
                     api->Log(LOGL_INFO,"GW2 VR","Geometry suspended for the world map.");
                 if(change&changedWorld) leaveWorld("Map or instance changed.");
+                else if(change&changedSurface) {
+                    if(api->Log) api->Log(LOGL_INFO,"GW2 VR","World size changed. Fitting the new view.");
+                    leaveWorld("Fitting the new world size.");
+                }
                 else if(!mapPaused) interruptWorld(!(change&overlayOpen));
             }
             if(change&overlayOpen) feedGap=false;
@@ -604,6 +608,7 @@ struct Control {
         // a valid arrival, even if the previous camera is still available.
         const bool overlay=m.map || id.mapOpen;
         if(overlay || (finished && (!id.valid() || !m.camera || !m.linear_depth || !m.context ||
+            !m.width || !m.height || m.width>16384 || m.height>16384 ||
             !std::isfinite(m.z_far) || m.z_far<=0 || !Lens::perspective(m.camera->fov,m.camera->aspect).valid()))) {
             if(ledger::observer && !drawsurvey::inDraw) ledger::observer->end(false);
             changes.fetch_or(overlay?overlayOpen:incomplete);
@@ -613,6 +618,17 @@ struct Control {
         if(finished) {
             if(!closed && (captures || request) && !worldId.same(id)) {
                 changes.fetch_or(changedWorld);
+                return;
+            }
+            // Match the actual world target. The swap chain can have a
+            // different size (render scaling), and a map can hide a resize.
+            // Old dimensions would reject the new linear-depth pass before
+            // any world draws reach the calibration logic. Retire the whole
+            // interval at PostRender, when no in-flight callback is using it.
+            if(!closed && captures && m.context==drawsurvey::arming.load() &&
+               (m.width!=drawsurvey::width || m.height!=drawsurvey::height)) {
+                if(ledger::observer && !drawsurvey::inDraw) ledger::observer->end(false);
+                changes.fetch_or(changedSurface);
                 return;
             }
             if(!closed && worldId.same(id) && id.mount!=worldId.mount) mountChanged=true;

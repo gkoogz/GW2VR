@@ -12,17 +12,25 @@
 #include <dxgi1_3.h>
 #include <cstdio>
 #include <cwchar>
+#include <cstring>
 
 namespace {
 using namespace gw2vr;
 enum Owner : BYTE { Dxgi, D3d11 };
 struct Name { const char* text; Owner owner; };
 #define GW2VR_NAME(index,text,owner) {#text,owner},
-const Name names[]={
+constexpr Name names[]={
 #include "ProxyNames.inl"
 };
 #undef GW2VR_NAME
 constexpr int count=int(sizeof(names)/sizeof(*names));
+constexpr unsigned nativeCount(Owner owner) {
+    unsigned n=0;
+    for(const auto& id:names)if(id.owner==owner)++n;
+    return n;
+}
+constexpr unsigned reserved=nativeCount(D3d11);
+static_assert(reserved>=nativeCount(Dxgi));
 #define GW2VR_NAME(index,text,owner) constexpr int at_##text=index;
 #include "ProxyNames.inl"
 #undef GW2VR_NAME
@@ -103,6 +111,38 @@ void* target(int index) {
     if(!depth) if(const HMODULE module=next())
         if(auto* f=GetProcAddress(module,names[index].text)) return reinterpret_cast<void*>(f);
     return fromSystem(index);
+}
+
+// A named export cannot have two ordinals. On Windows 10 DXGI number
+// 18 is GetDebugInterface1. On newer Windows 11 it is DisableVBlank-
+// Virtualization. d3d11 has a completely different table. Resolve numbers
+// against the Windows library actually in use, then call the exact same
+// named entry as an ordinary import, including the normal add-on chain.
+// Only the already-loaded system image supplies the table. Never infer
+// a name by address (several Windows functions can share one address).
+void* byNumber(unsigned number) noexcept {
+    const auto owner=place().role;
+    if(!number || number>nativeCount(owner))return nullptr;
+    const auto module=systemOriginal();
+    if(!module)return nullptr;
+    const auto base=reinterpret_cast<const BYTE*>(module);
+    const auto& nt=*reinterpret_cast<const IMAGE_NT_HEADERS*>(base+
+        reinterpret_cast<const IMAGE_DOS_HEADER*>(base)->e_lfanew);
+    const auto& dir=nt.OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT];
+    if(!dir.VirtualAddress || dir.Size<sizeof(IMAGE_EXPORT_DIRECTORY))return nullptr;
+    const auto& ex=*reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base+dir.VirtualAddress);
+    if(number<ex.Base || number-ex.Base>=ex.NumberOfFunctions || !ex.AddressOfNameOrdinals || !ex.AddressOfNames)
+        return nullptr;
+    const auto indices=reinterpret_cast<const WORD*>(base+ex.AddressOfNameOrdinals);
+    const auto strings=reinterpret_cast<const DWORD*>(base+ex.AddressOfNames);
+    for(DWORD j=0;j<ex.NumberOfNames;++j) {
+        if(indices[j]!=number-ex.Base)continue;
+        const auto label=reinterpret_cast<const char*>(base+strings[j]);
+        for(const auto& id:names)if(id.owner==owner && std::strcmp(id.text,label)==0)
+            return reinterpret_cast<void*>(GetProcAddress(self,id.text));
+        return nullptr;
+    }
+    return nullptr;
 }
 
 // ---- Starting GW2VR
@@ -293,12 +333,13 @@ template<class F,class... A> HRESULT forward(int index,A... args) {
 } // namespace
 
 // Called by the small stubs in ProxyStubs.asm the first time a name is used.
-extern "C" void* gw2vrSlots[count]{};
+extern "C" void* gw2vrSlots[count+reserved]{};
 extern "C" void* gw2vrResolve(unsigned index) {
     const DWORD error=GetLastError();
-    void* f=index<unsigned(count)?fromSystem(int(index)):nullptr;
+    if(index>=count+reserved)return reinterpret_cast<void*>(&missing);
+    void* f=index<unsigned(count)?fromSystem(int(index)):byNumber(index-count+1);
     if(!f) f=reinterpret_cast<void*>(&missing);
-    gw2vrSlots[index]=f;
+    InterlockedExchangePointer(&gw2vrSlots[index],f);
     SetLastError(error);
     return f;
 }

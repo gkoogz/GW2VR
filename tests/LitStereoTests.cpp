@@ -3477,12 +3477,33 @@ void mountedGlass(Fixture& f) {
             const auto im=f.render(pose(x),depth,true,true,W,H,false,false,nullptr,false,nullptr,false,true);
             expect(im.at(75)==blue && im.at(130)==gray,"A mark on the ground vanished behind a particle, or spread");
         }
+        // A second and third field can overwrite parts of the first.
+        // Source images include the lower layers. Only the signed change
+        // of each layer belongs on the wall. Keep the ring after they end.
+        const auto ring=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,painted.data());
+        for(UINT y=0;y<H;++y) for(UINT x=80;x<115;++x) painted[y*W+x]=red;
+        const auto field=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,painted.data());
+        for(UINT y=0;y<H;++y) for(UINT x=95;x<105;++x) painted[y*W+x]=yellow;
+        const auto slam=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,painted.data());
+        for(unsigned runs : {3u,2u,1u,0u}) {
+            f.frame=sources;
+            f.frame.markBefore={sources.opaqueColor,ring,field};
+            f.frame.markAfter={ring,field,slam};
+            f.frame.marks=runs;
+            expect(f.lit.separate(f.ctx.Get(),f.frame,z.Get(),1,-.3f,z.Get()),"Overlapping fields");
+            for(float x:{-.03f,.03f}) {
+                const auto im=f.render(pose(x),depth,true,true,W,H,false,false,nullptr,false,nullptr,false,true);
+                expect(im.at(70)==(runs ? blue : gray) && im.at(85)==(runs>=2 ? red : runs ? blue : gray) &&
+                       im.at(100)==(runs==3 ? yellow : runs>=2 ? red : gray) && im.at(130)==gray,
+                       "Overlapping ground marks leaked between layers, eyes or scene updates");
+            }
+        }
         // A rig can switch the marks off to show what they add in the game:
         // then the ring goes with the particle over it, as before.
         expect(LiveSwitch::set("ground-marks",false),"Ground marks have no switch");
         f.frame=sources;
         f.frame.markBefore[0]=sources.opaqueColor;
-        f.frame.markAfter[0]=f.input(DXGI_FORMAT_R8G8B8A8_UNORM,painted.data());
+        f.frame.markAfter[0]=ring;
         f.frame.marks=1;
         expect(f.lit.separate(f.ctx.Get(),f.frame,z.Get(),1,-.3f,z.Get()),"Separation without marks failed");
         expect(f.render(pose(),depth,true,true,W,H,false,false,nullptr,false,nullptr,false,true).at(75)==gray,
@@ -6531,6 +6552,11 @@ int main(int argc,char** argv) try {
     if(command=="--pointer") {pointerStereo(gpu);panePointer(gpu);return 0;}
     if(gpu && command=="--finish") {finishCost();return 0;}
     if(gpu && command=="--mirror") {mirrorCost();return 0;}
+    if(command=="--client-sweep" || command=="--client-1080" || command=="--client-4k") {
+        const unsigned h=command=="--client-1080"?1080:command=="--client-4k"?2160:1440;
+        for(unsigned n=1;n<ClientAspect::count;++n)hudSweep(gpu,{},n,h);
+        return 0;
+    }
     if(command=="--hud-sweep") {
         expect(argc==2 || (argc==3 && std::filesystem::is_directory(argv[2])),"--hud-sweep [output directory]");
         if(argc==3) startExport(argv[2]);
@@ -6585,6 +6611,7 @@ int main(int argc,char** argv) try {
     }
     if(command=="--display-codes") {displayCodes(f);return 0;}
     if(command=="--halo") {haloOwnership(f);return 0;}
+    if(command=="--ground-marks") {mountedGlass(f);return 0;}
     if(command=="--eye-bloom") {eyeBloom(f);return 0;}
     if(command=="--optical-edge") {edgeColours(f);return 0;}
     if(command=="--photometry" || command=="--optical-motion") {

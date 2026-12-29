@@ -469,10 +469,18 @@ void exports(const wchar_t* name) {
     const auto* table=reinterpret_cast<const IMAGE_EXPORT_DIRECTORY*>(base+
         pe->OptionalHeader.DataDirectory[IMAGE_DIRECTORY_ENTRY_EXPORT].VirtualAddress);
     const auto* names=reinterpret_cast<const DWORD*>(base+table->AddressOfNames);
+    const auto* indices=reinterpret_cast<const WORD*>(base+table->AddressOfNameOrdinals);
+    const auto number=[&](const char* label) -> FARPROC {
+        for(DWORD i=0;i<table->NumberOfNames;++i) {
+            if(!std::strcmp(label,reinterpret_cast<const char*>(base+names[i])))
+                return GetProcAddress(ours,MAKEINTRESOURCEA(table->Base+indices[i]));
+        }
+        return nullptr;
+    };
     int absent=0;
     for(DWORD i=0;i<table->NumberOfNames;++i) {
         const char* text=reinterpret_cast<const char*>(base+names[i]);
-        if(!GetProcAddress(ours,text)) { ++absent; std::fprintf(stderr,"%ls does not offer %s\n",name,text); }
+        if(!number(text) || !GetProcAddress(ours,text)) { ++absent; std::fprintf(stderr,"%ls does not offer %s\n",name,text); }
     }
     NEED(!absent);
     if(!wcscmp(name,L"d3d11.dll")) {
@@ -482,6 +490,12 @@ void exports(const wchar_t* name) {
         const auto b=reinterpret_cast<LONG(WINAPI*)(void*)>(GetProcAddress(original,"D3DKMTGetDeviceState"));
         NEED(a && b && b(none)!=0 && b(none)!=E_NOTIMPL && a(none)==b(none));
         NEED(a(none)==b(none)); // the first call and later calls take different paths
+        const auto c=reinterpret_cast<LONG(WINAPI*)(void*)>(number("D3DKMTGetDeviceState"));
+        NEED(c && c(none)==b(none) && c(none)==a(none));
+        const auto make=reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(number("D3D11CreateDevice"));
+        ComPtr<ID3D11Device> d;
+        NEED(make && SUCCEEDED(make(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,
+            d.GetAddressOf(),nullptr,nullptr)) && d);
         const auto absentHere=reinterpret_cast<HRESULT(WINAPI*)(REFIID,void**)>(GetProcAddress(ours,"CreateDXGIFactory1"));
         void* out{};
         NEED(absentHere && absentHere(__uuidof(IDXGIFactory1),&out)==E_NOTIMPL && !out); // the other DLL's job
@@ -490,6 +504,12 @@ void exports(const wchar_t* name) {
         const auto b=reinterpret_cast<HRESULT(WINAPI*)(UINT,REFIID,void**)>(GetProcAddress(original,"DXGIGetDebugInterface1"));
         ComPtr<IUnknown> x,y;
         NEED(a && b && a(0,IID_PPV_ARGS(&x))==b(0,IID_PPV_ARGS(&y)));
+        const auto c=reinterpret_cast<HRESULT(WINAPI*)(UINT,REFIID,void**)>(number("DXGIGetDebugInterface1"));
+        NEED(c && c(0,IID_PPV_ARGS(&x))==b(0,IID_PPV_ARGS(&y)));
+        NEED(c(0,IID_PPV_ARGS(&x))==a(0,IID_PPV_ARGS(&y)));
+        const auto create=reinterpret_cast<HRESULT(WINAPI*)(REFIID,void**)>(number("CreateDXGIFactory1"));
+        ComPtr<IDXGIFactory1> f;
+        NEED(create && SUCCEEDED(create(IID_PPV_ARGS(&f))) && f);
         const auto make=reinterpret_cast<PFN_D3D11_CREATE_DEVICE>(GetProcAddress(ours,"D3D11CreateDevice"));
         ComPtr<ID3D11Device> device;
         NEED(make && !GetModuleHandleW(L"d3d11.dll"));
@@ -584,7 +604,7 @@ int wmain(int argc,wchar_t** argv) {
     bool ok=true;
     const std::wstring group=argv[1];
     if(group==L"roles") {
-        ok&=play(f,"exports",[&](auto& d){fs::copy_file(f.loader,d/"dxgi.dll");fs::copy_file(f.loader,d/"d3d11.dll");});
+        ok&=play(f,"exports",[&](auto& d){fs::copy_file(f.shippedLoader,d/"dxgi.dll");fs::copy_file(f.shippedLoader,d/"d3d11.dll");});
         ok&=play(f,"dxgi",as("dxgi.dll"));
         ok&=play(f,"d3d11",as("d3d11.dll"));
         ok&=play(f,"both",[&](auto& d){as("dxgi.dll")(d);fs::copy_file(f.loader,d/"d3d11.dll");});
@@ -614,6 +634,7 @@ int wmain(int argc,wchar_t** argv) {
         for(const char* marker:{"Reports for the developer","Test the background camera",
                 "Watch the camera for 15 seconds","Examine one game picture","GW2 VR developer",
                 "observe-world.txt","Image order comparison started","Stereo window %u.",
+                "switch-client","square-client","classic-client","ground-trace","ground.tsv",
                 "frame-audit","panel-eyes","run.once","pose-fit.tsv","panel-vr.tsv"}) {
             std::string wide;
             for(const char* p=marker;*p;++p) {wide.push_back(*p);wide.push_back('\0');}

@@ -6,6 +6,7 @@
 #include "LiveSwitch.h"
 #include <algorithm>
 #include <cstdio>
+#include <type_traits>
 
 namespace {
 using Microsoft::WRL::ComPtr;
@@ -15,6 +16,8 @@ using drawfixture::expect;
 using drawfixture::fixtureCount;
 using drawfixture::height;
 using drawfixture::width;
+static_assert(!std::is_convertible_v<vr::CaptureRing*,vr::DrawBatch*>,
+              "A draw callback must choose a lane through the ring");
 struct Game {
     ComPtr<ID3D11Device> gpu;
     std::unique_ptr<Fixture> scene;
@@ -261,6 +264,136 @@ struct Loop {
         }
     }
 };
+// Force the next capture to switch lanes and write a different signed
+// colour change to each. A correct count does not prove image ownership.
+void overlappingMarks() {
+    Game g;
+    g.calibrate();
+    Loop loop(g);
+    while(loop.next<5) loop.frame();
+    loop.drain();
+    vr::lab::sceneSlots=true;
+    struct Restore {
+        bool effects=vr::captureOverlays.exchange(true);
+        ~Restore(){vr::captureOverlays=effects;}
+    } restore;
+    auto* dev=g.gpu.Get();
+    auto* ctx=g.scene->ctx.Get();
+    auto code=compile("Texture2D<float> depth:register(t12); SamplerState s:register(s12);"
+        "float4 main(float4 p:SV_Position):SV_Target {"
+        "float z=depth.Sample(s,p.xy/64);clip(.5-z);return float4(1,0,1,z);}","ps_5_0");
+    ComPtr<ID3D11PixelShader> decal;
+    expect(SUCCEEDED(dev->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&decal)),"Ring shader");
+    auto& batch=g.batch;
+    batch.pixel(decal.Get(),code->GetBufferPointer(),code->GetBufferSize());
+    D3D11_DEPTH_STENCIL_DESC off{};
+    ComPtr<ID3D11DepthStencilState> noDepth;
+    expect(SUCCEEDED(dev->CreateDepthStencilState(&off,&noDepth)),"Mark depth state");
+    D3D11_BLEND_DESC b{};
+    b.RenderTarget[0]={TRUE,D3D11_BLEND_SRC_ALPHA,D3D11_BLEND_ONE,D3D11_BLEND_OP_ADD,
+                            D3D11_BLEND_ONE,D3D11_BLEND_ZERO,D3D11_BLEND_OP_ADD,D3D11_COLOR_WRITE_ENABLE_ALL};
+    ComPtr<ID3D11BlendState> blend;
+    expect(SUCCEEDED(dev->CreateBlendState(&b,&blend)),"Mark blend");
+    D3D11_TEXTURE2D_DESC d{};
+    d.Width=width;d.Height=height;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
+    d.Format=DXGI_FORMAT_D32_FLOAT;d.BindFlags=D3D11_BIND_DEPTH_STENCIL;
+    ComPtr<ID3D11Texture2D> tex;
+    ComPtr<ID3D11DepthStencilView> z;
+    expect(SUCCEEDED(dev->CreateTexture2D(&d,nullptr,&tex)) &&
+           SUCCEEDED(dev->CreateDepthStencilView(tex.Get(),nullptr,&z)),"Scene depth");
+    auto scene=[&](unsigned lane,bool paint) {
+        const float x=loop.cameras[loop.next++]=float(lane);
+        g.scene->camera.position[0]=x;
+        g.draws();
+        batch.allowEffects(true);
+        batch.overlays().observe(g.target.Get(),z.Get());
+        auto moment=g.scene->moment;
+        const float before[]={x,1-x,0,1},after[]={1-x,x,1,1};
+        ctx->ClearRenderTargetView(g.target.Get(),before);
+        batch.opaque(moment);
+        expect(batch.orderedSurfaces(),"Missed solid colour");
+        if(paint) {
+            auto volume=[&](const float* colour) {
+                ctx->OMSetDepthStencilState(noDepth.Get(),0);
+                ctx->OMSetBlendState(blend.Get(),nullptr,~0u);
+                ctx->PSSetShader(decal.Get(),nullptr,0);
+                ctx->PSSetShaderResources(12,1,g.scene->depth.GetAddressOf());
+                batch.observeMarks(ctx,width,height,36,false);
+                ctx->ClearRenderTargetView(g.target.Get(),colour);
+                ID3D11ShaderResourceView* empty=nullptr;
+                ctx->PSSetShaderResources(12,1,&empty);
+                ctx->PSSetShader(g.pixel.Get(),nullptr,0);
+                ctx->OMSetDepthStencilState(nullptr,0);
+                ctx->OMSetBlendState(nullptr,nullptr,~0u);
+            };
+            // Consecutive volumes share a pair of pictures. A particle
+            // ends that run. Only the second lane gets one more field,
+            // closed by the end of the pass instead of a particle.
+            volume(after);
+            volume(after);
+            const float particle[]={1,1,0,1};
+            batch.observeMarks(ctx,width,height,18,false);
+            ctx->ClearRenderTargetView(g.target.Get(),particle);
+            if(lane) volume(before);
+        }
+        moment.moment=good_render::MOMENT_SURFACE_END;
+        batch.surfaceColor(moment);
+        moment.moment=good_render::MOMENT_WORLD_FINISHED;
+        batch.world(moment);
+        batch.advance(moment,true);
+    };
+    const auto first=loop.scenes.size();
+    vr::test::sceneDelayMs=4000;
+    expect(batch.refresh(dev),"First mark refresh");
+    scene(0,true);
+    drawsurvey::poll();drawsurvey::poll();
+    expect(batch.canOverlap() && batch.refresh(dev),"Second mark refresh");
+    scene(1,true);
+    vr::test::sceneDelayMs=0;
+    loop.drain();
+    loop.ordered();
+    auto texel=[&](ID3D11ShaderResourceView* view) {
+        ComPtr<ID3D11Resource> res;
+        view->GetResource(&res);
+        D3D11_TEXTURE2D_DESC dst{};
+        dst.Width=dst.Height=dst.MipLevels=dst.ArraySize=dst.SampleDesc.Count=1;
+        dst.Format=DXGI_FORMAT_R8G8B8A8_UNORM;dst.Usage=D3D11_USAGE_STAGING;dst.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        ComPtr<ID3D11Texture2D> read;
+        expect(SUCCEEDED(dev->CreateTexture2D(&dst,nullptr,&read)),"Readback");
+        const D3D11_BOX one{0,0,0,1,1,1};
+        ctx->CopySubresourceRegion(read.Get(),0,0,0,0,res.Get(),0,&one);
+        D3D11_MAPPED_SUBRESOURCE data{};
+        expect(SUCCEEDED(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&data)),"Mark pixel");
+        const auto result=*static_cast<const UINT*>(data.pData);
+        ctx->Unmap(read.Get(),0);
+        return result;
+    };
+    for(unsigned lane=0;lane<2;++lane) {
+        const auto& packet=*loop.scenes.at(first+lane);
+        const auto& m=packet.marks;
+        std::printf("Ground scene %u slot %u draws %u runs %u\n",packet.sequence,packet.lane,m.draws,m.count);
+        expect(packet.lane==lane && packet.fx.colorPair,"Wrong source lane");
+        expect(m.draws==2+lane && m.count==1+lane && m.copies==2*m.count,
+               "Ground effect missing on an overlapping scene");
+        vr::Sample mark;
+        expect(m.runs[0].info.sequence==packet.sequence && m.runs[0].read(dev,ctx,mark),
+               "Mark pictures did not belong to this scene");
+        expect(texel(mark.opaqueColor.Get())==(lane?0xff0000ffu:0xff00ff00u) &&
+               texel(mark.surfaceColor.Get())==(lane?0xffffff00u:0xffff00ffu),
+               "Mark difference crossed scenes or included later particles");
+        if(lane) {
+            vr::Sample field;
+            expect(m.runs[1].info.sequence==packet.sequence && m.runs[1].read(dev,ctx,field) &&
+                   texel(field.opaqueColor.Get())==0xff00ffffu && texel(field.surfaceColor.Get())==0xff0000ffu,
+                   "Final ground field was not isolated after the particle");
+        }
+    }
+    expect(batch.refresh(dev),"Empty effect refresh");
+    scene(1,false);
+    loop.drain();
+    expect(loop.scenes.back()->lane==1 && !loop.scenes.back()->marks.count &&
+           !loop.scenes.back()->marks.draws,"Expired field returned on the reused lane");
+}
 void overlapPickup() {
     Game g;
     g.calibrate();
@@ -555,6 +688,8 @@ int main(int argc,char** argv) try {
     std::puts("PASS: a finished scene is taken by the next draw, once, without touching the game's state.");
     lateScene();
     std::puts("PASS: a scene that finishes after the opaque world waits for the bridge or PostRender.");
+    overlappingMarks();
+    std::puts("PASS: ground marks stay with both overlapping scenes and expire on reuse.");
     overlapPickup();
     std::puts("PASS: an armed second lane lets the sealed first lane finish between passes.");
     workerTail();

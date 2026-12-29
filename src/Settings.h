@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 #include "HudPlacement.h"
+#include "ClientAspect.h"
 #include "DeskWindow.h"
 #include "DynamicLevels.h"
 #include "SceneryBudget.h"
@@ -55,12 +56,14 @@ struct Settings {
     bool arrowTurn = false; // Requires Turn Left / Right on the two arrow keys.
     float turnSensitivity = 100.f; // Percent of the independent right-drag scale.
     bool wheelZoom = true; // v3 compatibility only
+    bool fullZoom = true; // Fixed Mode uses GW2's measured orbit outside close-ups.
     unsigned eyePixels = 0; // Zero follows the runtime at renderScale. Otherwise square pixels per eye.
     // Independent of Depth Mode's full game image.
     bool gameHud = true, worldLabels = true;
     float hudForward = 0.f; // Metres the sheet moves away along the floor.
     float hudSize = 100.f, skillDrop = HudPlacement::defaultDrop, hudCurve = HudPlacement::defaultCurve;
     float hudLift{},hudBulge{};
+    unsigned hudAspect=0; // True VR only. Zero always leaves the GW2 client alone.
     HudPlacement hudPlacement(float aspect) const noexcept {
         return HudPlacement::fit(aspect,hudSize,skillDrop,hudCurve,hudForward,hudLift,hudBulge);
     }

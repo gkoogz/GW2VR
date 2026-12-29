@@ -61,6 +61,15 @@ public:
     bool present() const {return present_;}
     const IconRect& bar() const {return bar_;}
 };
-// 1 at 96 DPI, or while GW2's own DPI scaling is off.
-float monitorScale(HWND__* window);
+// The window's DPI describes the monitor. Only GW2's own DPI option
+// determines whether the quick-access bar follows that scaling.
+class GameDpi {
+    uint64_t next_{};
+    std::filesystem::file_time_type stamp_{};
+    bool follows_{};
+public:
+    void observe(const std::string& xml) noexcept;
+    float scale(unsigned dpi) const noexcept {return follows_ && dpi>96 ? float(dpi)/96.f : 1.f;}
+    float sample(HWND__* window,uint64_t now) noexcept;
+};
 } // namespace vr

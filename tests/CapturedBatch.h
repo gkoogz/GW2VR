@@ -100,7 +100,8 @@ inline void publishBatch(std::shared_ptr<CapturedBatch> packet,bool inOrder=fals
     batchChanged.notify_all();
 }
 // importedBatch permits one more capture after every shared surface
-// has been copied. consumedBatch is still the end of the complete eye pair.
+// has been copied. consumedBatch acknowledges the end of a complete eye
+// pair or a definitive discard. A held image can have an earlier ID.
 // The producer must wait for the newer sequence to be imported before it
 // may replace that packet, even if the previous one is still displayed.
 inline std::atomic<unsigned> consumedBatch{},importedBatch{};

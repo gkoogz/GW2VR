@@ -787,6 +787,90 @@ struct Host {
         }
     }
 };
+// Change the real DXGI buffers under an active stereo session. The game
+// changes its projection, colour target and linear depth at the same time.
+// Do not change any renderer state on the add-on's behalf.
+void resizeSource(Host& h,UINT w,UINT rows) {
+    auto& s=h.scene;
+    auto* c=s.ctx.Get();
+    c->OMSetRenderTargets(0,nullptr,nullptr);
+    h.back.Reset();h.color.Reset();
+    check(h.chain->ResizeBuffers(0,w,rows,DXGI_FORMAT_UNKNOWN,0),"Resize world swap chain");
+    check(h.chain->GetBuffer(0,IID_PPV_ARGS(&h.color)),"Replacement back buffer");
+    check(s.device->CreateRenderTargetView(h.color.Get(),nullptr,&h.back),"Replacement colour view");
+
+    D3D11_TEXTURE2D_DESC desc{};
+    h.color->GetDesc(&desc);
+    expect(desc.Width==w && desc.Height==rows,"Incorrect source dimensions");
+    desc.Format=DXGI_FORMAT_R32_FLOAT;
+    desc.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+    desc.MiscFlags=0;
+    ComPtr<ID3D11Texture2D> depth;
+    check(s.device->CreateTexture2D(&desc,nullptr,&depth),"Replacement linear depth");
+    check(s.device->CreateShaderResourceView(depth.Get(),nullptr,s.depth.ReleaseAndGetAddressOf()),"Depth sampler");
+    check(s.device->CreateRenderTargetView(depth.Get(),nullptr,s.target.ReleaseAndGetAddressOf()),"Depth target");
+    s.moment.width=w;s.moment.height=rows;
+    s.moment.linear_depth=s.depth.Get();
+    s.camera.aspect=float(w)/rows;
+    DirectX::XMFLOAT4X4 projection;
+    DirectX::XMStoreFloat4x4(&projection,DirectX::XMMatrixPerspectiveFovLH(s.camera.fov,s.camera.aspect,.1f,drawfixture::farZ));
+    c->UpdateSubresource(s.constants.Get(),0,nullptr,&projection,0,0);
+    const D3D11_VIEWPORT viewport{0,0,float(w),float(rows),0,1};
+    c->RSSetViewports(1,&viewport);
+    const float farDepth[]{1,1,1,1};
+    c->ClearRenderTargetView(s.target.Get(),farDepth);
+    c->OMSetRenderTargets(1,s.target.GetAddressOf(),nullptr);
+    // This fixture has one row of panels at 2 m and one at 3 m.
+    // Split the test depth at the middle of this image in pixels.
+    const auto source="float main(float4 p:SV_Position):SV_Target{return p.y < "+
+                       std::to_string(rows/2)+" ? .02 : .03;}";
+    const auto program=drawfixture::compile(source.c_str(),"ps_5_0");
+    check(s.device->CreatePixelShader(program->GetBufferPointer(),program->GetBufferSize(),nullptr,
+          s.ps.ReleaseAndGetAddressOf()),"Depth bands at arbitrary resolution");
+    c->PSSetShader(s.ps.Get(),nullptr,0);
+    for(unsigned i=0;i<2;++i)c->DrawIndexed(fixtureCount,3+i*fixtureCount,1);
+    c->OMSetRenderTargets(1,h.back.GetAddressOf(),nullptr);
+    c->PSSetShader(h.material.Get(),nullptr,0);
+}
+
+void exerciseSourceLayout(ID3D11Device* gpu,bool warp) {
+    Host h(gpu);
+    auto& c=h.control;
+    h.play(4);
+    const auto visits=h.visits;
+    // Include a height-only change. WARP uses small equivalents to
+    // keep the portable Windows check fast without a graphics card.
+    struct Step {UINT w,rows;bool map;};
+    const std::array<Step,5> desktop{{{1920,1080,false},{1082,1080,true},{2162,2160,false},
+                                      {3840,2160,false},{3840,1600,false}}};
+    const std::array<Step,5> software{{{426,240,false},{242,240,true},{218,216,false},
+                                       {384,216,false},{384,160,false}}};
+    const auto& steps=warp?software:desktop;
+    const auto eyes=h.xr.status();
+    for(auto [w,rows,map]:steps) {
+        const auto before=h.visits;
+        if(map) {
+            h.post(Frame::MapBit);
+            expect(c.mapPaused,"Did not reach map before a source change");
+        }
+        resizeSource(h,w,rows);
+        const auto prior=h.worlds();
+        h.post(Frame::World);
+        expect(c.wantsGeometry(),"Resizing changed the selected mode");
+        expect(!drawsurvey::arming.load() || (drawsurvey::width==w && drawsurvey::height==rows),
+               "Stale depth dimensions survived a viewport change");
+        h.play(4);
+        const auto after=h.xr.status();
+        expect(c.currentPair() && drawsurvey::width==w && drawsurvey::height==rows &&
+               h.visits==before+1 && h.worlds()>prior,"Did not resume on the new world size");
+        expect(after.width==eyes.width && after.height==eyes.height,"Source resize changed XR eye size");
+        std::printf("New source %ux%u, eyes %ux%u, visit %u.\n",w,rows,after.width,after.height,h.visits);
+    }
+    const auto previous=lab::shown.load();
+    h.play(previous+3);
+    expect(h.visits==visits+std::size(steps),"A stable viewport restarted capture");
+    std::puts("PASS: viewport change in a live world and under a map, stable source after resume.");
+}
 // Short, deterministic version of a session with an animated event
 // camera, lost gameplay, respawn, mode changes and an instance change.
 // No actual inputs or external game. The source is the small panel scene.
@@ -1630,6 +1714,9 @@ int main(int argc,char** argv) try {
     const bool recovery=(argc==2 || (argc==3 && !std::strcmp(argv[1],"--warp"))) &&
                         !std::strcmp(argv[argc-1],"--recovery");
     if(recovery)--argc;
+    const bool layout=(argc==2 || (argc==3 && !std::strcmp(argv[1],"--warp"))) &&
+                      !std::strcmp(argv[argc-1],"--source-layout");
+    if(layout)--argc;
     // Hardware only: --player-live <scene ms> <pose ms> <game Hz> <refresh ms> [raw]
     bool raw=false;
     if(argc==7 && !std::strcmp(argv[1],"--player-live") && !std::strcmp(argv[6],"raw")) {raw=true;--argc;}
@@ -1747,6 +1834,7 @@ int main(int argc,char** argv) try {
         return 77;
     if(!warp && !vr::test::hardware(gpu.Get())) return 77;
     if(actor) exerciseActorPipeline(gpu.Get(),withHud,strafe,outfit,postHz);
+    else if(layout) exerciseSourceLayout(gpu.Get(),warp);
     else if(recovery) exerciseRecovery(gpu.Get());
     else if(idle) idleSoak(gpu.Get());
     else if(soak) travelSoak(gpu.Get());

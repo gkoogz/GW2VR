@@ -145,5 +145,15 @@ struct StereoFraming {
         return {back,abovePivot,.5f*(top+bottom),spare,left,right,half,reach>0 && reach<42?reach:0.f,
                 half>0 && left>0 && right>0 ? std::clamp(verticalFov/(top-bottom),.5f,1.f) : 0.f};
     }
+    // The asymmetric headset lens asks the game to put the horizon at
+    // this elevation at neutral gaze. Use the same fixed calibration
+    // for the desk boom, without sampling the user's current pitch.
+    // The angle is a property of the lens. A unit arm keeps the range
+    // checks on the live leading-edge solver out of this calculation.
+    float deskPitch(float verticalFov,float aspect) const noexcept {
+        const auto lens=aim(1.f,0,verticalFov,aspect);
+        return std::clamp(lens.centre*lens.verticalRatio,-lens.budget,lens.budget);
+    }
+
 };
 } // namespace vr

@@ -33,13 +33,14 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("key.windows",&s.keys[size_t(KeyAction::Windows)]);
     at("panes",&s.panes); at("paneAltTab",&s.paneAltTab); at("paneUse",&s.paneInput);
     at("immersive",&s.immersive); at("cameraOrigin",&s.cameraOrigin);
+    at("fullZoom",&s.fullZoom);
     at("renderScale",&s.renderScale); at("eyePixels",&s.eyePixels);
     at("adaptiveWorld",&s.adaptiveWorld); at("dynamicLevel",&s.dynamicLevel); at("worldScale",&s.worldScale);
     at("detail",&s.detail); at("effects",&s.effects); at("smoothMotion",&s.smoothMotion); at("smoothEdges",&s.smoothEdges);
     at("gameHud",&s.gameHud); at("worldLabels",&s.worldLabels); at("hudSize",&s.hudSize);
     at("skillDrop",&s.skillDrop); at("hudCurve",&s.hudCurve); at("nameSize",&s.nameSize);
     at("hudForward",&s.hudForward);
-    at("hudLift",&s.hudLift); at("hudBulge",&s.hudBulge);
+    at("hudLift",&s.hudLift); at("hudBulge",&s.hudBulge); at("hudAspect",&s.hudAspect);
     at("depth.size",&s.depthLayout.size); at("depth.down",&s.depthLayout.down);
     at("depth.lift",&s.depthLayout.lift); at("depth.bulge",&s.depthLayout.bulge);
     at("depth.forward",&s.depthLayout.forward); at("depth.curve",&s.depthLayout.curve);
@@ -177,6 +178,7 @@ void Settings::clamp() {
     hudForward=safe(hudForward,HudPlacement::nearest,HudPlacement::farthest,0.f);
     hudLift=safe(hudLift,-HudPlacement::liftLimit,HudPlacement::liftLimit,0.f);
     hudBulge=safe(hudBulge,0.f,100.f,0.f);
+    hudAspect=ClientAspect::valid(hudAspect);
     nameSize=safe(nameSize,75.f,200.f,defaults.nameSize);
     auto& theater=depthLayout;
     const auto& initial=defaults.depthLayout;

@@ -14,6 +14,7 @@ Open **Ctrl+Alt+V → Interface**. The section heading names the view you are ad
 
 | Setting | What changes |
 | --- | --- |
+| **[Aspect ratio](#bring-the-corners-closer)** | **Match game** leaves GW2 alone. The other choices change its window and HUD layout in True VR. |
 | **Show the game HUD** | Shows the game controls, including the skill bar. Turn this off to see just the world and any enabled 3D labels. |
 | **Size** | Scales the whole interface from 70% to 130% around its lower edge. At the 16:9 defaults the upper center sits 20° above seated eye level. Camera distance and eye resolution stay the same. |
 | **HUD curvature** | The default 40% gives the HUD a gentle curve in both directions. The outer columns keep the same physical height as the middle. At 100% the surface faces your seat everywhere. Use 0% for a flat HUD. |
@@ -21,9 +22,32 @@ Open **Ctrl+Alt+V → Interface**. The section heading names the view you are ad
 | **Height** | Raises or lowers the whole interface by up to 1.25 m without rotating it. |
 | **Bulge** | At 0% the outer columns and center have the same height. Raising it bows the middle of the top up and the middle of the bottom down. |
 | **Forward / back** | Slides the whole HUD along the floor, from 0.6 m closer to 2 m further away. It keeps its real size and height, so it looks smaller from further away. Beyond about 0.7 m the lower edge rises so far that the mouse can no longer aim at the ground right at your character's feet. |
-| **Reset HUD position** | Restores size, tilt, height, distance, bulge and curvature. Use **Ctrl+Alt+C** to change where the desk faces. |
+| **Reset HUD position** | Restores size, tilt, height, distance, bulge, curvature and Match game. Use **Ctrl+Alt+C** to change where the desk faces. |
 | **Names and damage numbers in 3D** | Uses GW2's distance when available and estimates depth for other supported text. Turn it off to hide those labels. Unrecognized text can still appear on the HUD. |
 | **Name size** | Adjusts native names and their attached details together from 75% to 200%. The default is 100%. Damage numbers keep their own animation scale. |
+
+### Bring the corners closer
+
+1. In GW2, open **Options → Graphics → Resolution** and select **Window**. GW2's full screen modes can keep drawing at the old size when the window changes.
+2. In **True VR Mode**, open **Ctrl+Alt+V → Interface → Aspect ratio**. Start with **4:3**. Try **1:1** to bring the two sides closest together.
+3. The menu shows the size once GW2 draws at the requested dimensions. **Match game** returns to your usual game window. Stopping VR and switching to Depth Mode also restore it. To go back to normal full screen, choose your previous resolution in GW2.
+
+GW2 lays out the whole interface again. A wide inventory, chat, map and skills share less horizontal space. If they overlap, try a wider ratio or reduce **Interface Size** in GW2. The gold ray follows GW2's client area. Black margins on the monitor do not accept game clicks.
+
+| Game layout | 1080p | 1440p | 4K UHD |
+| --- | ---: | ---: | ---: |
+| 16:9 | 1920 × 1080 | 2560 × 1440 | 3840 × 2160 |
+| 16:10 | 1728 × 1080 | 2304 × 1440 | 3456 × 2160 |
+| 3:2 | 1620 × 1080 | 2160 × 1440 | 3240 × 2160 |
+| 4:3 | 1440 × 1080 | 1920 × 1440 | 2880 × 2160 |
+| 5:4 | 1350 × 1080 | 1800 × 1440 | 2700 × 2160 |
+| 1:1 | 1082 × 1080 | 1442 × 1440 | 2162 × 2160 |
+
+At 1080p, start with 4:3. In a live 1082 × 1080 window, only about 116 pixels of the minimap's width remained visible with the tested game settings. Check your chat, skill bar and minimap together before settling on a layout.
+
+The square option adds one pixel on each side. An exactly square surface caused the live world and interface callbacks to stop at the waypoint. Keeping two extra columns preserved both.
+
+The headset keeps its eye resolution and field of view. GW2 draws less world at the sides as its window narrows. The scenery cache can reuse things already seen, but newly encountered objects and moving characters may appear later. If you see pop-in, try 4:3 or **Match game**. The **Size** slider changes how large the existing HUD looks without changing what GW2 draws.
 
 ### Depth Mode theater
 

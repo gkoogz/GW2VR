@@ -369,7 +369,7 @@ private:
         const auto& s=q.settings;
         bool live=false;
         if(q.prepare) {
-            live=eyes.prepare(device,ctx,info,bridge_,s.lockHeading,s.cameraOrigin,q.geometry) && q.geometry;
+            live=eyes.prepare(device,ctx,info,bridge_,s.lockHeading,s.cameraOrigin,q.geometry,s.fullZoom) && q.geometry;
             pair.captured=CameraTrack::now()-lab::ageMs;
             eyes.optics(q.optics);
         }
@@ -400,7 +400,8 @@ private:
         StereoGpuTime::split(nullptr);
         if(live)gpu.finish(ctx);
         pair.seat=eyes.seat();
-        pair.sequence=consumedBatch.load();
+        // The map can retire late work without replacing this picture.
+        pair.sequence=eyes.pictureSequence();
         pair.packet=eyes.takeImport();
         {
             std::lock_guard guard(lock_);

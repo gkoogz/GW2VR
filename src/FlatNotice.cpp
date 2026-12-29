@@ -42,7 +42,10 @@ void FlatNotice::draw(float width,float height,void (*paint)(void*,const ImDrawD
     constexpr const char* label="Hold to exit VR";
     auto* font=ImGui::GetFont();
     // Small on purpose: no panel, only words on a soft shadow.
-    const float em=std::round(ImGui::GetFontSize()*std::clamp(height/1080.f,1.f,2.f)),small=std::round(em*.85f);
+    // The host already supplies a DPI-sized font. Applying the display
+    // multiplier again could put the entire exit control off the screen.
+    const float em=std::round(std::max(ImGui::GetFontSize(),17.f*std::clamp(height/1080.f,1.f,2.f)));
+    const float small=std::round(em*.85f);
     const auto size=[&](float px,const char* s) {return font->CalcTextSizeA(px,1e6f,0.f,s);};
     const float sign=em*.62f,gap=em*.45f;
     const float first=2*sign+gap+size(em,title).x,words=std::max({first,size(small,text).x,size(small,label).x+em*1.6f});

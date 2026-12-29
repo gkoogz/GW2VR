@@ -35,7 +35,7 @@
 #include <cmath>
 #include <limits>
 
-namespace vr {struct NameCoverTest;struct TargetOutlineTest;} // in MaterialTests
+namespace vr {struct NameCoverTest;struct MapHandoffTest;struct TargetOutlineTest;} // in MaterialTests
 
 namespace vr::lab {
 // This runs only in the opt-in lab. The private OpenXR D3D device permits
@@ -98,6 +98,9 @@ struct SurfaceReport {
     HRESULT fxResult{};
     unsigned fxReadOnly{},fxBlendable{},fxEligible{};
     unsigned marksRead{};
+#ifdef GW2VR_FRAME_AUDIT
+    unsigned captureLane{};
+#endif
     // Private pictures made since the start for the marks and for the pair
     // around the see-through pass. Steady once every lane has its own.
     unsigned picturesMade{};
@@ -222,6 +225,7 @@ public:
 
 class Eyes {
     friend struct vr::NameCoverTest;
+    friend struct vr::MapHandoffTest;
     friend struct vr::TargetOutlineTest;
     RetiredBatch retiredBatch_,withheldBatch_;
     std::atomic<float> buildMs_{}; // the last builder's own time; declared before pending_ to outlive the builder
@@ -343,7 +347,10 @@ class Eyes {
     BackgroundAge backgroundAge_;
     SceneGate gate_;
     bool delayed_{},pointerReady_{},complete_[2]{};
-    unsigned sequence_{}, building_{};
+    // sequence_ identifies the pictures. A cancelled import can finish
+    // later while the same picture stays on screen for the entire map.
+    // Keep that producer acknowledgement until a new scene replaces it.
+    unsigned sequence_{}, building_{}, retiredOnMap_{};
 #ifdef GW2VR_EYE_AUDIT
     EyeAudit audit_;
     unsigned coverageSequence_{};
@@ -420,6 +427,9 @@ class Eyes {
         incomingStats_.fxEligible=batch->fxEligible;incomingStats_.fxSent=bool(batch->fx.color);
         incomingStats_.markRuns=batch->marks.count;incomingStats_.markDraws=batch->marks.draws;
         incomingStats_.markRefused=batch->marks.refused;
+#ifdef GW2VR_FRAME_AUDIT
+        incomingStats_.captureLane=batch->lane;
+#endif
         incomingStats_.fxAdd=batch->fxAdd;incomingStats_.fxSolid=batch->fxSolid;
         refreshing_=liveFront.load() && panorama.load() && !batch->mergeAngle;
         incoming_=batch->camera;
@@ -714,7 +724,7 @@ public:
         fittedBack=fittedHeight=sourceFov=0.f;
         recenter();
         observer_={};player_={};nextPlayer_={};offset_={};
-        sequence_=building_=0;liveTime_=nextTime_=menuThrough_=0;
+        sequence_=building_=retiredOnMap_=0;liveTime_=nextTime_=menuThrough_=0;held_={};
         deferredToEnd_=false;lastImport_={};gate_.reset();playerPresentation_={};
         menuActive_=refreshing_=false;pairDeskYaw_=DeskTurn::unset;
         draws=shown=ageMs=angles=historyViews=historyDraws=surveyViews=0;hasLighting=false;
@@ -747,7 +757,7 @@ public:
         return importedThisFrame_;
     }
     bool prepare(ID3D11Device* device,ID3D11DeviceContext* ctx,FrameInfo& fresh,Bridge& bridge,bool lockHeading=true,
-                 unsigned cameraOrigin=0,bool preferSubmission=false) {
+                 unsigned cameraOrigin=0,bool preferSubmission=false,bool fullZoom=true) {
         presentation_.begin();
         importedThisFrame_=replay_=false;
         if(discard.load()) {
@@ -755,6 +765,11 @@ public:
             if(displays)retireIfClosed();
             return false;
         }
+        // Decide ownership at one boundary per pair. If the map opens
+        // during surface preparation, apply its cutoff to the next pair.
+        // Mixing two cutoffs could replace the live scene just before
+        // refusing to display its replacement, leaving neither to hold.
+        const unsigned mapEnd=mapThrough.load();
         if(pending_.valid() && pending_.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
 #ifdef GW2VR_EYE_AUDIT
             const auto auditReady=GetTickCount64();
@@ -765,7 +780,15 @@ public:
             auto surfaces=std::move(pendingSurfaces_);
             try {
                 auto result=pending_.get();
-                if(result && result->count()) {
+                if(mapEnd && building_<=mapEnd && canHold()) {
+                    // The second lane can finish after the last displayed
+                    // pair. Drain it and let GW2 reuse the lane without
+                    // overwriting that pair's geometry, seat or lighting.
+                    spare_=std::move(result);
+                    nextLight_={};
+                    retiredOnMap_=building_;
+                    importedBatch=building_;
+                } else if(result && result->count()) {
                     if(auto* log=ledger::observer)
                         parity_.select(ctx,log->spatial,nextLight_.info,log->elapsed());
                     // Resolve draw ownership only after the builder has
@@ -840,6 +863,9 @@ public:
                             after=nextLight_.surfaceColor;
                         }
                         outline_.scene(device,ctx,*result,nextLight_,lighting_.displayCurve.Get());
+#ifdef GW2VR_FRAME_AUDIT
+                        audit_.groundInputs(ctx,nextLight_,incomingStats_);
+#endif
                         incomingStats_.fxLoaded=lit_.separate(ctx,nextLight_,coverage,projection.slope,
                                                               projection.offset,native,readers,SurfaceDepth::end);
                         if(!incomingStats_.fxLoaded) outline_.keepPicture();
@@ -892,7 +918,7 @@ public:
                             recenter();
                             rememberTurns=continuous=true;
                             panorama=false;
-                        } else if(mapThrough.load() && sequence_<=mapThrough.load()) {
+                        } else if(mapEnd && sequence_<=mapEnd) {
                             scenes_.clear();
                             resetShadows();
                         } else if(live_ && !panorama && continuous && rememberTurns)
@@ -922,7 +948,7 @@ public:
                         }
                         originToFront_={{1,0,0,0,1,0,0,0,1},{}};
                         stage(7);
-                        if(live_ && !panorama && !leaving && continuous && sequence_>mapThrough.load())
+                        if(live_ && !panorama && !leaving && continuous && sequence_>mapEnd)
                             result->inheritAnimation(*live_);
                         spare_=std::move(live_);
                         live_=std::move(result);
@@ -939,7 +965,7 @@ public:
                     }
                     stage(8);
                     if(adopted) {
-                        sequence_=building_;stats_=incomingStats_;
+                        sequence_=building_;retiredOnMap_=0;stats_=incomingStats_;
                         stats_.adoptedAt=stats_.progressedAt=GetTickCount64();
                         lastImport_.adopt=float(monotonicMs()-receivedAt_);
                         lastImport_.build=buildMs_.load(std::memory_order_relaxed);
@@ -979,7 +1005,7 @@ public:
         // One missed end callback (tracking loss, reset, etc.) restores
         // the normal import path so a queued packet can never starve.
         const bool defer=preferSubmission && !deferredToEnd_ && !pending_.valid() &&
-            live_ && show && sequence_>mapThrough.load() && !failed && !discard &&
+            live_ && show && sequence_>mapEnd && !failed && !discard &&
             continuous && rememberTurns && followAvatar && !menuActive_ && !panorama &&
             !liveFront && GetTickCount64()-liveTime_<=staleAfterMs.load();
         deferredToEnd_=defer;
@@ -1003,7 +1029,6 @@ public:
         const auto now=GetTickCount64();
         const auto age=now-liveTime_;
         if(menuActive_ && liveTime_>menuThrough_) menuActive_=false;
-        const unsigned mapEnd=mapThrough.load();
         const bool oldWorld=mapEnd && sequence_<=mapEnd;
         const bool chase=walking && followAvatar;
         const unsigned ordinaryAge=staleAfterMs.load();
@@ -1030,7 +1055,8 @@ public:
         const bool aligned=std::isfinite(seatPose_.desk);
         pairDeskYaw_=followSeat ? (aligned?seatPose_.desk:fresh.deskYaw) : DeskTurn::unset;
         const bool fixed=chase && !cameraOrigin;
-        const auto zoom=zoomSmoothing_.pair(fixed?wheelOrbit.load():OrbitSample{},CameraTrack::now());
+        const double zoomTime=CameraTrack::now();
+        const auto zoom=zoomSmoothing_.pair(fixed?wheelOrbit.load():OrbitSample{},zoomTime);
         const bool orbit=chase && cameraOrigin==2 && std::isfinite(pairDeskYaw_);
         const bool lateFeet=(fixed || orbit) && followSeat;
         if(!lateFeet) walkFollow_.reset();
@@ -1051,7 +1077,7 @@ public:
         }
         // A missed packet or loss of focus cannot change the chosen zoom.
         if(!fixed) seatFit_.reset();
-        else if(observer_.valid) seatFit_.apply(anchor_,observer_,zoom,optics_);
+        else if(observer_.valid) seatFit_.apply(anchor_,observer_,zoom,optics_,fullZoom,zoomTime);
         // Measure before any VR boom contact. The guide is for the
         // game camera only. It must not feed a stair bounce back into it.
         stats_.aim=seatFit_.aim(observer_,anchor_);
@@ -1121,7 +1147,7 @@ public:
         if(hidden || stale) {
             // The pair is already private. A hidden or stale pair can be
             // retired without presentation and the next capture may proceed.
-            if(live_) consumedBatch=sequence_;
+            if(live_) consumedBatch=retiredOnMap_ ? retiredOnMap_ : sequence_;
             // Stop publishing immediately. A transient builder stall should
             // not silently recenter on the next (possibly orbited) camera.
             if(!hidden && chase && player_.valid && lockHeading && (menuActive_ || age<=12000)) {
@@ -1153,6 +1179,7 @@ public:
         return held_.sequence && held_.sequence==sequence_ && live_ && live_->count() && show && !failed &&
                !discard && !panorama && continuous && rememberTurns;
     }
+    unsigned pictureSequence() const noexcept {return sequence_;}
     // Restore that decision for one pair. Follow with align() and draw().
     bool hold(const Eye& left,const Eye& right) {
         if(!canHold()) return false;

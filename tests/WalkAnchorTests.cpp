@@ -609,6 +609,67 @@ void deskSetback() {
                 "worst near gap along capture axis %.3f m.\n",steps,views,minimumSide,minimumVertical,peakNear);
 }
 
+void nativeRange() {
+    constexpr float rad=StereoFraming::rad;
+    const auto& e=vr::audit::frameLenses;
+    const auto headset=StereoFraming::from(std::atan(e[0].down),std::atan(e[0].up),
+        std::atan(e[1].down),std::atan(e[1].up),std::atan(e[0].left),std::atan(e[1].right));
+    WalkAvatar a{{18.7f,240.17f,177.82f},true};
+    WalkAnchor anchor;
+    SeatFit fit;
+    const auto sample=[&](good_render::Camera c,OrbitSample zoom,bool match,double now=0) {
+        auto eye=anchor.measure(c,a,2.8f,1.9f,0,0);
+        require(eye.valid && fit.apply(c,eye,zoom,headset,match,now),"Wheel camera placement");
+        return eye;
+    };
+    // The chosen reach comes from the same camera/feet pair. An asymmetric
+    // display can have a small downward game pitch even at level gaze.
+    for(float aspect:{1.f,16.f/9,21.f/9}) for(float shoulder:{-.34f,0.f,.25f}) {
+        float last=0;
+        for(unsigned i=1;i<=280;++i) {
+            const float reach=.1f*i;
+            const float rise=1.65f+.357f*reach;
+            const float fov=70.015f*rad;
+            const float pitch=headset.deskPitch(fov,aspect);
+            auto c=camera(a,-pitch,0,reach);
+            c.aspect=aspect;c.fov=fov;c.position[1]+=rise-1.9f;c.position[0]+=shoulder;
+            auto z=OrbitSample::read(c.position,c.front,a.position);
+            const auto view=sample(c,z,true);
+            const float back=a.position[2]-view.pos[2];
+            require(back+.0001f>=last && back>=.8499f,"Matched wheel reversed or lost the close-up guard");
+            last=back;
+            if(reach>5.f) {
+                same(vec(view.pos),vec(c.position),"GW2 and VR zoom at neutral gaze disagree");
+                require(std::abs(std::hypot(back,view.pos[1]-a.position[1]-z.rise)-reach)<.0001f,
+                        "Horizontal or vertical orbit component lost");
+            } else if(reach<=3.f)
+                same(vec(view.pos),vec(sample(c,z,false).pos),"Matched zoom interfered with close-ups");
+        }
+    }
+    const OrbitSample zoom{15.24f,7.084f,0,true};
+    auto neutral=camera(a,3.189f*rad,0,zoom.reach);
+    neutral.position[1]+=zoom.rise-1.9f;
+    const auto shortSeat=sample(neutral,zoom,false),longSeat=sample(neutral,zoom,true);
+    const float back=a.position[2]-longSeat.pos[2],height=longSeat.pos[1]-a.position[1];
+    require(std::abs(back-15.216f)<.01f && std::abs(height-7.932f)<.06f,"Level gaze missed the recorded camera");
+    float last=a.position[2]-shortSeat.pos[2];
+    for(unsigned i=0;i<=40;++i) {
+        const auto eye=sample(neutral,zoom,i>0,10.+10.*i);
+        const float at=a.position[2]-eye.pos[2];
+        require(at+.0001f>=last && at-last<.25f,"Range switch jumped or reversed");
+        last=at;
+    }
+    require(std::abs(last-back)<.0001f,"Range switch stopped early");
+    for(int yaw=-180;yaw<180;yaw+=3)for(int pitch=-85;pitch<=85;pitch+=5) {
+        auto c=camera(a,pitch*rad,yaw*rad,(yaw&1)?3.f:zoom.reach);
+        c.position[1]+=zoom.rise-1.9f;
+        const auto eye=sample(c,zoom,true);
+        same(vec(eye.pos),vec(longSeat.pos),"Looking around or passing a step changed full zoom");
+    }
+    std::printf("Full zoom %.3f m back, %.3f m above feet. Native %.3f m back, %.3f m up. Compact %.3f m back.\n",
+                back,height,a.position[2]-neutral.position[2],neutral.position[1]-a.position[1],
+                a.position[2]-shortSeat.pos[2]);
+}
 void cameraModes() {
     WalkAvatar a{{29,5,6},true};
     WalkAnchor steady,exact;
@@ -1196,7 +1257,7 @@ void orbit() {
 }
 }
 int main() {
-    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();cameraModes();orbitLimits();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
+    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();nativeRange();cameraModes();orbitLimits();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
     catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
     std::puts("WalkAnchor passed 360 headings, paired orbit projections, camera cone overlap and avatar travel bounds");
 }

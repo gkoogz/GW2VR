@@ -6,6 +6,7 @@
 #include "Log.h"
 #include "Mumble.h"
 #include "Window.h"
+#include "MenuFonts.h"
 #include <d3d11.h>
 #include <psapi.h>
 #include <dxgi1_2.h>
@@ -30,6 +31,7 @@ struct Callback { ERenderType type; GUI_RENDER draw; int order; bool dead; };
 struct State {
     AddonAPI_t api{};
     NexusLinkData_t link{};
+    MenuFonts fonts{};
     Instance instance;
     GrLoader goodRender;
     MumblePage mumble;
@@ -240,18 +242,16 @@ void bringUp(IDXGISwapChain* swap,ID3D11Device* device,HWND w) {
     io.IniFilename=s->ini.c_str();
     io.ConfigFlags|=ImGuiConfigFlags_NoMouseCursorChange; // the game owns the cursor
     wchar_t windows[MAX_PATH]{};
-    if(GetWindowsDirectoryW(windows,MAX_PATH)) {
-        const auto font=(fs::path(windows)/"Fonts"/"segoeui.ttf");
+    std::string fontPath;
+    const auto length=GetWindowsDirectoryW(windows,MAX_PATH);
+    if(length && length<MAX_PATH) {
+        const auto font=fs::path(windows)/"Fonts"/"segoeui.ttf";
         std::error_code ec;
-        if(fs::exists(font,ec)) {
-            const auto name=font.u8string();
-            s->link.Font=io.Fonts->AddFontFromFileTTF(name.c_str(),17.f);
-            s->link.FontBig=io.Fonts->AddFontFromFileTTF(name.c_str(),24.f);
-        }
+        if(fs::is_regular_file(font,ec))fontPath=font.u8string();
     }
-    if(!s->link.Font) s->link.Font=io.Fonts->AddFontDefault();
-    if(!s->link.FontBig) s->link.FontBig=s->link.Font;
-    s->link.FontUI=s->link.Font;
+    s->fonts.prepare(*io.Fonts,fontPath.empty()?nullptr:fontPath.c_str());
+    s->link.Font=s->link.FontUI=s->fonts.normal.front();
+    s->link.FontBig=s->fonts.large;
     s->link.Scaling=1.f;
     ComPtr<ID3D11DeviceContext> context;
     device->GetImmediateContext(&context);
@@ -276,6 +276,7 @@ void tearDown() noexcept {
         ImGui::DestroyContext();
         s->api.ImguiContext=nullptr;
     }
+    s->fonts={};
     s->link.Font=s->link.FontBig=s->link.FontUI=nullptr;
     s->link.IsGameplay=s->link.IsMoving=false;
     s->swap=nullptr;
@@ -348,6 +349,8 @@ void drawFrame(IDXGISwapChain* swap,uint64_t now) {
         if(hostlink::mouseAway)io.MousePos={-FLT_MAX,-FLT_MAX};
         s->link.Width=uint32_t(io.DisplaySize.x);
         s->link.Height=uint32_t(io.DisplaySize.y);
+        io.FontDefault=s->fonts.select(s->link.Width,s->link.Height,GetDpiForWindow(s->window));
+        s->link.Font=s->link.FontUI=io.FontDefault;
         // GetKeyState answers for the calling thread only, and the game may
         // read its messages on another one.
         const bool active=GetForegroundWindow()==s->window;

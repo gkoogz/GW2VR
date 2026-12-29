@@ -254,7 +254,7 @@ bool orderTrial() {
     const auto work=fs::temp_directory_path()/(L"GW2VROrder-"+std::to_wstring(GetCurrentProcessId())+
                                              L"-"+std::to_wstring(GetTickCount64()));
     if(!fs::create_directory(work)) return false;
-    const auto file=work/"settings.ini",request=work/"image-order-0.9.51.19.once",used=work/"image-order-0.9.51.19.used";
+    const auto file=work/"settings.ini",request=work/"image-order-0.9.51.20.once",used=work/"image-order-0.9.51.20.used";
     // Never pick up an unclaimed marker for a previous version.
     const auto old=work/"image-order-0.9.51.12.once";
     std::ofstream(old,std::ios::trunc).close();

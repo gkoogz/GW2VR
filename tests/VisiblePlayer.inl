@@ -74,7 +74,13 @@ struct VisiblePlayer {
                     const auto edge=pair.edges[k]-2*post->step;
                     if(!checked)origin[k]=edge;
                     low[k]=checked?std::min(low[k],edge):edge;high[k]=checked?std::max(high[k],edge):edge;
-                    expect(within(high[k],low[k],2*rounding),"Eye image disagrees with source pose displacement");
+                    if(!within(high[k],low[k],2*rounding)) {
+                        std::printf("Pose %u, edge %u, step %+d, source age %+lld ms, measured %d px, "
+                                    "expected %d px, spread %d through %d.\n",i,k,post->step,
+                                    static_cast<long long>(pair.tick)-static_cast<long long>(post->tick),
+                                    pair.edges[k],origin[k]+2*post->step,low[k],high[k]);
+                        expect(false,"Eye image disagrees with source pose displacement");
+                    }
                 }
                 ++checked;
             }

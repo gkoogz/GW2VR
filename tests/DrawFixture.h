@@ -149,7 +149,7 @@ struct Fixture {
                viewport.MaxDepth == 1, "changed source output state");
     }
 
-    void registerInputs(vr::DrawBatch& batch) const {
+    template<class Receiver> void registerInputs(Receiver& batch) const {
         batch.program(vs.Get(),code->GetBufferPointer(),code->GetBufferSize());
         batch.layout(layout.Get(),&element,1);
     }

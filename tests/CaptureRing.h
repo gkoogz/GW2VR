@@ -30,7 +30,11 @@ inline bool videoMemoryAllows(ID3D11Device* device,uint64_t reserve) noexcept {
 // published strictly in order, so the shared history sees the same sequence
 // as before. Calibration, learning, shadows, retries and map returns first
 // let the ring run empty and then use the ordinary path in a single lane.
-class CaptureRing : public DrawBatch {
+// The first lane is an implementation detail. Public inheritance let a new
+// draw callback compile even when the ring forgot to forward it. Every per-
+// scene operation must explicitly name the owner, including effects that
+// paint the target without writing their own depth.
+class CaptureRing final : private DrawBatch {
     using Moment=good_render::Moment;
     std::unique_ptr<DrawBatch> second_;
     NormalPrelude prelight_;
@@ -61,6 +65,29 @@ class CaptureRing : public DrawBatch {
         return !tight_;
     }
 public:
+    // Startup and device-wide state. These are the only public operations
+    // that can use the first lane directly. The catalogues, probe, shadow
+    // schedule and pose collector are shared by both lanes.
+    using DrawBatch::arm;
+    using DrawBatch::program;
+    using DrawBatch::pixel;
+    using DrawBatch::layout;
+    using DrawBatch::portraitVertex;
+    using DrawBatch::portraitPixel;
+    using DrawBatch::directoryUsage;
+    using DrawBatch::setAutoLearn;
+    using DrawBatch::prioritizeAutoLearn;
+    using DrawBatch::learnInBackground;
+    using DrawBatch::autoLearnedShapes;
+    using DrawBatch::autoLearning;
+    using DrawBatch::learnedShapes;
+#ifdef GW2VR_LAB
+    using DrawBatch::animation;
+    using DrawBatch::pauseShadows;
+#endif
+#ifdef GW2VR_SIM
+    using DrawBatch::controlOnProducer;
+#endif
     ~CaptureRing() {single();}
     unsigned slots() const noexcept {return second_?2:1;}
     // Once per game frame, at PostRender.
@@ -232,6 +259,11 @@ public:
     void prepareEffects(ID3D11DeviceContext* c,UINT w,UINT h) {front_->prepareEffects(c,w,h);}
     void startEffects(const Moment& m) {front_->startEffects(m);}
     void surfaceColor(const Moment& m) {front_->surfaceColor(m);}
+    // Both boundaries of the run and the surrounding colour pass must use
+    // the same camera, target and sequence. A sealed lane cannot see them.
+    void observeMarks(ID3D11DeviceContext* c,UINT w,UINT h,UINT n,bool direct) {
+        front_->observeMarks(c,w,h,n,direct);
+    }
     void observeOpaque(ID3D11RenderTargetView* rt) {front_->observeOpaque(rt);}
     void observeBlend(ID3D11DeviceContext* c,UINT w,UINT h) {front_->observeBlend(c,w,h);}
     void onBlend(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,ID3D11DepthStencilView* z,UINT w,UINT h) {

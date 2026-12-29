@@ -106,6 +106,7 @@ class StabilityTrace {
         return true;
     }
 public:
+    static constexpr unsigned passLimit=4096;
     enum class Data {Green,Depth,Pass};
     explicit StabilityTrace(Data kind=Data::Green):depth_(kind!=Data::Green),passes_(kind==Data::Pass){}
     StabilityTrace(const StabilityTrace&)=delete;
@@ -114,7 +115,7 @@ public:
     void sample(ID3D11DeviceContext* ctx,ID3D11View* target,unsigned pair,unsigned eye,
                 unsigned sequence,const std::string& path) noexcept {
         if(error_ || !target) return;
-        if(written_>=(passes_?4096u:2400u)) {++skipped_;return;}
+        if(written_>=(passes_?passLimit:2400u)) {++skipped_;return;}
         try {
             Ptr<ID3D11Resource> res;
             Ptr<ID3D11Texture2D> tex;

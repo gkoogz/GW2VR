@@ -613,7 +613,9 @@ void keyedSettings() {
     std::filesystem::remove_all(folder);
 }
 void persistence() {
-    const auto path=std::filesystem::current_path()/("eye-test-"+std::to_string(GetCurrentProcessId())+".txt");
+    // Non-ASCII Windows user names and Steam folders must survive
+    // migration, saving and replacing the backup even on an ANSI locale.
+    const auto path=std::filesystem::current_path()/(L"eye-\u8a66\u9a13-"+std::to_wstring(GetCurrentProcessId())+L".txt");
     {std::ofstream(path)<<"3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n1 0 1 1 2 15.3 9.2 1 0 1 1 100 1\n";}
     auto s=Settings::read(path);
     expect(!s.eyePixels && s.renderScale==.65f && s.detail==2 && s.worldScale==2,"legacy v3 preferences");
@@ -642,6 +644,8 @@ void persistence() {
     expect(!s.hudForward && !s.hudLift && !s.hudBulge && !s.depthLayout.lift &&
            !s.depthLayout.bulge,"An older profile must keep its view");
     s.hudLift=.42f;s.hudBulge=76;s.depthLayout.lift=-.63f;s.depthLayout.bulge=41;
+    expect(s.fullZoom && !s.hudAspect,"A profile without the new keys had invalid defaults");
+    s.hudAspect=ClientAspect::square;s.fullZoom=false;
     s.hudForward=.75f;s.dynamicLevel=3;
     for(int pct=50;pct<=200;pct+=5) {
         s.renderScale=float(pct)/100;
@@ -652,6 +656,7 @@ void persistence() {
         expect(!s.eyePixels && !pair.limited && pair.eye[0]==EyeExtent{side,side} &&
             pair.eye[0]==pair.eye[1],"slider scale did not round trip");
     }
+    expect(s.hudAspect==ClientAspect::square && !s.fullZoom,"Camera distance and client aspect did not round trip");
     expect(!s.gameHud && s.worldLabels && s.hudSize==83.f && s.skillDrop==54.f && s.hudCurve==47.f && s.nameSize==170.f,
            "HUD settings changed during resolution adjustment");
     s.gameHud=true;s.worldLabels=false;
@@ -660,7 +665,7 @@ void persistence() {
     expect(s.write(path),"save custom square");
     s=Settings::read(path);
     std::filesystem::remove(path);
-    std::filesystem::remove(path.string()+".bak");
+    std::filesystem::remove(path.native()+L".bak");
     expect(s.eyePixels==2161 && s.renderScale==2.f && s.worldScale==2.f && s.detail==2,"lost exact custom side");
     expect(s.gameHud && !s.worldLabels && s.hudSize==83.f && s.skillDrop==54.f && s.hudCurve==47.f,"HUD toggles coupled");
     expect(s.nameSize==170.f,"Nameplate size did not persist");

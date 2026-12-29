@@ -17,6 +17,7 @@
 #include "IconPlace.h"
 #include "PerfMonitor.h"
 #include "HudPlacement.h"
+#include "AspectWindow.h"
 #include "good_render.h"
 #ifdef GW2VR_LAB
 #include "LabControl.h"
@@ -57,10 +58,12 @@ using namespace vr;
 constexpr char title[] = "GW2 VR";
 // Fed on the thread of the game window, so it outlives the add-on object.
 Hotkeys hotkeys;
+AspectWindow aspectWindow;
 #ifdef GW2VR_LAB
 FlatNotice flatNotice;
 #endif
 UINT message(HWND window,UINT msg,WPARAM w,LPARAM l) {
+    if(aspectWindow.message(window,msg,w,l))return 0;
 #ifdef GW2VR_LAB
     if(pane::withhold(window,msg,w,l)) return 0; // keys of the row of windows
     flatNotice.message(msg,l);
@@ -577,6 +580,8 @@ struct Addon {
     bool tested{},recorderStarted{};
 #ifdef GW2VR_FRAME_AUDIT
     unsigned nextTake=2;
+    bool switchClient{};
+    ULONGLONG switchStart{},nextClientReport{};
     audit::PanelAudit panelAudit;
     ULONGLONG nextRoutePoll{};
 #endif
@@ -1809,6 +1814,8 @@ struct Addon {
         v.countdown=autoStart.countdown(GetTickCount64());
         v.perf=perf.view();
         v.saveError=saveError;
+        v.aspectState=aspectWindow.state();
+        v.clientWidth=clientWidth;v.clientHeight=clientHeight;
 #ifndef GW2VR_PLAYER_RELEASE
         v.watching=watch.active();v.surveying=survey.armed();
         v.cameraReport=watch.report().c_str();v.frameReport=survey.report().c_str();
@@ -1947,6 +1954,7 @@ struct Addon {
     AutoStart autoStart;
     HeadsetWatch headset;
     BarFinder bars;
+    GameDpi gameDpi;
     Status current; // of this game frame
     std::atomic<bool> sawWorld{},sawUi{};
     bool stopping{};
@@ -1989,6 +1997,7 @@ struct Addon {
         autoStart.stopped();
     }
     // Once per finished game frame, whether or not VR runs.
+    unsigned clientWidth{},clientHeight{};
     void pulse() {
         const auto now=GetTickCount64();
         const bool active=xr.active() || start; // before the status, which is final once inactive
@@ -2017,9 +2026,53 @@ struct Addon {
         HWND window{};
         DXGI_SWAP_CHAIN_DESC desc{};
         if(api->SwapChain && SUCCEEDED(static_cast<IDXGISwapChain*>(api->SwapChain)->GetDesc(&desc))) window=desc.OutputWindow;
+        clientWidth=desc.BufferDesc.Width;clientHeight=desc.BufferDesc.Height;
+#ifdef GW2VR_LAB
+        if(window && api->WndProc_Register && api->WndProc_Deregister) {
+            // Use the requested mode. Temporary loss of the scene during
+            // loading or a map must not resize the window twice.
+            bool useLayout=active && !stopping && settings.immersive && settings.mode!=unsigned(Mode::Depth);
+#ifdef GW2VR_FRAME_AUDIT
+            if(settings.hudAspect && !recorderStarted && (where==Phase::CharacterSelect || phase.playing()))useLayout=true;
+            if(switchClient && recorderStarted && useLayout && current.presented) {
+                if(!switchStart)switchStart=now;
+                const auto ms=now-switchStart;
+                // Apply through the same request as the menu, during normal
+                // in-world capture. Includes two native 1080-high clients.
+                aspectWindow.preview1080=ms>=13500 && ms<25500;
+                settings.hudAspect=ms<2200 ? 1 : ms<8000 ? 4 : ms<13500 ? ClientAspect::square :
+                    ms<19000 ? 1 : ms<25500 ? ClientAspect::square : 1;
+                if(api->Log && now>=nextClientReport) {
+                    nextClientReport=now+500;
+                    char line[256]{};
+                    snprintf(line,sizeof line,"Client stereo %llu ms, client %u x %u, source %u x %u, armed %u x %u, projected %u, ready %u, captures %u, shown %u, pairs %llu.",
+                        ms,clientWidth,clientHeight,labControl.worldProjection.width,labControl.worldProjection.height,
+                        drawsurvey::width,drawsurvey::height,unsigned(current.projected),unsigned(labControl.currentPair()),
+                        labControl.captures,lab::shown.load(),static_cast<unsigned long long>(current.projectionPairs));
+                    api->Log(LOGL_INFO,title,line);
+                }
+            }
+#endif
+            aspectWindow.update(window,useLayout?settings.hudAspect:0,desc.Windowed!=FALSE,window==GetForegroundWindow(),
+                                clientWidth,clientHeight,now);
+#ifdef GW2VR_FRAME_AUDIT
+            static unsigned previous=~0u;
+            const auto state=unsigned(aspectWindow.state());
+            if(previous!=state && api->Log) {
+                RECT c{},outer{};POINT origin{};
+                GetWindowRect(window,&outer);GetClientRect(window,&c);ClientToScreen(window,&origin);
+                char line[256]{};
+                snprintf(line,sizeof line,"Client layout %u, state %u. Windowed %u, frame %ld x %ld, client %ld x %ld at %ld,%ld, swap %u x %u.",
+                    settings.hudAspect,state,unsigned(desc.Windowed),outer.right-outer.left,outer.bottom-outer.top,
+                    c.right,c.bottom,origin.x-outer.left,origin.y-outer.top,clientWidth,clientHeight);
+                api->Log(LOGL_INFO,title,line);previous=state;
+            }
+#endif
+        }
+#endif
         if(phase.playing() && game.scale>0) {
             // Remembered for the character screen, where the game does not say.
-            const float scale=game.scale*monitorScale(window);
+            const float scale=game.scale*gameDpi.sample(window,now);
             if(std::abs(scale-settings.interfaceScale)>.004f) {settings.interfaceScale=scale;saveAfter=now+450;}
         }
         try {bars.update(now,file.parent_path().parent_path());} catch(...) {}
@@ -2267,6 +2320,7 @@ void load(AddonAPI_t* api) {
     }
 #endif
     hotkeys.reset();
+    aspectWindow.start();
     auto& a = *(addon = new Addon);
     a.api = api;
     a.settings.immersive = true;
@@ -2320,8 +2374,20 @@ void load(AddonAPI_t* api) {
     if(GetFileAttributesA(GW2VR_AUDIT_DIR "series/01/exact")!=INVALID_FILE_ATTRIBUTES) a.settings.cameraOrigin=2;
     else if(GetFileAttributesA(GW2VR_AUDIT_DIR "series/01/fixed")!=INVALID_FILE_ATTRIBUTES) a.settings.cameraOrigin=0;
 #endif
+    // The simulator only requests new desktop geometry when explicitly armed.
+    a.settings.hudAspect=0;
     a.settings.renderScale=1.f;
 #ifdef GW2VR_FRAME_AUDIT
+    if(GetFileAttributesA(GW2VR_AUDIT_DIR "series/01/square-client")!=INVALID_FILE_ATTRIBUTES)
+        a.settings.hudAspect=ClientAspect::square;
+    else if(GetFileAttributesA(GW2VR_AUDIT_DIR "series/01/classic-client")!=INVALID_FILE_ATTRIBUTES)
+        a.settings.hudAspect=4;
+
+    if(GetFileAttributesA(GW2VR_AUDIT_DIR "series/01/switch-client")!=INVALID_FILE_ATTRIBUTES) {
+        a.switchClient=true;
+        a.settings.mode=unsigned(Mode::Fixed);
+        a.settings.hudAspect=1;
+    }
     // Explicit lab scale, never written to the user's headset configuration.
     if(GetFileAttributesA(GW2VR_AUDIT_DIR "scale-60")!=INVALID_FILE_ATTRIBUTES) a.settings.renderScale=.60f;
 #endif
@@ -2371,6 +2437,7 @@ void unload() {
     livePointer=nullptr;
     axis::detach(api);
 #endif
+    aspectWindow.stop();
     if (api->WndProc_Register && api->WndProc_Deregister) api->WndProc_Deregister(message);
     hotkeys.reset();
     a.headset.stop();

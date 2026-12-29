@@ -5,6 +5,8 @@
 3. Choose **Install**.
 4. Start your headset, then the game, and click the headset icon at the top of the game screen.
 
+Use the x64 game on Windows 10 or Windows 11. See [Windows and display checks](DisplayCompatibility.md) for tested builds, monitor sizes and remaining checks.
+
 You need a headset that works with your PC through SteamVR or its own PC app. Setup tells you when no VR runtime is chosen or when Microsoft's Visual C++ runtime is missing. It never downloads anything by itself.
 
 ## Windows warns about the file

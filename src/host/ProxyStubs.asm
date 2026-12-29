@@ -102,4 +102,5 @@ pass stub_D3DPerformance_SetMarker,67
 pass stub_EnableFeatureLevelUpgrade,68
 pass stub_OpenAdapter10,69
 pass stub_OpenAdapter10_2,70
+@ordinal_stubs@
 end
