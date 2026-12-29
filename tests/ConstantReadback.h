@@ -94,5 +94,26 @@ public:
             return S_OK;
         }
     };
+    // NormalPrelude fills the first page before the colour pass appends
+    // its constants. A colour draw and its matching normal can alternate
+    // between two pages hundreds of times. Keep the first page mapped
+    // independently, with the same nonblocking, single-poll lifetime.
+    // Every range on a given page always uses the same reader.
+    template<class Context> class PairedReader {
+        ID3D11Buffer* first_;
+        Reader<Context> early_,later_;
+        Reader<Context>& select(const Range& range) noexcept {
+            return range.page==first_ ? early_ : later_;
+        }
+    public:
+        PairedReader(Context* ctx,const ConstantReadback& pages) noexcept
+            :first_(pages.count_ ? pages.pages_.front().Get() : nullptr),early_(ctx),later_(ctx) {}
+        HRESULT read(const Range& range,std::vector<uint8_t>& bytes) {
+            return select(range).read(range,bytes);
+        }
+        HRESULT get(const Range& range,const uint8_t*& data) noexcept {
+            return select(range).get(range,data);
+        }
+    };
 };
 } // namespace vr

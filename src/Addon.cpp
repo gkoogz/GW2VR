@@ -30,6 +30,7 @@
 #include "PointerDepth.h"
 #include "PresentBudget.h"
 #include "SessionResources.h"
+#include "TransferBudget.h"
 #include "GamePostTiming.h"
 #include "FocusReport.h"
 #include "CameraTrack.h"
@@ -741,11 +742,14 @@ struct Addon {
         // coverage report is unavailable. Do no work while VR is off.
         if(!xr.capturing()) {
             if(lastResources) lab::sceneryLimitMiB=scenerySupply=scenery::SceneryBudget::base;
+            if(lastResources) TransferBudget::extra=false;
             lab::lightingRate=scenery::LightingRate::EveryFrame;
             lastResources=0;
         } else if(!lastResources || GetTickCount64()-lastResources>=10000) {
             lastResources=GetTickCount64();
             const auto resources=SessionResources::read(device.Get());
+            TransferBudget::extra=TransferBudget::allow(TransferBudget::extra.load(std::memory_order_relaxed),
+                resources.budgetMiB,resources.localMiB,resources.limitMiB,resources.commitMiB,resources.availableMiB);
             scenerySupply=scenery::SceneryBudget::supply(scenerySupply,resources.budgetMiB,resources.localMiB,
                 resources.limitMiB,resources.commitMiB,resources.availableMiB);
             lab::sceneryLimitMiB=scenery::SceneryBudget::effective(settings.sceneryMiB,scenerySupply);
@@ -2480,6 +2484,7 @@ void load(AddonAPI_t* api) {
     streamTransferEnabled=blockTransferEnabled=a.settings.shareGpu;
     lab::keepScenery=a.settings.keepScenery;
     lab::sceneryLimitMiB=a.scenerySupply=scenery::SceneryBudget::base;
+    TransferBudget::extra=false;
     lab::lightingRate=scenery::LightingRate::EveryFrame;
     lab::sceneSlots=a.settings.sceneSlots;
 #ifdef GW2VR_MOTION_AUDIT

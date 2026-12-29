@@ -505,9 +505,11 @@ void sharedSurfacePages(Renderer& r,const SurfaceMesh& mesh) {
     ConstantRanges first,second,again;
     std::vector<uint8_t> input(64,0);
     expect(colliding.add(input,first,0),"Could not pack constant");
-    input[1]=1;
-    expect(colliding.add(input,second,0) && first.first[0]!=second.first[0],"Sparse sample collision shared bytes");
-    input[1]=0;
+    // Toggling bit 63 in both lanes survives each odd multiplier and
+    // cancels in the final sum. Same key, different constant bytes.
+    input[7]=input[15]=0x80;
+    expect(colliding.add(input,second,0) && first.first[0]!=second.first[0],"Constant key collision shared bytes");
+    input[7]=input[15]=0;
     expect(colliding.add(input,again,0) && again.first[0]==first.first[0] && colliding.bytes()==512,
            "De-duplication failed at the page limit");
     input[1]=2;

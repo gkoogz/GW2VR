@@ -101,6 +101,34 @@ bool worldPace() {
     for(unsigned i=0;i<4;++i)pace.window(parts);
     return pace.own()<=1.f && pace.interval(25.2f,refresh,0)<=50.41f;
 }
+bool worldWakes() {
+    using Pace=vr::WorldPace;
+    using Turn=Pace::Turn;
+    unsigned queries=0;
+    bool ready=false;
+    const auto packet=[&]{++queries;return ready;};
+    const auto turn=[&](double now,bool available=true,bool early=true) {
+        return Pace::turn(now,1014.,1021.,available,early,packet);
+    };
+    // An absent or invalid early window cannot cause a builder poll.
+    if(Pace::turn(1019.,NAN,1021.,true,true,packet)!=Turn::Idle ||
+       Pace::turn(1021.,1021.,1021.,true,true,packet)!=Turn::Draw || queries)return false;
+    // The preceding GPU pair has finished. The builder finishes
+    // partway through the first poll in the early window.
+    if(turn(1013.9)!=Turn::Idle || queries || turn(1014.)!=Turn::Builder || queries!=1)return false;
+    ready=true;
+    if(turn(1014.3)!=Turn::Draw || queries!=2)return false;
+    // Opposite order: a ready builder cannot bypass a GPU pair still
+    // flying, a used request, or a newly eased display.
+    if(turn(1016.,false)!=Turn::Idle || turn(1017.,true,false)!=Turn::Idle || queries!=2)return false;
+    if(turn(1018.)!=Turn::Draw || queries!=3)return false;
+    // A slow builder cannot postpone the ordinary deadline or cause
+    // another draw while the preceding pair still owns the device.
+    ready=false;
+    if(turn(1020.9)!=Turn::Builder || queries!=4)return false;
+    return turn(1021.)==Turn::Draw && turn(1022.,false)==Turn::Idle &&
+           turn(1023.,true,false)==Turn::Draw && queries==4;
+}
 bool gamePostTiming() {
     vr::GamePostTiming timer;
     if(timer.observe(0,90).intervals || timer.observe(1,100).intervals ||
@@ -324,7 +352,7 @@ bool orderTrial() {
     const auto work=fs::temp_directory_path()/(L"GW2VROrder-"+std::to_wstring(GetCurrentProcessId())+
                                              L"-"+std::to_wstring(GetTickCount64()));
     if(!fs::create_directory(work)) return false;
-    const auto file=work/"settings.ini",request=work/"image-order-0.9.51.25.once",used=work/"image-order-0.9.51.25.used";
+    const auto file=work/"settings.ini",request=work/"image-order-0.9.51.26.once",used=work/"image-order-0.9.51.26.used";
     // Never pick up an unclaimed marker for a previous version.
     const auto old=work/"image-order-0.9.51.12.once";
     std::ofstream(old,std::ios::trunc).close();
@@ -671,6 +699,7 @@ static bool motionCosts() {
 int main() {
     if(!motionCosts())return 53;
     if(!worldPace())return 37;
+    if(!worldWakes())return 79;
     if(!viewPrediction())return 78;
     if(!importTiming())return 31;
     if(!boundedWait())return 35;

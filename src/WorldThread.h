@@ -6,6 +6,7 @@
 #include "EyeWarp.h"
 #include "LabEyes.h"
 #include "PairExchange.h"
+#include "PairWake.h"
 #include "StereoGpuTime.h"
 #include "WorldBudget.h"
 #include "WorldStereo.h"
@@ -261,6 +262,7 @@ private:
         Ptr<ID3D11Query> done;
         D3D11_QUERY_DESC event{D3D11_QUERY_EVENT,0};
         check(device->CreateQuery(&event,&done),"Create world query");
+        PairWake wake(ctx.Get());
         lab::Eyes eyes;
         eyes.displays=false;
         WorldBudget budget;
@@ -315,9 +317,10 @@ private:
                 std::lock_guard guard(lock_);
                 status_.live=false;status_.canHold=eyes.canHold();status_.serial=serial;status_.at=now;
             }
-            if(wanted && q.tick!=used && flying<0 &&
-               (now>=due || (now>=first && q.prepare && q.geometry && !ease_.load() &&
-                             lab::ownLoad && !lab::discard && eyes.packetReady()))) {
+            const auto turn=WorldPace::turn(now,first,due,wanted && q.tick!=used && flying<0,
+                q.prepare && q.geometry && !ease_.load() && lab::ownLoad && !lab::discard,
+                [&]{return eyes.packetReady();});
+            if(turn==WorldPace::Turn::Draw) {
                 const int index=pairs.begin();
                 if(index>=0) {
                     used=q.tick;
@@ -330,7 +333,12 @@ private:
                         }
 #endif
                         ctx->End(done.Get());
-                        ctx->Flush();
+#ifdef GW2VR_MOTION_AUDIT
+                        if(wake.flush(ctx.Get(),!audit::motion::pollPairs))
+                            ++audit::motion::eventPairs;
+#else
+                        wake.flush(ctx.Get());
+#endif
                         // The first pair in a zone can spend seconds compiling
                         // materials. Keep that cost in the measured latency,
                         // but the completion fence only exists from here on.
@@ -363,13 +371,30 @@ private:
                     }
                 }
             }
-            if(q.prepare && q.geometry && std::atomic_load(&queuedBatch) && eyes.acceptsEarlyPacket())
-                eyes.afterProjection(device.Get(),ctx.Get());
             check(device->GetDeviceRemovedReason(),"World device");
             now=CameraTrack::now();
-            const double nap=flying>=0?1.:std::clamp(first-now,1.,4.);
+            if(turn==WorldPace::Turn::Builder && eyes.waitForBuilder(due-now))continue;
+            // Check under the publisher's lock so a scene cannot arrive
+            // between looking for it and going to sleep. Upload outside
+            // the lock, then poll immediately: the GPU can finish during it.
             std::unique_lock guard(batchMutex);
-            if(!stop_)batchChanged.wait_for(guard,std::chrono::duration<double,std::milli>(nap));
+            if(stop_)break;
+            if(q.prepare && q.geometry && std::atomic_load(&queuedBatch) && eyes.acceptsEarlyPacket()) {
+                guard.unlock();
+                eyes.afterProjection(device.Get(),ctx.Get());
+                continue;
+            }
+            if(flying>=0 && wake.armed()) {
+                guard.unlock();
+#ifdef GW2VR_MOTION_AUDIT
+                if(wake.wait())++audit::motion::eventWakes;
+#else
+                wake.wait();
+#endif
+                continue;
+            }
+            const double nap=flying>=0?1.:std::clamp(first-now,1.,4.);
+            batchChanged.wait_for(guard,std::chrono::duration<double,std::milli>(nap));
         }
     }
     // Records one pair, live or held. False if there is nothing to draw.

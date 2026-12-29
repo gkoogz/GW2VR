@@ -1309,6 +1309,45 @@ void compareMerged(Device& eyes,Target& target,Scene scene) {
     std::printf("Adopt 1152 retained draws, release 384 primary | median of 12 ms %.4f\n",
                 (samples[5]+samples[6])*.5);
 }
+// One sparse transform per object used to evade every byte sampled by
+// ConstantPage. Exercise page saturation and exact reuse independently
+// of GPU timing. Include dense and shared inputs to expose trade-offs.
+void constantPackingCost() {
+    constexpr UINT rows=1300,bytes=512;
+    for(unsigned kind=0;kind<3;++kind) {
+        std::vector<std::vector<uint8_t>> blocks(rows,std::vector<uint8_t>(bytes,1));
+        for(UINT i=0;i<rows;++i) {
+            auto& block=blocks[i];
+            if(!kind) std::memcpy(block.data()+196,&i,sizeof(i));
+            else if(kind==1) {
+                uint32_t x=i+13;
+                for(auto& b:block) {x=x*1664525u+1013904223u;b=uint8_t(x>>24);}
+            } else block[128]=uint8_t(i%4);
+        }
+        const UINT unique=kind==2?4:rows;
+        std::vector<uint8_t> scratch;
+        std::array<double,9> times{};
+        for(auto& ms:times) {
+            const auto start=std::chrono::steady_clock::now();
+            ConstantPage page(unique*bytes,&scratch);
+            for(UINT i=0;i<rows;++i) {
+                ConstantRanges range;
+                expect(page.add(blocks[i],range,0) && range.first[0]==(i%unique)*bytes/16 &&
+                       range.count[0]==bytes/16,"incorrect packed constant offset or extent");
+            }
+            ms=std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now()-start).count();
+            expect(page.unique()==unique && page.bytes()==unique*bytes,"incorrect packed constant count");
+            for(UINT i=rows;i--;) {
+                ConstantRanges range;
+                expect(page.add(blocks[i],range,4) && range.first[4]==(i%unique)*bytes/16,
+                       "packed constants changed during reverse lookup on a full page");
+            }
+        }
+        std::sort(times.begin(),times.end());
+        std::printf("Constants | %s | %u draws, %u unique | median of 9 packing ms %.4f\n",
+                    !kind?"translation":kind==1?"dense":"shared",rows,unique,times[4]);
+    }
+}
 void compareSubmission(Device& eyes,Target& target,const Scene& source) {
     Scene scene=source;
     // Test a sparse slot changing from a real resource to null and back.
@@ -1352,9 +1391,49 @@ void compareSubmission(Device& eyes,Target& target,const Scene& source) {
                    "state reuse changed texture, constants or eye transform");
             expect(control.draws==6 && control.bindingCalls==60 && control.transformUploads==6 &&
                    fast.draws==6 && fast.bindingCalls<60 && fast.transformUploads==2 &&
-                   fast.samplerSlots<96 && fast.textureSlots<96,
+                   fast.samplerSlots==35 && fast.textureSlots==(blank?32u:34u),
                    "full or optimized counts differ from expected submissions");
         }
+        // Alternate t13/s7/b3 with t0/s0. Both ends of the sparse update
+        // must install and clear bindings, including after a skipped draw.
+        auto gapped=scene.draws;
+        auto skipped=gapped[1];
+        skipped.overlay=OverlayBlend::Add;
+        gapped.push_back(std::move(skipped));
+        const SurfacePart omitted{3,scene.mesh.parts[1].source};
+        SurfaceMesh sparse;
+        sparse.parts={scene.mesh.parts[0],omitted,scene.mesh.parts[2],omitted,scene.mesh.parts[1]};
+        NativeStereo alternating;
+        alternating.init(eyes.dev.Get(),gapped,sparse,{},pack);
+        for(float x:{-.032f,.032f}) {
+            const auto full=target.render(alternating,x,false,false);
+            vr::DriverCalls meter;
+            const auto partial=target.render(alternating,x);
+            const auto calls=meter.take();
+            const auto& stats=alternating.submission();
+            expect(full.color==partial.color && full.depth==partial.depth &&
+                   stats.draws==3 && stats.textureSlots==20 && stats.samplerSlots==20 &&
+                   calls.textures==5 && calls.slots==20,"sparse state lost a binding or resent unchanged slots");
+        }
+    }
+    // A shared input object is a valid shortcut for this init only. Recycle
+    // its address for a different program in a later packet while the old
+    // draws are still on screen. Both must keep their own actual bytecode.
+    {
+        NativeStereo old,fresh,expected;
+        old.init(eyes.dev.Get(),scene.draws,scene.mesh);
+        const auto original=target.render(old,.032f);
+        *ps=*source.draws[0].material->program;
+        for(UINT i=0;i<2;++i) scene.draws[i].material->textures[0]=scene.draws[i].material->textures[13];
+        old.handOffCache(fresh);
+        fresh.init(eyes.dev.Get(),scene.draws,scene.mesh);
+        expected.init(eyes.dev.Get(),source.draws,source.mesh);
+        const auto retained=target.render(old,.032f);
+        const auto next=target.render(fresh,.032f);
+        const auto reference=target.render(expected,.032f);
+        expect(original.color!=reference.color && retained.color==original.color && retained.depth==original.depth &&
+               next.color==reference.color && next.depth==reference.depth,
+               "program identity leaked between prepared packets");
     }
     // Typical replay draw count. Measure command submission only, without
     // the host verification map. Avoid using a timing threshold as a test.
@@ -1427,7 +1506,13 @@ int main(int argc,char** argv) try {
     }
     if(argc==2 && std::string_view(argv[1])=="--packing") {
         Target output(eyes);
+        constantPackingCost();
         packingTrial(eyes,output);
+        return 0;
+    }
+    if(argc==2 && std::string_view(argv[1])=="--state") {
+        Target output(eyes);
+        compareSubmission(eyes,output,Scene{});
         return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="--history") {

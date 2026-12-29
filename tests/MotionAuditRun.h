@@ -48,12 +48,15 @@ inline bool begin() noexcept {
     swivel=marker("swivel");
     deskTrial.start(marker("pan"),marker("plain"));
     spaced=marker("spaced");
+    pollPairs=marker("poll");
+    eventPairs=0;eventWakes=0;
     fast=marker("fast");
     hertz=marker("eighty")?80:90;
     depthTest=marker("depth") && storage::reserve(Layers::budget);
     std::fprintf(stream,"s submit predict projected stage geometry thread scene source pair pairAge "
                         "sceneAge fresh gpu warp wait begin prepare eyes flush acquire end ease failed w h turnDeg moveMM outside interior lead dwell pose joints reversals mixed "
-                        "draw fence gpuDone pickup decode queue upload build adopt programs buffers images blocks calls creates eligible reused saved waiting joining adjacent panTarget panNative panShown requestedHz\n");
+                        "draw fence gpuDone pickup decode queue upload build adopt programs buffers images blocks calls creates eligible reused saved waiting joining adjacent panTarget panNative panShown requestedHz "
+                        "tiles recycled failedTiles tileBytes eventPairs eventWakes\n");
     return true;
 }
 template<class W>
@@ -70,7 +73,7 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
         deskTrial.startClock();
     }
     std::fprintf(stream,"%.5f %.4f %.4f %d %d %d %d %u %llu %llu %.3f %u %d %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u %d %u %u %.4f %.4f %u %u %.4f %.4f "
-                        "%llu %u %u %u %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u %u %u %u %u %.4f %.4f %u %.7f %.7f %.7f %u\n",
+                 "%llu %u %u %u %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u %u %u %u %u %.4f %.4f %u %.7f %.7f %.7f %u %u %u %u %u %u %u\n",
                  first?seconds:-1.,submitted,work.prediction,int(projected),int(staged),int(geometry),int(threaded),
                  scene,(unsigned long long)source,(unsigned long long)pair,age,work.age,int(fresh),
                  work.gpu,warp,work.wait,work.begin,work.prepare,work.eyes,work.flush,work.acquire,
@@ -81,6 +84,8 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
                  work.packet.upload,work.packet.build,work.packet.adopt,
                  costs.programs.load(),costs.buffers.load(),costs.images.load(),costs.blocks.load(),
                  costs.draws.load(),costs.creates.load(),Coverage::eligible.load(),Coverage::reused.load(),Coverage::saved.load(),
-                 costs.waiting.load(),costs.joining.load(),unsigned(overlap.load()),deskTrial.wanted,deskTrial.drawn,deskTrial.shown,hertz);
+                 costs.waiting.load(),costs.joining.load(),unsigned(overlap.load()),deskTrial.wanted,deskTrial.drawn,deskTrial.shown,hertz,
+                 costs.tiles.load(),costs.recycled.load(),costs.failedTiles.load(),costs.tileBytes.load(),
+                 eventPairs.load(),eventWakes.load());
 }
 } // namespace vr::audit::motion

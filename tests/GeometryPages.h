@@ -32,7 +32,7 @@ class GeometryPages {
     // the sign bit preserves the entire unsigned 16-bit domain. End on the
     // last complete vector, so no read can straddle the next stream.
     template<typename T>
-    static bool bounds(const T* input,UINT count,UINT limit,UINT& low,UINT& high) {
+    static bool bounds(const T* input,UINT count,uint64_t limit,UINT& low,UINT& high) {
         low=UINT_MAX;
         high=0;
         UINT k=0;
@@ -113,9 +113,12 @@ public:
                 auto& dst=draws[job.draw].indices;
                 if(job.count) {
                     const auto first=compact.data()+job.offset;
-                    dst.assign(first,first+job.count);
-                }
-                if(job.low) for(auto& v:dst) v-=job.low;
+                    // Widen and rebase in one vectorizable loop. Bounds
+                    // were checked before the staging pages were released.
+                    dst.resize(job.count);
+                    std::transform(first,first+job.count,dst.begin(),
+                                   [low=job.low](uint16_t v){return uint32_t(v)-low;});
+                } else if(job.low) for(auto& v:dst) v-=job.low;
             }
             compact.clear();
             jobs.clear();
@@ -277,7 +280,14 @@ public:
             const auto count=s.shape.direct?limit:s.indexBytes/s.indexSize;
             UINT high{};
             stats.payload+=s.indexBytes;
-            if(s.shape.strip || s.shape.direct || s.shape.shift) {
+            // For an indexed list the negative base is a constant shift.
+            // Validate the raw extrema once in the original index space.
+            // Only vertex addressing needs the shifted extrema: rebasing
+            // removes the shift from every triangle (i-S)-(min-S)=i-min.
+            const UINT shift=s.shape.strip || s.shape.direct ? 0u : s.shape.shift;
+            if(shift && (!s.shape.valid(count) || limit<3)) continue;
+            const auto end=uint64_t(limit)+shift;
+            if(s.shape.strip || s.shape.direct) {
                 const bool valid=s.indexSize==2 ?
                     s.shape.normalize(reinterpret_cast<const uint16_t*>(src),count,limit,out.indices,s.low,high) :
                     s.shape.normalize(reinterpret_cast<const uint32_t*>(src),count,limit,out.indices,s.low,high);
@@ -288,26 +298,29 @@ public:
                 const auto input=reinterpret_cast<const uint16_t*>(src);
                 s.compactOffset=UINT(indices.compact.size());
                 indices.compact.insert(indices.compact.end(),input,input+count);
-                if(!bounds(indices.compact.data()+s.compactOffset,count,limit,s.low,high)) continue;
+                if(!bounds(indices.compact.data()+s.compactOffset,count,end,s.low,high)) continue;
             } else {
                 const auto input=reinterpret_cast<const uint32_t*>(src);
                 out.indices.assign(input,input+count);
-                if(!bounds(out.indices.data(),count,limit,s.low,high)) continue;
+                if(!bounds(out.indices.data(),count,end,s.low,high)) continue;
             }
+            if(s.low<shift) continue;
+            const UINT low=s.low-shift;
+            high-=shift;
             const auto vb=src+s.indexBytes;
             if(streamed) {
                 out.streamedVB=ticket_;
-                out.vbOffset=s.gpuOffset+s.low*out.stride;
-                out.vbBytes=(high+1-s.low)*out.stride;
+                out.vbOffset=s.gpuOffset+low*out.stride;
+                out.vbBytes=(high+1-low)*out.stride;
                 ++stats.gpuDraws;
                 stats.gpuBytes+=out.vbBytes;
-            } else out.vb.assign(vb+s.low*out.stride,vb+(high+1)*out.stride);
+            } else out.vb.assign(vb+low*out.stride,vb+(high+1)*out.stride);
             if(s.instanceBytes) {
                 const auto instance=vb+cpuVertexBytes;
                 if(out.splitVertices) {
                     // The same index selects both attributes. Do this on
                     // the worker after validating every referenced row.
-                    out.instances.assign(instance+s.low*out.instanceStride,instance+(high+1)*out.instanceStride);
+                    out.instances.assign(instance+low*out.instanceStride,instance+(high+1)*out.instanceStride);
                 } else out.instances.assign(instance,instance+s.instanceBytes);
             }
             stats.payload+=UINT(out.vb.size())+s.instanceBytes;

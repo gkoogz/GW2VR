@@ -474,6 +474,30 @@ void packedConstants(ID3D11Device* device=nullptr) {
             expect(original[i]==packed[i] && a==((round+1)*n+i)*65537 && b==a+packed[i].size()/4-1,
                    "Constant snapshot changed across a DISCARD");
         }
+        if(!round) {
+            // The normal pass occupies the beginning of page zero. A
+            // later colour call may reference any of those earlier rows.
+            // On a busy third page even page zero must be surrendered.
+            for(UINT delay:{3u,0u}) {
+                vr::PoseReadbackTest reads{c,delay};
+                {
+                    vr::ConstantReadback::PairedReader<vr::PoseReadbackTest> src(&reads,pages);
+                    std::vector<uint8_t> colour;
+                    for(UINT i=0;i<n;++i) {
+                        const auto hr=src.read(ranges[i],colour);
+                        if(delay && hr==DXGI_ERROR_WAS_STILL_DRAWING) break;
+                        expect(hr==S_OK && colour==original[i],"Changed colour constants");
+                        const auto j=i%16;
+                        const uint8_t* normal=nullptr;
+                        expect(src.get(ranges[j],normal)==S_OK && normal &&
+                               !std::memcmp(normal,original[j].data(),original[j].size()),"Changed normal constants");
+                        expect(reads.mapped-reads.unmapped<=2,"More than two constant pages held");
+                    }
+                }
+                expect(!reads.delay && reads.mapped==reads.unmapped &&
+                       reads.mapped==(delay?delay-1:pages.count()),"Repeated or leaked a paired page mapping");
+            }
+        }
     }
     for(auto& group:timing)std::sort(group.begin(),group.end());
     std::printf("PASS: 384 mixed uniforms, 4 pages, identical through DISCARD. Median CPU read us %.1f direct %.1f packed.\n",
@@ -1126,6 +1150,48 @@ void extraTopology(Fixture& f) {
         draws[2].vb[0]==102 && draws[2].indices==std::vector<uint32_t>{0,1,2} &&
         draws[3].instances[0]==105 && draws[3].indices==std::vector<uint32_t>{0,1,2,1,3,2},
         "packed geometry dispatch not rebased");
+    // A list can use the full unsigned index domain. The maximum value
+    // is a strip cut only for strips. Compare both widths to the scalar
+    // normalizer, including invalid lists and a second vertex stream.
+    pages.reset();
+    draws.clear();slices.clear();
+    std::vector<Snapshot> expected;
+    const auto shifted=[&](auto top) {
+        using T=decltype(top);
+        const T raw[]{T(top-3),T(top-2),top,T(top-1),top,T(top-2),T(top-1),T(top-3),top};
+        auto source=f.buffer(D3D11_BIND_INDEX_BUFFER,sizeof raw,raw);
+        const auto add=[&](UINT shift,UINT count) {
+            const DrawShape list{false,false,shift};
+            auto& s=draws.emplace_back();
+            s.stride=s.instanceStride=4;
+            s.splitVertices=true;
+            expect(pages.stage(f.ctx.Get(),pool,4096,{source.Get(),0,count*UINT(sizeof(T))},UINT(sizeof(T)),
+                {vertices.Get(),0,28},{vertices.Get(),4,28},slices.emplace_back(),list),"shifted list staging");
+            Snapshot reference;
+            UINT lo{},hi{};
+            if(!list.normalize(raw,count,7,reference.indices,lo,hi)) return;
+            for(auto& i:reference.indices) i-=lo;
+            const auto* bytes=reinterpret_cast<const uint8_t*>(v);
+            reference.vb.assign(bytes+4*lo,bytes+4*(hi+1));
+            reference.instances.assign(bytes+4*(lo+1),bytes+4*(hi+2));
+            expected.push_back(std::move(reference));
+        };
+        add(top-6u,9); // high is the last valid row, low is nonzero
+        add(top-2u,9); // negative address
+        add(top-7u,9); // one row beyond the vertex buffer
+        add(top-3u,8); // incomplete triangle
+        add(top-3u,9); // low is zero
+    };
+    shifted(uint16_t(UINT16_MAX));
+    shifted(uint32_t(UINT32_MAX));
+    f.waitHost();pages.map(f.ctx.Get());
+    expect(pages.resolve(draws,slices,indices)==6 && draws.size()==4 && draws.size()==expected.size(),
+           "Wrong shifted list acceptance");
+    pages.unmap(f.ctx.Get(),pool);
+    indices.finish(draws);
+    for(size_t i=0;i<draws.size();++i)
+        expect(draws[i].indices==expected[i].indices && draws[i].vb==expected[i].vb &&
+               draws[i].instances==expected[i].instances,"Shifted list differed from scalar normalization");
     f.unchanged();
 }
 

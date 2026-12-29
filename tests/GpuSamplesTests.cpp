@@ -2,6 +2,7 @@
 // headset, window or game is opened. All waits are outside the meter.
 #include "TestDevice.h"
 #include "StereoGpuTime.h"
+#include "PairWake.h"
 #ifndef GW2VR_RIG
 #define GW2VR_RIG // only for this one tool of the test rig
 #include "SolidCount.h"
@@ -40,6 +41,30 @@ static void probe(ID3D11Device* device,ID3D11DeviceContext* ctx,bool warp) {
         return obj;
     };
     auto clock=query(D3D11_QUERY_TIMESTAMP_DISJOINT);
+    {
+        PairWake wake(ctx);
+        auto end=query(D3D11_QUERY_EVENT);
+        unsigned armed=0,woken=0;
+        for(unsigned i=0;i<24;++i) {
+            const bool enable=i%3!=0;
+            ctx->CopyResource(copy.Get(),target.Get());
+            ctx->End(end.Get());
+            const bool active=wake.flush(ctx,enable);
+            expect(enable || !active,"Forced polling armed the GPU wake");
+            armed+=active;
+            if(active && (i&1))woken+=wake.wait();
+            BOOL ready=FALSE;
+            for(unsigned n=0;n<1000;++n) {
+                const auto hr=ctx->GetData(end.Get(),&ready,sizeof ready,D3D11_ASYNC_GETDATA_DONOTFLUSH);
+                if(hr==S_OK)break;
+                expect(hr==S_FALSE,"Completion query failed");
+                if(wake.armed())woken+=wake.wait();
+                else Sleep(1);
+            }
+            expect(ready!=FALSE,"Completion query timed out after flush");
+        }
+        std::printf("Pair notification available on %u flushes, woke %u waits. All 24 queries completed.\n",armed,woken);
+    }
     auto a=query(D3D11_QUERY_TIMESTAMP),b=query(D3D11_QUERY_TIMESTAMP);
     const auto n=warp?8u:32u;
     unsigned clockLater=0,stampLater=0,normal=0,ready=0,disjoint=0;
@@ -341,8 +366,19 @@ static void heldImage(ID3D11Device* device,ID3D11DeviceContext* ctx,bool warp) {
             got=query(D3D11_QUERY_TIMESTAMP),done=query(D3D11_QUERY_EVENT);
         const double from=clock();
         ++value;
-        std::thread software([&,v=value] {Sleep(holdMs);otherFour->Signal(its.Get(),v);otherCtx->Flush();});
-        const auto take=[&] {four->Wait(fence.Get(),value);return true;};
+        // A failed GPU wait can throw before the normal join. Keep the
+        // original error instead of terminating during stack unwinding.
+        struct Sender {
+            std::thread thread;
+            ~Sender() { if(thread.joinable())thread.join(); }
+        };
+        HRESULT signalled=E_PENDING;
+        Sender software{std::thread([&,v=value] {
+            Sleep(holdMs);
+            signalled=otherFour->Signal(its.Get(),v);
+            otherCtx->Flush();
+        })};
+        const auto take=[&] {expect(SUCCEEDED(four->Wait(fence.Get(),value)),"Queue headset wait");return true;};
         if(!late) take();
         ctx->Begin(rate.Get());ctx->End(start.Get());
         for(unsigned i=0;i<copies;++i) ctx->CopyResource(b.Get(),a.Get());
@@ -353,7 +389,8 @@ static void heldImage(ID3D11Device* device,ID3D11DeviceContext* ctx,bool warp) {
         ctx->End(rate.Get());ctx->End(done.Get());ctx->Flush();
         finished(done.Get());
         Result r;r.whole=clock()-from;
-        software.join();
+        software.thread.join();
+        expect(SUCCEEDED(signalled),"Signal headset fence");
         D3D11_QUERY_DATA_TIMESTAMP_DISJOINT hz{};UINT64 t[3]{};
         while(ctx->GetData(rate.Get(),&hz,sizeof hz,0)!=S_OK) Sleep(0);
         ID3D11Query* const at[]{start.Get(),end.Get(),got.Get()};
@@ -551,6 +588,7 @@ static void twoDevices(bool warp) {
 }
 
 int main(int argc,char** argv) try {
+    std::setvbuf(stdout,nullptr,_IONBF,0);
     // On the real card, but without the paced ten seconds of work.
     const bool clocks=argc==2 && !std::strcmp(argv[1],"--clocks"),held=argc==2 && !std::strcmp(argv[1],"--held");
     const bool warp=!clocks && !held && test::software(argc,argv);

@@ -5,6 +5,7 @@
 #include <wrl/client.h>
 #include <algorithm>
 #include <cstring>
+#include <emmintrin.h>
 #include <unordered_map>
 
 namespace vr {
@@ -19,6 +20,34 @@ class ConstantPage {
     std::vector<uint8_t> store_;
     size_t limit_;
     std::vector<uint8_t>* scratch_{};
+    // Two otherwise identical objects often differ by a single translation.
+    // Sampling a few bytes can put every object in the same bucket, forcing
+    // quadratic byte comparisons. Hash every 16-byte register with SSE2.
+    // This is a lookup hint only. add() still verifies size and every byte.
+    static uint64_t keyFor(const uint8_t* data,size_t n) noexcept {
+        const auto mix=[](__m128i h,__m128i row) {
+            return _mm_xor_si128(_mm_add_epi64(h,_mm_slli_epi64(h,5)),row);
+        };
+        const auto load=[data](size_t i) {
+            return _mm_loadu_si128(reinterpret_cast<const __m128i*>(data+i));
+        };
+        // Independent accumulators let the CPU process a cache line at
+        // a time without waiting on the preceding row's result.
+        auto h=_mm_setzero_si128();
+        size_t i=0;
+        if(n>=64) {
+            auto b=h,c=h,d=h;
+            for(;i+64<=n;i+=64) {
+                h=mix(h,load(i));b=mix(b,load(i+16));
+                c=mix(c,load(i+32));d=mix(d,load(i+48));
+            }
+            h=mix(mix(mix(h,b),c),d);
+        }
+        for(;i<n;i+=16) h=mix(h,load(i));
+        alignas(16) uint64_t halves[2];
+        _mm_store_si128(reinterpret_cast<__m128i*>(halves),h);
+        return (halves[0]*0x9e3779b97f4a7c15ull+halves[1])^n;
+    }
 public:
     // Borrow scratch only while assembling one set of immutable constants.
     // The D3D buffer owns its own data after CreateBuffer returns. Clear all
@@ -42,10 +71,7 @@ public:
         const auto n=data.size();
         if(!n || n>65536 || (n&15) || slot>=5) return false;
         const auto padded=(n+255u)&~size_t(255);
-        uint64_t key=n;
-        // A hash narrows the search. Sharing always requires identical
-        // bytes, even across intervening draws with a colliding signature.
-        for(size_t i=0;i<16;++i) key=key*131+data[i*(n-1)/15];
+        const auto key=keyFor(data.data(),n);
         auto range=locations_.equal_range(key);
         for(auto it=range.first;it!=range.second;++it) {
             const auto& e=it->second;

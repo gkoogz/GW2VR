@@ -15,6 +15,8 @@
 namespace vr::audit::motion {
 inline std::atomic<int> reference{-1};
 inline std::atomic<bool> wide{},swivel{},spaced{},overlap{};
+inline std::atomic<bool> pollPairs{};
+inline std::atomic<unsigned> eventPairs{},eventWakes{};
 // Measurement only. For one synthetic session draw two known viewpoints
 // of the very same game packet. Their relative position is chosen to cover
 // the measured turn residuals (Fixed, then larger Orbit translations).
@@ -51,12 +53,14 @@ inline void setReference(const Eye& left,Eye& right) noexcept {
 struct ImportCosts {
     std::atomic<float> programs{},buffers{},images{},blocks{},waiting{},joining{};
     std::atomic<double> finished{};
-    std::atomic<unsigned> draws{},creates{};
+    std::atomic<unsigned> draws{},creates{},tiles{},recycled{},failedTiles{},tileBytes{};
     template<class Native>
     void sample(const Native& picture) noexcept {
         programs=float(picture.programMs());buffers=float(picture.bufferMs());
         images=float(picture.imageMs());blocks=float(picture.blockMs());
         draws=unsigned(picture.count());creates=picture.bufferCreates();
+        tiles=unsigned(picture.blockImports());recycled=unsigned(picture.blockReuses());
+        failedTiles=unsigned(picture.blockFailures());tileBytes=unsigned(picture.blockBytes());
     }
 };
 inline ImportCosts costs;

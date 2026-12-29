@@ -32,9 +32,9 @@ struct MeshRange {
     }
 };
 
-// On the game thread keep at most two transfer pages worth of bindings.
-// The first is a broad sample. Replace the second only for sustained
-// misses as the player moves. Unseen meshes never wait for a sample.
+// Each bank is seeded from exactly one capture. Keep the same two-page
+// upper bound even during a fast turn. A clock may retire unused data,
+// but must never force a synchronous reload of a still-visible page.
 class MeshResidency {
     struct Key {
         ID3D11Buffer* vb{};
@@ -52,13 +52,22 @@ class MeshResidency {
         }
     };
     struct Bank {
-        unsigned sequence{};
+        unsigned sequence{},lastHit{};
+        size_t saved{},recent{};
         // Hold original immutable buffers to prevent address recycling.
         std::unordered_map<Key,std::shared_ptr<MeshRange>,Hash> ranges;
         std::unordered_map<ID3D11Buffer*,Microsoft::WRL::ComPtr<ID3D11Buffer>> held;
         size_t bytes{},indexBytes{};
         void clear(unsigned id=0) noexcept {
-            sequence=id;ranges.clear();held.clear();bytes=indexBytes=0;
+            sequence=lastHit=id;ranges.clear();held.clear();bytes=indexBytes=saved=recent=0;
+        }
+        void finish(unsigned now) noexcept {
+            // A short history prevents a one-frame occluder from evicting
+            // the most useful bank. Count bytes avoided, not object age.
+            if(saved) lastHit=now;
+            else if(sequence && now-lastHit>=48) {clear();return;}
+            recent=recent-recent/4+saved;
+            saved=0;
         }
         std::shared_ptr<MeshRange> lookup(const Key& key) const noexcept {
             auto it=ranges.find(key);
@@ -78,7 +87,7 @@ class MeshResidency {
     };
     Bank first_,second_;
     Bank* seed_{};
-    unsigned sequence_{};
+    unsigned sequence_{},lastSeed_{};
     size_t misses_{};
     bool timed_{};
 public:
@@ -88,7 +97,7 @@ public:
     } report;
     void clear() noexcept {
         first_.clear();second_.clear();seed_=nullptr;
-        sequence_=0;misses_=0;report={};
+        sequence_=lastSeed_=0;misses_=0;report={};
     }
     // `clock` replaces the scene count as the age of a bank when scenes
     // overlap. Otherwise a higher rate would only refresh them sooner.
@@ -98,12 +107,20 @@ public:
         sequence_=sequence;timed_=clock!=0;
         if(timed_) sequence=clock;
         seed_=nullptr;
-        if(!first_.sequence || sequence-first_.sequence>=48) {
-            first_.clear(sequence);seed_=&first_;
-        } else if(misses_>(1u<<20) && sequence-first_.sequence>=4 &&
-                  (!second_.sequence || sequence-second_.sequence>=10)) {
-            second_.clear(sequence);seed_=&second_;
+        first_.finish(sequence);
+        second_.finish(sequence);
+        if(!first_.sequence && !second_.sequence) seed_=&first_;
+        else if(misses_>(1u<<20) && sequence-lastSeed_>=4) {
+            // Prefer an empty bank. Otherwise only displace a bank if
+            // replacing it is likely to save more than it costs to lose.
+            if(!first_.sequence) seed_=&first_;
+            else if(!second_.sequence) seed_=&second_;
+            else {
+                auto& colder=first_.recent<second_.recent?first_:second_;
+                if(misses_>colder.recent/4) seed_=&colder;
+            }
         }
+        if(seed_) {seed_->clear(sequence);lastSeed_=sequence;}
         report={};misses_=0;
     }
     bool acquire(Snapshot& draw,ID3D11Buffer* vb,const D3D11_BUFFER_DESC& v,UINT vertex,UINT prefix,
@@ -119,13 +136,14 @@ public:
         ++report.draws;
         const size_t bytes=size_t(prefix)+size_t(count)*indexSize;
         report.requested+=bytes;
-        auto range=first_.lookup(key);
-        if(!range && seed_!=&first_) range=second_.lookup(key);
+        auto* bank=&first_;
+        auto range=bank->lookup(key);
+        if(!range) {bank=&second_;range=bank->lookup(key);}
         if(range && range->bytes<=prefix && range->topology && range->topology->values.size()==count &&
            range->topology->stride==draw.stride) {
             draw.vbOffset=range->offset;draw.vbBytes=range->bytes;
             draw.meshRange=std::move(range);draw.reuseMesh=true;
-            ++report.reused;report.saved+=bytes;
+            ++report.reused;report.saved+=bytes;bank->saved+=bytes;
             return true;
         }
         misses_+=bytes;

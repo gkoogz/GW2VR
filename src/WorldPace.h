@@ -40,6 +40,17 @@ public:
         if(ease || !(spanMs>0) || own_>=1)return ordinary;
         return std::min(ordinary,std::max(1.25f*refreshMs,spanMs*own_/share));
     }
+    // A waking builder is a reason to check the request and GPU again,
+    // never permission to draw. The ordinary deadline still wins even
+    // when the builder is late. Don't poll the future outside this gap.
+    enum class Turn { Idle, Builder, Draw };
+    template<class Ready>
+    static Turn turn(double now,double first,double due,bool available,bool early,Ready ready) {
+        if(!available)return Turn::Idle;
+        if(now>=due)return Turn::Draw;
+        if(!early || !(now>=first))return Turn::Idle;
+        return ready()?Turn::Draw:Turn::Builder;
+    }
     void reset() noexcept {own_=1;}
     float own() const noexcept {return own_;}
     // Ordinary spacing from the start of one pair to the next in ms.

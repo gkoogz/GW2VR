@@ -1,6 +1,7 @@
 #pragma once
 #include "SharedLight.h"
 #include "BlockTicket.h"
+#include "../src/TransferBudget.h"
 #include "Material.h"
 #include <algorithm>
 #include <array>
@@ -356,7 +357,7 @@ struct BlockTexture {
     ComPtr<ID3D11Texture2D> surface;
     ComPtr<ID3D11ShaderResourceView> view;
     uint64_t key{};
-    unsigned last{};
+    unsigned last{},nextFree{};
     size_t size{};
     bool field{};
 };
@@ -401,33 +402,47 @@ class BlockReader {
     // worker releases its lease. All GPU work uses the same XR context.
     using Tile=std::shared_ptr<BlockTexture>;
     std::vector<Tile> pool_;
-    std::unordered_map<uint64_t,std::vector<size_t>> available_;
+    // Index plus one, zero ends the list. A separate vector per format
+    // and size used to grow from scratch for every single import.
+    std::unordered_map<uint64_t,unsigned> available_;
     size_t retained_{},fieldRetained_{};
+    size_t limit_{};
     unsigned serial_{};
     void begin(ID3D11Device* device) {
         if(device_.Get()!=device) { pages_={};pool_.clear();retained_=fieldRetained_=0;device_=device; }
         ++serial_;
+        const bool extra=TransferBudget::extra.load(std::memory_order_relaxed);
+        limit_=size_t(extra?TransferBudget::expanded:TransferBudget::ordinary)<<20;
         available_.clear();
         for(size_t i=0;i<pool_.size();) {
             auto& tile=pool_[i];
-            if(tile.use_count()==1) {
-                if(serial_-tile->last>4) {
-                    (tile->field?fieldRetained_:retained_)-=tile->size;
-                    if(i+1<pool_.size()) tile.swap(pool_.back());
-                    pool_.pop_back();
-                    continue;
-                }
-                available_[tile->key].push_back(i);
+            const bool free=tile.use_count()==1;
+            if((!tile->field && retained_>limit_) ||
+               (free && serial_-tile->last>(extra && !tile->field?12u:4u))) {
+                // Shedding our reference never takes a texture away from
+                // a draw list that is still using it.
+                (tile->field?fieldRetained_:retained_)-=tile->size;
+                if(i+1<pool_.size()) tile.swap(pool_.back());
+                pool_.pop_back();
+                continue;
+            }
+            if(free) {
+                auto& first=available_[tile->key];
+                tile->nextFree=first;
+                first=unsigned(i+1);
+            } else {
+                // A long lease is not idle time. Start aging storage
+                // only once the final draw has released the texture.
+                tile->last=serial_;
             }
             ++i;
         }
     }
     Tile allocate(const TransientImage& t,size_t& reuses) {
         const auto key=uint64_t(t.blocks->colour())<<63|uint64_t(t.tailCount)<<48|uint64_t(t.format)<<32|uint64_t(t.w)<<16|t.h;
-        auto& free=available_[key];
-        if(!free.empty()) {
-            auto tile=pool_[free.back()];
-            free.pop_back();
+        if(auto it=available_.find(key);it!=available_.end() && it->second) {
+            auto tile=pool_[it->second-1];
+            it->second=tile->nextFree;
             tile->last=serial_;
             ++reuses;
             return tile;
@@ -446,7 +461,7 @@ class BlockReader {
         auto& bytes=tile->field?fieldRetained_:retained_;
         // Two complete alternating field batches. Leave the compressed
         // pool's allowance intact, including during long head turns.
-        if(tile->size+bytes<=size_t(tile->field?128:160)*1024*1024 && pool_.size()<6336) {
+        if(tile->size+bytes<=(tile->field?(128u<<20):limit_) && pool_.size()<6336) {
             bytes+=tile->size;
             pool_.push_back(tile);
         }

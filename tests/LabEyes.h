@@ -761,6 +761,14 @@ public:
     bool packetReady() const {
         return pending_.valid() && pending_.wait_for(std::chrono::seconds(0))==std::future_status::ready;
     }
+    // Only the separate world worker, in place of one idle poll. While
+    // this slot is occupied we cannot start another packet anyway.
+    bool waitForBuilder(double remainingMs) const {
+        if(displays || !pending_.valid())return false;
+        if(remainingMs>0)
+            (void)pending_.wait_for(std::chrono::duration<double,std::milli>(std::min(1.,remainingMs)));
+        return true; // recheck the request and timing even after a timeout
+    }
     bool afterProjection(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         deferredToEnd_=false;
         if(!acceptsEarlyPacket()) return false;

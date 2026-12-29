@@ -122,13 +122,15 @@ private:
     using Buffer=Ptr<ID3D11Buffer>;
     using View=Ptr<ID3D11ShaderResourceView>;
     using Ranges=ConstantRanges;
-    struct Span { UINT first{},count{16}; };
+    struct Span { uint8_t first{},count{16}; };
+    struct Slots { Span head,tail{0,0}; };
     // Deltas are relative to the immediately preceding *prepared* draw.
     // The first draw of each eye or a break in submission uses full state.
     struct Changes {
-        bool transform=true,streams=true,index=true,layout=true,vs=true,vertexConstants=true,
-             gs=true,ps=true,pixelConstants=true;
-        Span textures,samplers;
+        bool transform=true,streams=true,instances=true,index=true,layout=true,vs=true,vertexConstants=true,
+             gs=true,ps=true;
+        Span pixel{0,4};
+        Slots textures,samplers;
     };
     // A PS that samples the scene using SV_Position normalizes the pixel
     // coordinate by the source viewport. Patch only a complete reciprocal
@@ -255,14 +257,25 @@ private:
         }
     };
     template<class T>
-    static Span changedSlots(const std::array<Ptr<T>,16>& a,const std::array<Ptr<T>,16>& b,
-                             bool lightChanged=false,bool auxChanged=false,unsigned screenChanges=0) {
+    static Slots changedSlots(const std::array<Ptr<T>,16>& a,const std::array<Ptr<T>,16>& b,
+                              bool lightChanged=false,bool auxChanged=false,unsigned screenChanges=0) {
         auto same=[&](UINT i) {return !(screenChanges&(1u<<i)) && !(i==14 && lightChanged) &&
                                       !(i==13 && auxChanged) && a[i].Get()==b[i].Get();};
         UINT first=0,end=16;
         while(first<end && same(first)) ++first;
         while(end>first && same(end-1)) --end;
-        return {first,end-first};
+        // A map at t0 and a light at t14 can change together. Avoid sending
+        // all the intervening bindings again. Pay at most one extra call,
+        // and only for a wide gap. Include explicit nulls on both sides.
+        UINT left=0,gap=0;
+        if(end-first>=8) for(UINT i=first+1;i+1<end;) {
+            if(!same(i)) {++i;continue;}
+            const auto start=i++;
+            while(i+1<end && same(i)) ++i;
+            if(i-start>gap) {left=start;gap=i-start;}
+        }
+        if(gap>=6) return {{uint8_t(first),uint8_t(left-first)},{uint8_t(left+gap),uint8_t(end-left-gap)}};
+        return {{uint8_t(first),uint8_t(end-first)}};
     }
     // All COM pointers below are owned by their respective immutable draw
     // records. Compare bindings, not shader hashes or source buffer identity.
@@ -270,9 +283,9 @@ private:
         Changes c;
         c.transform=std::memcmp(&a.source,&b.source,sizeof(ClipSource))!=0 || a.sourceDepthBias!=b.sourceDepthBias ||
                     a.surface!=b.surface || a.interval!=b.interval;
-        c.streams=a.vb!=b.vb || a.vbOffset!=b.vbOffset || a.stride!=b.stride ||
-                  a.perInstance!=b.perInstance || a.instanceStride!=b.instanceStride ||
-                  a.instanceOffset!=b.instanceOffset;
+        c.instances=a.perInstance!=b.perInstance || a.instanceStride!=b.instanceStride ||
+                    a.instanceOffset!=b.instanceOffset;
+        c.streams=c.instances || a.vb!=b.vb || a.vbOffset!=b.vbOffset || a.stride!=b.stride;
         c.index=a.ib!=b.ib;
         c.layout=a.layout!=b.layout;
         c.vs=a.vs!=b.vs;
@@ -280,10 +293,16 @@ private:
         c.ps=a.ps!=b.ps;
         c.vertexConstants=a.cb!=b.cb || a.ranges.first[0]!=b.ranges.first[0] ||
                           a.ranges.count[0]!=b.ranges.count[0];
-        c.pixelConstants=a.viewport!=b.viewport || bool(a.ranges.count[0])!=bool(b.ranges.count[0]);
-        for(UINT k=0;k<4;++k) {
-            if(a.constants[k]!=b.constants[k] || a.ranges.first[k+1]!=b.ranges.first[k+1] ||
-               a.ranges.count[k+1]!=b.ranges.count[k+1]) c.pixelConstants=true;
+        if(bool(a.ranges.count[0])==bool(b.ranges.count[0])) {
+            c.pixel={0,0};
+            for(uint8_t k=0;k<4;++k) {
+                const bool changed=!k && (a.viewport || b.viewport) ? a.viewport!=b.viewport :
+                    a.constants[k]!=b.constants[k] || a.ranges.first[k+1]!=b.ranges.first[k+1] ||
+                    a.ranges.count[k+1]!=b.ranges.count[k+1];
+                if(!changed) continue;
+                if(!c.pixel.count) c.pixel.first=k;
+                c.pixel.count=uint8_t(k+1-c.pixel.first);
+            }
         }
         // Include slots being unbound, not just slots newly populated.
         c.textures=changedSlots(a.textures,b.textures,a.lightW!=b.lightW || a.lightH!=b.lightH,
@@ -554,8 +573,34 @@ private:
     std::shared_ptr<MaterialLinkCache> links_;
     std::unordered_multimap<uint64_t,Pixel> pixels_;
     std::vector<Sampler> samplers_;
+    // Draws in one immutable input packet can share the very same program
+    // object. Compare its bytecode once per packet, then reuse the matching
+    // node. Rehash preserves node addresses and makeRoom cannot evict a
+    // program marked with this packet's serial. A slot collision simply
+    // falls through to the full byte comparison.
+    template<class T> struct BatchPrograms {
+        using Code=std::vector<uint8_t>;
+        struct Entry {const Code* source{};T* value{};};
+        std::array<Entry,64> hot{};
+        Entry& slot(const Code& code) noexcept {
+            return hot[(reinterpret_cast<uintptr_t>(&code)>>4)&63];
+        }
+        T* find(std::unordered_multimap<uint64_t,T>& table,const Code& code,uint64_t& key) {
+            auto& entry=slot(code);
+            if(entry.source==&code) return entry.value;
+            key=fingerprint(code.data(),code.size(),0);
+            const auto range=table.equal_range(key);
+            for(auto it=range.first;it!=range.second;++it) if(it->second.bytes==code) {
+                entry={&code,&it->second};
+                return entry.value;
+            }
+            return nullptr;
+        }
+    };
     // These addresses are valid only for the duration of init's input batch.
     struct BatchCache {
+        BatchPrograms<Vertex> vertices;
+        BatchPrograms<Pixel> pixels;
         VertexMapCache vertexMaps;
         PlacementPage placements;
         Buffer vb;
@@ -761,21 +806,19 @@ private:
         }
         return cache.views[&t]=view;
     }
-    Ptr<ID3D11PixelShader> pixel(const std::vector<uint8_t>& code) {
-        const auto key=fingerprint(code.data(),code.size(),0);
-        const auto range=pixels_.equal_range(key);
-        for(auto it=range.first;it!=range.second;++it) {
-            if(it->second.bytes!=code) continue;
+    Ptr<ID3D11PixelShader> pixel(const std::vector<uint8_t>& code,BatchCache& cache) {
+        uint64_t key{};
+        if(auto* cached=cache.pixels.find(pixels_,code,key)) {
             ++programHits_;
-            it->second.frame=serial_;
-            return it->second.gpu;
+            cached->frame=serial_;
+            return cached->gpu;
         }
         if(code.size()>256*1024 || !supportsMaterialInputs(code.data(),code.size()))
             throw std::runtime_error("Unsupported material inputs");
         Ptr<ID3D11PixelShader> ps;
         check(device_->CreatePixelShader(code.data(),code.size(),nullptr,&ps));
         if(program_cache::makeRoom(pixels_,serial_,program_cache::pixelLimit))
-            pixels_.emplace(key,Pixel{code,ps,serial_});
+            cache.pixels.slot(code)={&code,&pixels_.emplace(key,Pixel{code,ps,serial_})->second};
         return ps;
     }
     using LinkUse=MaterialLinkCache::Use;
@@ -876,20 +919,17 @@ private:
         }
         d.measure=cached->measure;
     }
-    ProjectionRows vertex(const Snapshot& s,Call& d,const NormalDraw* normal=nullptr) {
+    ProjectionRows vertex(const Snapshot& s,Call& d,BatchCache& cache,const NormalDraw* normal=nullptr) {
         // Read the matching program's original declaration in place. Copy
         // the vector and its strings only when adding a new cached layout.
         const bool projectOnly=normal!=nullptr;
         const auto& code=normal?normal->vertex->code:s.vs->code;
         const auto& fields=normal?*normal->layout:s.layout;
-        const auto key=fingerprint(code.data(),code.size(),0);
-        const auto range=vertices_.equal_range(key);
+        uint64_t key{};
         const auto use=linkUse(d.overlay,d.skinned);
-        Vertex* cached=nullptr;
-        for(auto it=range.first;it!=range.second;++it) {
-            if(it->second.bytes!=code) continue;
+        auto* cached=cache.vertices.find(vertices_,code,key);
+        if(cached) {
             ++programHits_;
-            cached=&it->second;
             cached->frame=serial_;
             d.vs=cached->vs;
             if(!projectOnly) {
@@ -907,9 +947,7 @@ private:
                 d.layout=l.gpu;
                 return cached->rows;
             }
-            break;
-        }
-        if(!cached) {
+        } else {
             if(code.size()>256*1024) throw std::runtime_error("Material linkage");
             if(!projectOnly) d.gs=materialShader(code,use);
             check(device_->CreateVertexShader(code.data(),code.size(),nullptr,&d.vs));
@@ -917,6 +955,7 @@ private:
                 auto rows=(normal?normal->vertex:s.vs)->projection;
                 if(!rows) rows=ProjectionRows::inspect(code.data(),code.size());
                 cached=&vertices_.emplace(key,Vertex{code,d.vs,{},{},serial_,rows})->second;
+                cache.vertices.slot(code)={&code,cached};
                 if(!projectOnly) {
                     cached->gs[size_t(use)]=d.gs;
                     pairShader(code,cached,d);
@@ -944,12 +983,12 @@ private:
                d.vertexMap.texture || s.transientGeometry || d.skinned) return;
         } else if(normalRows_.size()-ordinaryNormals_>=NormalMatch::instances) return;
         Call program;
-        const auto rows=vertex(s,program,&n);
+        const auto rows=vertex(s,program,cache,&n);
         if(!EyeNormals::sameLens(colorRows,s.cb,rows,n.vs)) return;
         auto stage=std::make_shared<EyeNormals::Stage>();
         stage->vs=program.vs;
         stage->layout=program.layout;
-        stage->ps=pixel(n.pixel->code);
+        stage->ps=pixel(n.pixel->code,cache);
         if(!n.ps.empty()) stage->constants=buffer(D3D11_BIND_CONSTANT_BUFFER,n.ps.size(),n.ps.data());
         if(n.extra) for(UINT i=0;i<NormalDraw::slots;++i) {
             if(n.extra->maps[i]) stage->maps[i]=image(n.extra->maps[i],cache);
@@ -1045,7 +1084,7 @@ private:
         const auto& data=*s.material;
         using Ms=std::chrono::duration<double,std::milli>;
         const auto programs=Clock::now();
-        d.ps=pixel(data.program->code);
+        d.ps=pixel(data.program->code,cache);
         d.fixedCoverage=data.program->fixedCoverage;
         if(!interval && !s.surfaceOnly) {
             d.token=(skeletal || s.transientGeometry)?scenery::liveOnly:fringe_.tag(drawIndex);
@@ -1060,7 +1099,7 @@ private:
         d.sample=fringe_.sample;d.primaryOrdinal=drawIndex;
 #endif
 #endif
-        const auto cameraRows=vertex(s,d);
+        const auto cameraRows=vertex(s,d,cache);
         const auto buffers=Clock::now();
         programMs_+=Ms(buffers-programs).count();
         const auto* page=cache.pages;
@@ -1370,7 +1409,20 @@ public:
         surfaceErrors_.clear();
 #endif
         blockRefs_.clear();
-        draws_.reserve(mesh.parts.size());
+        // Appending the first late surface should not move every prepared
+        // opaque draw, with all of its smart pointers, into a larger vector.
+        size_t capacity=mesh.parts.size();
+        if(surfaces && surfaces->size()<=SurfaceLimits::draws && projection.valid() && capacity) {
+            capacity+=surfaces->size();
+            if(gaps && gaps->size()<=intervals_.size()) {
+                size_t remaining=BetweenFrame::maxDraws;
+                for(const auto& g:*gaps) if(g.draws.size()<=remaining) {
+                    capacity+=g.draws.size();
+                    remaining-=g.draws.size();
+                }
+            }
+        }
+        draws_.reserve(capacity);
         fieldPayload_=payload_=0;
         prices_.begin(switches::compactHistory.on());
         measurePages_=switches::sharePages.on();
@@ -2951,7 +3003,7 @@ public:
                     ID3D11Buffer* streams[]={particle?particles_.buffer():stream?stream:call.vb.Get(),call.perInstance.Get()};
                     const UINT strides[]={call.stride,call.instanceStride};
                     const UINT offsets[]={particle?particle->vertex:stream?updated.slice->vertexOffset:call.vbOffset,call.instanceOffset};
-                    ctx->IASetVertexBuffers(0,2,streams,strides,offsets);
+                    ctx->IASetVertexBuffers(0,c.instances?2:1,streams,strides,offsets);
                 }
                 if(particle) ctx->IASetIndexBuffer(particles_.buffer(),DXGI_FORMAT_R16_UINT,particle->index);
                 else if(c.index || priorParticle) ctx->IASetIndexBuffer(call.ib.Get(),DXGI_FORMAT_R32_UINT,0);
@@ -3007,48 +3059,73 @@ public:
                 if(setGS) ctx->GSSetShader(gs,nullptr,0);
                 priorPair=paired;
                 if(c.ps) ctx->PSSetShader(depthOnly?nullptr:call.ps.Get(),nullptr,0);
-                const bool bindTextures=!depthOnly && c.textures.count && (!untextured || !previous || !reuseState);
-                if(bindTextures) {
-                    ID3D11ShaderResourceView* srvs[16]{};
-                    View keepAux;
-                    if(!untextured) for(UINT i=0;i<c.textures.count;++i) {
-                        const UINT slot=c.textures.first+i;
-                        srvs[i]=call.textures[slot].Get();
-                        if(call.screenInputs&(1u<<slot)) {
-                            srvs[i]=slot==12?softDepth:slot==10?transmission->reflection:background;
-                            continue;
-                        }
-                        if(stable && ((slot==14 && call.lightW) || (slot==13 && call.auxLightW))) {
-                            const UINT sw=slot==13?call.auxLightW:call.lightW;
-                            const UINT sh=slot==13?call.auxLightH:call.lightH;
-                            if(neutralW!=sw || neutralH!=sh) {
-                                neutralW=sw;
-                                neutralH=sh;
-                                substitute=stable->get(ctx,neutralW,neutralH);
+                if(!depthOnly && c.textures.head.count && (!untextured || !previous || !reuseState)) {
+                    const auto bindTextures=[&](Span span) {
+                        ID3D11ShaderResourceView* srvs[16]{};
+                        View keepAux;
+                        if(!untextured) for(UINT i=0;i<span.count;++i) {
+                            const UINT slot=span.first+i;
+                            srvs[i]=call.textures[slot].Get();
+                            if(call.screenInputs&(1u<<slot)) {
+                                srvs[i]=slot==12?softDepth:slot==10?transmission->reflection:background;
+                                continue;
                             }
-                            srvs[i]=substitute;
-                            if(slot==13 && call.lightW && (sw!=call.lightW || sh!=call.lightH)) keepAux=substitute;
-                            if(substitute) ++submission_.neutralBinds;
+                            if(stable && ((slot==14 && call.lightW) || (slot==13 && call.auxLightW))) {
+                                const UINT sw=slot==13?call.auxLightW:call.lightW;
+                                const UINT sh=slot==13?call.auxLightH:call.lightH;
+                                if(neutralW!=sw || neutralH!=sh) {
+                                    neutralW=sw;
+                                    neutralH=sh;
+                                    substitute=stable->get(ctx,neutralW,neutralH);
+                                }
+                                srvs[i]=substitute;
+                                if(slot==13 && call.lightW && (sw!=call.lightW || sh!=call.lightH)) keepAux=substitute;
+                                if(substitute) ++submission_.neutralBinds;
+                            }
                         }
-                    }
-                    ctx->PSSetShaderResources(c.textures.first,c.textures.count,srvs);
-                    submission_.textureSlots+=c.textures.count;
+                        ctx->PSSetShaderResources(span.first,span.count,srvs);
+                        submission_.textureSlots+=span.count;
+                        ++submission_.bindingCalls;
+                        ++calls.textures;
+                        calls.slots+=span.count;
+                    };
+                    bindTextures(c.textures.head);
+                    if(c.textures.tail.count) bindTextures(c.textures.tail);
                 }
-                if(!depthOnly && c.samplers.count) {
-                    ID3D11SamplerState* samplers[16];
-                    for(UINT i=0;i<c.samplers.count;++i) samplers[i]=call.samplers[c.samplers.first+i].Get();
-                    ctx->PSSetSamplers(c.samplers.first,c.samplers.count,samplers);
-                    submission_.samplerSlots+=c.samplers.count;
+                if(!depthOnly && c.samplers.head.count) {
+                    const auto bindSamplers=[&](Span span) {
+                        ID3D11SamplerState* samplers[16];
+                        for(UINT i=0;i<span.count;++i) samplers[i]=call.samplers[span.first+i].Get();
+                        ctx->PSSetSamplers(span.first,span.count,samplers);
+                        submission_.samplerSlots+=span.count;
+                        ++submission_.bindingCalls;
+                        ++calls.other;
+                    };
+                    bindSamplers(c.samplers.head);
+                    if(c.samplers.tail.count) bindSamplers(c.samplers.tail);
                 }
-                if(!depthOnly && !particle && (c.pixelConstants || priorParticle)) {
-                    ID3D11Buffer* constants[4];
-                    for(UINT i=0;i<4;++i) constants[i]=call.constants[i].Get();
-                    if(call.ranges.count[0])
-                        ranged->PSSetConstantBuffers1(0,4,constants,call.ranges.first+1,call.ranges.count+1);
-                    else ctx->PSSetConstantBuffers(0,4,constants);
-                    if(auto& v=call.viewport) {
+                if(!depthOnly && !particle && (c.pixel.count || priorParticle)) {
+                    // A moving particle substitutes b0. Restore all slots
+                    // after it, even if its captured ranges look unchanged.
+                    auto span=priorParticle?full.pixel:c.pixel;
+                    // A screen-space material overrides b0. Bind that slot
+                    // once, without first installing an unused game buffer.
+                    if(auto& v=call.viewport;v && !span.first) {
                         v->set(ctx,w,h);
                         ctx->PSSetConstantBuffers(0,1,v->gpu.GetAddressOf());
+                        ++submission_.bindingCalls;
+                        ++calls.constants;
+                        ++span.first;--span.count;
+                    }
+                    if(span.count) {
+                        ID3D11Buffer* constants[4];
+                        for(UINT i=0;i<span.count;++i) constants[i]=call.constants[span.first+i].Get();
+                        if(call.ranges.count[0])
+                            ranged->PSSetConstantBuffers1(span.first,span.count,constants,
+                                call.ranges.first+1+span.first,call.ranges.count+1+span.first);
+                        else ctx->PSSetConstantBuffers(span.first,span.count,constants);
+                        ++submission_.bindingCalls;
+                        ++calls.constants;
                     }
                 }
 #ifdef GW2VR_EYE_AUDIT
@@ -3115,16 +3192,13 @@ public:
                 if(!merged) submission_.skinned+=call.skinned;
                 priorPose=refreshedCamera;priorStream=stream!=nullptr;priorParticle=particle!=nullptr;
                 priorProjection=direct;
-                submission_.bindingCalls+=bindStreams+c.index+c.layout+c.vs+changeBuffer+changeGS+c.ps+
-                                          bindTextures+(!depthOnly && c.samplers.count)+(!depthOnly && c.pixelConstants);
+                submission_.bindingCalls+=bindStreams+c.index+c.layout+c.vs+changeBuffer+changeGS+c.ps;
                 ++submission_.draws;
                 // What the driver was asked, by kind (src/DriverCalls.h).
                 ++calls.draws;
                 calls.programs+=c.vs || setGS || c.ps;
-                calls.textures+=bindTextures;
-                if(bindTextures) calls.slots+=c.textures.count;
-                calls.constants+=changeBuffer+(!depthOnly && c.pixelConstants);
-                calls.other+=bindStreams+c.index+c.layout+(!depthOnly && c.samplers.count);
+                calls.constants+=changeBuffer+bool(particle);
+                calls.other+=bindStreams+c.index+c.layout;
                 submission_.geometry+=gs!=nullptr;
                 submission_.indices+=uint64_t(particle?particle->count:call.count)*(call.perInstance?call.instanceCount:1);
                 if(overlay!=OverlayBlend::None) {++submission_.supplemental;painted=true;}

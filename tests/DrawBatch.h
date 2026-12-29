@@ -457,7 +457,7 @@ class DrawBatch {
     // Resume on a later normal callback under the existing capture deadline.
     // All temporary constant and depth mappings are released here.
     template<class Context> bool stageInputs(Context* ctx) {
-        ConstantReadback::Reader<Context> vertices(ctx),pixels(ctx);
+        ConstantReadback::PairedReader<Context> vertices(ctx,vertexReadback_),pixels(ctx,pixelReadback_);
         for(;stagedRows_<work_.size();++stagedRows_) {
             auto& p=work_[stagedRows_];
             if(p.draw.cb.empty()) {

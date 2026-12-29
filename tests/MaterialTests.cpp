@@ -2001,10 +2001,69 @@ void residentGeometry(const Snapshot& base) {
                "Stale, incomplete or misaligned instance rows");
         transfers.unmap(game.ctx.Get(),pool);
     }
+    // Run well past two old compulsory clears. The range may only be
+    // reused for a fresh identity match in every capture.
+    for(unsigned seq=4;seq<=128;++seq) {
+        bank.start(seq,true);
+        auto visible=base;
+        visible.vb.clear();visible.indices.clear();
+        expect(read(visible) && visible.meshRange==fresh.meshRange &&
+               bank.report.reused==1,"Discarded a hot immutable mesh on timer");
+    }
+    // An unused page still releases its references. A consumer of
+    // the original range must be able to finish even after eviction.
+    for(unsigned seq=129;seq<=177;++seq) bank.start(seq,true);
+    auto expired=base;
+    expect(!read(expired) && expired.meshRange && expired.meshRange!=fresh.meshRange,
+           "Kept an idle range indefinitely");
+    expired.streamedVB=ticket;expired.vbBytes=ticket->bytes;
+    expired.meshRange->publish(expired,privatePage.Get(),ticket);
+    expect(expired.meshRange->ready,"Failed to repopulate after idle time");
     // Simulate a gap in captures while the consumer still owns the page.
-    bank.start(5,true);
+    bank.start(179,true);
     auto gap=base;
     expect(!read(gap),"Retained references across a gap in captures");
+    {
+        // Turn from a small scene to a large one, then expose a third
+        // range. Seed the empty bank first. When both are full, evict
+        // the small, less useful page even though it was seeded first.
+        bank.clear();
+        bank.start(1,true,1);
+        auto narrow=base;
+        narrow.streamedVB=ticket;narrow.vbBytes=ticket->bytes;
+        expect(!read(narrow) && narrow.meshRange,"Missing first seed");
+        narrow.meshRange->publish(narrow,privatePage.Get(),ticket);
+        std::vector<uint8_t> padded(2u<<20);
+        std::copy(base.vb.begin(),base.vb.end(),padded.begin());
+        auto large=immutable(game,D3D11_BIND_VERTEX_BUFFER,padded.data(),UINT(padded.size()));
+        auto third=immutable(game,D3D11_BIND_VERTEX_BUFFER,padded.data(),UINT(padded.size()));
+        D3D11_BUFFER_DESC big{};large->GetDesc(&big);
+        auto request=[&](Snapshot& s,ID3D11Buffer* source) {
+            return bank.acquire(s,source,big,0,big.ByteWidth,ib.Get(),i,0,4,12);
+        };
+        auto seed=base;
+        seed.streamedVB=ticket;seed.vbBytes=ticket->bytes;
+        bank.start(2,true,4);
+        expect(!request(seed,large.Get()) && !seed.meshRange,"Seeded before the cooldown");
+        bank.start(3,true,5);
+        expect(!request(seed,large.Get()) && seed.meshRange,"Failed to open a second page");
+        seed.meshRange->publish(seed,privatePage.Get(),ticket);
+        for(unsigned seq=4;seq<=12;++seq) {
+            bank.start(seq,true,seq+2);
+            auto y=base,z=base;
+            expect(read(y) && request(z,large.Get()),"A hot range went missing");
+        }
+        auto entering=base;
+        expect(!request(entering,third.Get()) && !entering.meshRange,"Reused a different source");
+        bank.start(13,true,15);
+        auto x=base,y=base;
+        expect(!request(entering,third.Get()) && entering.meshRange &&
+               !read(x) && request(y,large.Get()) && y.meshRange==seed.meshRange,
+               "Ignored the transfer cost when replacing the colder page");
+        bank.start(14,false);
+        auto off=base;
+        expect(!request(off,large.Get()) && !off.meshRange,"Disabled bank retained a mesh");
+    }
     bank.clear();
     first={};invalid={};ticket.reset();vb.Reset();ib.Reset();privatePage.Reset();
     GeometryPages pages;
@@ -2951,6 +3010,7 @@ int main(int argc,char** argv) try {
             at=end+1;
         }
     }
+    if(argc==2 && !std::strcmp(argv[1],"--residency")) {residentGeometry(fixture());return 0;}
     if(argc==2 && !std::strcmp(argv[1],"--map-handoff")) {
         Device device;
         vr::MapHandoffTest::run(device.gpu.Get(),device.ctx.Get(),fixture(),ClipSource::perspective(lens,1,n,f));

@@ -87,6 +87,13 @@ struct Source {
     }
 };
 void exercise(Device& game,Device& eyes) {
+    static_assert(!TransferBudget::allow(false,-1,0,9000,0,8000));
+    static_assert(!TransferBudget::allow(false,9000,4000,9000,0,8000));
+    static_assert(TransferBudget::allow(false,9200,4000,9300,4000,5300));
+    static_assert(TransferBudget::allow(true,9000,4000,9000,0,8000));
+    static_assert(!TransferBudget::allow(true,9000,5000,9000,0,8000));
+    static_assert(!TransferBudget::allow(true,9000,0,9000,5000,8000));
+    static_assert(!TransferBudget::allow(true,9000,0,9000,0,4000));
     BlockPublisher publisher;
     BlockReader reader;
     std::vector<Source> sources;
@@ -145,6 +152,12 @@ void exercise(Device& game,Device& eyes) {
         eyes.verify(fresh.blocks.tiles[i],expected[i]);
         eyes.verify(old.blocks.tiles[i],saved[i]);
     }
+    // A long-lived scene should release reusable storage, not force
+    // allocation of another set. Keep both batches pinned for six turns.
+    for(unsigned n=0;n<6;++n) {
+        auto duplicate=NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),second,nullptr,&reader);
+        expect(duplicate.blocks.tiles.empty(),"Consumed ticket revived during a long lease");
+    }
     old={};
     auto third=send(23);
     auto reused=NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),third,nullptr,&reader);
@@ -153,6 +166,24 @@ void exercise(Device& game,Device& eyes) {
     NativeStereo native;
     native.init(eyes.gpu.Get(),third,{},std::move(reused));
     expect(native.blockImports()==sources.size() && !native.blockFailures(),"Private batch builder lost textures");
+    // The larger allowance delays idle retirement only. Revoking it
+    // frees idle storage without invalidating current draw leases.
+    TransferBudget::extra=true;
+    auto fourth=send(71);
+    auto retained=NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),fourth,nullptr,&reader);
+    expect(retained.blocks.tiles.size()==sources.size(),"Missing texture lease");
+    std::weak_ptr<BlockTexture> idle=retained.blocks.tiles.front().texture;
+    retained={};
+    for(unsigned n=0;n<6;++n)
+        (void)NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),fourth,nullptr,&reader);
+    expect(!idle.expired(),"Did not keep idle storage with spare capacity");
+    TransferBudget::extra=false;
+    (void)NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),fourth,nullptr,&reader);
+    expect(idle.expired(),"Did not reclaim idle storage under pressure");
+    auto fifth=send(79);
+    auto latest=NativeStereo::acquireLights(eyes.gpu.Get(),eyes.ctx.Get(),fifth,nullptr,&reader);
+    expect(latest.blocks.tiles.size()==sources.size(),"Discarded a fresh import after shrinking");
+    for(size_t j=0;j<sources.size();++j) eyes.verify(latest.blocks.tiles[j],expected[j]);
     std::puts("PASS: all 10 BC1-5 views, full mip-byte comparison, mutable sources, stale and busy rejection, reuse.");
 }
 
