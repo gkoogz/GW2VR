@@ -521,7 +521,7 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
     // What the chosen level gives up. Two lines are reserved so that
     // another choice does not move the page.
     const float noteY=ImGui::GetCursorPosY();
-    note(DynamicLevel::of(level).note);
+    note(DynamicLevel::of(level).description(v.busy?v.state.head.active:s.headThread));
     ImGui::SetCursorPosY(std::max(ImGui::GetCursorPosY(),noteY+2*ImGui::GetTextLineHeight()+ImGui::GetStyle().ItemSpacing.y));
     if(v.busy && v.state.projected && v.state.worldSize.eye[0].valid()) {
         const auto& world=v.state.worldSize.eye[0];

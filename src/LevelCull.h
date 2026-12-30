@@ -12,12 +12,11 @@ inline LiveSwitch levelSmall{"level-small"};
 // in DynamicLevels.h). Scenery the add-on keeps from earlier looks and
 // redraws beside the game's own picture is left out while it looks smaller
 // from the eye than this part of the eye's field of view. 0: all of it
-// is redrawn. Set where settings are applied, read once per eye.
+// is redrawn. Snapshot the limit once per pair, including the lab switch.
 // Only what the add-on redraws: nothing in the game is touched.
-inline std::atomic<float> keptSmallest{0};
 inline std::atomic<unsigned long long> keptLeftOut{0}; // draws, since the start
-inline float keptLimit() noexcept {
-    return switches::levelSmall.on() ? keptSmallest.load(std::memory_order_relaxed) : 0.f;
+inline float keptLimit(float smallest) noexcept {
+    return switches::levelSmall.on() ? smallest : 0.f;
 }
 // How large a box looks from the eye: the widest angle between two of its
 // corners, as the square of its chord (2 sin of half the angle; for the

@@ -66,11 +66,11 @@ struct Device {
             static_cast<const uint8_t*>(m.pData)+size_t(y)*m.RowPitch,w*4);
         c->Unmap(src,0);
     }
-    void render(NativeStereo& scene,const Eye& e) {
-        scene.drawEye(c.Get(),target.Get(),w,h,e,false,true,nullptr);
+    void render(NativeStereo& scene,const Eye& e,float smallest=0) {
+        scene.drawEye(c.Get(),target.Get(),w,h,e,false,true,nullptr,{},nullptr,keptLimit(smallest));
     }
-    Picture image(NativeStereo& scene,const Eye& e) {
-        render(scene,e);
+    Picture image(NativeStereo& scene,const Eye& e,float smallest=0) {
+        render(scene,e,smallest);
         return readPicture(scene);
     }
     Picture readPicture(NativeStereo& scene) {
@@ -224,17 +224,17 @@ void replay(Device& gpu,const Fixture& f,bool pack,bool hardware) {
     // the eye (LevelCull.h). With a limit above every size: all that is
     // measured and lies in front of the eye, and nothing else.
     unsigned gone=0,without=0;
+    const auto prior=keptLeftOut.load();
     for(unsigned i=0;i<8;++i) for(unsigned pass=0;pass<2;++pass) {
-        keptSmallest=pass?0.f:4.f;
         const Eye e=view(float(i*45),i&1);
-        gpu.image(base,e);gpu.image(test,e);
+        gpu.image(base,e);gpu.image(test,e,pass?0.f:4.f);
         const auto& a=test.submission();
         expect(a.merged+a.outside+a.leftOut==base.submission().merged,"Small kept scenery accounting");
         (pass?without:gone)+=a.leftOut;
     }
     switches::levelSmall.set("level-small",false);
-    keptSmallest=4.f;
-    gpu.image(test,view(0,0));
+    gpu.image(test,view(0,0),4.f);
+    expect(keptLeftOut.load()==prior+gone,"Batched culling count differs from the actual skipped draws");
     expect(gone && !without && !test.submission().leftOut,"A level's size limit for kept scenery does nothing, or cannot be switched off");
     switches::levelSmall.set("level-small",true);
     // Real limits through the real eye: a larger limit never leaves out
@@ -242,8 +242,7 @@ void replay(Device& gpu,const Fixture& f,bool pack,bool hardware) {
     const float steps[]{.004f,.016f,.05f,.1f,.2f,.4f,.8f};
     unsigned swept[std::size(steps)]{},between=0;
     for(unsigned k=0;k<std::size(steps);++k) for(unsigned i=0;i<8;++i) {
-        keptSmallest=steps[k];
-        gpu.image(test,view(float(i*45),i&1));
+        gpu.image(test,view(float(i*45),i&1),steps[k]);
         swept[k]+=test.submission().leftOut;
     }
     for(unsigned k=1;k<std::size(steps);++k) {
@@ -251,7 +250,6 @@ void replay(Device& gpu,const Fixture& f,bool pack,bool hardware) {
         between+=swept[k]>swept[k-1];
     }
     expect(between>=2 && swept[0]<gone,"No kept mesh lies either side of a limit");
-    keptSmallest=0;
     std::printf("Kept scenery left out as small with a limit above every size: %u draws in 8 views; at %.1f to %.0f %% of the view: %u %u %u %u %u %u %u.\n",
                 gone,100*steps[0],100*steps[6],swept[0],swept[1],swept[2],swept[3],swept[4],swept[5],swept[6]);
 }

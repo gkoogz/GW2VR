@@ -62,6 +62,7 @@ struct PairTrace {
 };
 PairTrace trace;
 bool headThread=false; // the world on its own thread
+bool edges=false;
 void observePair(unsigned interval,double elapsed,bool fresh,const scenery::PlayerEvidence& value) noexcept {
     // The single stereo writer records the second full interval. The
     // test reads only after join, with no disk access during the run.
@@ -479,6 +480,7 @@ struct Host {
         settings.stereo=true;
         // Any scenario can run with the world on its own thread.
         settings.headThread=headThread;
+        settings.smoothEdges=edges;
         if(settings.headThread)fake::refreshEvery(12);
         settings.renderScale=withActor?.60f:.50f;
         settings.hud=settings.cursor=false;
@@ -1804,8 +1806,7 @@ int main(int argc,char** argv) try {
         });
     }
     // The same run with the edges of the finished eyes smoothed.
-    const bool edges=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player-edges");
-    vr::lab::smoothEdges=edges;
+    edges=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player-edges");
     const bool player=visible.enabled || withHud || strafe!=StrafeCase::Off || edges ||
                       (argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--player"));
     const bool native=argc==2 && (liveRun.refresh || !std::strcmp(argv[1],"--player-hardware"));

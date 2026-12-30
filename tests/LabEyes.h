@@ -3,6 +3,7 @@
 #include "LateImage.h"
 #include "StereoGpuTime.h"
 #include "../src/LiveSwitch.h"
+#include "../src/DynamicLevels.h"
 #include "CapturedBatch.h"
 #include "BoomProbe.h"
 #include "SceneClock.h"
@@ -69,7 +70,6 @@ inline const bool smoothMotionStartsOff=LiveSwitch::set("smooth-motion",false);
 #endif
 // Soften the staircases on edges of the finished world, as the game does
 // on the monitor. The counts say whether that really happened.
-inline std::atomic<bool> smoothEdges{};
 inline std::atomic<unsigned long long> edgesSmoothed{},edgesRefused{};
 // The outline around the figure under the pointer (TargetOutline.h), for the
 // log: scenes measured, scenes whose line was taken off, eyes that got one,
@@ -331,6 +331,7 @@ class Eyes {
     bool dense_{};
     SurfaceReport incomingStats_,stats_;
     bool manual_{},history_{},combined_{},overlays_{};
+    PairQuality quality_{};
     WalkingPosition offset_{};
     WalkAvatar player_{},nextPlayer_{};
     WalkAnchor walkAnchor_;
@@ -1443,6 +1444,7 @@ public:
     // the world into. lateTakes counts the first case.
     std::function<ID3D11RenderTargetView*()> takeDisplay;
     unsigned lateTakes{};
+    void quality(PairQuality value) noexcept {quality_=value;}
     float lensCover(unsigned index,const LensBands* visible) noexcept {return lit_.selectCover(index,visible);}
     bool canResolveWorld() const noexcept {return lit_.canResolve();}
     // The last pass of the world, the display response, reads the whole eye
@@ -1636,7 +1638,7 @@ public:
                 NativeStereo::ControlPass guard(*live_);
                 live_->omitRestored=!live_->omitRestored;
                 live_->drawEye(ctx,copy.Get(),w,h,eye,overlays_ && !late,history_,
-                               (mode_ || shadowPair_)?&stableLight_:nullptr);
+                               (mode_ || shadowPair_)?&stableLight_:nullptr,{},nullptr,quality_.smallest);
                 audit_.inputDepth(ctx,*live_);
             }
         }
@@ -1644,7 +1646,7 @@ public:
             if(auto copy=LateTrace::copyTarget(ctx,rt)) {
                 const unsigned tested=live_->compareLinks([&] {
                     live_->drawEye(ctx,copy.Get(),w,h,eye,overlays_ && !late,history_,
-                                   (mode_ || shadowPair_)?&stableLight_:nullptr);
+                                   (mode_ || shadowPair_)?&stableLight_:nullptr,{},nullptr,quality_.smallest);
                 });
                 audit_.compareLinks(ctx,copy.Get(),index,"links-main-full",tested);
                 audit_.compareLinks(ctx,live_->depthView(),index,"links-z-full");
@@ -1681,7 +1683,7 @@ public:
         const auto liveMask=lit_.sceneryMask(lightingRequest_,w,h);
         ID3D11ShaderResourceView* directions=nullptr;
         live_->drawEye(ctx,rt,w,h,eye,overlays_ && !late,history_,(mode_ || shadowPair_)?&stableLight_:nullptr,liveMask,
-                       mode_ && hasLighting && lit_.usesTrueLight()?&directions:nullptr);
+                       mode_ && hasLighting && lit_.usesTrueLight()?&directions:nullptr,quality_.smallest);
 #ifdef GW2VR_MOTION_AUDIT
         actorSlots_[index]=live_->submission().actorSlots;
         actorDrawn_[index]=live_->submission().actorDrawn;
@@ -1975,7 +1977,7 @@ public:
 #endif
         }
         passMark(12,index);
-        bool smooth=smoothEdges.load(std::memory_order_relaxed),smoothed=false;
+        bool smooth=quality_.smooth,smoothed=false;
         if(scene.view) {
             // Preserve the world-sized intermediate even if the submitted
             // eye is larger. Arming the recorder must not change quality.

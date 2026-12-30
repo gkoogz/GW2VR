@@ -1075,6 +1075,7 @@ struct Runtime {
         bool scene=false;
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
         const WorldStereo held(seats[0],seats[1],settings.stereoDepth);
+        materialEyes.quality(PairQuality::from(settings.level(),settings.smoothEdges));
         scene=stage.room<1 && materialEyes.hold(held.eyes[0],held.eyes[1]);
         armCone();
         const bool adaptive=scene && settings.adaptiveWorld && materialEyes.canResolveWorld();
@@ -1161,6 +1162,7 @@ struct Runtime {
 #ifdef GW2VR_EYE_AUDIT
         lab::EyeTiming::Scope trace(timing,ctx.Get());
 #endif
+        materialEyes.quality(PairQuality::from(settings.level(),settings.smoothEdges));
 #ifdef GW2VR_HEAD_THREAD
         // Only Depth Mode comes here while the world has its own thread.
         if(world)bridge.latest(frame.info);

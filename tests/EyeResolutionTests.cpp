@@ -864,6 +864,9 @@ void levels() {
     for(unsigned level=0;level<DynamicLevel::count;++level) {
         const auto& l=DynamicLevel::of(level);
         expect(l.name && l.note && std::strlen(l.note)>40 && std::strlen(l.note)<100,"A level without its grey note");
+        expect(std::strlen(l.description(true))<100 && l.description(false)==l.note &&
+               (std::strstr(l.description(false),"circle")!=nullptr)==(l.rim>0) &&
+               !std::strstr(l.description(true),"circle"),"Description disagrees with world coverage");
         for(unsigned other=0;other<level;++other)
             expect(std::strcmp(l.note,DynamicLevel::of(other).note) && l.least<DynamicLevel::of(other).least &&
                    l.share<=DynamicLevel::of(other).share,"Two levels give up the same");
@@ -1009,12 +1012,20 @@ void levels() {
            "The limit does not follow the eye's field of view");
     sides.ready=false;
     expect(!tiny(close,1),"Size without an eye");
-    keptSmallest=.016f;
-    expect(keptLimit()==.016f,"The limit of the level");
+    Settings pair;
+    pair.adaptiveWorld=true;pair.dynamicLevel=2;pair.smoothEdges=true;
+    const auto first=PairQuality::from(pair.level(),pair.smoothEdges);
+    expect(first.smallest==.008f && first.smooth,"The limit of the level");
+    pair.dynamicLevel=3;
     switches::levelSmall.set("level-small",false);
-    expect(keptLimit()==0,"The switch for small kept scenery does nothing");
+    const auto next=PairQuality::from(pair.level(),pair.smoothEdges);
+    expect(first.smallest==.008f && first.smooth && !next.smallest && !next.smooth,
+           "Pair changed behind the first eye or failed to update for the next pair");
     switches::levelSmall.set("level-small",true);
-    keptSmallest=0;
+    expect(PairQuality::from(pair.level(),true).smallest==.016f,"Strong culling was not restored");
+    pair.adaptiveWorld=false;
+    expect(!PairQuality::from(pair.level(),false).smooth && !PairQuality::from(pair.level(),true).smallest,
+           "Manual edge or culling controls were ignored");
     // Edge smoothing ends at Strong only.
     expect(DynamicLevel::of(0).smoothEdges && DynamicLevel::of(1).smoothEdges && DynamicLevel::of(2).smoothEdges &&
            !DynamicLevel::of(3).smoothEdges,"Edge smoothing at the wrong level");

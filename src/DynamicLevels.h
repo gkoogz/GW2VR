@@ -38,8 +38,13 @@ struct DynamicLevel {
             {60,.62f,0,.008f,true,"Medium, down to 60%",
              "Softer, and sooner: the game gets more of the card. Small objects at the sides are left out."},
             {1,.50f,.9f,.016f,false,"Strong, as low as needed",
-             "As soft as needed: the game gets half the card. Each eye a circle, jagged edges, less at the sides."}};
+             "Crops the world to a circle, skips small scenery and turns off edge smoothing."}};
         return table[level<count?level:0];
+    }
+    const char* description(bool widerSource) const noexcept {
+        if(widerSource && rim>0)
+            return "Keeps corners for head turns, skips small scenery and turns off edge smoothing.";
+        return note;
     }
     // Part of the square eye picture that the circle keeps, for an eye that
     // looks straight through the middle of its picture.
@@ -47,6 +52,15 @@ struct DynamicLevel {
         if(rim<=0 || rim>=1.41421356f) return 1;
         if(rim<=1) return .78539816f*rim*rim;
         return std::sqrt(rim*rim-1)+rim*rim*(.78539816f-std::acos(1/rim));
+    }
+};
+// Taken from the settings that selected this pair's world resolution.
+// The next menu change can only affect the next pair, even on the worker.
+struct PairQuality {
+    float smallest{};
+    bool smooth{};
+    static PairQuality from(const DynamicLevel& level,bool smoothEdges) noexcept {
+        return {keptLimit(level.leastKept),smoothEdges && level.smoothEdges};
     }
 };
 // For a test rig: each saving of the levels can be taken away while the game

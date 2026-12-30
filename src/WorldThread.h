@@ -725,6 +725,7 @@ private:
               ) {
         FrameInfo info=q.info;
         const auto& s=q.settings;
+        eyes.quality(PairQuality::from(s.level(),s.smoothEdges));
         bool live=false;
 #ifdef GW2VR_TEST_COPY_TIME
         const auto incoming=eyes.pictureSequence();

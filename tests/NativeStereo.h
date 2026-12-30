@@ -2793,10 +2793,10 @@ public:
     }
     void drawEye(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
                  bool supplemental,bool history,NeutralLight* stable,scenery::SurfaceMask markLive={},
-                 ID3D11ShaderResourceView** directions=nullptr) {
+                 ID3D11ShaderResourceView** directions=nullptr,float smallest=0) {
         poses_.begin(false);
         draw(ctx,rt,w,h,eye,false,true,supplemental,history,stable,false,{},nullptr,
-             nullptr,nullptr,nullptr,false,true,false,nullptr,markLive,directions);
+             nullptr,nullptr,nullptr,false,true,false,nullptr,markLive,directions,smallest);
     }
     void draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
               bool untextured=false,bool reuseState=true,bool includeSupplemental=false,bool includeMerged=true,
@@ -2805,7 +2805,7 @@ public:
               const Refraction* transmission=nullptr,const ReflectionPlane* reflected=nullptr,
               ID3D11DepthStencilView* privateDepth=nullptr,bool integratedSky=false,bool refreshPose=false,
               bool tagSource=false,const DrawLabels* labelled=nullptr,scenery::SurfaceMask markLive={},
-              ID3D11ShaderResourceView** directions=nullptr) {
+              ID3D11ShaderResourceView** directions=nullptr,float smallest=0) {
         if(directions) *directions=nullptr;
         // The scene itself and everything checked against the game's own
         // image stay in place. In the eyes the player is at the seat.
@@ -2953,7 +2953,6 @@ public:
         // Otherwise the first observed version pays for the first copy.
         if(updateBackdrop && (initialBackground_ || (visibleInputs_&Material::background))) refreshBackground();
         const Changes full;
-        const float smallest=keptLimit(); // LevelCull.h, 0 unless a dynamic resolution level is chosen
         auto overlay=OverlayBlend::None;
         ID3D11BlendState* activeBlend=nullptr;
         auto* activeDepth=opaqueDepth;
@@ -3033,7 +3032,6 @@ public:
                             // A dynamic resolution level leaves out kept scenery that looks small from this eye.
                             if(smallInEye(planes,box,smallest,eye.left,eye.right,eye.down,eye.up)) {
                                 ++submission_.leftOut;
-                                keptLeftOut.fetch_add(1,std::memory_order_relaxed);
                                 continue;
                             }
                         } else if(angle->slotted && expired) continue;
@@ -3452,6 +3450,9 @@ public:
             ctx->CopySubresourceRegion(destination.Get(),0,0,0,0,encoded_.Get(),0,nullptr);
             ++submission_.eyeCopies;
         }
+        // Only the opaque submission starts its own count. Supplemental
+        // passes accumulate into it and must never publish it again.
+        if(includeMerged && submission_.leftOut)keptLeftOut.fetch_add(submission_.leftOut,std::memory_order_relaxed);
         DriverCalls::add(calls);
         const auto issueMs=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
         submission_.cpuMs+=issueMs;
