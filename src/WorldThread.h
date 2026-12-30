@@ -383,6 +383,7 @@ private:
         bool waitScene=false;
         bool marginPending=false;
         audit::RedrawWindow lastDraw;
+        SceneDemand::Service service;
 #endif
         struct Finish {
             ID3D11DeviceContext* c;
@@ -719,6 +720,20 @@ private:
                             q.stereo.eyes[0],valid);
 #endif
                         if(extended)first=potential;
+#ifdef GW2VR_MOTION_AUDIT
+                        if(audit::motion::onDemand) {
+                            // Supply is timed against the earliest permitted
+                            // next pair. Issuance, import and the order of
+                            // every packet already accepted stay unchanged.
+                            const double work=(delivery.published-delivery.began)+(delivery.built-delivery.picked);
+                            const bool validClock=live && q.prepare && q.geometry && lab::ownLoad &&
+                                !lab::discard && !lab::failed && !commands.recenter && !commands.missing &&
+                                delivery.sequence==eyes.pictureSequence() && delivery.began>0 &&
+                                delivery.published>delivery.began && delivery.built>delivery.picked;
+                            audit::motion::capturePlan.publish(service.observe(q.info.generation,
+                                delivery.sequence,started,first,validClock?work:0.));
+                        }
+#endif
                         std::lock_guard guard(lock_);
                         status_.pairs=drawn;status_.gpuMs=cost;status_.latencyMs=latency;status_.intervalMs=interval;
                         status_.charge=pace.own();

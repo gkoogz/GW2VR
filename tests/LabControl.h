@@ -130,6 +130,17 @@ struct Control {
     }
 #ifdef GW2VR_MOTION_AUDIT
     double nextSceneMs{};
+    SceneDemand::Source sourceClock;
+    bool waitingForTurn() const noexcept {
+        if(!audit::motion::onDemand || !walking() || !earliest || refreshHz!=walkingHz ||
+           captures<8 || !show || !shown || request || parked || mapPaused || learnNext ||
+           shadowScenery || scanning() || retryAfterMap || liveFront || changes.load() ||
+           drawsurvey::graphics().batch.needsShadowFrame() ||
+           drawsurvey::graphics().batch.needsEffectFrame())return false;
+        if(!audit::motion::capturePlan.read().defer(monotonicMs(),captures,sourceClock.period()))return false;
+        ++audit::motion::delayedStarts;
+        return true;
+    }
 #endif
     void nextScene(ULONGLONG now) noexcept {
         if(!earliest)sceneClock.clear();
@@ -150,6 +161,7 @@ struct Control {
     bool sceneDue(ULONGLONG now) const noexcept {
         const bool due=now>=earliest;
 #ifdef GW2VR_MOTION_AUDIT
+        if(waitingForTurn())return false;
         // Change only the clock used to measure the 60 Hz limit, keeping
         // the ordinary approval from each capture lane and the import gate.
         if(earliest && nextSceneMs && refreshHz==walkingHz && walking()) {
@@ -343,6 +355,13 @@ struct Control {
         // Retire an unfinished interval at the producer's PostRender
         // boundary, never from a nested world/map callback in a GPU copy.
         const unsigned change=changes.exchange(0);
+#ifdef GW2VR_MOTION_AUDIT
+        if(audit::motion::onDemand) {
+            if(change || rendererChanged || !running || !sourceReady || mountChanged || !walking() || parked || mapPaused)
+                sourceClock={};
+            else sourceClock.post(monotonicMs());
+        }
+#endif
         if(change || rendererChanged || !running || !sourceReady || mountChanged || !walking() || parked || mapPaused)
             pacing.clear();
         overlayThisPost=(change&overlayOpen)!=0;

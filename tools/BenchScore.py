@@ -9,6 +9,7 @@ from CopyTiming import read as read_jobs
 from MotionTiming import percentile, report
 from QueueTiming import metrics
 from SceneDelivery import SOURCE
+from PoseArrivalTiming import observed
 
 
 def trace_quality(rows):
@@ -166,11 +167,18 @@ def measure(path, data, info):
     if not source:
         raise ValueError("No game timestamps")
     uncovered = 100*sum(r["outside"] for r in rows)/(len(rows)*2048)
+    poses=observed(rows) if any(r.get("adPose",0)>0 for r in rows) else {}
     inner = 100*sum(r["interior"] for r in rows)/(len(rows)*1568)
     result = dict(
         start=START, end=END, jobsSha256=hashlib.sha256(jobs_path.read_bytes()).hexdigest(),
         displayHz=rate*len(steps), gameHz=rate*source, pairsHz=rate*len(fresh),
         desktopLimit=desktop_limit(rows,jobs),
+        deferredStarts=rows[-1].get("srDelayed",0)-rows[0].get("srDelayed",0),
+        poseClock=poses,
+        hudTrial=rows[-1].get("hbUsed",0)-rows[0].get("hbUsed",0),
+        hudFallback=rows[-1].get("hbFallback",0)-rows[0].get("hbFallback",0),
+        hudBlank=all(r.get("hbEnable",0)==1 for r in rows),
+        hudOff=all(r.get("hbEnable",0)==0 for r in rows),
         scenesHz=rate*len(changes), redrawHz=rate*(len(fresh)-len(changes)),
         sceneAge50=median(r["sceneAge"] for r in rows),
         predictedFirst50=median(r["predict"]-r["sdBegan"] for r in changes),

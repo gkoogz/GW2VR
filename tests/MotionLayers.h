@@ -11,12 +11,16 @@
 #include "View.h"
 #include "MotionDesk.h"
 #include "IntakeAudit.h"
+#include "SceneDemand.h"
 #include <wrl/client.h>
 
 namespace vr::audit::motion {
 inline std::atomic<int> reference{-1};
 inline std::atomic<bool> wide{},swivel{},spaced{},overlap{};
 inline std::atomic<bool> singleLead{};
+inline SceneDemand::Link capturePlan;
+inline std::atomic<bool> onDemand{};
+inline std::atomic<unsigned> delayedStarts{};
 inline std::atomic<bool> slotBudget{};
 inline std::atomic<bool> pollPairs{},freshPace{};
 inline std::atomic<bool> surplus{},phaseCapture{},highSupply{},sustainedSupply{},displaySupply{};

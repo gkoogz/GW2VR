@@ -5,6 +5,7 @@
 #include "OrbitCapture.h"
 #include "WorldPace.h"
 #include "CaptureDeadline.h"
+#include "SceneDemand.h"
 #include "StereoGpuTime.h"
 #include "EarlyFlush.h"
 #include "LateImage.h"
@@ -18,6 +19,45 @@
 #include <string>
 #include <iostream>
 namespace {
+bool sceneDemand() {
+    using Demand=vr::SceneDemand;
+    Demand::Source source;
+    for(unsigned i=0;i<4;++i)source.post(1000+i*9.);
+    if(source.period())return false;
+    source.post(1036);
+    if(source.period()!=9)return false;
+    Demand::Service worker;
+    Demand::Link link;
+    for(unsigned n=1;n<=7;n++)
+        if(worker.observe(2,n,n*56,n*56+56,n==4?36.:28.).scene)return false;
+    const auto p=worker.observe(2,8,448,504,26);
+    link.publish(p);
+    if(link.read().work!=36 || p.defer(450,8,source.period()) ||
+       p.defer(459,8,9) || !p.defer(459,9,9) || p.defer(504,9,9) ||
+       p.defer(450,9,20) || !p.defer(450,10,20) ||
+       p.defer(450,7,9) || p.defer(450,11,9) || p.defer(445,8,9) ||
+       p.defer(560,10,9) || p.defer(450,8,0) || p.defer(450,8,56))return false;
+    if(worker.observe(2,8,504,560,28).scene)return false;
+    for(unsigned n=9;n<=19;++n)
+        if(worker.observe(2,n,n*56+56,n*56+112,26).work!=36)return false;
+    if(worker.observe(2,20,1176,1232,26).work!=28 ||
+       worker.observe(2,21,1232,1288,60).defer(1232,22,9) ||
+       worker.observe(3,22,1288,1344,20).scene)return false;
+    source.post(1048);
+    if(source.period()!=12)return false;
+    source.post(2100);
+    if(source.period())return false;
+    link.publish({});
+    if(link.read().defer(448,8,9))return false;
+    for(double unit:{.5,1.,1.6}) {
+        // Equal relationships, regardless of rate or GPU speed.
+        const Demand::Plan relative{42,100,50*unit,30*unit};
+        if(relative.defer(100+unit*5,42,unit*10) ||
+           !relative.defer(100+unit*12,43,unit*10) ||
+           relative.defer(100+unit*12,43,unit*22))return false;
+    }
+    return true;
+}
 bool viewPrediction() {
     vr::WorldLead lead;
     if(lead.ahead(900,10,0,0)!=25 || lead.ahead(900,10,800,20)!=60)return false;
@@ -970,6 +1010,7 @@ static bool motionCosts() {
     return one.cpuPerPair()==.25f && one.perEye(one.spread.parts)==7.f;
 }
 int main(int argc,char** argv) {
+    if(!sceneDemand())return 75;
     // Offline replay of admitted requests, including captured serial jumps.
     // This reports only the source guard. GPU, image and display limits
     // can deny more starts. One trace per invocation, no game dependency.

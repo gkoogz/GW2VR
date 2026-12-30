@@ -70,7 +70,7 @@ def score(directory):
     if not plan.get("player") or run.get("playerProbe")!=1:
         raise ValueError("Not a player measurement")
     restore=load_json(plain(directory/"restored.json"))
-    if not restore["graphicsUnchanged"] or restore["player"]!=run["installedSha256"]:
+    if not restore["graphicsUnchanged"] or not restore.get("desktopUnchanged",True) or restore["player"]!=run["installedSha256"]:
         raise ValueError("Incomplete restoration")
     data=plain(directory/"ThisSession.log").read_bytes()
     count=len(plan["takes"])

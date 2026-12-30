@@ -165,6 +165,8 @@ def summarize(folder):
         restored = json.loads((folder/"restored.json").read_text(encoding="utf-8-sig"))
         if restored.get("player") != meta["installedSha256"]:
             raise ValueError("Unverified player restore")
+        if not restored.get("desktopUnchanged",True):
+            raise ValueError("Desktop resolution, refresh or graphics driver changed or could not be verified")
         unchanged = restored.get("graphicsUnchanged") is True
         if any(meta[k] != plan[k] for k in ("markers", "requestedMap", "scalePercent")):
             raise ValueError("Receipt and plan differ")
@@ -184,6 +186,11 @@ def summarize(folder):
         expected_limit=DESKTOP_TESTS.get(plan["variant"],("",0))[1] if case["arm"]=="B" else 0
         if take["timing"]["desktopLimit"]!=expected_limit:
             raise ValueError("Desktop experiment does not match the trial")
+        blanks=f"hudblank-{i+1:02}" in plan["markers"]
+        timing=take["timing"]
+        if (timing["hudBlank"]!=blanks or timing["hudOff"]==blanks or timing["hudFallback"] or
+                (timing["hudTrial"]>0)!=blanks):
+            raise ValueError("Unconfirmed HUD dispatch or fallback in the test interval")
         if (take.get("rig") != case["rig"] or take["eyeSize"] != case["extent"] or
                 take["requestedHz"] != case["hz"] or take["scalePercent"] != case["scale"] or
                 take["fenceClock"] != plan["strict"] or not take["sourceAtStart"]):

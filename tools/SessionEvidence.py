@@ -152,6 +152,7 @@ def schedule(rows, markers, take):
     steady = f"sustained-{take:02}" in markers
     display = f"displayrate-{take:02}" in markers
     single = f"singlelead-{take:02}" in markers
+    demand = f"ondemand-{take:02}" in markers
     slots = f"slotbudget-{take:02}" in markers
     fence = f"fenceclock-{take:02}" in markers
     glance = f"glance-{take:02}" in markers
@@ -160,9 +161,9 @@ def schedule(rows, markers, take):
     fields = ("srSurplus", "srPhase", "srOpen", "srOffered", "srStarts")
     if not rows:
         raise ValueError("No rows for scheduling check")
-    if not any((*want, single, slots, fence, glance)) and not any(k.startswith("sr") for k in rows[0]):
+    if not any((*want, single, demand, slots, fence, glance)) and not any(k.startswith("sr") for k in rows[0]):
         return {}  # An older recording without the counters.
-    deferred = 0
+    deferred = delayed = 0
     previous = (0, 0, 0)
     for row in rows:
         if not all(k in row for k in fields):
@@ -170,12 +171,17 @@ def schedule(rows, markers, take):
         if ([row[f] for f in fields[:2]] != want or row.get("srHigh", 0) != high or
                 row.get("srSustained", 0) != steady or row.get("srDisplay", 0) != display or
                 row.get("srSingleLead", 0) != single or row.get("srSlotBudget", 0) != slots or
+                row.get("srDemand",0) != demand or
                 row.get("srGlance", 0) != glance or row.get("srFenceClock", 0) != fence):
             raise ValueError("Timing policy differs from the recorded trial")
         count = row.get("srDeferred", 0)
         if count < deferred or count != int(count) or (not fence and count):
             raise ValueError("Invalid display deferral count")
         deferred = int(count)
+        delays=row.get("srDelayed",0)
+        if delays<delayed or delays!=int(delays) or (not demand and delays):
+            raise ValueError("Invalid producer deferral count")
+        delayed=int(delays)
         counts = tuple(row[f] for f in fields[2:])
         if any(x != int(x) or x < prev for x, prev in zip(counts, previous)):
             raise ValueError("Invalid or reset schedule counters")

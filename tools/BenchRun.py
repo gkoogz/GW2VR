@@ -116,10 +116,11 @@ def progress(folder, stamp, suffix):
 
 
 def host_info():
-    # Only the model and driver, never display device serials or user paths.
+    # Include the active desktop mode. Avoid device serials and user paths.
     line = ("$ErrorActionPreference='Stop';"
             "Get-CimInstance Win32_VideoController | Sort-Object Name | "
-            "Select-Object Name,DriverVersion | ConvertTo-Json -Compress")
+            "Select-Object Name,DriverVersion,CurrentRefreshRate,CurrentHorizontalResolution,"
+            "CurrentVerticalResolution | ConvertTo-Json -Compress")
     out = subprocess.check_output(["powershell.exe","-NoProfile","-NonInteractive","-Command",line])
     rows = json.loads(out.decode("mbcs"))
     if not rows:
@@ -309,8 +310,14 @@ class Trial:
         self.receipt.rename(target/"closed.json")
         after = self.lab.storage(0)
         same = sha(plain(self.graphics)) == stamp["environment"]["graphicsSha256"]
+        try:
+            display=host_info()
+        except (OSError,ValueError,subprocess.SubprocessError):
+            display=None
+        stable=display is not None and display==stamp["environment"]["adapters"]
         write_json(target/"restored.json",dict(player=sha(dll),ended=now(),after=after,
-                                             graphicsUnchanged=same,preferences=restored))
+                                             graphicsUnchanged=same,adaptersAfter=display,
+                                             desktopUnchanged=stable,preferences=restored))
         if partial:
             print(f"Partial run saved under {target.name}. No verdict.")
             return
