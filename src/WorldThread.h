@@ -685,6 +685,9 @@ private:
         FrameInfo info=q.info;
         const auto& s=q.settings;
         bool live=false;
+#ifdef GW2VR_TEST_COPY_TIME
+        const auto incoming=eyes.pictureSequence();
+#endif
         if(q.prepare) {
             live=eyes.prepare(device,ctx,info,bridge_,s.lockHeading,s.cameraOrigin,q.geometry,s.fullZoom) && q.geometry;
             pair.captured=CameraTrack::now()-lab::ageMs;
@@ -755,6 +758,10 @@ private:
         StereoGpuTime::endSplitSample();
 #endif
         StereoGpuTime::split(nullptr);
+#ifdef GW2VR_TEST_COPY_TIME
+        if(live)gpu.workerKind(audit::motion::captureAlone && audit::motion::emptyEyes.load() ? 3u :
+                               eyes.pictureSequence()!=incoming ? 2u : 1u);
+#endif
         if(live)gpu.finish(ctx);
         pair.seat=eyes.seat();
         // The map can retire late work without replacing this picture.

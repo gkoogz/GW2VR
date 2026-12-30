@@ -161,10 +161,14 @@ inline bool begin() noexcept {
 #ifdef GW2VR_TEST_COPY_TIME
     if(marker("copytime") || marker("doublecb")) {
         const bool twice=marker("doublecb");
+        const bool low=marker("pace81"),mid=marker("pace53");
+        if((low || mid) && ((low && mid) || twice || !marker("fixedpx") || marker("captureonly") ||
+           marker("halfpx") || marker("newonly") || marker("tail") || marker("tailready") ||
+           GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES)) {close();return false;}
         if(marker("sight") || marker("sibling") || marker("depth") || marker("camera") ||
            !storage::reserve(12*1024*1024+CopyTimeline::budget) ||
            sprintf_s(path,GW2VR_AUDIT_DIR "copytime-%02u.tsv",take)<0 ||
-           !copyTimeline.begin(path,take,twice)) {close();return false;}
+           !copyTimeline.begin(path,take,twice,low?81u:mid?53u:0u)) {close();return false;}
     }
 #endif
     legacyGroups=marker("oldgroups");
@@ -343,6 +347,9 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
         first=work.prediction;
         deskTrial.startClock();
     }
+#ifdef GW2VR_TEST_COPY_TIME
+    copyTimeline.pace(projected && geometry && threaded && !failed && seconds>=6. && seconds<27.);
+#endif
     std::fprintf(stream,"%.5f %.4f %.4f %d %d %d %d %u %llu %llu %.3f %u %d %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u %d %u %u %.4f %.4f %u %u %.4f %.4f "
                  "%llu %u %u %u %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u %u %u %u %u %.4f %.4f %u %.7f %.7f %.7f %u %u %u %u %u %u %u "
                  "%u %u %u %u %u %u %u %u %u %llu %llu %llu %llu %llu %llu %llu "

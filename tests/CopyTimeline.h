@@ -33,6 +33,25 @@ struct Bindings {
 };
 inline thread_local Bindings copyBindings;
 
+// Controller belongs to the simulator only. Work out one bounded sleep
+// AFTER the game submitted its work. No debt across a late frame or a pause.
+struct PictureDelay {
+    unsigned run{},period{};
+    double last{};
+    unsigned wait(unsigned id,unsigned ms,double now) noexcept {
+        if(!id || (ms!=53 && ms!=81) || id!=run || ms!=period || now<=last) {
+            run=id;period=ms;last=now;
+            return 0;
+        }
+        const auto elapsed=now-last;
+        return elapsed>=ms?0u:unsigned(ms-elapsed);
+    }
+};
+struct CopyIssue {
+    double finished{},handed{},shift{};
+    unsigned kind{},limit{}; // 0 other, 1 repeat, 2 fresh, 3 empty
+};
+
 // Join the game's pictures and VR pairs on the same GPU timeline, after
 // both queues have retired. Keep all I/O out of the draw and query paths.
 class CopyTimeline {
@@ -40,6 +59,7 @@ class CopyTimeline {
         unsigned stream{},serial{};
         double issued{},start{},end{},seen{};
         CopyFrame frame;
+        CopyIssue issue;
     };
     std::array<Row,8192> data_{};
     std::mutex lock_;
@@ -47,39 +67,50 @@ class CopyTimeline {
     FILE* file_{};
     std::atomic<unsigned> active_{};
     std::atomic<bool> twice_{};
+    unsigned limit_{}; // display thread
+    std::atomic<unsigned> period_{};
 public:
-    static constexpr unsigned budget=2u<<20;
+    static constexpr unsigned budget=3u<<20;
     unsigned active() const noexcept {return active_.load(std::memory_order_acquire);}
     bool twice() const noexcept {return active() && twice_.load(std::memory_order_relaxed);}
-    bool begin(const char* name,unsigned run,bool duplicate) noexcept {
+    unsigned period() const noexcept {return period_.load(std::memory_order_relaxed);}
+    void pace(bool ready) noexcept {period_.store(ready?limit_:0,std::memory_order_relaxed);}
+    bool begin(const char* name,unsigned run,bool duplicate,unsigned delay=0) noexcept {
         const std::lock_guard guard(lock_);
+        if(delay && (duplicate || (delay!=53 && delay!=81)))return false;
         if(!run || file_ || !name || fopen_s(&file_,name,"wx") || !file_)return false;
         count_=dropped_=0;
         twice_=duplicate;
+        limit_=delay;
+        pace(false);
         active_.store(run,std::memory_order_release);
         return true;
     }
     void push(unsigned run,unsigned eyes,unsigned serial,double issued,double start,double end,
-              double seen,const CopyFrame& frame) noexcept {
+              double seen,const CopyFrame& frame,const CopyIssue& issue) noexcept {
         if(!run || active()!=run)return;
         const std::lock_guard guard(lock_);
         if(active()!=run)return;
         if(count_==data_.size()) {++dropped_;return;}
-        data_[count_++]={unsigned(eyes),serial,issued,start,end,seen,eyes?CopyFrame{}:frame};
+        data_[count_++]={eyes,serial,issued,start,end,seen,eyes?CopyFrame{}:frame,issue};
     }
     void close() noexcept {
+        pace(false);
         active_=0;
         const std::lock_guard guard(lock_);
+        limit_=0;
         if(!file_)return;
         std::fputs("eye id issued start end seen copies bytes vertices poses fallback duplicates pages twice "
-                   "known immutable immutableBytes aliases aliasBytes\n",file_);
+                   "known immutable immutableBytes aliases aliasBytes finished handed shift kind limit\n",file_);
         for(unsigned i=0;i<count_;++i) {
             const auto& r=data_[i];
             const auto& f=r.frame;
-            std::fprintf(file_,"%u %u %.6f %.6f %.6f %.6f %u %u %u %u %u %u %u %u %u %u %u %u %u\n",
+            std::fprintf(file_,"%u %u %.6f %.6f %.6f %.6f %u %u %u %u %u %u %u %u %u %u %u %u %u "
+                "%.6f %.6f %.6f %u %u\n",
                 r.stream,r.serial,r.issued,r.start,r.end,r.seen,f.copies,f.bytes,f.vertices,
                 f.poses,f.fallback,f.duplicates,f.pages,unsigned(f.twice),
-                f.known,f.immutable,f.immutableBytes,f.aliases,f.aliasBytes);
+                f.known,f.immutable,f.immutableBytes,f.aliases,f.aliasBytes,
+                r.issue.finished,r.issue.handed,r.issue.shift,r.issue.kind,r.issue.limit);
         }
         std::fprintf(file_,"# dropped %u\n",dropped_);
         std::fclose(file_);file_=nullptr;

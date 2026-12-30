@@ -9,7 +9,7 @@ separately and left alone. The trial never changes what Map returns to GW2.
 The released player has neither the recorder nor the extra copies.
 
 `tools/CopyTiming.py copytime-01.tsv ...` requires the matching pace files.
-Each recording adds at most 2 MiB of local timing data. Analysis uses
+Each extended recording reserves 3 MiB of local timing data. Analysis uses
 seconds 10–26. Each picture is tagged by its actual full-scene vertex
 work or, without that, by animation sampling. A picture in the second
 group can still gather preliminary surface normals for a possible
@@ -51,3 +51,55 @@ does not establish that its contents are unchanged.
 The larger opportunity in this session was the stereo worker, whose
 spans alone covered 697–726 ms per second. Keep the original transfer
 semantics. This result gives no reason to intercept the game's writes.
+
+## When do the stereo commands run?
+
+Use `copytime` with `fixedpx`, `worker`, a numbered pan and an 80 Hz
+simulated display. The extended ledger puts CPU issue and final timestamp
+submission alongside the original GPU span. Use `tools/QueueTiming.py`
+with the new files. It checks the adapter clock calibration and records
+the mean duration of each queue's spans. The first timestamp follows
+preparation on the world worker. A fresh pair advances the source picture
+sequence. A repeat draws from that same sequence with updated poses.
+
+To separate the streams, add either `pace53-NN` or `pace81-NN` to a
+simulator run. Seconds 6–27 include a bounded delay after the game
+context's end stamp and a flush. No sleep is applied to either VR thread.
+An alternative `captureonly` run clears the eyes after the first 60
+pairs. This still pays for capturing and preparing scenes and serving a
+display. All three modes are unusable for play and absent from the player.
+
+Stationary, same scene as above, 1,821 square per eye. Six passes in
+sequence. Seconds 10–26. Counts and means come from the stamped work,
+before the display chooses a pair.
+
+| Pass | Pacing | GW2/s | New pairs/s | Fresh/s | Fresh mean ms | Repeat mean ms | Display wait p90 ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 1 | Ordinary | 32.5 | 36.0 | 24.2 | 21.55 | 15.67 | 6.91 |
+| 2 | 53 ms | 19.0 | 41.7 | 15.4 | 14.25 | 12.14 | 3.74 |
+| 3 | 81 ms | 12.4 | 16.8 | 9.8 | 28.05 | 18.12 | 26.17 |
+| 4 | Empty eyes | 38.6 | 43.4 clear | — | — | — | 1.57 |
+| 5 | 81 ms | 12.4 | 15.3 | 10.4 | 29.29 | 20.07 | 24.21 |
+| 6 | Ordinary | 35.5 | 36.0 | 29.6 | 21.33 | 15.62 | 7.93 |
+
+In pass 2, 134 fresh pairs had zero overlap with the stamped game
+interval. These averaged 11.74 ms with 6.38 ms from the CPU starting
+the first stamp to finishing the last. The 20 fresh pairs overlapping
+the game for at least 90% of their interval averaged 18.29 ms with
+6.68 ms issuing. The corresponding 170 and 148 repeats averaged 9.17 and
+14.39 ms. The display continued in all cases. Work preceding the first
+shadow map or after PostRender is outside the game interval.
+
+The first and final controls had only 7 and 8 non-overlapping fresh
+pairs. Weighting the two controls equally, a typical fresh span was
+21.44 ms. Removing stereo replay entirely still left 25.03 ms issuing
+each full game picture in pass 4. A short span can result from a cheap
+scene, and also has a better chance of fitting between game submissions.
+These conditional means cannot establish a context-switch cost. GPU clock
+changes, driver batching and changes in CPU availability remain possible.
+
+Reject slower game pacing. Even the best display result reduced fresh
+scene supply. Both 81 ms passes had 90th percentile display waits above
+24 ms and visible-pair rates below the controls. Retain independent
+measurements of issue time, display delays and new scenes for scheduling
+changes. A faster pair alone cannot validate the change.

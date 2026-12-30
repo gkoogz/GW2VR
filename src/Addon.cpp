@@ -2465,7 +2465,21 @@ void post() {
 #elif defined(GW2VR_LAB)
     if(auto* ctx=drawsurvey::arming.load();!ctx || GetCurrentThreadId()==drawsurvey::renderThread) {
         const auto& c=addon->labControl;
-        drawsurvey::graphics().gamePicture.next(ctx && addon->xr.capturing() && c.walking() && c.currentPair() && !c.parked && !c.overlayThisPost);
+        const bool inWorld=ctx && addon->xr.capturing() && c.walking() && c.currentPair() && !c.parked && !c.overlayThisPost;
+        drawsurvey::graphics().gamePicture.next(inWorld);
+#ifdef GW2VR_TEST_COPY_TIME
+        // Test-only separation of the game and pair queues. Submit the end
+        // stamp first. Never hold a game frame on loading or on an overlay.
+        static thread_local audit::PictureDelay delay;
+        const auto period=audit::copyTimeline.period();
+        const auto run=audit::copyTimeline.active();
+        if(inWorld && !c.mapPaused && run && period) {
+            ctx->Flush();
+            const auto wait=delay.wait(run,period,CardStamps::now());
+            if(wait)Sleep(wait);
+            delay.last=CardStamps::now();
+        } else delay={};
+#endif
     }
 #endif
     if(ledger::observer) {

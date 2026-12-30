@@ -334,6 +334,7 @@ class CardStamps {
 #ifdef GW2VR_TEST_COPY_TIME
         unsigned run{};
         audit::CopyFrame frame;
+        audit::CopyIssue issue;
 #endif
     };
     std::array<Set,32> sets_; // a third of a second at 90 pairs, the card can be that far behind
@@ -377,7 +378,7 @@ private:
             span.handed=s.handed;span.shift=s.shift;span.seen=now();span.number=s.number;span.device=device_;
             span.late=s.late;span.plain=!eyes_;
 #ifdef GW2VR_TEST_COPY_TIME
-            audit::copyTimeline.push(s.run,eyes_?channel:0u,s.number,s.issued,span.from,span.to,span.seen,s.frame);
+            audit::copyTimeline.push(s.run,eyes_?channel:0u,s.number,s.issued,span.from,span.to,span.seen,s.frame,s.issue);
 #endif
             if(s.images && !(s.images&1)) {
                 span.image=0;
@@ -390,6 +391,7 @@ public:
     explicit CardStamps(bool eyes) noexcept:eyes_(eyes) {}
 #ifdef GW2VR_TEST_COPY_TIME
     unsigned channel{1}; // 0 game, 1 display, 2 new stereo pair
+    void workerKind(unsigned kind) noexcept {if(open_)open_->issue.kind=kind;}
 #endif
     ~CardStamps() {if(current_==this) current_=nullptr;}
     void reset() noexcept {if(current_==this) current_=nullptr;sets_={};open_=nullptr;ctx_=nullptr;device_=nullptr;broken_=false;}
@@ -410,6 +412,8 @@ public:
         s->issued=now();
 #ifdef GW2VR_TEST_COPY_TIME
         s->run=audit::copyTimeline.active();
+        s->issue={};
+        s->issue.limit=audit::copyTimeline.period();
 #endif
         c->Begin(s->clock.Get());c->End(s->from.Get());
         open_=&*s;ctx_=c;current_=this;
@@ -429,9 +433,14 @@ public:
         if(!open_->handed) open_->handed=now(); // the caller flushes next
 #ifdef GW2VR_TEST_COPY_TIME
         if(!eyes_)open_->frame=audit::copyFrame;
+        open_->issue.handed=open_->handed;
+        open_->issue.shift=open_->shift;
 #endif
         if(current_==this) current_=nullptr;
         ctx_->End(open_->to.Get());ctx_->End(open_->clock.Get());
+#ifdef GW2VR_TEST_COPY_TIME
+        open_->issue.finished=now();
+#endif
         open_->out=true;open_=nullptr;ctx_=nullptr;
     }
 };

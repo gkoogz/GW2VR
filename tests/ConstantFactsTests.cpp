@@ -23,6 +23,13 @@ using Microsoft::WRL::ComPtr;
 
 void expect(bool test,const char* reason) {if(!test)throw std::runtime_error(reason);}
 void fixture(bool duplicate) {
+    audit::PictureDelay delay;
+    expect(!delay.wait(1,53,1000.) && delay.wait(1,53,1020.)==33 &&
+           !delay.wait(1,53,1054.),"bad frame spacing");
+    expect(!delay.wait(2,53,1010.) && !delay.wait(2,81,1025.) &&
+           delay.wait(2,81,1036.5)==69 && !delay.wait(2,81,1024.) &&
+           !delay.wait(2,1000,1027.) && !delay.wait(2,1000,1040.) &&
+           !delay.wait(0,53,1041.) && !delay.wait(0,53,1042.),"bad clock, run or setting carried over");
     audit::copyFrame={};
     audit::copyFrame.twice=duplicate;
     ComPtr<ID3D11Device> gpu;
