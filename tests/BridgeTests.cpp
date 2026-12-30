@@ -927,6 +927,7 @@ int main(int argc,char** argv) try {
         }, "submit stereo");
         waitFor([&]{return fake::stereoFrames() >= 2;}, "no stereo submissions");
         expect(session.status().stereo, "stereo state missing");
+        expect(fake::extensionQueries()==2,"Runtime capabilities queried again after startup");
         waitFor([&]{return session.bridge.publish(resized.Get(), -1, -1);}, "submit resize");
         waitFor([&]{auto s = session.status(); return !s.stereo && s.width == 512;}, "stale depth after resize");
         session.requestStop();

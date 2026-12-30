@@ -387,6 +387,8 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     Session session;
     start(session,id,settings,world,true);
     expect(session.status().head.active && !session.status().head.failed,"The thread did not start");
+    expect(fake::extensionQueries()==2 && session.status().extensions,
+           "Threaded stereo and session status did not share the startup extension list");
     fake::setHead(poses[0]);
     Sleep(300);
     // Exactly one lease for both eyes, taken after the runtime has

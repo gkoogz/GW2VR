@@ -4,6 +4,7 @@
 #include "WorldBudget.h"
 #include "StereoGpuTime.h"
 #include "XrVisibility.h"
+#include "XrExtensions.h"
 #include "imgui_internal.h"
 #include <windows.h>
 #include <cmath>
@@ -24,6 +25,22 @@ EyeLimits frameLimits() {
 }
 
 unsigned maskReads[2]{};
+void extensionList() {
+    const auto read=[](const char*,uint32_t size,uint32_t* n,XrExtensionProperties* p)->XrResult {
+        if(!size){*n=3;return XR_SUCCESS;}
+        if(size!=3 || p[0].type!=XR_TYPE_EXTENSION_PROPERTIES)return XR_ERROR_VALIDATION_FAILURE;
+        *n=2;
+        strcpy_s(p[0].extensionName,"XR_KHR_visibility_mask");
+        strcpy_s(p[1].extensionName,"XR_EXT_hand_tracking_data_source");
+        return XR_SUCCESS;
+    };
+    const auto names=extensionNames(read);
+    expect(names && *names=="XR_EXT_hand_tracking_data_source XR_KHR_visibility_mask" &&
+           offersExtension(*names,XR_KHR_VISIBILITY_MASK_EXTENSION_NAME) &&
+           offersExtension(*names,"XR_EXT_hand_tracking_data_source") &&
+           !offersExtension(*names,"XR_EXT_hand_tracking") && !offersExtension(*names,"mask") &&
+           !extensionNames(nullptr),"Runtime extension selection or list length changed");
+}
 bool maskChanged{};
 XrResult XRAPI_PTR lensQuery(XrSession,XrViewConfigurationType type,uint32_t index,
                             XrVisibilityMaskTypeKHR kind,XrVisibilityMaskKHR* mask) {
@@ -1003,6 +1020,7 @@ void levels() {
            !DynamicLevel::of(3).smoothEdges,"Edge smoothing at the wrong level");
 }
 int main() try {
+    extensionList();
     persistence();
     keyedSettings();
     pressure();spikes();stageCosts();blendedLoad();severeLoad();lensMask();lensForms();levels();

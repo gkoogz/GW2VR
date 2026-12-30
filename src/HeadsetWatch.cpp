@@ -4,7 +4,6 @@
 #include <algorithm>
 #include <chrono>
 #include <cwctype>
-#include <vector>
 
 namespace vr {
 RuntimeKind HeadsetWatch::classify(const std::wstring& manifest) {
@@ -44,6 +43,7 @@ void HeadsetWatch::want(bool on) {
     std::lock_guard guard(lock_);
     if(on==wanted_) return;
     wanted_=on;
+    ++revision_;
     // An answer from before the pause may be hours old.
     sign_=HeadsetSign::Checking;
     if(on && !worker_.joinable()) {
@@ -64,28 +64,35 @@ void HeadsetWatch::stop() noexcept {
     sign_=HeadsetSign::Checking;
 }
 
+// Look for the one process that matters to this runtime. Do not collect
+// every process name on every poll, or scan at all for unknown runtimes.
+static bool runningNow(const wchar_t* name) noexcept {
+    const HANDLE all=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
+    if(all==INVALID_HANDLE_VALUE)return false;
+    PROCESSENTRY32W entry{sizeof(PROCESSENTRY32W)};
+    BOOL more=Process32FirstW(all,&entry);
+    while(more && _wcsicmp(entry.szExeFile,name))more=Process32NextW(all,&entry);
+    CloseHandle(all);
+    return more!=FALSE;
+}
+
 void HeadsetWatch::run() {
     SetThreadPriority(GetCurrentThread(),THREAD_PRIORITY_BELOW_NORMAL);
     std::unique_lock hold(lock_);
     while(!quit_) {
-        if(!wanted_) {wake_.wait(hold);continue;}
+        wake_.wait(hold,[&]{return quit_ || wanted_;});
+        if(quit_)break;
+        const auto revision=revision_;
         hold.unlock();
         auto sign=HeadsetSign::Unknown;
         try {
-            std::vector<std::wstring> names;
-            const HANDLE all=CreateToolhelp32Snapshot(TH32CS_SNAPPROCESS,0);
-            if(all!=INVALID_HANDLE_VALUE) {
-                PROCESSENTRY32W entry{sizeof(PROCESSENTRY32W)};
-                for(BOOL more=Process32FirstW(all,&entry);more;more=Process32NextW(all,&entry)) names.emplace_back(entry.szExeFile);
-                CloseHandle(all);
-            }
-            sign=judge(classify(activeRuntime()),[&](const wchar_t* name) {
-                return std::any_of(names.begin(),names.end(),[&](const auto& n){return !_wcsicmp(n.c_str(),name);});
-            });
+            sign=scan_?scan_():judge(classify(activeRuntime()),runningNow);
         } catch(...) {}
         hold.lock();
-        if(wanted_ && !quit_) sign_=sign;
-        wake_.wait_for(hold,std::chrono::seconds(3));
+        // A stop or even an entire pause/resume can happen while unlocked.
+        if(quit_ || revision_!=revision)continue;
+        sign_=sign;
+        wake_.wait_for(hold,std::chrono::seconds(3),[&]{return quit_ || revision_!=revision;});
     }
 }
 } // namespace vr

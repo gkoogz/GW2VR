@@ -85,5 +85,6 @@ int projectionFrames();
 uint64_t projectionPixels();
 int emptyFrames();
 bool valid();
+unsigned extensionQueries();
 bool clean();
 }

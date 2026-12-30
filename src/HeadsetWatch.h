@@ -2,10 +2,12 @@
 #include "AutoStart.h"
 #include <atomic>
 #include <condition_variable>
+#include <cstdint>
 #include <functional>
 #include <mutex>
 #include <string>
 #include <thread>
+#include <utility>
 
 namespace vr {
 enum class RuntimeKind : unsigned { None, SteamVR, Oculus, VirtualDesktop, Other };
@@ -17,6 +19,9 @@ enum class RuntimeKind : unsigned { None, SteamVR, Oculus, VirtualDesktop, Other
 class HeadsetWatch {
 public:
     using Running=std::function<bool(const wchar_t*)>;
+    using Scan=std::function<HeadsetSign()>;
+    HeadsetWatch()=default;
+    explicit HeadsetWatch(Scan scan):scan_(std::move(scan)) {}
     ~HeadsetWatch() {stop();}
     void want(bool on);   // starts the thread on first use, idle when off
     void stop() noexcept;
@@ -27,10 +32,12 @@ public:
     static HeadsetSign judge(RuntimeKind,const Running&);
 private:
     void run();
+    Scan scan_;
     std::thread worker_;
     std::mutex lock_;
     std::condition_variable wake_;
     bool wanted_{},quit_{};
+    uint64_t revision_{};
     std::atomic<HeadsetSign> sign_{HeadsetSign::Checking};
 };
 } // namespace vr

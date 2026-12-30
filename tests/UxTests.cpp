@@ -19,6 +19,7 @@
 #include <cstring>
 #include <algorithm>
 #include <fstream>
+#include <future>
 #include <vector>
 
 using namespace vr;
@@ -337,6 +338,31 @@ void watch() {
     const auto from=GetTickCount64();
     w.stop();
     require(GetTickCount64()-from<1000,"Stopping must not wait for the next look");
+
+    using namespace std::chrono_literals;
+    std::promise<void> began,again,first,second;
+    unsigned scans=0;
+    HeadsetWatch delayed([&] {
+        if(++scans==1) {
+            began.set_value();
+            first.get_future().wait();
+        } else {
+            again.set_value();
+            second.get_future().wait();
+        }
+        return HeadsetSign::Present;
+    });
+    delayed.want(true);
+    require(began.get_future().wait_for(1s)==std::future_status::ready,"Initial scan never ran");
+    delayed.want(false);delayed.want(true);
+    first.set_value();
+    require(again.get_future().wait_for(1s)==std::future_status::ready,"A resume notification was lost during a scan");
+    require(delayed.sign()==HeadsetSign::Checking,"A previous scan answered after resume");
+    const auto started=GetTickCount64();
+    std::thread finish([&]{Sleep(75);second.set_value();});
+    delayed.stop();finish.join();
+    require(GetTickCount64()-started<1000 && scans==2 && delayed.sign()==HeadsetSign::Checking,
+            "Stop during enumeration slept through the next poll");
 }
 
 void monitor() {

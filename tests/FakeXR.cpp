@@ -137,6 +137,7 @@ struct Runtime {
 std::atomic<int> completed{}, mono{}, stereo{}, projected{}, emptyFramesCount{}, live{};
 std::atomic<uint64_t> submittedPixels{};
 std::atomic<bool> ok{true};
+std::atomic<unsigned> enumerationCalls{};
 std::atomic<unsigned> refreshMs{};
 #ifdef GW2VR_TEST_RESIZE
 std::atomic<unsigned> failWidth{},createCount{};
@@ -350,6 +351,7 @@ void rejectSecondEye(unsigned width) {createCount=0;failWidth=width;}
 unsigned matchingCreations() {return createCount;}
 #endif
 void reset(LUID adapter) {
+    enumerationCalls=0;
 #ifdef GW2VR_TEST_RESIZE
     rejectSecondEye(0);
 #endif
@@ -392,6 +394,7 @@ int projectionFrames() { return projected; }
 uint64_t projectionPixels() { return submittedPixels; }
 int emptyFrames() { return emptyFramesCount; }
 bool valid() { return ok; }
+unsigned extensionQueries() {return enumerationCalls.load();}
 bool clean() { return live == 0; }
 }
 
@@ -414,6 +417,7 @@ static XrResult XRAPI_CALL convertCounter(XrInstance instance, const LARGE_INTEG
 }
 XrResult XRAPI_CALL xrEnumerateInstanceExtensionProperties(const char* layer, uint32_t capacity,
                                                          uint32_t* count, XrExtensionProperties* out) {
+    ++enumerationCalls;
     REQUIRE(!layer && count);
     *count = clockKind == fake::Clock::Absent ? 1 : 2;
     if (capacity) {

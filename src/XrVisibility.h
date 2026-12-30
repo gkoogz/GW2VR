@@ -88,17 +88,6 @@ class XrVisibility {
         view.report.result=first;
     }
 public:
-    static bool available(PFN_xrEnumerateInstanceExtensionProperties enumerate) noexcept {
-        uint32_t count{};
-        if(!enumerate || enumerate(nullptr,0,&count,nullptr)!=XR_SUCCESS || !count || count>4096)return false;
-        try {
-            std::vector<XrExtensionProperties> props(count,{XR_TYPE_EXTENSION_PROPERTIES});
-            if(enumerate(nullptr,count,&count,props.data())!=XR_SUCCESS)return false;
-            for(const auto& p:props)
-                if(!std::strcmp(p.extensionName,XR_KHR_VISIBILITY_MASK_EXTENSION_NAME))return true;
-        } catch(...) {}
-        return false;
-    }
     void bind(PFN_xrGetVisibilityMaskKHR read) noexcept {read_=read;eye_[0]={};eye_[1]={};}
     void invalidate(unsigned index) noexcept {if(index<2)eye_[index]={};}
     const LensBands* forEye(XrSession session,unsigned index,const XrFovf& fov) noexcept {

@@ -224,6 +224,7 @@ struct Target {
 
 struct Runtime {
     XrInstance instance = XR_NULL_HANDLE;
+    std::shared_ptr<const std::string> availableExtensions;
     XrSession session = XR_NULL_HANDLE;
     XrSpace view = XR_NULL_HANDLE, local = XR_NULL_HANDLE;
     XrSystemProperties props{XR_TYPE_SYSTEM_PROPERTIES};
@@ -571,15 +572,18 @@ struct Runtime {
         ci.applicationInfo.applicationVersion = 1;
         ci.applicationInfo.apiVersion = XR_MAKE_VERSION(1, 0, 0);
         ci.enabledExtensionNames = ext;
+        availableExtensions=extensionNames(xrEnumerateInstanceExtensionProperties);
+        const auto offered=[&](const char* name) {
+            return availableExtensions && offersExtension(*availableExtensions,name);
+        };
 #ifdef GW2VR_LAB
-        bool masks=XrVisibility::available(xrEnumerateInstanceExtensionProperties);
+        bool masks=offered(XR_KHR_VISIBILITY_MASK_EXTENSION_NAME);
         if(masks)ext[extensions++]=XR_KHR_VISIBILITY_MASK_EXTENSION_NAME;
 #endif
         const uint32_t plain=extensions;
         constexpr const char* frameControllers="XR_VALVE_frame_controller_interaction";
         bool hands=false,clock=false,sources=false,frames=false;
-        if(const auto names=extensionNames(xrEnumerateInstanceExtensionProperties)) {
-            const auto offered=[&](const char* name) {return (' '+*names+' ').find(' '+std::string(name)+' ')!=std::string::npos;};
+        if(availableExtensions) {
             hands=offered(XR_EXT_HAND_TRACKING_EXTENSION_NAME);
             clock=offered(XR_KHR_WIN32_CONVERT_PERFORMANCE_COUNTER_TIME_EXTENSION_NAME);
             sources=hands && offered(XR_EXT_HAND_TRACKING_DATA_SOURCE_EXTENSION_NAME);
@@ -1542,7 +1546,7 @@ void Session::run(LUID adapter) {
             state_.eyeLimits = r.eyeLimits;
             state_.passthrough = r.passthrough;
 #ifdef GW2VR_LAB
-            state_.extensions = extensionNames(xrEnumerateInstanceExtensionProperties);
+            state_.extensions = r.availableExtensions;
 #endif
             s = settings_;
             r.homeName=homeKey_;
