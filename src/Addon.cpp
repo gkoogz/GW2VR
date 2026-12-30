@@ -41,6 +41,7 @@
 #include "panes/InputThread.h"
 #ifdef GW2VR_MOTION_AUDIT
 #include "FakeXR.h"
+#include "TimingMap.h"
 #endif
 #if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT)
 #include "AuditRun.h"
@@ -635,6 +636,7 @@ struct Addon {
 #endif
 #ifdef GW2VR_MOTION_AUDIT
     unsigned samples{};
+    audit::TimingMap destination;
     ULONGLONG nextCheck{},inGame{};
     // Count actual posts at the same place with and without stereo work.
     // No headset activity, draws, or simulated input in the idle arm.
@@ -663,6 +665,10 @@ struct Addon {
         nextCheck=now+250;
         const auto* data=api->DataLink_Get ? static_cast<NexusLinkData_t*>(api->DataLink_Get(DL_NEXUS_LINK)) : nullptr;
         if(!data || !data->IsGameplay || !labControl.lastWorld) {inGame=0;return;}
+        destination.read(GW2VR_AUDIT_DIR);
+        const auto game=GameLink::read(api->DataLink_Get ? api->DataLink_Get(DL_MUMBLE_LINK) : nullptr);
+        const bool current=game.pid==GetCurrentProcessId() && phase.playing() && phase.tickAge()<=300;
+        if(!destination.allows(game.map,current)) {inGame=0;return;}
         if(!inGame) inGame=now;
         if(now-inGame<4500 || audit::storage::stopped() ||
            GetFileAttributesA(GW2VR_AUDIT_DIR "stop")!=INVALID_FILE_ATTRIBUTES) return;
@@ -674,7 +680,12 @@ struct Addon {
         settings.renderScale=.60f;settings.eyePixels=0;settings.hudAspect=0;
         settings.autoStart=settings.panes=visible=false;
         choose(depth?Mode::Depth:orbit?Mode::Orbit:Mode::Fixed,true);
-        if(api->Log) api->Log(LOGL_INFO,title,depth?"Timing Depth.":settings.headThread?"Timing worker.":"Timing direct.");
+        if(api->Log) {
+            char line[104];
+            snprintf(line,sizeof line,"Timing %s. Take %u, map %u, target %u, current %u.",
+                     depth?"Depth":settings.headThread?"worker":"direct",samples,game.map,destination.target,unsigned(current));
+            api->Log(LOGL_INFO,title,line);
+        }
     }
 #endif
     void capture() {

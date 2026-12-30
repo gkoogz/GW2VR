@@ -1,4 +1,5 @@
 #include "AuditRun.h"
+#include "TimingMap.h"
 #include "FrameLens.h"
 #include "StudyGuard.h"
 #include "MotionAudit.h"
@@ -127,6 +128,22 @@ int main(int argc,char** argv) try {
     expect(fs::create_directory(dir),"Test work directory already exists");
     constexpr std::time_t seconds=1'800'000'000;
     expect(!claim(dir,seconds),"Recorder armed without a request");
+    TimingMap ordinary;
+    ordinary.read(dir);
+    expect(ordinary.allows(0,false),"Missing optional map file blocks an ordinary trial");
+    for(const auto* bad:{"","0","-2","1 3","214.5","375 extra","4294967296","375\n1","0000000000000375"}) {
+        std::ofstream(dir/"target-map.txt")<<bad;
+        TimingMap invalid;
+        invalid.read(dir);
+        expect(!invalid.allows(invalid.target,true),"Malformed timing destination was accepted");
+    }
+    std::ofstream(dir/"target-map.txt")<<"375\n";
+    TimingMap home;
+    home.read(dir);
+    fs::remove(dir/"target-map.txt");
+    home.read(dir);
+    expect(home.allows(375,true) && !home.allows(1509,true) && !home.allows(375,false),
+           "Destination lost across trials or an old link started the test");
     for(const auto* bad:{"","1800000001","1799999819","xyz","1800000000 extra","11111111111111111111"}) {
         std::ofstream(dir/"run.once")<<bad;
         expect(!claim(dir,seconds),"Invalid or expired request started recorder");
