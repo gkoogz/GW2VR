@@ -219,6 +219,80 @@ void run(bool blended,double& bodyWobble,double& mountWobble,double& walker,doub
     }
     walker=walk.sum/walk.n;
 }
+// A streamed garment contains world-to-clip, one object transform and
+// that transform in camera space. The three transposed rows can satisfy
+// the palette search. At map scale a two degree pan easily exceeds the
+// entire jump threshold, even though not one garment vertex jumped.
+void streamedCamera() {
+    const CameraDelta same{{1,0,0,0,1,0,0,0,1},{}};
+    const Point feet{323,12,-846};
+    const auto put=[](float* out,const Rigid& a) {
+        Point v[]{a.x,a.y,a.z,a.p*inches};
+        for(int i=0;i<4;++i) {
+            out[i]=v[i].x;out[i+4]=v[i].y;out[i+8]=v[i].z;
+        }
+    };
+    for(unsigned start:{6u,3u})for(unsigned bad:{0u,1u,2u,3u,4u,5u}) {
+        AnimationFeed feed;feed.scene=1;feed.reference=clip;feed.sorted=true;
+        PlayerGeometry::Piece cloth;cloth.slot=2;cloth.stride=20;cloth.vertexBytes=40;
+        feed.pieces.push_back(cloth);feed.streamed[2]=1;
+        for(unsigned i:{1u,2u})feed.member[i]=feed.cohort[i]=feed.selected[i]=1;
+        auto pose=[&](unsigned id,float yaw) {
+            auto f=std::make_shared<AnimationFrame>();
+            f->camera=camera(feet+Point{-4*std::sin(yaw),2.6f,-4*std::cos(yaw)},yaw,-.17f+.28f*yaw);
+            f->player.valid=true;feet.write(f->player.position);
+            f->time=1000+40*id;f->clock=double(f->time);f->scene=1;f->ordinal=id+1;
+            const auto body=constants({at(feet),float(id)*.08f,1,false},f->camera);
+            std::array<float,100> cb{};
+            const auto frame=at({});
+            auto model=start==6 ? frame : at({.3f,-.7f,.1f},.2f);
+            auto view=model.then(Rigid::from(f->camera).inverse());
+            project(frame,f->camera,cb.data()+4*start,true);
+            if(id && bad==2)view.p.x+=4;
+            if(id && bad==3)view=at(view.p,.8f);
+            if(id && bad==4)model.p.y+=10;
+            put(cb.data()+4*(start+4),model);
+            put(cb.data()+4*(start+8),view);
+            if(bad==5)put(cb.data()+4*(start+12),at({0,float(id)*20,0}));
+            cb[4*(start+11)+1]=800+float(id);
+            std::array<float,10> v{};
+            v[0]=float(id)*4;v[5]=20+float(id)*4;
+            if(id && bad==1)v[5]+=9000;
+            expect(f->place(1,body.data(),UINT(body.size())) &&
+                   f->place(2,cb.data(),UINT(sizeof cb),v.data(),UINT(sizeof v)),"Streamed view fixture");
+            return f;
+        };
+        const auto a=pose(0,.28f),b=pose(1,.315f);
+        const auto& slice=b->rows[2];
+        const auto* raw=b->data.data()+slice.first;
+        const auto marks=PoseLandmarks::read(raw,slice.bytes);
+        expect(marks.first==start && marks.count==(bad==5?4:3),"Fixture did not resemble three joints");
+        PoseBlend blend(AnimationFeed::Lane::Player);
+        blend.step(feed,a,a->camera,same,1010,nullptr);
+        blend.step(feed,b,b->camera,same,1050,nullptr);
+        if(bad) {
+            expect(!blend.report().blended,"Garment motion or an ambiguous palette was accepted as a pan");
+            continue;
+        }
+        expect(blend.report().blended==2,"Turning the camera stopped the streamed garment and its skin");
+        blend.step(feed,b,b->camera,same,1050+.5*blend.report().span,nullptr);
+        auto data=b->data,vb=b->vertices;
+        blend.write(data.data(),vb.data(),1);
+        float x;std::memcpy(&x,vb.data(),4);
+        expect(std::abs(x-2.f)<.001f,"The garment failed to move with the body");
+        float current[13],mixed[13];
+        std::memcpy(current,raw+16*(start+8),sizeof current);
+        std::memcpy(mixed,data.data()+slice.first+16*(start+8),sizeof mixed);
+        for(unsigned j=0;j<12;++j)expect(std::abs(mixed[j]-current[j])<(j%4==3?.05f:.0001f),
+            "Interpolating a camera-space copy left a second camera");
+        float payload;
+        std::memcpy(&payload,data.data()+slice.first+16*(start+11)+4,4);
+        expect(payload==800.5f,"A non-camera uniform was overwritten");
+        const auto c=pose(2,.28f);
+        blend.step(feed,c,c->camera,same,1080,nullptr);
+        expect(blend.report().blended==2,"Turning back mid-blend broke the camera relation");
+    }
+}
 void pieces() {
     // A streamed coat with the body beneath it.
     auto make=[](float x,unsigned ordinal,double t) {
@@ -1109,6 +1183,7 @@ int main() try {
     expect(b[1]<.75*a[1] || b[1]<.25,"The mount does not stay with the seat");
     expect(b[2]<.35*a[2],"Walking is not even");
     pieces();
+    streamedCamera();
     group();
     runner();
     grounded();

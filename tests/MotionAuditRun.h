@@ -172,6 +172,7 @@ inline bool begin() noexcept {
     }
 #endif
     legacyGroups=marker("oldgroups");
+    legacyView=marker("oldview");
 #ifdef GW2VR_TEST_LOCAL_BASE
     AnimationFeed::supplyLocal=marker("localbase");
 #endif

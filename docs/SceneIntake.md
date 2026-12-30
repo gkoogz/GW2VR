@@ -202,3 +202,99 @@ in the analysis window. Median available time was zero. Just 262 had
 3.03 ms available, 175 had five and 58 had ten. Adding a serial actor
 render at every repeat would compete with incoming complete pairs.
 No extra actor render or image warp is enabled.
+
+## Separating a missing garment from a rejected pose
+
+The repeat in the Wizard’s Tower (delta31) used the same camera sweep
+at 1,821 square per eye and 80 Hz. Seconds 10–26 are counted once per
+distinct stereo pair. “Interpolated” means at least one player part
+with a blend was submitted to both eyes. “Stops” counts transitions out
+of a running blend. A stop can span several more rejected packets.
+
+| Passes | Pairs | Interpolated | Stops | Local Base available / used |
+|---|---:|---:|---:|---:|
+| Original 1, 6 | 1,062 | 420 | 135 | 0 / 0 |
+| Local 2, 5 | 1,086 | 477 | 176 | 420 / 97 |
+| Local, HUD scans and gain4 3, 4 | 1,091 | 534 | 130 | 4 / 1 |
+
+Of the local goals, 97 came from a single pass. At matched load only
+10 seconds compared the local trial with its controls. The rate of new
+scenes was 27.76 and 27.75/s respectively. Just three seconds matched
+the combined trial with the original. Keep the restored Base in the
+test host pending stronger evidence.
+
+In 859 interrupted blends, the first reported failing draw had 400
+bytes and the first reported suspect palette was three transforms at
+register six. These two counters could describe different slots. The
+next comparison collects both on the specific part blocking the body.
+
+### When a camera turn looks like a joint teleport
+
+The timing host now records the failing slot, the register range of
+the inferred palette and bitmasks of transforms that agree between
+samples. Delta32 repeated the sweep three times, with localbase only in
+the middle take. In 177 interrupted blends of streamed pieces the first
+of three supposed joints was actually the calibrated perspective matrix.
+The middle transform was stationary. In **all 177** the last transform
+moved with the camera. The projection had already been rebased to the
+current view. Its affine companion had not. Every false range test
+occurred on that last transform. An actor moving between samples and a
+different pose using the same slot remain separate failure modes.
+
+The correction in [PoseBlend](../tests/PoseBlend.h) is limited to
+streamed geometry where the projection starts this three-transform run.
+Require the same layout in both captured endpoints, unchanged middle
+matrix data, and agreement of all axes and translation when the previous
+affine is expressed in the new camera. Transform the pose actually being
+displayed, then run all of the original joint, cloth and cohort checks.
+A turn does not authorize jumping to the destination pose. A mismatch
+falls back to the normal checks with the coefficients untouched.
+
+The regression reproduces a pan far from the map origin at two register
+offsets. It checks mid-blend cloth position, camera agreement, unrelated
+uniforms and an immediate reversal. A teleporting vertex, different
+basis, different translation, changed local placement and an ambiguous
+four-matrix run each have to fail. It failed on the original code before
+the change.
+
+Delta33 alternated the old (`oldview`, takes 1, 4 and 6) and corrected
+(takes 2, 3 and 5) paths. Takes 3 and 4 additionally enabled localbase.
+Each trial was a 30-second 80 Hz simulated headset pan in the same
+live scene at 1,821 square. The character stood still. Seconds 10–26
+count each rendered pair only once.
+
+The corrected path verified 564 streamed transform updates. Comparing
+the old and new test on **the same inputs**, 400 newly passed the joint
+test and all 400 passed the subsequent vertex checks. None failed a joint
+test they used to pass. The 400 updates were spread across 151 pairs, of
+which 131 submitted at least one interpolated player part to both eyes.
+A saved draw is not a whole frame, and an unrelated failure can still
+stop the rest of the group.
+
+| Actor timing | Old | Camera correction |
+|---|---:|---:|
+| Distinct pairs | 1,639 | 1,685 |
+| At least one submitted player part interpolated | 1,326 | 1,531 |
+| Actual blocker has the measured camera pattern | 176 | 0 |
+| Pairs with interrupted blends | 249 | 124 |
+| Transitions from interpolation to none | 67 | 100 |
+| Partial interpolation among submitted parts | 47 | 308 |
+| Mixed interpolation inside a clothing cohort | 0 | 0 |
+| Split player clothing cohort | 0 | 0 |
+| Backward player clock steps | 0 | 0 |
+| RMS clock step error (all transitions) | 16.27 ms | 17.79 ms |
+
+The number of comparable streamed pieces was different (922 vs 564).
+Mixed interpolation outside clothing rose. The timeline still jumps
+when the whole group has to stop, and more transitions can make the
+clock error worse. These passes show a targeted correctness fix. They
+cannot establish an overall frame rate or comfort win. Recheck other
+palettes, especially partially filled transforms, actual usage by the
+mesh and the transition out of a rejected pose. Never loosen the joint
+limit based on these aggregate counts.
+
+Run `tools/PoseBreakTiming.py` and `tools/PoseArrivalTiming.py` on
+the same motion-host `pace-*.tsv` recordings with `actors` enabled.
+The comparison above pools squared step errors over adjacent pairs
+from each take, excluding steps across take boundaries. The old path,
+survey masks and timing controls exist only in the motion host.

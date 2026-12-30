@@ -71,9 +71,11 @@ private:
     unsigned decision_{},blocker_{},interrupted_{};
     unsigned otherCoat_{},jointShape_{},jointFar_{};
     audit::ActorSource sourceReport_{};
+    std::vector<audit::JointSurvey> jointSurveys_;
     void block(unsigned i) noexcept {
         if(blocker_ || lane_==AnimationFeed::Lane::Others || !audit::actorProbe.load(std::memory_order_relaxed))return;
         blocker_=i;
+        if(decision_==1)for(const auto& j:jointSurveys_)if(j.slot==i) {sourceReport_.joint=j;break;}
         for(const auto& part:parts_)interrupted_+=part.follow>0 && part.blend;
     }
 #endif
@@ -147,6 +149,40 @@ private:
             at(2)=float(s.zScale*v[2]+s.zBias*one);
             at(3)=float(v[2]);
         }
+    }
+    // Some streamed pieces carry a transposed projection followed by a
+    // static object transform and a view-space copy. The three can pass
+    // the joint search. A small pan moves that copy by metres at map
+    // scale. Express it in the same camera as the projection before the
+    // ordinary distance check. Both real endpoints have to prove the
+    // relationship, including all basis directions, not just the origin.
+    static bool carryView(uint8_t* out,const uint8_t* previous,const uint8_t* current,
+                          const Part& p,const PoseLandmarks& run,const ClipSource& lens,
+                          const CameraDelta& d) noexcept {
+        if(!p.transpose || run.first!=unsigned(p.row) || run.count!=3 || sameCamera(d))return false;
+        // read() proved that each real 3x4 block fits and has perpendicular
+        // axes. The fourth register may hold unrelated flags or colours.
+        const size_t model=16u*(run.first+4),view=model+64;
+        if(std::memcmp(previous+model,current+model,48))return false;
+        float before[12],after[12],presented[12];
+        std::memcpy(before,previous+view,48);std::memcpy(after,current+view,48);
+        std::memcpy(presented,out+view,48);
+        const auto move=[&](float* m) {
+            for(unsigned i=0;i<4;++i) {
+                const double x=m[i],y=m[4+i],z=m[8+i];
+                for(unsigned j=0;j<3;++j)m[4*j+i]=float(
+                    x*d.rotation[j]+y*d.rotation[3+j]+z*d.rotation[6+j]+
+                    (i==3?double(lens.unitsPerMeter)*d.translation[j]:0.));
+            }
+        };
+        move(before);
+        for(unsigned i=0;i<12;++i) {
+            const float eps=i%4==3?.01f*lens.unitsPerMeter:.0002f;
+            if(!(std::abs(before[i]-after[i])<=eps))return false;
+        }
+        move(presented);
+        std::memcpy(out+view,presented,sizeof presented);
+        return true;
     }
     static void mix(uint8_t* out,const uint8_t* a,const uint8_t* b,size_t bytes,float t) noexcept {
         constexpr size_t block=64;
@@ -271,6 +307,7 @@ public:
                  const ActorSlots& drawn,const ActorSlots& held,double period) const noexcept {
         if(!goal_)return;
         static_cast<audit::ActorSource&>(out)=sourceReport_;
+        out.legacyViewRows=audit::legacyView.load(std::memory_order_relaxed);
 #ifdef GW2VR_TEST_LOCAL_BASE
         out.completeBase=feed.localBase!=nullptr;
         out.useBase=feed.localBase==goal_;
@@ -746,6 +783,7 @@ private:
     void adopt(const AnimationFeed& feed,const std::shared_ptr<const AnimationFrame>& frame,double clock,bool smooth) {
 #ifdef GW2VR_MOTION_AUDIT
         decision_=1;
+        jointSurveys_.clear();
 #endif
         const auto& f=*frame;
         const auto before=goal_;
@@ -846,19 +884,44 @@ private:
                 // pose. What was kept has no real pose behind it any more.
                 const auto theirs=PoseLandmarks::read(now,row.bytes),last=kept ? theirs : PoseLandmarks::read(goal,row.bytes);
                 const bool same=last.count==theirs.count && (theirs.count<3 || last.first==theirs.first);
-                const auto mine=same ? theirs.along(out,row.bytes) : PoseLandmarks{};
                 float g[16];
                 std::memcpy(g,goal+16*p.row,sizeof g);
                 const bool read=standing(m,p.transpose,clip_,old) && (kept || scenery::Placement::extract(g,p.transpose,clip_,real));
                 const bool close=read && apart(old.p-view.model.p,scenery::Rigid::from(f.camera).unrotate(way)*-1.f,3);
                 const bool upright=close && old.x.dot(view.model.x)>.3f && old.y.dot(view.model.y)>.3f;
-                blend=upright && same && mine.count==theirs.count && (mine.count<3 || mine.distance2(theirs)<68.f*68.f ||
-                        (rides && sameJoints(mine,theirs,constantsWay(view,f.camera,way))));
+                const auto matches=[&](const PoseLandmarks& candidate){
+                    return upright && same && candidate.count==theirs.count &&
+                       (candidate.count<3 || candidate.distance2(theirs)<68.f*68.f ||
+                        (rides && sameJoints(candidate,theirs,constantsWay(view,f.camera,way))));
+                };
+                const bool streamed=upright && same && row.vertexBytes && !kept;
+#ifdef GW2VR_MOTION_AUDIT
+                const bool monitor=streamed && playerLane && audit::actorProbe.load(std::memory_order_relaxed);
+                const bool original=monitor && matches(theirs.along(out,row.bytes));
+                const bool carried=streamed && !audit::legacyView.load(std::memory_order_relaxed) &&
+                    carryView(out,goal,now,p,theirs,clip_,turnTo);
+#else
+                if(streamed)carryView(out,goal,now,p,theirs,clip_,turnTo);
+#endif
+                const auto mine=same ? theirs.along(out,row.bytes) : PoseLandmarks{};
+                blend=matches(mine);
                 Why why=!read ? Place : !close ? Far : !upright ? Turned : Joints;
 #ifdef GW2VR_MOTION_AUDIT
+                if(monitor) {
+                    ++sourceReport_.streamsChecked;
+                    sourceReport_.streamsMoved+=carried;
+                    sourceReport_.streamsRescued+=!original && blend;
+                    sourceReport_.streamsLost+=original && !blend;
+                }
                 if(!blend && why==Joints && rides) {
                     if(!same || mine.count!=theirs.count) ++jointShape_;
                     else ++jointFar_;
+                }
+                if(!blend && why==Joints && !kept && playerLane && audit::actorProbe.load(std::memory_order_relaxed)) {
+                    const auto a=scenery::Rigid::from(before->camera),b=scenery::Rigid::from(f.camera);
+                    jointSurveys_.push_back(audit::JointSurvey::make(i,now,goal,theirs,last,mine,row.bytes,
+                        unsigned(p.row),p.transpose,clip_,{view,clip_,b,Point::read(f.player.position)},
+                        {real,clip_,a,Point::read(before->player.position)},a,b));
                 }
                 if(!blend && why==Joints && !sourceReport_.beyond && (rides || row.vertexBytes)) {
                     auto& a=sourceReport_;
@@ -885,6 +948,9 @@ private:
                     }
                 }
                 if(blend) {
+#ifdef GW2VR_MOTION_AUDIT
+                    if(monitor && !original)++sourceReport_.streamsUsed;
+#endif
                     p.first=UINT(first);p.bytes=row.bytes;p.from=start;
                     p.vertexFirst=UINT(vat);p.vertexBytes=row.vertexBytes;
                     if(kept) level(p,out,now,shownClock,content,feet);

@@ -23,6 +23,21 @@ class PoseBreak(unittest.TestCase):
         stats, _, _ = summarize([record(0, 1), dict(record(1, 0), adTime=0), record(2, 1)])
         self.assertEqual((stats["unavailable"], stats["backwards"], stats["stops"]), (1, 0, 0))
 
+    def test_stream_camera(self):
+        ok = dict(record(1, 1), adViewTrials=8, adViewProof=5, adViewSaved=3, adViewLost=0,
+                  adViewAccepted=2, adOldView=0, adJSlot=0)
+        legacy = dict(record(0, 0), adViewTrials=4, adViewProof=0, adViewSaved=0, adViewLost=0,
+                      adViewAccepted=0, adOldView=1, adJSlot=1, adStreamed=1, adJN=3, adJTouch=1,
+                      adJProjection=1, adJView=4, adJShown=4)
+        stats, _, _ = summarize([legacy, ok, ok])
+        self.assertEqual((stats["streamsCompared"], stats["passedVertices"], stats["affectedPairs"],
+                          stats["affectedWithPlayerBlend"], stats["streamViewBlocker"]), (12, 2, 1, 1, 1))
+        for key, value in (("adViewProof", 2), ("adViewAccepted", 4), ("adViewLost", 3), ("adOldView", 1)):
+            with self.assertRaises(ValueError):
+                summarize([legacy, dict(ok, **{key:value})])
+        with self.assertRaises(ValueError):
+            summarize([dict(legacy, adJSlot=2), ok])
+
     def test_bad_data(self):
         for key, value in (("adJoined", 7), ("adTick", 0), ("projected", 0), ("failed", 1)):
             with self.assertRaises(ValueError):

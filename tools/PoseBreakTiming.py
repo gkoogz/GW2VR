@@ -57,6 +57,26 @@ def summarize(rows, start=10., end=26.):
             result["block"] += 1
             result["visibleCandidate"] += bool(b["adPresent"])
             result["interrupted"] += b["adInterrupted"] > 0
+        if "adViewTrials" in b:
+            tried, proven, saved, lost, accepted = (b["adView"+key] for key in
+                                                     ("Trials", "Proof", "Saved", "Lost", "Accepted"))
+            if (not 0 <= accepted <= saved <= proven <= tried or
+                    not 0 <= lost <= proven - saved or
+                    (b["adOldView"] and proven)):
+                raise ValueError("Inconsistent streamed transform counts")
+            result["streamsCompared"] += int(tried)
+            result["cameraCopies"] += int(proven)
+            result["passedJointCheck"] += int(saved)
+            result["failedJointCheck"] += int(lost)
+            result["passedVertices"] += int(accepted)
+            result["affectedPairs"] += bool(accepted)
+            result["affectedWithPlayerBlend"] += bool(accepted and b["adJoined"])
+        if "adJSlot" in b and b["adJSlot"]:
+            if b["adJSlot"] != b["adBlocker"]:
+                raise ValueError("Survey is about a different slot")
+            result["surveyed"] += 1
+            result["streamViewBlocker"] += bool(b["adStreamed"] and b["adJN"] == 3 and b["adJTouch"] == 1 and
+                                                b["adJProjection"] == 1 and b["adJView"] == 4 and b["adJShown"] == 4)
         if not i or pairs[i-1]["adTime"] <= 0:
             continue
         a = pairs[i-1]

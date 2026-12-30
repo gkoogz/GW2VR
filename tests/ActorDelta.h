@@ -5,11 +5,15 @@
 #include <cstdint>
 #include <cstdio>
 #include <atomic>
+#include "JointSurvey.h"
 
 namespace vr::audit {
 inline std::atomic<bool> actorProbe{};
 inline std::atomic<bool> legacyGroups{};
+inline std::atomic<bool> legacyView{};
 struct ActorSource {
+    JointSurvey joint{};
+    unsigned streamsChecked{},streamsMoved{},streamsRescued{},streamsLost{},streamsUsed{},legacyViewRows{};
     unsigned gap{},cause{},sibling{},prior{},relation{},first{},count{},priorFirst{},priorCount{},beyond{};
     unsigned raw{},held{},live{},split{},mixed{},playerSplit{};
 };
@@ -42,6 +46,9 @@ struct ActorDelta : ActorSource {
                    " adClothRaw adClothHeld adClothLive adClothSplit adClothMixed adPlayerSplit",f);
         std::fputs(" adForward adBegan adIssued adCompleted adActual adOutside adStream",f);
         std::fputs(" adCompleteBase adUseBase",f);
+        std::fputs(" adJSlot adJFirst adJN adJClip adJTranspose adJTouch adJNear adJProjection"
+                   " adJRaw adJShown adJView adJStill adJPrior adJSeated adJLocal",f);
+        std::fputs(" adViewTrials adViewProof adViewSaved adViewLost adViewAccepted adOldView",f);
     }
     void record(FILE* f) const noexcept {
         std::fprintf(f," %llu %u %u %u %u %u %u %u %u %u %u",
@@ -58,6 +65,12 @@ struct ActorDelta : ActorSource {
                      raw,held,live,split,mixed,playerSplit);
         std::fprintf(f," %.3f %.3f %.3f %.3f %u %u %u",advance,began,issued,completed,actual,outside,stream);
         std::fprintf(f," %u %u",completeBase,useBase);
+        std::fprintf(f," %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u",
+                     joint.slot,joint.first,joint.count,joint.clip,joint.transpose,joint.touch,joint.nearFeet,
+                     joint.perspective,joint.farRaw,joint.farShown,joint.turn,joint.stationary,joint.nearOld,
+                     joint.seated,joint.samePlace);
+        std::fprintf(f," %u %u %u %u %u %u",streamsChecked,streamsMoved,streamsRescued,streamsLost,
+                     streamsUsed,legacyViewRows);
     }
 };
 } // namespace vr::audit
