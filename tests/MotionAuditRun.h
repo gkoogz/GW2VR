@@ -327,6 +327,9 @@ inline bool begin() noexcept {
     onArrival=marker("newonly");
     independentPace=marker("freepair");
     quietWait=marker("quietwait");
+    intake.settleMs=marker("turnrest")?500u:250u;
+    marginMs=marker("nearbuild")?5u:marker("closebuild")?3u:0u;
+    marginTried=0;marginNew=0;marginOld=0;
     captureAlone=marker("captureonly");
     fixedPixels=marker("fixedpx") || halfPixels || onArrival || captureAlone;
     if((onArrival || halfPixels || captureAlone) && (marker("sight") || marker("camera") ||
@@ -416,6 +419,7 @@ inline bool begin() noexcept {
 #endif
     std::fputs(" prepStarted prepCompleted prepAborted prepUs prepHiddenUs",stream);
     std::fputs(" workerWidth heldStarts redraws emptyEyes sameView fixedPixels halfPixels newOnly captureOnly freePair quietWait",stream);
+    std::fputs(" marginMs marginTried marginNew marginOld",stream);
 #ifdef GW2VR_TEST_LIGHT_CARRY
     std::fputs(" clEligible clGeneral clOpaque clFallback clFailed clBytes",stream);
 #endif
@@ -555,6 +559,7 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
                  fallbackRedraws.load(),emptyEyes.load(),unsigned(matchedLight.load()),unsigned(fixedPixels.load()),
                  unsigned(halfPixels.load()),unsigned(onArrival.load()),unsigned(captureAlone.load()));
     std::fprintf(stream," %u %u",unsigned(independentPace.load()),unsigned(quietWait.load()));
+    std::fprintf(stream," %u %u %u %u",marginMs.load(),marginTried.load(),marginNew.load(),marginOld.load());
 #ifdef GW2VR_TEST_LIGHT_CARRY
     std::fprintf(stream," %u %u %u %u %u %u",carryEligible.load(),carryGeneral.load(),carryOpaque.load(),
                  carryFallback.load(),carryFailed.load(),carryBytes.load());

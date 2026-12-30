@@ -598,7 +598,11 @@ struct Control {
             static_assert(scenery::SceneryCadence::maxPosts<=BetweenFrame::maxIntervals);
             v.busy=!link || link->IsMoving || drawsurvey::graphics().batch.needsEffectFrame() ||
                 (v.ready && manualTravel());
+#ifdef GW2VR_MOTION_AUDIT
+            pacing.observe(pace,v,audit::motion::intake.settleMs.load());
+#else
             pacing.observe(pace,v);
+#endif
             if((!waiting || overlap) && due && !request) skip=pacing.defer(now);
 #ifdef GW2VR_MOTION_AUDIT
             if(skip)audit::motion::intake.deferred(monotonicMs(),false);

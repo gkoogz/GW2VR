@@ -381,6 +381,7 @@ private:
         audit::PairRoom timing;
         bool shorter=false;
         bool waitScene=false;
+        bool marginPending=false;
         audit::RedrawWindow lastDraw;
 #endif
         struct Finish {
@@ -413,7 +414,7 @@ private:
             if(commands.missing)eyes.missingProjection(commands.screen,commands.lock);
 #ifdef GW2VR_MOTION_AUDIT
             if(commands.recenter || commands.missing || !q.geometry || !q.prepare || lab::discard) {
-                lastDraw={};waitScene=false;
+                lastDraw={};waitScene=false;marginPending=false;
             }
 #endif
             auto now=CameraTrack::now();
@@ -496,6 +497,7 @@ private:
                 !supply.ready(now,q.info.generation,q.periodMs))))) {
                 extended=false;first=due;
             }
+            double builderUntil=due;
             auto turn=WorldPace::turn(now,first,due,wanted && q.tick!=used && flying<0,early,
                 [&] {
                     if(eyes.packetReady())return true;
@@ -523,6 +525,18 @@ private:
             }
 #endif
 #ifdef GW2VR_MOTION_AUDIT
+            if(turn==WorldPace::Turn::Draw && audit::motion::marginMs && early && flying<0 &&
+               drawn>=60 && eyes.canHold() && !lab::failed && !closingScene &&
+               fresh.valid(now,q.info.generation,q.periodMs) &&
+               supply.ready(now,q.info.generation,q.periodMs) && handoffs_.allowed(q.info.generation) &&
+               eyes.buildingPacket() && !eyes.packetReady()) {
+                if(const auto end=audit::BuildMargin::until(now,started,due,q.postedAt,q.periodMs,
+                                                            interval,audit::motion::marginMs)) {
+                    if(!marginPending)++audit::motion::marginTried;
+                    marginPending=true;builderUntil=end;
+                    turn=WorldPace::Turn::Builder;
+                }
+            }
             // Measure the value of re-drawing a scene between imports.
             // Keep checking for uploads and service at least one normal
             // request every 75 ms even if a builder or a map transition stalls.
@@ -593,6 +607,11 @@ private:
                             ++audit::motion::eventPairs;
                         timing.finish(now,q.info.generation,q.periodMs,q.stereo.eyes[0],
                             early && live && !lab::failed,eyes.pictureSequence()!=previous,shifted);
+                        if(marginPending) {
+                            if(live && eyes.pictureSequence()!=previous)++audit::motion::marginNew;
+                            else ++audit::motion::marginOld;
+                            marginPending=false;
+                        }
                         if(extended && now<due && live && eyes.pictureSequence()!=previous)
                             ++audit::motion::freshStarts;
 #else
@@ -716,7 +735,7 @@ private:
                eyes.tryReference(device.Get(),ctx.Get(),q.output.eye[0].width,q.output.eye[0].height,q.format))
                 continue;
 #endif
-            if(turn==WorldPace::Turn::Builder && eyes.waitForBuilder(due-now))continue;
+            if(turn==WorldPace::Turn::Builder && eyes.waitForBuilder(builderUntil-now))continue;
             // Check under the publisher's lock so a scene cannot arrive
             // between looking for it and going to sleep. Upload outside
             // the lock, then poll immediately: the GPU can finish during it.

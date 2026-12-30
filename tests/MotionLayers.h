@@ -30,6 +30,7 @@ inline std::atomic<bool> prepareLate{};
 inline std::atomic<bool> fixedPixels{},halfPixels{},onArrival{},captureAlone{},matchedLight{};
 inline std::atomic<bool> independentPace{};
 inline std::atomic<bool> quietWait{};
+inline std::atomic<unsigned> marginMs{},marginTried{},marginNew{},marginOld{};
 inline std::atomic<unsigned> sampledSize{},suppressed{},fallbackRedraws{},emptyEyes{};
 #ifdef GW2VR_TEST_LIGHT_CARRY
 inline std::atomic<bool> carryLightPilot{};

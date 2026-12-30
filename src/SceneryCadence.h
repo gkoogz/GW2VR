@@ -50,7 +50,7 @@ public:
         if(settled_) ++counts_.interrupts;
         anchor_={};lastStart_=lastPost_=0;gap_=posts_=0;settled_=counted_=false;
     }
-    void observe(Rate mode,const View& v) noexcept {
+    void observe(Rate mode,const View& v,unsigned settleMs=250) noexcept {
         if(mode==Rate::Unrestricted) {clear();lastRate_=mode;return;}
         ++counts_.observed;
         const auto elapsed=v.now-lastPost_;
@@ -65,7 +65,7 @@ public:
             clear();anchor_=v;
         } else {
             if(elapsed) gap_=unsigned(std::min<uint64_t>(elapsed,90));
-            settled_=v.now-anchor_.now>=250;
+            settled_=v.now-anchor_.now>=settleMs;
             if(settled_) ++counts_.settled;
         }
         lastPost_=v.now; latest_=v; counted_=false;

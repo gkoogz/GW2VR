@@ -14,6 +14,7 @@ struct IntakeAudit {
     std::atomic<unsigned> offerMs{};
     Count offers{},woken{},micros{},over{};
     Count quiet{},quietLate{};
+    std::atomic<unsigned> settleMs{250};
     std::atomic<double> quietMs{};
     void deferred(double at,bool markerPhase) noexcept {
         // A post and the next depth marker can both decline the same
@@ -31,7 +32,7 @@ struct IntakeAudit {
     static void header(FILE* f) noexcept {
         std::fputs(" inPosts inDue inPrimary inDual inSpaced inBusy inOther inRetired"
                    " inMarker inPossible inLate inExtra inRefused inOffers inWoken inOfferUs inOver"
-                   " inQuiet inQuietLate inQuietMs",f);
+                   " inQuiet inQuietLate inQuietMs inSettleMs",f);
     }
     void record(FILE* f) const noexcept {
         std::fprintf(f," %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
@@ -39,7 +40,7 @@ struct IntakeAudit {
                      other.load(),released.load(),marker.load(),candidate.load(),late.load(),
                      extra.load(),refused.load());
         std::fprintf(f," %llu %llu %llu %llu",offers.load(),woken.load(),micros.load(),over.load());
-        std::fprintf(f," %llu %llu %.4f",quiet.load(),quietLate.load(),quietMs.load());
+        std::fprintf(f," %llu %llu %.4f %u",quiet.load(),quietLate.load(),quietMs.load(),settleMs.load());
     }
 };
 inline IntakeAudit intake;

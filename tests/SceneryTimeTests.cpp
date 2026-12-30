@@ -107,6 +107,30 @@ void cadence() {
         expect(p.defer(1260+i*4)==(i<Pace::maxPosts),"short effect history exceeded");
     }
 }
+// Passing through zero angular speed between two looks can last for
+// hundreds of milliseconds. Neither opportunity may throttle that turn.
+void reversal() {
+    using Pace=SceneryCadence;
+    for(auto rate:{Pace::Rate::Quiet,Pace::Rate::Balanced}) {
+        Pace p;
+        Pace::View v{};
+        v.epoch=7;v.map=81;v.fov=1.2f;v.aspect=1.78f;v.forward[2]=1;v.ready=true;
+        for(unsigned tick=0;tick<=52;++tick) {
+            v.now=v.world=v.pose=1000+20*tick;
+            v.speed=(tick==0 || tick==20)?.55f:.01f;
+            p.observe(rate,v,500);
+            const bool settled=tick>=46;
+            expect(p.settled()==settled,"wrong duration for a pause after turning");
+            bool deferred=p.defer(v.now);
+            expect(p.late(v.now,v.events,v.pose,v.epoch,0,0,v.speed)==deferred,
+                   "marker disagrees on pause after a turn");
+            if(tick<=46)expect(deferred==settled,"brief reversal delayed a scene or rest failed to settle");
+            if(!deferred)p.started(v.now);
+        }
+        expect(p.take().deferred>0 && !p.late(2050,0,2050,v.epoch,0,0,.55f) &&
+               !p.settled(),"new turn must override a long rest");
+    }
+}
 // Exercise the actual two capture opportunities under a fine clock and a
 // 15.625 ms clock. The latter can report two posts at the very same tick.
 // There is no wall-clock sleep or input injection in this test.
@@ -363,7 +387,7 @@ void alignment() {
 }
 }
 int main() try {
-    schedule();alignment();stereoProjection();pacing();cadence();cadenceRuns();
+    schedule();alignment();stereoProjection();pacing();cadence();reversal();cadenceRuns();
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"%s\n",e.what());return 1;

@@ -2,9 +2,23 @@
 // Gate only an already scheduled redraw of last frame's geometry. Never
 // pace the display, consume the request, or wait for a packet to complete.
 #include "View.h"
+#include <algorithm>
 #include <cmath>
 #include <cstdint>
 namespace vr::audit {
+// Try one short extension only with an actual build running. Count
+// from the original deadline. A slow worker could lose its capture
+// rate if it gave up too many draws.
+struct BuildMargin {
+    static double until(double now,double start,double due,double requested,float period,
+                        float spacing,unsigned ms) noexcept {
+        if(!(ms>0 && ms<=5 && period>=10 && period<=17 && spacing>0 && spacing<=22 &&
+             start>0 && due>start && due-start<=2*period && now>=due &&
+             requested>0 && now>=requested && now-requested<=period*1.5))return 0;
+        const double end=due+std::min(double(ms),period*.4);
+        return now<end ? end : 0;
+    }
+};
 struct RedrawWindow {
     Eye eye{};
     float feet[3]{};

@@ -3,6 +3,16 @@
 #include <cstdio>
 
 int main() {
+    const auto grant=[](double at=123.5,double posted=116,float period=12.5f,float gap=18,
+                        unsigned ms=5,double due=123.5) {
+        return vr::audit::BuildMargin::until(at,100,due,posted,period,gap,ms);
+    };
+    if(grant()!=128.5 || grant(128.49)!=128.5 || grant(128.5) || grant(123.49) ||
+       grant(123.5,125) || grant(123.5,100) || grant(123.5,116,8.3f) ||
+       grant(123.5,116,12.5f,22.01f) || grant(123.5,116,12.5f,18,0) ||
+       grant(123.5,116,12.5f,18,6) || grant(123.5,116,12.5f,18,3)!=126.5 ||
+       grant(125.1,116,12.5f,18,5,125.1) || grant(118.5,116,10,18,5,118.5)!=122.5 ||
+       grant(std::numeric_limits<double>::quiet_NaN()))return 20;
     vr::audit::RedrawWindow a;
     a.generation=1;a.tracked=true;
     const auto wait=[&](const auto& b,double age=24.,double late=.5f,float period=12.5f,bool building=true) {
