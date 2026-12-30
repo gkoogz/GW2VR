@@ -1,5 +1,8 @@
 #pragma once
 #include "Bridge.h"
+#ifdef GW2VR_TEST_POST_COST
+#include "PostCost.h"
+#endif
 #include <d3d11_2.h>
 #include <dxgi1_2.h>
 #include <stdexcept>
@@ -226,6 +229,9 @@ public:
         if(ctx!=sourceContext_ || !phase_.compare_exchange_strong(expected,Phase::closing)) return {};
         if(!active_->bytes) {abandon();return {};}
         local_.transfer(ctx_.Get(),linear_.Get(),shared_.Get(),active_->bytes,true);
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope streamKey(PostCost::SealKey);
+#endif
         if(mutex_->ReleaseSync(1)!=S_OK) {
             active_->state=StreamTicket::failed;
             disabled_=true;

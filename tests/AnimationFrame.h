@@ -4,6 +4,12 @@
 #include "PlayerGeometry.h"
 #include "PoseJournal.h"
 #include "LiveSwitch.h"
+#ifdef GW2VR_TEST_POST_COST
+#include "PostCost.h"
+#endif
+#ifdef GW2VR_TEST_POSE_STORAGE
+#include "PoseStorageTrial.h"
+#endif
 #include <atomic>
 #ifdef GW2VR_TEST_LOCAL_BASE
 #include <bitset>
@@ -55,6 +61,9 @@ struct AnimationFrame {
     static constexpr unsigned rounded(unsigned n) noexcept {return (n+255u)&~255u;}
     std::array<Slice,maxSlots+1> rows{};
     std::vector<uint8_t> data,vertices;
+#ifdef GW2VR_TEST_POSE_STORAGE
+    unsigned storageMode{};
+#endif
     good_render::Camera camera{};
     WalkAvatar player{};
     uint64_t time{},offeredAt{},liveOrigin{};
@@ -101,8 +110,17 @@ struct AnimationFrame {
         if(!slot || slot>maxSlots || !bytes || bytes%16 || bytes>65536 || !dataIn ||
            rows[slot].bytes || count>=maxRows || data.size()+rounded(bytes)>maxBytes) return false;
         const auto pos=UINT(data.size());
-        data.resize(pos+rounded(bytes),0);
-        std::memcpy(data.data()+pos,dataIn,bytes);
+#ifdef GW2VR_TEST_POSE_STORAGE
+        if(storageMode) {
+            const auto* begin=static_cast<const uint8_t*>(dataIn);
+            data.insert(data.end(),begin,begin+bytes);
+            data.resize(pos+rounded(bytes),0);
+        } else
+#endif
+        {
+            data.resize(pos+rounded(bytes),0);
+            std::memcpy(data.data()+pos,dataIn,bytes);
+        }
         const auto offset=UINT(vertices.size());
         if(vertexBytes) {
             auto begin=static_cast<const uint8_t*>(vertex);
@@ -178,6 +196,37 @@ struct AnimationFrame {
     }
 };
 struct AnimationFeed {
+#ifdef GW2VR_TEST_POSE_STORAGE
+    std::shared_ptr<pose::Storage> storage;
+    struct Recycled final : AnimationFrame {
+        std::shared_ptr<pose::Storage> pool;
+        explicit Recycled(const std::shared_ptr<pose::Storage>& p):pool(p) {}
+        ~Recycled(){pool->give(data,vertices);}
+    };
+#endif
+    std::shared_ptr<AnimationFrame> packet() const {
+#ifdef GW2VR_TEST_POSE_STORAGE
+        const auto mode=audit::poseStorage.mode.load(std::memory_order_relaxed);
+        std::shared_ptr<AnimationFrame> f;
+        if(mode==audit::PoseStorageTrial::Recycle && storage)f=std::make_shared<Recycled>(storage);
+        else f=std::make_shared<AnimationFrame>();
+        f->storageMode=mode;
+        return f;
+#else
+        return std::make_shared<AnimationFrame>();
+#endif
+    }
+    void reservePacket(AnimationFrame& f,size_t bytes,size_t vertices) const {
+#ifdef GW2VR_TEST_POSE_STORAGE
+        auto& t=audit::poseStorage;
+        ++t.packets;t.plainBytes+=bytes;t.vertexBytes+=vertices;
+        if(storage && f.storageMode==audit::PoseStorageTrial::Recycle) {
+            ++t.requests;
+            if(storage->take(bytes,vertices,f.data,f.vertices))++t.hits;
+        }
+#endif
+        f.data.reserve(bytes);f.vertices.reserve(vertices);
+    }
 #ifdef GW2VR_TEST_LOCAL_BASE
     static inline std::atomic<bool> supplyLocal{};
 #endif
@@ -669,7 +718,7 @@ struct AnimationFeed {
         const bool early=newer.capture==Capture::Early;
         if(!shown || shown->scene+1!=scene || (early ? !newer.registered : !origin) ||
            !shown->ready.load(std::memory_order_acquire) || newer.conflict) return;
-        auto f=std::make_shared<AnimationFrame>();
+        auto f=packet();
         f->camera=newer.camera;f->player=newer.player;f->time=newer.time;f->clock=newer.clock;
         f->offeredAt=newer.offeredAt;f->capture=early?Capture::Early:Capture::Update;f->travel=newer.travel;
 #ifdef GW2VR_MOTION_AUDIT
@@ -691,7 +740,7 @@ struct AnimationFeed {
             bytes+=AnimationFrame::rounded(r->bytes);vertices+=r->vertexBytes;
         }
         if(!bytes) return;
-        f->data.reserve(bytes);f->vertices.reserve(vertices);
+        reservePacket(*f,bytes,vertices);
         for(unsigned slot=1;slot<shown->selected.size();++slot) if(const auto* r=row(slot))
             f->place(fromPrevious[slot],newer.data.data()+r->first,r->bytes,
                      r->vertexBytes?newer.vertices.data()+r->vertexOffset:nullptr,r->vertexBytes);
@@ -722,9 +771,16 @@ struct AnimationFeed {
                       const WalkAvatar& avatar,uint64_t time,const PlayerGeometry::Inputs* inputs=nullptr,
                       const DrawCamera::Ticket& view={},double fine=0) {
         const auto front=prior.lock();
+#ifdef GW2VR_TEST_POST_COST
+        PostCost::Scope poseLocate(PostCost::PoseLocate);
+#endif
         locate(draws,time,front.get());
+#ifdef GW2VR_TEST_POST_COST
+        poseLocate.finish();
+        PostCost::Scope posePack(PostCost::PosePack);
+#endif
         if(!front || !front->ready.load(std::memory_order_acquire)) return;
-        auto f=std::make_shared<AnimationFrame>();
+        auto f=packet();
         f->time=time;f->clock=fine;f->ordinal=1;f->camera=camera;f->player=avatar;f->game=game;
         size_t bytes{};
         auto wanted=[&](const Snapshot& d) {
@@ -742,8 +798,7 @@ struct AnimationFeed {
             }
 #endif
         }
-        f->data.reserve(std::min<size_t>(bytes,AnimationFrame::maxBytes));
-        f->vertices.reserve(vertexBudget);
+        reservePacket(*f,std::min<size_t>(bytes,AnimationFrame::maxBytes),vertexBudget);
         for(unsigned pass=0;pass<2;++pass) for(const auto& d:draws) if(wanted(d)) {
             const auto slot=d.animationSlot;
             if((priority[slot] || front->priority[toPrevious[slot]])!=(pass==0)) continue;
@@ -759,6 +814,10 @@ struct AnimationFeed {
             if(f->rows[slot].bytes)f->baseCause[slot]=AnimationFrame::Supplied;
 #endif
         }
+#ifdef GW2VR_TEST_POST_COST
+        posePack.finish();
+        PostCost::Scope posePublish(PostCost::PosePublish);
+#endif
         publish(std::move(f),view);
     }
 #ifdef GW2VR_TEST_LOCAL_BASE

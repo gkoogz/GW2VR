@@ -18,7 +18,8 @@ public:
         Post,Pulse,Capture,Control,Publish,Patch,World,Observe,Bridge,Hud,
         HudCollect,HudRead,HudQuads,HudLabels,HudSubmit,HudDispatch,
         Arm,Join,Retire,Seal,Signal,Poll,Launch,MapInputs,MapImages,Gather,Animate,Worker,
-        Present,Count
+        Present,PoseInspect,PosePriority,PoseLocate,PosePack,PosePublish,
+        SealNormals,SealEmpty,SealStreams,SealKey,SealComparison,SealBlocks,SealFence,Count
     };
 private:
     using Value=unsigned long long;
@@ -107,7 +108,8 @@ public:
             "Post","Pulse","Capture","Control","Publish","Patch","World","Observe","Bridge","Hud",
             "HudCollect","HudRead","HudQuads","HudLabels","HudSubmit","HudDispatch",
             "Arm","Join","Retire","Seal","Signal","Poll","Launch","MapInputs","MapImages","Gather","Animate","Worker",
-            "Present"
+            "Present","PoseInspect","PosePriority","PoseLocate","PosePack","PosePublish",
+            "SealNormals","SealEmpty","SealStreams","SealKey","SealComparison","SealBlocks","SealFence"
         };
         static_assert(sizeof(names)/sizeof(*names)==Count);
         std::fputs(" pcPosts pcDropped pcSpanUs pcSampled pcCommandUs pcNestedUs pcSampleSpanUs pcSampleChargedUs",f);

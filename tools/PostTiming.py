@@ -22,6 +22,10 @@ GROUPS = {
     "present": "Present",
 }
 PARTS = [name for group in GROUPS.values() for name in group.split()]
+DETAILS = {
+    "Seal": "SealNormals SealEmpty SealStreams SealKey SealComparison SealBlocks SealFence",
+    "Animate": "PoseInspect PosePriority PoseLocate PosePack PosePublish",
+}
 
 
 def analyze(rows, start=10, end=26, details=False):
@@ -52,6 +56,16 @@ def analyze(rows, start=10, end=26, details=False):
     # Every duration below is exclusive of nested scopes, including
     # callbacks from a different part of the same frame or previous scene.
     cost = {k: delta("pc" + k + "Us") / (1000 * posts) for k in PARTS}
+    # The newer simulator splits exclusive clocks. Reassemble their
+    # parent for direct comparison with the older recordings. Optional
+    # breakdowns are reported separately and never charged twice.
+    split = {}
+    for parent, names in DETAILS.items():
+        children = names.split()
+        if any(("pc" + k + "Us") in first for k in children):
+            for k in children:
+                split[k] = delta("pc" + k + "Us") / (1000 * posts)
+                cost[parent] += split[k]
     ms = span / (1000 * posts)
     dropped = delta("pcDropped")
     result = dict(posts=int(posts), dropped=int(dropped), postsHz=(posts + dropped) / seconds,
@@ -77,6 +91,17 @@ def analyze(rows, start=10, end=26, details=False):
         result["sampleOtherMs"] = max(0, rest)
     for name in ("Present", "HudSubmit", "HudLabels", "Launch", "Patch"):
         result[name + "N"] = int(delta("pc" + name + "N"))
+    if details:
+        for name, duration in split.items():
+            result[name + "Ms"] = duration
+            result[name + "N"] = int(delta("pc" + name + "N"))
+    if "psPackets" in first:
+        for key in ("psPackets", "psRequests", "psHits", "psData", "psVb"):
+            result[key] = int(delta(key))
+        if result["psHits"] > result["psRequests"] or result["psRequests"] > result["psPackets"]:
+            raise ValueError("Inconsistent pose pool counts")
+        if result["psRequests"]:
+            result["psReusePct"] = result["psHits"] * 100 / result["psRequests"]
     if "haTried" in first:
         # Preparation is nested in Hud. Worker CPU time can overlap the
         # game and lead is elapsed time to consumption, not waiting time.

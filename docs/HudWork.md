@@ -76,3 +76,43 @@ layout time was 2.261 ms ordinary and 0.974 ms for the vectorized scan.
 Preparing a job took 0.046 ms. The worker finished within 1.239 ms at
 the median, 1.607 ms at p95. This uses CPU arrays and includes neither
 the speculative GPU maps nor a real distribution of HUD elements.
+
+### The launch point matters
+
+Two more sessions used the stationary character in The Wizard's Tower,
+1,821 square per eye, 80 Hz simulated headset, `fixedpx actors copytime`
+and a numbered pan. The verifier runs for the whole first take.
+In the first session, preparing at world finish allowed 165 timely
+comparisons with zero disagreements. A further 1,000 attempts finished
+late. In the second session the first opportunity moved to the previous
+layout's next opaque boundary. The decal, surface, world and window
+notifications can retry without consuming data. 966 comparisons were
+timely, all matched, and three attempts finished late. This is a check
+of label and input data. It cannot establish perception in the headset.
+
+The second session compared the earlier worker, a fast scan on misses
+and [recycled pose storage](PoseStorage.md) together against the ordinary
+path. Only the simulator has these controls. Per-post CPU measurements
+and the fraction of timely results use seconds 10–26.
+
+| Take | Changes | HUD ms | Layout on game thread ms | Prepared in time |
+|---|---|---:|---:|---:|
+| 02 | Control | 2.081 | 2.034 | — |
+| 03 | Worker, scan, pool | 0.246 | 0.011 | 98.55% |
+| 04 | Worker, scan, pool | 0.276 | 0.047 | 92.75% |
+| 05 | Control | 2.092 | 2.050 | — |
+| 06 | Pool only | 2.075 | 2.033 | — |
+
+The worker used 0.77–0.78 ms per post on a separate thread, with
+0.18 ms to prepare each post on average. It computed each ordered layout
+from the same grids as the ordinary path. No names, icons or cursor masks
+were delayed deliberately.
+
+Using `CompareSceneTiming.py --start 10 --end 26 --tile-tolerance .15
+--pose-points 10 --adjacent-points 5` with takes 03 and 04 each against
+02 and 05 matched 30 of 32 seconds. Game frames rose from 34.53 to 35.54/s,
+but stereo pairs dropped from 36.42 to 35.44/s and scenes from 28.46 to
+26.77/s. Trial windows still averaged 954 draws against 910 and draw cost
+11.95 against 10.77 ms. These comparisons show a real CPU saving and no
+demonstrated improvement to stereo delivery. The worker stays experimental.
+Do not equate an 80 Hz submission rate with 80 new pairs per second.

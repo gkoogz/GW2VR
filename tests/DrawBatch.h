@@ -978,6 +978,7 @@ class DrawBatch {
         if(frame->animation) try {
 #ifdef GW2VR_TEST_POST_COST
             PostCost::Scope animateCost(PostCost::Animate);
+            PostCost::Scope inspectPoseCost(PostCost::PoseInspect);
 #endif
             PlayerGeometry::Inputs inputs;
             for(size_t j=0;j<batch.size();++j) {
@@ -987,7 +988,14 @@ class DrawBatch {
                     inputs.add({d.animationSlot,ib,vb,bytes,size,available});
                 });
             }
+#ifdef GW2VR_TEST_POST_COST
+            inspectPoseCost.finish();
+            PostCost::Scope priorityPoseCost(PostCost::PosePriority);
+#endif
             frame->animation->prioritize(batch,frame->camera,frame->avatar,inputs);
+#ifdef GW2VR_TEST_POST_COST
+            priorityPoseCost.finish();
+#endif
             frame->animation->refreshPrior(batch,frame->camera,frame->avatar,frame->time,&inputs,fullView_,frame->began);
         } catch(...) {} // A missed pose may never invalidate the complete scene.
         frame->readMs=monotonicMs()-frame->readAt;
@@ -2655,6 +2663,7 @@ public:
         if(!sealed_) {
 #ifdef GW2VR_TEST_POST_COST
             PostCost::Scope sealCost(PostCost::Seal);
+            PostCost::Scope sealNormals(PostCost::SealNormals);
 #endif
             // Colour, geometry and effects get first claim on the pages.
             // Only now fill missing normal inputs while the paired views
@@ -2675,7 +2684,13 @@ public:
 #endif
             }
             normals_.reset();
+#ifdef GW2VR_TEST_POST_COST
+            sealNormals.finish();
+#endif
             if(work_.empty()) {
+#ifdef GW2VR_TEST_POST_COST
+                PostCost::Scope sealEmpty(PostCost::SealEmpty);
+#endif
                 // A candidate can fail after reserving a GPU page. Do not
                 // carry a producer lock across an empty capture interval.
                 pages_.cancelGpu();
@@ -2684,11 +2699,29 @@ public:
             }
             sealed_=true;
             const auto publishBegin=monotonicMs();
+#ifdef GW2VR_TEST_POST_COST
+            PostCost::Scope sealStreams(PostCost::SealStreams);
+#endif
             pages_.sealGpu(ctx);
+#ifdef GW2VR_TEST_POST_COST
+            sealStreams.finish();
+            PostCost::Scope sealCompare(PostCost::SealComparison);
+#endif
             materials_.finishComparison(ctx,live && !recalibrate_ && matched_.color && matched_.depth);
+#ifdef GW2VR_TEST_POST_COST
+            sealCompare.finish();
+            PostCost::Scope sealBlocks(PostCost::SealBlocks);
+#endif
             materials_.sealGpu(ctx);
+#ifdef GW2VR_TEST_POST_COST
+            sealBlocks.finish();
+            PostCost::Scope sealFence(PostCost::SealFence);
+#endif
             stageMs_+=monotonicMs()-publishBegin;
             ctx->End(fence_.Get());
+#ifdef GW2VR_TEST_POST_COST
+            sealFence.finish();
+#endif
             sealedAt_=monotonicMs();
             signal_.forget();retryAt_=0;
             scenePipeline.sealed();

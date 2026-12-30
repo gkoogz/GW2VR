@@ -364,6 +364,15 @@ void HudExtract::collect(uint64_t now) {
 
 void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint64_t now,
                          const DrawCamera::Ticket& view) noexcept {
+#ifdef GW2VR_TEST_HUD_SCAN
+    // The pending read belongs to the preceding post. The world finish
+    // notification alone can be less than a millisecond before collection.
+    // Try while GW2 still has the translucent scene and post effects to draw.
+    if(!m.map && m.context && ctx_.Get()==m.context &&
+       (m.moment==good_render::MOMENT_AFTER_OPAQUE || m.moment==good_render::MOMENT_AFTER_DECALS ||
+        m.moment==good_render::MOMENT_SURFACE_END))
+        prepareLayout(now,bridge.generation());
+#endif
     if(m.moment==good_render::MOMENT_WORLD_FINISHED){
         finish();
         if(!m.map && m.context && bridge.pendingWorld() && initialize(m.context)){

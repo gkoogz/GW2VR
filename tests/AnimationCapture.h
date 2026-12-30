@@ -163,6 +163,9 @@ class AnimationCapture {
     std::shared_ptr<AnimationFeed> previousFeed_;
     std::shared_ptr<AnimationFeed> olderFeed_; // only while captures overlap
     std::shared_ptr<AnimationFeed> source_;
+#ifdef GW2VR_TEST_POSE_STORAGE
+    std::shared_ptr<pose::Storage> storage_;
+#endif
     std::array<Pending,regularSlots+2> ring_;
     Ptr<ID3D11Device> device_;
     Ptr<ID3D11DeviceContext1> ctx1_;
@@ -219,7 +222,7 @@ class AnimationCapture {
         // vertex range is busy, retry that row on the next nonblocking
         // poll without re-reading hundreds of preceding constant buffers.
         if(!p.partial) {
-            p.partial=std::make_shared<AnimationFrame>();
+            p.partial=p.feed->packet();
             p.partial->camera=p.camera;p.partial->player=p.player;
             p.partial->compact=p.compact;
             using Capture=AnimationFrame::Capture;
@@ -228,8 +231,7 @@ class AnimationCapture {
             p.partial->instant=p.instant;
             if(p.opaque.valid && std::abs(p.opaqueFov-p.camera.fov)<.0001f &&
                std::abs(p.opaqueAspect-p.camera.aspect)<.0001f)p.partial->opaque=p.opaque;
-            p.partial->data.reserve(p.preview ? std::min(p.bytes,Pending::bodyBytes) : p.bytes);
-            p.partial->vertices.reserve(p.vertexBytes);
+            p.feed->reservePacket(*p.partial,p.preview ? std::min(p.bytes,Pending::bodyBytes) : p.bytes,p.vertexBytes);
             p.filtered=p.feed->ready.load(std::memory_order_acquire);
         }
         // The new table only contains unambiguous direct links until
@@ -421,6 +423,9 @@ public:
     void cancel() noexcept {
         writing_=nullptr;armed_=false;
         entries_.clear();previous_.clear();source_.reset();previousFeed_.reset();olderFeed_.reset();
+#ifdef GW2VR_TEST_POSE_STORAGE
+        storage_.reset();
+#endif
         for(auto& p:ring_) p.release();
         ctx1_.Reset();device_.Reset();
     }
@@ -441,6 +446,12 @@ public:
         inspection_={};streamKeys_=false;
         try {
             source_=std::make_shared<AnimationFeed>();
+#ifdef GW2VR_TEST_POSE_STORAGE
+            if(audit::poseStorage.mode.load()==audit::PoseStorageTrial::Recycle) {
+                if(!storage_)try {storage_=std::make_shared<pose::Storage>();} catch(...) {}
+                source_->storage=storage_;
+            } else storage_.reset();
+#endif
             source_->scene=sequence_;
             source_->journal=journal_;
             source_->reference=reference;

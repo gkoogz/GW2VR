@@ -3,6 +3,9 @@
 #error "Only in the storage-guarded motion host"
 #endif
 #include "MotionPose.h"
+#ifdef GW2VR_TEST_POSE_STORAGE
+#include "PoseStorageTrial.h"
+#endif
 #ifdef GW2VR_TEST_COPY_TIME
 #include "CopyTimeline.h"
 #endif
@@ -104,6 +107,9 @@ inline void close() noexcept {
 #ifdef GW2VR_TEST_INPUT_BATCH
     inputBatch.arm(false);
 #endif
+#ifdef GW2VR_TEST_POSE_STORAGE
+    poseStorage.arm();
+#endif
 #ifdef GW2VR_TEST_MATERIAL_TIMING
     materialTiming.arm(false);
 #endif
@@ -193,6 +199,9 @@ inline bool begin() noexcept {
 #endif
 #ifdef GW2VR_TEST_INPUT_BATCH
     inputBatch.arm(marker("inputbatch"));
+#endif
+#ifdef GW2VR_TEST_POSE_STORAGE
+    poseStorage.arm(marker("writeonce"),marker("posepool"));
 #endif
 #ifdef GW2VR_TEST_MATERIAL_TIMING
     materialTiming.arm(marker("mattime"));
@@ -302,6 +311,9 @@ inline bool begin() noexcept {
 #endif
 #ifdef GW2VR_TEST_INPUT_BATCH
     inputBatch.header(stream);
+#endif
+#ifdef GW2VR_TEST_POSE_STORAGE
+    poseStorage.header(stream);
 #endif
 #ifdef GW2VR_TEST_MATERIAL_TIMING
     materialTiming.header(stream);
@@ -423,6 +435,9 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
 #endif
 #ifdef GW2VR_TEST_INPUT_BATCH
     inputBatch.record(stream);
+#endif
+#ifdef GW2VR_TEST_POSE_STORAGE
+    poseStorage.record(stream);
 #endif
 #ifdef GW2VR_TEST_MATERIAL_TIMING
     materialTiming.record(stream);

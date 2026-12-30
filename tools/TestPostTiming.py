@@ -1,6 +1,6 @@
 import unittest
 
-from PostTiming import PARTS, analyze
+from PostTiming import PARTS, DETAILS, analyze
 
 
 def observations():
@@ -20,6 +20,28 @@ def observations():
 
 
 class PostTest(unittest.TestCase):
+    def test_preparation_and_key_release_belong_to_one_parent_each(self):
+        rows = observations()
+        for i, row in enumerate(rows):
+            for names in DETAILS.values():
+                for part in names.split():
+                    row["pc" + part + "Us"] = row["pc" + part + "N"] = 0
+            row.update(pcAnimateUs=100*i, pcPosePackUs=200*i, pcPosePackN=i, pcSealUs=100*i,
+                       pcSealKeyUs=300*i, pcSealKeyN=i, psPackets=i, psRequests=i, psHits=i//2,
+                       psData=i*150000, psVb=i*1000)
+        value = analyze(rows, 0, 1, details=True)
+        self.assertEqual((value["PosePackMs"], value["SealKeyMs"], value["SealKeyN"]), (.2, .3, 16))
+        self.assertAlmostEqual(value["AnimateMs"], .3)
+        self.assertAlmostEqual(value["SealMs"], .4)
+        self.assertAlmostEqual(value["scopedMs"], 4.7)
+        self.assertEqual(value["psReusePct"], 50)
+        self.assertEqual(value["outsideMs"], analyze(rows, 0, 1)["outsideMs"])
+        rows[-1]["psHits"] = 30
+        with self.assertRaisesRegex(ValueError, "pool counts"):
+            analyze(rows, 0, 1)
+        with self.assertRaisesRegex(ValueError, "Missing producer counter"):
+            analyze([dict(row, pcSealKeyUs=1) for row in observations()], 0, 1)
+
     def test_nested_command_time_already_charged(self):
         value = analyze(observations(), 0, 1, details=True)
         self.assertEqual((value["frameMs"], value["hudTotalMs"], value["HudMs"],
