@@ -309,3 +309,62 @@ character throughout. Each subsequent trial still requires its own
 fresh request. Verify each timing start in the log against the intended
 map. Retain the binary hash, revision, configuration and exact marker
 list for each series. GW2VR.log can contain older sessions.
+
+### Separating a held turn from a slow pair
+
+Moving about 10 m along the open floor used the same Fixed Mode,
+60% (1821 × 1821 per eye), 80 Hz and six opposite-order trials.
+All twelve matched blocks qualified. The reference and guarded groups
+delivered 42.93 and 43.31 new stereo pairs/s, 39.14 and 39.47 distinct
+scenes/s and p95 scene ages of 90.62 and 87.94 ms during the scored turns.
+These are small gains. Compare against the same position and interval.
+
+The full settled range, 4–30 s, revealed a separate problem. Of 8,025
+requested turning steps at the entrance, 3,737 showed almost no change.
+On the open floor it was 0 of 8,035. The display was submitting at
+80 Hz in both places. The wall rule disabled late steering whenever a
+collision shortened the camera arm, even with clear space to either
+side. The user would see one heading repeated until the next pair.
+
+The repeat at the entrance used the same binary (258f310) and the
+same handoff schedule on every take. Only takes 02, 03 and 06 added
+`contactturn`. A moving step requests over 0.1° on the simulated
+mouse curve. An effective hold moves less than 0.02° in that step.
+These are submitted headings from live GW2 and a simulated headset,
+with a stationary character. No hardware mouse or headset was measured.
+
+| Full settled intervals | Old wall rule | Limited turn |
+|---|---:|---:|
+| Held / moving steps | 1,866 / 4,008 | 0 / 4,014 |
+| Mean absolute angular step error | 0.720° | 0.015° |
+| Fresh stereo pairs/s | 42.34 | 42.44 |
+| Distinct scenes/s | 31.55 | 31.55 |
+| Display intervals over 18.75 ms | 0 | 0 |
+| Interior rays outside the wide view | 0 | 0 |
+| Distant rays outside, both eyes | 204 | 2,561 |
+
+The last row measures directional coverage on two 32 × 32 grids.
+About 0.020% fell outside with the change, compared with about 0.022%
+on the open floor. All misses were in the outer two grid rows or columns.
+The grid cannot tell whether black pixels, occlusion or physical lens
+masks were visible. Some individual turn errors remain. Verify sharp
+corners, fast turns, mouse aiming, movement, and large leans in a real
+headset. A reduction in repeated headings is independent of render rate.
+
+The player candidate keeps the shortened seat, uses the existing
+65 × 65 depth points and bounds the sweep of the arm between samples.
+A point at radius R moving through at most angle a in radians moves at
+most R a laterally and R a² / 2 inwards. Allow for the latter and the
+eye offsets, then limit lateral motion against each measured point.
+The render and display share one limit. The probe is sparse and cannot
+certify unseen geometry. Expired evidence, a large camera change, or
+insufficient clearance restores the previous hold. A subsequent check
+also protects leans beyond 40 cm in game space at both stages. Physical
+head tracking remains active. The motion host keeps the old wall
+behavior as its control unless the take requests `contactturn`.
+
+For a locally saved receipt, run `python -B tools/SessionEvidence.py
+<directory>` on the session directory. It verifies the log boundary,
+map, run order, markers, settled duration and timing files. Hashes bind
+the evidence to the local build receipt. Keep the logs and receipts
+private.

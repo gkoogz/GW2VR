@@ -2,6 +2,7 @@
 #include "DeskTurn.h"
 #include "FootTrack.h"
 #include "MotionSegment.h"
+#include "View.h"
 #include "WheelZoom.h"
 #include <algorithm>
 #include <chrono>
@@ -21,6 +22,19 @@ struct PanWindow {
     // Unlimited in open space. In contact this is a symmetric angular
     // interval in radians measured about the collision-tested heading.
     float turnArc{1.f};
+    // Contact clearance includes both eye offsets from the seat. A large
+    // physical lean still moves the eyes, but spends the room set aside
+    // for advancing the mouse angle between two wall tests.
+    static constexpr float contactLean=.40f;
+    bool covers(const Eye (&views)[2]) const noexcept {
+        if(turnArc==1.f)return true;
+        if(!(turnArc>0 && turnArc<1.f))return false;
+        for(const auto& view:views) {
+            const auto& p=view.position;
+            if(!(p[0]*p[0]+p[1]*p[1]+p[2]*p[2]<=contactLean*contactLean))return false;
+        }
+        return true;
+    }
     bool steering() const noexcept {return drag>0 && sample>=drag && sample-drag<=100;}
     // Only locate the native reference along a segment GW2VR already owns.
     // No change to the trajectory, input, physical head pose or game camera.

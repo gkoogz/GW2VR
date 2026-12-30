@@ -124,7 +124,8 @@ public:
         // swept interval, including between and opposite the end poses.
         constexpr float maximum=.149f; // 4.5 deg render + 4 deg display
         float side=radius*maximum;
-        const float guard=.46f+.016f*(seated-BoomRay::start)+.5f*radius*maximum*maximum;
+        const float guard=PanWindow::contactLean+.06f+.016f*(seated-BoomRay::start)
+                         +.5f*radius*maximum*maximum;
         const float guard2=guard*guard;
         for(unsigned i=0;i<count_;++i) {
             const auto* p=points_[i].xyz;

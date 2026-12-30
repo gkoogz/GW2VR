@@ -23,6 +23,8 @@ def starts(data, target):
         if "Game phase " in line:
             match = re.search(r"Game phase world, .*own link 1, .*map (\d+),", line)
             ready = int(match[1]) if match else None
+            if result and ready != target:
+                raise ValueError("World changed after timing began")
         if not re.search(r" Timing (?:worker|direct|Depth)\.", line):
             continue
         m = re.search(r"Take (\d+), map (\d+), target (\d+), current 1\.", line)
@@ -30,6 +32,16 @@ def starts(data, target):
             raise ValueError("Wrong map, stale link or unexpected timing start")
         result.append(line[:23])
     return result
+
+
+def coverage(rows):
+    shown = [r for r in rows if r["projected"]]
+    if not shown or any(not 0 <= r["interior"] <= r["outside"] <= 2048 for r in shown):
+        raise ValueError("No valid distant-ray coverage grid")
+    return dict(sampledRays=len(shown)*2048,
+                outsideRays=int(sum(r["outside"] for r in shown)),
+                interiorRays=int(sum(r["interior"] for r in shown)),
+                edgeFrames=sum(r["outside"] > 0 for r in shown))
 
 
 def verify(directory):
@@ -64,6 +76,8 @@ def verify(directory):
         data = read(path)
         rows = [r for r in data if 4 <= r["s"] < 30]
         summary = report(data, 4, 30, pan=True)
+        if rows[0]["s"] > 4.1 or rows[-1]["s"] < 29.9:
+            raise ValueError("The settled window is incomplete")
         if summary[:3] != ("worker", "1821x1821", 80) or meta["scalePercent"] != 60:
             raise ValueError("Wrong mode, resolution or display rate")
         for order, code in (("crossa", 1), ("crossb", 2)):
@@ -85,8 +99,10 @@ def verify(directory):
                             advancedSourceHz=round(sum(steps)/seconds, 2),
                             pairsHz=float(summary[9]), scenesHz=float(summary[10]),
                             wallSamples=sum(int(r["panGate"]) & 16 != 0 for r in turns),
+                            clearedSamples=sum(int(r["panGate"]) & 32768 != 0 for r in turns),
                             turnSamples=len(turns), moving=summary[-6], held=summary[-5],
-                            panStep=float(summary[-4]), panError=float(summary[-2])))
+                            panStep=float(summary[-4]), panP95=float(summary[-3]),
+                            panError=float(summary[-2]), **coverage(rows)))
     return dict(revision=meta["revision"], binary=meta["simSha256"],
                 map=target, takes=results)
 

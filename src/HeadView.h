@@ -140,7 +140,8 @@ public:
                 // positional allowance on the mouse turn. If either eye
                 // fails, use the original pair and its original pointer.
                 if(displayedDesk && !pair.held && !pair.seat.delayed && tracked.valid &&
-                   pair.seat.turn.meets(tracked.turn) && (orbit || !pair.seat.orbit.valid)) {
+                   pair.seat.turn.meets(tracked.turn) && pair.seat.turn.covers(seats) &&
+                   (orbit || !pair.seat.orbit.valid)) {
                     const float limit=orbit ? 2.94f : 1.44f;
                     float room=limit;
                     for(unsigned i=0;i<2;++i) {

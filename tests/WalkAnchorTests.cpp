@@ -36,7 +36,63 @@ good_render::Camera camera(const WalkAvatar& a,float pitch,float yaw,float reach
     store(c.position,XMVectorSubtract(pivot,XMVectorScale(axes.r[2],reach)));
     return c;
 }
+// Compare the analytical bound with independently rotated finite segments.
+// Source and tested arms differ because a readback can arrive during a turn.
+void turnClearanceSweep() {
+    constexpr unsigned n=BoomRay::side;
+    std::array<float,n*n> depth{};
+    BoomField field;
+    WalkAnchor anchor;
+    WalkAvatar avatar{{-17,3.8f,14},true};
+    unsigned checks=0,permitted=0,restricted=0;
+    constexpr float pi=3.14159265f;
+    for(int i=0;i<384;++i) {
+        const float yaw=(i-192)*pi/87, height=1.65f+float(i%9);
+        const auto c=camera(avatar,.45f*std::cos(yaw),-yaw,12);
+        const auto source=BoomRay::from(c,anchor.measure(c,avatar,16,height,yaw));
+        require(source.length>=15.99f,"Invalid test arm");
+        const float seat=3.5f+.25f*float(i%54);
+        auto now=source;
+        now.pivot[0]+=.12f*std::sin(yaw);
+        now.pivot[2]+=.09f*std::cos(yaw);
+        const float bias=.08f*std::sin(yaw*2);
+        now.axis[0]=std::cos(bias)*source.axis[0]-std::sin(bias)*source.axis[2];
+        now.axis[2]=std::sin(bias)*source.axis[0]+std::cos(bias)*source.axis[2];
+        depth.fill(0);
+        for(unsigned j=0;j<6;++j) depth[n*(n/2)+j]=.08f/26.f;
+        const int x=int(n/2)+((i*29)%25)-12;
+        const int y=int(n/2)+((i*37)%13)-6;
+        const float z=seat-BoomRay::start+.29f*float(i%7-3);
+        depth[n*y+x]=.08f/z;
+        require(field.read(source,depth.data(),n*sizeof(float),1000),"Turn sweep probe failed");
+        const float arc=field.turnArc(now,seat,1100);
+        require(arc>=0 && arc<=.14901f,"Turn clearance out of range");
+        if(!(arc>0))continue;
+        ++permitted;
+        if(arc<.148f) ++restricted;
+        const float u=(float(2*x+1)/n-1)*BoomRay::xSlope;
+        const float v=(1-float(2*y+1)/n)*BoomRay::ySlope;
+        const auto f=vec(source.axis);
+        const auto r=XMVector3Normalize(XMVector3Cross(XMVectorSet(0,1,0,0),f));
+        const auto up=XMVector3Cross(f,r);
+        const auto point=XMVectorAdd(XMVectorSubtract(vec(source.pivot),vec(now.pivot)),
+            XMVectorAdd(XMVectorScale(f,z+BoomRay::start),
+                        XMVectorAdd(XMVectorScale(r,z*u),XMVectorScale(up,z*v))));
+        for(int a=-32;a<=32;++a) {
+            const auto m=XMMatrixRotationY(arc*float(a)/32);
+            const auto d=XMVector3TransformNormal(vec(now.axis),m);
+            const float t=std::clamp(XMVectorGetX(XMVector3Dot(point,d)),BoomRay::start,seat);
+            const auto gap=XMVector3Length(XMVectorSubtract(point,XMVectorScale(d,t)));
+            require(XMVectorGetX(gap)+1e-4f>=.46f+.016f*(seat-BoomRay::start),
+                    "Swept arm intersects measured obstruction");
+            ++checks;
+        }
+    }
+    require(permitted>=120 && restricted>=10 && checks>=7800,"Turn sweep lacks coverage");
+}
+
 void boomAngles() {
+    turnClearanceSweep();
     WalkAvatar avatar{{29,5,6},true};
     WalkAnchor anchor;
     for(int i=-180;i<=180;i+=6) {
@@ -909,6 +965,19 @@ void turnBetweenPairs() {
         require(moved.presentPan(source,pair,latest,yaw,1.4f) && sign*yaw>0 &&
                 (radius!=14.f || std::abs(yaw-latest.desk)<.05f*degree),"Dropped a fast turn between pairs");
         auto contact=pair;
+        contact.turnArc=0;
+        Eye seats[2]{};
+        require(!contact.covers(seats),"Zero clearance accepted a turn");
+        contact.turnArc=.025f;
+        for(unsigned i=0;i<2;++i) {
+            seats[i].position[1]=.33f;
+            require(contact.covers(seats),"Ordinary room movement disabled a turn");
+            seats[i].position[0]=.24f;
+            require(!contact.covers(seats) && pair.covers(seats),"Large lean escaped wall protection or affected open space");
+            seats[i].position[0]=std::numeric_limits<float>::quiet_NaN();
+            require(!contact.covers(seats),"Invalid pose accepted a contact turn");
+            seats[i]={};
+        }
         contact.turnArc=0;
         auto placed=drawn;
         float guarded=0;

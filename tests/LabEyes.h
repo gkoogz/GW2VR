@@ -1257,7 +1257,7 @@ public:
 #ifdef GW2VR_MOTION_AUDIT
         const bool checkArc=!displays && audit::motion::contactTurn.load(std::memory_order_relaxed);
 #else
-        constexpr bool checkArc=false;
+        const bool checkArc=!displays;
 #endif
         if(observer_.valid && cameraOrigin==0 && live_ && show && !failed)
             boomContact_=boom_.update(device,ctx,*live_,anchor_,observer_,history_,now,sequence_,checkArc);
@@ -1368,7 +1368,8 @@ public:
     // Center a worker pair on the same bounded turn curve sampled by the
     // display. Do this after camera feedback and the boom collision test.
     // The direct renderer and the producer keep their normal camera time.
-    void frameTurn(float ahead) noexcept {
+    void frameTurn(float ahead,const Eye (&views)[2]) noexcept {
+        if(!panWindow_.covers(views)) {panWindow_={};return;}
         const float advance=panWindow_.advance(ahead);
         if(!displays && observer_.pan(anchor_,advance,pairDeskYaw_)) {
             if(boomContact_) panWindow_.turnArc=std::max(0.f,panWindow_.turnArc-std::abs(advance));

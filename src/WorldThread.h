@@ -721,7 +721,7 @@ private:
             pair.visit=status_.visit;
         }
         if(live) {
-            eyes.frameTurn(q.leadMs);
+            eyes.frameTurn(q.leadMs,q.stereo.eyes);
             if(eyes.orbiting())eyes.locateOrbit(q.stereo.eyes[0],q.stereo.eyes[1]);
         } else if(!q.hold || !eyes.hold(q.stereo.eyes[0],q.stereo.eyes[1]))return false;
 #ifdef GW2VR_MOTION_AUDIT

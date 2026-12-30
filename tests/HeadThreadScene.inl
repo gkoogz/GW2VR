@@ -331,6 +331,21 @@ void fromDesk() {
             expect(yaw==start,"Turn crossed a cut, expired, held or delayed pair");
         };
         pair.held=true;untouched();pair.held=false;
+        if(!mode) {
+            pair.seat.turn.turnArc=.04f;
+            HeadView::place(pair,fresh,out,observer,view,&yaw);
+            expect(std::abs(std::remainder(yaw-heading,2*pi))<.00001f,"Allowed turn did not follow the pointer");
+            for(unsigned i=0;i<2;++i) {
+                fresh[i].position[1]=.41f;
+                untouched();
+                auto unchanged=fresh[i];
+                expect(before.apply(c,unchanged),"Large lean reference");
+                for(int k=0;k<3;++k)
+                    expect(std::abs(out[i].position[k]-unchanged.position[k])<1.e-4f,"Contact changed headset translation");
+                fresh[i].position[1]=.04f;
+            }
+            pair.seat.turn.turnArc=1.f;
+        }
         pair.seat.delayed=true;untouched();pair.seat.delayed=false;
         view.turn.clock=170;untouched();view.turn.clock=120;
         view.turn.sample=280;untouched();view.turn.sample=179;
