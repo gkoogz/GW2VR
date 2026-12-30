@@ -2662,6 +2662,9 @@ void load(AddonAPI_t* api) {
 #ifdef GW2VR_LAB
     a.settings.lockHeading=a.settings.desk=false;
     a.settings.renderScale=.70f; // the Smooth preset
+    constexpr auto legacyScreen=Settings::LegacyScreen::Upgrade;
+#else
+    constexpr auto legacyScreen=Settings::LegacyScreen::Preserve;
 #endif
     ImGui::SetCurrentContext(static_cast<ImGuiContext*>(api->ImguiContext));
     ImGui::SetAllocatorFunctions(reinterpret_cast<void*(*)(size_t,void*)>(api->ImguiMalloc),
@@ -2672,7 +2675,7 @@ void load(AddonAPI_t* api) {
             if (root && *root) {
                 auto dir = std::filesystem::u8path(root);
                 a.file = dir / "settings.ini";
-                if (Settings::stored(dir)) a.settings = Settings::load(dir);
+                if (Settings::stored(dir)) a.settings = Settings::load(dir,legacyScreen);
                 std::error_code ec;
                 std::filesystem::create_directories(dir, ec);
                 a.saveError = bool(ec);
@@ -2693,9 +2696,6 @@ void load(AddonAPI_t* api) {
             "Desktop and Geometry draw measurements enabled. Local counters only." :
             "Geometry draw measurements enabled. Local counters only.");
 #endif
-    // Migrate the legacy flat-screen preset only once. Neither selecting
-    // True VR Mode nor reconnecting the headset may lower a chosen scale.
-    if(!a.settings.immersive) a.settings.renderScale=std::min(.65f,a.settings.renderScale);
     textureQuality=a.settings.detail;
     lab::wheelOrbit=OrbitSample{};
     captureOverlays=a.settings.effects;

@@ -548,6 +548,16 @@ void keyedSettings() {
     std::filesystem::create_directories(folder);
     const auto ini=folder/"settings.ini",old=folder/"settings.txt";
     expect(!Settings::stored(folder) && Settings::load(folder).mode==Settings{}.mode,"empty folder is not a profile");
+    constexpr auto upgrade=Settings::LegacyScreen::Upgrade;
+    for(const char* preset:{"1\n2.8 2 -0.1 1 0 0.25 5\n",
+                            "2\n2.8 2 -0.1 1 0 0.25 5\n0 1 0.8 1\n",
+                            "3\n2.8 2 -0.1 1 0 0.25 5\n0 1 0.8 1\n1 0 1\n"}) {
+        {std::ofstream(old)<<preset;}
+        expect(Settings::load(folder,upgrade).renderScale==.65f && Settings::load(folder).renderScale==.8f,
+               "Legacy screen scale migration affected the wrong host");
+    }
+    {std::ofstream(old)<<"gw2vr 4\nimmersive=0\nrenderScale=0.9\neyePixels=0\n";}
+    expect(Settings::load(folder,upgrade).renderScale==.9f,"A keyed profile in the old file was capped");
     {std::ofstream(old)<<"3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n1 0 1 1 2 15.3 9.2 1 2 1 1 100 1\n";}
     auto s=Settings::load(folder);
     expect(Settings::stored(folder) && s.mode==1 && s.renderScale==.65f && s.arrowTurn,"v3 profile did not migrate");
@@ -603,9 +613,11 @@ void keyedSettings() {
     expect(r.mode==Settings{}.mode && r.hudSize==100 && r.autoStart && r.nameSize==120 && r.keys==Settings{}.keys,
            "damaged value spread");
     // The backup takes over when the file itself is unreadable.
+    s.immersive=false;s.renderScale=.9f;s.eyePixels=0;
     expect(s.write(ini) && s.write(ini),"save twice");
     {std::ofstream blank(ini);}
     expect(Settings::load(folder).nameSize==133.25f,"backup was not used");
+    expect(Settings::load(folder,upgrade).renderScale==.9f,"A keyed backup was capped after a flat session");
     for(const char* text:{"sc00","ctrl+","mouse2","alt+sc1ff","win+sc2f","","sc2g"}) {
         KeyChord c;
         expect(!KeyChord::parse(text,c),"invalid key accepted");

@@ -129,11 +129,12 @@ struct Settings {
 
     bool wantsDepth() const { return immersive || (stereo && strength > 0); }
     void clamp();
-    // Reads version 4 or the positional versions 1 to 3.
-    static Settings read(const std::filesystem::path&);
+    // Only True VR upgrades the flat-screen preset in positional versions 1–3.
+    enum class LegacyScreen { Preserve, Upgrade };
+    static Settings read(const std::filesystem::path&, LegacyScreen = LegacyScreen::Preserve);
     // settings.ini, its backup, then the settings.txt of older builds, which
     // is never written again so that an older build still starts with it.
-    static Settings load(const std::filesystem::path& folder);
+    static Settings load(const std::filesystem::path& folder, LegacyScreen = LegacyScreen::Preserve);
     static bool stored(const std::filesystem::path& folder);
     bool write(const std::filesystem::path&) const;
 };

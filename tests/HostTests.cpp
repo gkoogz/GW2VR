@@ -193,7 +193,10 @@ void exerciseRetry(IDXGISwapChain* swap,bool lab,bool light) {
     }
 }
 
-void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = false, bool light = false, bool sharp = false) {
+enum class Profile { LegacyScreen, LegacyLight, LegacySharp, SavedScreen };
+void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = false, Profile profile=Profile::LegacyScreen) {
+    const bool light=profile==Profile::LegacyLight;
+    const bool sharp=profile==Profile::LegacySharp || profile==Profile::SavedScreen;
     HMODULE module = LoadLibraryW(dll.c_str());
     check(module != nullptr, "cannot load addon DLL");
     using GetDef = AddonDefinition_t* (*)();
@@ -214,13 +217,15 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
     if (labRetry) {
         // Test both the older, expensive Screen preset and a lighter choice.
         check(fs::create_directory(settings.parent_path()), "cannot create Lab settings folder");
-        std::ofstream out(settings);
-        out << "3\n2.8 2 -0.1 1 0 0.25 5\n" << int(sharp) << " 1 "
-            << (light ? .42f : sharp ? .9f : .8f) << " 1\n1 0 1";
+        const bool current=profile==Profile::SavedScreen;
+        std::ofstream out(current ? settings.parent_path()/"settings.ini" : settings);
+        if(current) out << "gw2vr 4\nimmersive=0\nrenderScale=0.9\neyePixels=0\n";
+        else out << "3\n2.8 2 -0.1 1 0 0.25 5\n" << int(sharp) << " 1 "
+                 << (light ? .42f : sharp ? .9f : .8f) << " 1\n1 0 1";
         if(light) out << " 1 2 15.3 9.2 1 1 1 1 100 1"; // old Steady zoom
         out << '\n';
         out.close();
-        check(out.good(), "cannot seed old Lab settings");
+        check(out.good(), "cannot seed Lab settings");
     }
     {
         // While our own host runs GW2VR in this process, this copy stays off.
@@ -290,7 +295,7 @@ void cycle(const fs::path& dll, IDXGISwapChain* swap = nullptr, bool inactive = 
     check(FreeLibrary(module) != FALSE, "cannot unload addon DLL");
 }
 
-void missingRuntime(const fs::path& dll, bool light, bool sharp) {
+void missingRuntime(const fs::path& dll, Profile profile) {
     // Process-local override, set before loading the addon. No registry writes.
     const auto missing = root / "nonexistent-openxr-runtime.json";
     check(!fs::exists(missing) && SetEnvironmentVariableW(L"XR_RUNTIME_JSON", missing.c_str()),
@@ -311,7 +316,7 @@ void missingRuntime(const fs::path& dll, bool light, bool sharp) {
     check(SUCCEEDED(D3D11CreateDeviceAndSwapChain(nullptr, D3D_DRIVER_TYPE_WARP, nullptr, 0, nullptr,
                     0, D3D11_SDK_VERSION, &desc, &swap, &device, nullptr, nullptr)),
           "cannot create WARP swap chain");
-    cycle(dll,swap.Get(),false,light,sharp);
+    cycle(dll,swap.Get(),false,profile);
     swap.Reset();
     device.Reset();
     DestroyWindow(window);
@@ -321,11 +326,12 @@ void missingRuntime(const fs::path& dll, bool light, bool sharp) {
 int wmain(int argc, wchar_t** argv) {
     const bool light = argc == 3 && std::wcscmp(argv[2], L"--missing-runtime-light") == 0;
     const bool sharp = argc == 3 && std::wcscmp(argv[2], L"--missing-runtime-sharp") == 0;
-    const bool testMissing = sharp || light || (argc == 3 && std::wcscmp(argv[2], L"--missing-runtime") == 0);
+    const bool keyed = argc == 3 && std::wcscmp(argv[2], L"--missing-runtime-keyed") == 0;
+    const bool testMissing = keyed || sharp || light || (argc == 3 && std::wcscmp(argv[2], L"--missing-runtime") == 0);
     const bool once = argc == 3 && std::wcscmp(argv[2], L"--one-audit") == 0;
     const bool idle = argc == 3 && std::wcscmp(argv[2], L"--inactive-audit") == 0;
     check(argc == 2 || testMissing || once || idle,
-          "pass the addon DLL path and optionally --missing-runtime, --missing-runtime-light, --missing-runtime-sharp, --one-audit or --inactive-audit");
+          "pass the addon DLL path and optionally --missing-runtime, --missing-runtime-light, --missing-runtime-sharp, --missing-runtime-keyed, --one-audit or --inactive-audit");
     const fs::path dll = fs::absolute(argv[1]);
     root = fs::current_path() / ("host-test-" + std::to_string(GetCurrentProcessId()));
     check(fs::create_directory(root), "could not create an isolated settings folder");
@@ -341,7 +347,8 @@ int wmain(int argc, wchar_t** argv) {
         cycle(dll,nullptr,idle);
         cycle(dll,nullptr,true);
     } else if (testMissing) {
-        missingRuntime(dll,light,sharp);
+        missingRuntime(dll,keyed ? Profile::SavedScreen : light ? Profile::LegacyLight :
+                           sharp ? Profile::LegacySharp : Profile::LegacyScreen);
     } else {
         cycle(dll);
         cycle(dll); // Nexus itself and the ImGui context survive addon reloads.

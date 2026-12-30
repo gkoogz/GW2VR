@@ -235,14 +235,14 @@ bool Settings::stored(const std::filesystem::path& folder) {
     return false;
 }
 
-Settings Settings::load(const std::filesystem::path& folder) {
+Settings Settings::load(const std::filesystem::path& folder,LegacyScreen legacy) {
     const auto file=folder/L"settings.ini",backup=folder/L"settings.ini.bak";
     if(isKeyed(file)) return read(file);
     if(isKeyed(backup)) return read(backup);
-    return read(folder/L"settings.txt");
+    return read(folder/L"settings.txt",legacy);
 }
 
-Settings Settings::read(const std::filesystem::path& path) {
+Settings Settings::read(const std::filesystem::path& path,LegacyScreen legacy) {
     if(isKeyed(path)) {
         std::ifstream in(path);
         std::string header;
@@ -336,6 +336,9 @@ Settings Settings::read(const std::filesystem::path& path) {
     // Older files do not say whether Depth Mode was used last.
     s.mode=s.cameraOrigin==2?1:2;
     s.clamp();
+    // A current profile with immersive=0 just remembers a display toggle.
+    // Only an actual positional preset can require the one-time scale cap.
+    if(legacy==LegacyScreen::Upgrade && !s.immersive) s.renderScale=std::min(.65f,s.renderScale);
     return s;
 }
 
