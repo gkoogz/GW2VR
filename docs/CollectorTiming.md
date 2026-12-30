@@ -66,3 +66,13 @@ Next, isolate time spent waiting for a previous GPU completion. Bound the
 number of outstanding pairs and keep the source, command and output
 lifetimes independent. A GPU timing improvement alone cannot establish
 that the player saw fresher pictures.
+
+## Before the color pass
+
+`CollectionTiming.py` reports `ViewportN` and `ViewportMs` for newer
+recordings. This is the subset of already timed prelight calls that
+returned at the viewport check. It includes the early tests, getter,
+comparison and some timer overhead. It excludes the more expensive
+matching after the check. Treat it as a ceiling on the cost of rejecting
+those draws. Keep the original prelight totals when adding scopes.
+No viewport state is cached and no new D3D entry points are intercepted.

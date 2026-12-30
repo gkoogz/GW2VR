@@ -31,6 +31,12 @@ def analyze(rows, start=4, end=30):
     for phase in phases:
         result[phase + "Ms"] = changes("co" + phase + "Us") / (1000 * n)
         result[phase + "N"] = changes("co" + phase + "N") / n
+    if "coViewportN" in interval[0]:
+        result["ViewportMs"] = changes("coViewportUs") / (1000 * n)
+        result["ViewportN"] = changes("coViewportN") / n
+        if (result["ViewportMs"] > result["PrelightMs"] + .001 / n
+                or result["ViewportN"] > result["PrelightN"]):
+            raise ValueError("Viewport refusals exceed the enclosing prelight cost")
     # Only these three outer clocks are disjoint. Pickup includes the
     # previous packet, separated from the draw which triggered it.
     result["outerMs"] = sum(result[k + "Ms"] for k in phases[:3])
@@ -66,6 +72,7 @@ if __name__ == "__main__":
     keys = ("game scenes pairs posts samples colorPosts overflow outerMs gatesMs "
             "boundDraws boundRequests boundCalls boundSlots queriesPerMaterial queriesSavedPct").split()
     keys.extend(phase + unit for phase in phases for unit in ("Ms", "N"))
+    keys.extend(["ViewportMs", "ViewportN"])
     keys.extend(arm + unit for arm in ("plain", "group")
                 for unit in ("Draws", "Us", "GoodPct", "SurfacePct"))
     keys.append("groupSavedPct")

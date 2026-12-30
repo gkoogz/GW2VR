@@ -4,6 +4,9 @@
 #include "HudQuads.h"
 #include <array>
 #include <d3d11_1.h>
+#ifdef GW2VR_TEST_HUD_SCAN
+#include "../tests/HudAhead.h"
+#endif
 
 namespace vr {
 // Game-thread only. The current world, interface and linear depth must
@@ -80,6 +83,10 @@ private:
     bool resize(unsigned w,unsigned h);
     void collect(uint64_t now);
     HudSource latest_{};
+#ifdef GW2VR_TEST_HUD_SCAN
+    std::unique_ptr<hud::Ahead> ahead_;
+    void prepareLayout(uint64_t now,uint64_t generation) noexcept;
+#endif
 public:
     void observe(const good_render::Moment& m,const Bridge&,uint64_t now,
                  const DrawCamera::Ticket& view={}) noexcept;

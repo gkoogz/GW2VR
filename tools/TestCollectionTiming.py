@@ -18,6 +18,18 @@ def observations():
 
 
 class CollectionTest(unittest.TestCase):
+    def test_refusals_are_included_in_prelight(self):
+        rows = observations()
+        original = analyze(rows, 0, 3)
+        self.assertNotIn("ViewportMs", original)
+        for r in rows:
+            r.update(coViewportN=r["coSamples"]*7, coViewportUs=r["coSamples"]*130)
+        measured = analyze(rows, 0, 3)
+        self.assertEqual((measured["ViewportMs"], measured["ViewportN"]), (.13, 7))
+        self.assertEqual(measured["gatesMs"], original["gatesMs"])
+        with self.assertRaisesRegex(ValueError, "enclosing"):
+            analyze([dict(r, coViewportN=r["coSamples"]*11) for r in rows], 0, 3)
+
     def test_nested_elapsed_and_unsampled_query_scope(self):
         sample = analyze(observations(), 0, 3)
         self.assertEqual((sample["outerMs"], sample["gatesMs"], sample["PickupMs"]), (6, 1, 1))

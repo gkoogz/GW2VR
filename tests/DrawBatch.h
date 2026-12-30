@@ -1402,7 +1402,11 @@ public:
             } else if(placement.kind!=PlacementInput::Kind::Instance || placement.extent>step) return;
             draw.vertex=entry->program;
             draw.layout=input->elements;
-        },[&](ID3D11PixelShader* ps){return materials_.normalProgram(ps);},lead.vertices,lead.pixels);
+        },[&](ID3D11PixelShader* ps){return materials_.normalProgram(ps);},lead.vertices,lead.pixels
+#ifdef GW2VR_MOTION_AUDIT
+        ,&timing
+#endif
+        );
     }
     void acceptNormals(NormalPrelude& lead) noexcept {
         if(enabled_ && !sealed_ && !recalibrate_ && switches::trueLight.on())

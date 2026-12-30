@@ -33,6 +33,22 @@ class PostTest(unittest.TestCase):
     def test_no_sample_is_not_zero_cost(self):
         self.assertNotIn("sampleCommandMs", analyze(observations()[:6], 0, 1))
 
+    def test_prepared_layout_is_not_another_charge(self):
+        rows = observations()
+        for i, r in enumerate(rows):
+            r.update(haTried=i, haQueued=i, haBusy=0, haNoView=0, haUsed=i-i//4,
+                     haLate=i//4, haMiss=0, haChecked=0, haWrong=0, haSubmitNs=i*40000,
+                     haCpuNs=i*500000, haLeadNs=(i-i//4)*3000000)
+        v = analyze(rows, 0, 1)
+        self.assertEqual((v["haReadyPct"], v["haLeadMs"], v["haOfferMs"], v["haCpuMs"]),
+                         (75, 3, .04, .5))
+        self.assertEqual((v["hudTotalMs"], v["outsideMs"]), (3, 26))
+        with self.assertRaisesRegex(ValueError, "Mixed HUD"):
+            analyze([dict(r, haChecked=i) for i,r in enumerate(rows)], 0, 1)
+        rows[-1]["haWrong"] = 1
+        with self.assertRaisesRegex(ValueError, "did not match"):
+            analyze(rows, 0, 1)
+
     def test_misleading_intervals_rejected(self):
         for key, value, error in (("coOverflow", 1, "Partial command"),
                                   ("pcNestedUs", 11000, "Overlapping"),

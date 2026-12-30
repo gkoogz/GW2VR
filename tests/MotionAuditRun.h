@@ -28,6 +28,7 @@
 #endif
 #ifdef GW2VR_TEST_HUD_SCAN
 #include "HudScanTrial.h"
+#include "HudAhead.h"
 #ifdef GW2VR_TEST_HUD_BLANK
 #include "HudBlankTrial.h"
 #endif
@@ -108,6 +109,7 @@ inline void close() noexcept {
 #endif
 #ifdef GW2VR_TEST_HUD_SCAN
     hudScan.arm(false);
+    hud::aheadTrial.arm();
 #endif
 #ifdef GW2VR_TEST_CB_FACTS
     cbFacts.arm(false);
@@ -197,6 +199,7 @@ inline bool begin() noexcept {
 #endif
 #ifdef GW2VR_TEST_HUD_SCAN
     hudScan.arm(marker("hudscan"),marker("hudsplit"),marker("hudverify"));
+    hud::aheadTrial.arm(marker("hudahead"),marker("hudpair"));
 #ifdef GW2VR_TEST_HUD_BLANK
     hudBlank.arm(marker("hudblank"));
 #endif
@@ -305,6 +308,7 @@ inline bool begin() noexcept {
 #endif
 #ifdef GW2VR_TEST_HUD_SCAN
     hudScan.header(stream);
+    hud::aheadTrial.header(stream);
 #ifdef GW2VR_TEST_HUD_BLANK
     hudBlank.header(stream);
 #endif
@@ -425,6 +429,7 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
 #endif
 #ifdef GW2VR_TEST_HUD_SCAN
     hudScan.record(stream);
+    hud::aheadTrial.record(stream);
 #ifdef GW2VR_TEST_HUD_BLANK
     hudBlank.record(stream);
 #endif

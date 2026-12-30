@@ -18,7 +18,7 @@ namespace vr::audit {
 // The original game draw and work in PostRender are outside all clocks.
 class CollectionCost {
 public:
-    enum Kind {Idle,Wait,Color,Pickup,Prelight,Reject,Resident,Other,Surface,Material,ResidentMat,Match,Count};
+    enum Kind {Idle,Wait,Color,Pickup,Prelight,Reject,Resident,Other,Surface,Material,ResidentMat,Match,Viewport,Count};
 private:
     using Total=unsigned long long;
     using Counter=std::atomic<Total>;
@@ -84,6 +84,9 @@ public:
             }
             w.add(kind_,elapsed);
             if(kind_==ResidentMat)w.add(Material,elapsed);
+            // Complete prelight calls that returned at the viewport test.
+            // Keep them in the enclosing total without a new pair of clocks.
+            if(kind_==Viewport)w.add(Prelight,elapsed);
             kind_=Count;
         }
     };
@@ -109,7 +112,7 @@ public:
     }
     static void header(FILE* f) {
         constexpr const char* names[]={"Idle","Wait","Color","Pickup","Prelight","Reject","Resident",
-                                        "Other","Surface","Material","ResidentMat","Match"};
+                                        "Other","Surface","Material","ResidentMat","Match","Viewport"};
         static_assert(sizeof(names)/sizeof(*names)==Count);
         std::fputs(" coPosts coSamples coColorPosts coOverflow",f);
         for(auto name:names)std::fprintf(f," co%sN co%sUs",name,name);

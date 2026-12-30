@@ -77,6 +77,23 @@ def analyze(rows, start=10, end=26, details=False):
         result["sampleOtherMs"] = max(0, rest)
     for name in ("Present", "HudSubmit", "HudLabels", "Launch", "Patch"):
         result[name + "N"] = int(delta("pc" + name + "N"))
+    if "haTried" in first:
+        # Preparation is nested in Hud. Worker CPU time can overlap the
+        # game and lead is elapsed time to consumption, not waiting time.
+        for k in ("Tried", "Queued", "Busy", "NoView", "Used", "Late", "Miss", "Checked", "Wrong"):
+            result["ha" + k] = int(delta("ha" + k))
+        if result["haWrong"]:
+            raise ValueError("Prepared HUD did not match")
+        if result["haUsed"] and result["haChecked"]:
+            raise ValueError("Mixed HUD timing and verification")
+        hits = result["haUsed"] + result["haChecked"]
+        attempts = hits + result["haLate"] + result["haMiss"]
+        result["haOfferMs"] = delta("haSubmitNs") / (posts * 1e6)
+        result["haCpuMs"] = delta("haCpuNs") / (posts * 1e6)
+        if attempts:
+            result["haReadyPct"] = 100 * hits / attempts
+        if hits:
+            result["haLeadMs"] = delta("haLeadNs") / (hits * 1e6)
     for name in PARTS if details else ("HudLabels", "MapInputs", "Gather", "Animate", "Worker",
                                        "Arm", "Seal", "Signal", "Join", "Retire", "Publish", "Patch"):
         result[name + "Ms"] = cost[name]

@@ -43,3 +43,36 @@ In the repeat (delta26) the check matched 21 of 32 seconds, averaging
 33.87 fresh pairs/s against 34.46 for the reference. New scenes averaged
 29.28 against 29.20/s. These measurements justify the isolated saving
 but do not establish a gain in play. Keep it in the timing host.
+
+## Preparing the prior layout while the game paints its next HUD
+
+The motion host can start **one** CPU layout at WORLD_FINISHED or
+BEFORE_WINDOWS. It considers only the newest pending GPU result with
+both staging objects ready. An unresolved camera ticket waits for the
+normal collect path. The worker owns a packed copy of the statistics
+and decoded quads. It has no context, mapped address or command queue.
+The game keeps rendering and never waits for a layout.
+
+At collection the ordinary checks still choose the frame. Reuse needs
+the exact source, previous layout, camera state, name mask and trial
+epoch. The sequence and time of the captured data stay unchanged.
+Already published layouts cannot be revised. On a miss or late result,
+run the ordinary path immediately. A discarded result cannot replace
+a newer slot. Reset joins the worker before unloading the host.
+
+* `hudpair` compares a prepared result to the synchronous algorithm on
+  exactly the same inputs, including coverage, order and contacts. The
+  original always wins. A discrepancy disables the trial.
+* `hudahead` uses a matching, timely result. `hudscan` separately enables
+  the faster synchronous algorithm, including on misses.
+* `python -B tools/PostTiming.py <take>` reports worker CPU time and
+  staging time per post. The latter is already in the HUD total.
+  `haLeadMs` is the mean interval from queuing to consumption for hits.
+  It must not be added to render latency.
+
+`HudScanTests --timing` checks 48 independent worker layouts and runs
+an interleaved CPU test. At 2560 by 1440 on a synthetic scene, median
+layout time was 2.261 ms ordinary and 0.974 ms for the vectorized scan.
+Preparing a job took 0.046 ms. The worker finished within 1.239 ms at
+the median, 1.607 ms at p95. This uses CPU arrays and includes neither
+the speculative GPU maps nor a real distribution of HUD elements.

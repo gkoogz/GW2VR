@@ -1,6 +1,9 @@
 #pragma once
 #include "Snapshot.h"
 #include "ConstantReadback.h"
+#ifdef GW2VR_MOTION_AUDIT
+#include "CollectionCost.h"
+#endif
 #include "../src/LightMemory.h"
 #include <d3d11_1.h>
 #include <utility>
@@ -229,7 +232,11 @@ public:
     }
     template<class V,class P>
     void observe(ID3D11DeviceContext* c,Shape shape,UINT width,UINT height,V vertex,P pixel,
-                 ConstantReadback& vertices,ConstantReadback& pixels) noexcept try {
+                 ConstantReadback& vertices,ConstantReadback& pixels
+#ifdef GW2VR_MOTION_AUDIT
+                 ,audit::CollectionCost::Timer* timing=nullptr
+#endif
+                 ) noexcept try {
         if(!c || shape.count<3 || selected_) return;
         if(shape.copies) {
             if(choices_.size()-ordinary_>=candidates) return;
@@ -239,7 +246,12 @@ public:
         D3D11_VIEWPORT viewport{};UINT count=1;
         c->RSGetViewports(&count,&viewport);
         if(count!=1 || viewport.TopLeftX || viewport.TopLeftY || viewport.Width!=width || viewport.Height!=height ||
-           viewport.MinDepth!=0 || viewport.MaxDepth!=1) return;
+           viewport.MinDepth!=0 || viewport.MaxDepth!=1) {
+#ifdef GW2VR_MOTION_AUDIT
+            if(timing)timing->outcome(audit::CollectionCost::Viewport);
+#endif
+            return;
+        }
         if(!shape.copies) {
             D3D11_PRIMITIVE_TOPOLOGY topology{};
             c->IAGetPrimitiveTopology(&topology);

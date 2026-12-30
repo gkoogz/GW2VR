@@ -11,6 +11,8 @@
 #include <type_traits>
 
 namespace vr::hud {
+bool separateSnapshot(HudFrame&,const uint32_t*,unsigned,const HudFrame*,
+                      const std::vector<WorldCaption>&,const uint32_t*,bool restore);
 bool accelerated(HudFrame&,const uint32_t*,unsigned,const HudFrame* =nullptr,
                  const std::vector<WorldCaption>& ={},const uint32_t* =nullptr);
 

@@ -1034,10 +1034,15 @@ bool broadInterface(HudFrame& f,const Grid& g,const Cell* stats) {
 
 #ifdef GW2VR_TEST_HUD_SCAN
 bool hud::accelerated(HudFrame& f,const uint32_t* cells,unsigned pitch,const HudFrame* previous,
+                      const std::vector<WorldCaption>& quads,const uint32_t* nameMask) {
+    return separateSnapshot(f,cells,pitch,previous,quads,nameMask,lab::nameCover.load()==lab::eyeAllSubmitted);
+}
+bool hud::separateSnapshot(HudFrame& f,const uint32_t* cells,unsigned pitch,const HudFrame* previous,
+                           const std::vector<WorldCaption>& quads,const uint32_t* nameMask,bool restore) {
 #else
 bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const HudFrame* previous,
-#endif
                          const std::vector<WorldCaption>& quads,const uint32_t* nameMask) {
+#endif
     f.labels.clear();f.nativeLabels=0;f.tally={};f.coverage.clear();f.skills={};f.lowerWindow=f.modal=false;
     if(!cells || !f.width || !f.height || f.extraRows>f.height || f.width>8192 || f.height>8192 || pitch<(f.width+3)/4)return false;
     const int w=int((f.width+3)/4),h=int((f.height+3)/4);
@@ -1088,7 +1093,9 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         for(int y=box.t;y<box.b;y++)
             std::fill_n(f.coverage.data()+y*g.w+box.l,box.width(),uint8_t(0x80));
     };
+#ifndef GW2VR_TEST_HUD_SCAN
     const bool restore=lab::nameCover.load()==lab::eyeAllSubmitted;
+#endif
     unsigned unseen=0;
     for(const auto& q:quads){
         if(q.left>=q.right || q.top>=q.bottom || q.right>f.width || q.bottom>f.height ||

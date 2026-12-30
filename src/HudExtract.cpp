@@ -151,6 +151,50 @@ bool HudExtract::resize(unsigned w,unsigned h) {
     width_=w;height_=h;return true;
 }
 
+#ifdef GW2VR_TEST_HUD_SCAN
+// Speculate only on the newest pending frame. The regular collection
+// still maps both staging objects, picks the actual winner and accounts
+// for all its quads. Starting early must never consume a pending frame.
+void HudExtract::prepareLayout(uint64_t now,uint64_t generation) noexcept try {
+    auto& t=hud::aheadTrial;
+    const auto mode=t.mode.load();
+    if(!(mode&3) || !generation || generation_!=generation || !width_ || !height_)return;
+    Slot* pick=nullptr;
+    for(auto& s:slots_)if(s.pending && s.layout && s.layout->current(now,generation) &&
+        (!latest_.layout || s.layout->sequence>latest_.layout->sequence) &&
+        (!pick || s.layout->sequence>pick->layout->sequence))pick=&s;
+    if(!pick)return;
+    auto& s=*pick;
+    if(!ahead_)ahead_=std::make_unique<hud::Ahead>();
+    if(!ahead_->available(s.layout.get(),mode))return;
+    ++t.tried;
+    auto camera=s.layout->camera;
+    const bool known=s.view && s.view->apply(camera)!=DrawCamera::Result::Unavailable;
+    if(s.view && !known){++t.noView;return;}
+    const auto start=hud::AheadTrial::Clock::now();
+    struct Charge {
+        hud::AheadTrial::Clock::time_point start;
+        ~Charge(){hud::aheadTrial.submitNs+=hud::AheadTrial::since(start);}
+    } timer{start};
+    D3D11_MAPPED_SUBRESOURCE result{};
+    if(FAILED(ctx_->Map(s.read.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&result))) {
+        ++t.busy;return;
+    }
+    struct Unmap {
+        ID3D11DeviceContext* c;ID3D11Texture2D* tex;
+        ~Unmap(){c->Unmap(tex,0);}
+    } cleanup{ctx_.Get(),s.read.Get()};
+    if(result.RowPitch%4 || result.RowPitch<(width_+3)/4*4)return;
+    std::vector<WorldCaption> quads;
+    if(!s.quads.decode(ctx_.Get(),width_,height_,quads)){++t.busy;return;}
+    const auto previous=latest_.layout && latest_.layout->current(now,generation)?latest_.layout:nullptr;
+    ahead_->offer(s.layout,previous,camera,known,static_cast<const uint32_t*>(result.pData),result.RowPitch/4,quads,mode);
+} catch(...) {
+    // Allocation or worker launch failed. Fall back to regular extraction.
+    hud::aheadTrial.arm();
+}
+#endif
+
 void HudExtract::collect(uint64_t now) {
 #ifdef GW2VR_TEST_POST_COST
     PostCost::Scope collectCost(PostCost::HudCollect);
@@ -217,7 +261,11 @@ void HudExtract::collect(uint64_t now) {
         PostCost::Scope labelCost(PostCost::HudLabels);
 #endif
 #ifdef GW2VR_TEST_HUD_SCAN
-        if(hudScan.separate(*s.layout,cells,pitch,latest_.layout.get(),labels,names)) {
+        bool accepted=false;
+        const auto mode=hud::aheadTrial.mode.load();
+        if(!(mode&3) || !ahead_ || !ahead_->take(s.layout,latest_.layout,mode,accepted,cells,pitch,labels,names))
+            accepted=hudScan.separate(*s.layout,cells,pitch,latest_.layout.get(),labels,names);
+        if(accepted) {
 #else
         if(HudLabels::separate(*s.layout,cells,pitch,latest_.layout.get(),labels,names)) {
 #endif
@@ -319,6 +367,9 @@ void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint6
     if(m.moment==good_render::MOMENT_WORLD_FINISHED){
         finish();
         if(!m.map && m.context && bridge.pendingWorld() && initialize(m.context)){
+#ifdef GW2VR_TEST_HUD_SCAN
+            prepareLayout(now,bridge.generation());
+#endif
             worldView_=view;
             native_.begin(m.context,this,nameEdge);
         }
@@ -337,6 +388,9 @@ void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint6
     Texture color;
     if(FAILED(image.As(&color)))return;
     if(m.moment==good_render::MOMENT_BEFORE_WINDOWS){
+#ifdef GW2VR_TEST_HUD_SCAN
+        prepareLayout(now,bridge.generation());
+#endif
         beforeWindows_=panels_.copy(device_.Get(),m.context,color.Get());
     } else {
         submit(m.context,color.Get(),m.mask,bridge,now);
