@@ -23,7 +23,7 @@ class PointerHand {
         HWND window{};
         RECT box{};
         POINT point{};
-        uint64_t generation{},epoch{};
+        uint64_t generation{},epoch{},motion{}; // raw ordinal applied to point
         bool orbit{},detached{},relative{};
         bool contains(POINT p) const noexcept {
             return p.x>=box.left && p.x<box.right && p.y>=box.top && p.y<box.bottom;
@@ -104,10 +104,11 @@ public:
     }
     void warped(POINT p) noexcept {if(anchor_.load().at)anchor_=Anchor{p,GetTickCount64(),turn_};}
     // Any thread. Never changes the registered hand.
-    bool live(uint64_t generation,bool moving,float& u,float& v) const noexcept {
+    bool live(uint64_t generation,bool moving,float& u,float& v,PointerGrid* grid) const noexcept {
         const auto hand=state_.load();
         const float width=float(hand.box.right-hand.box.left),height=float(hand.box.bottom-hand.box.top);
         if(!hand.window || !hand.relative || hand.generation!=generation || !(width>0 && height>0))return false;
+        if(grid && (grid->orbit!=hand.orbit || grid->width!=int(width) || grid->height!=int(height)))return false;
         float x=hand.point.x-hand.box.left+.5f,y=hand.point.y-hand.box.top+.5f;
         const auto from=anchor_.load();
         CURSORINFO ci{sizeof(ci)};
@@ -121,6 +122,15 @@ public:
         }
         u=std::clamp(x/width,.5f/width,1.f-.5f/width);
         v=std::clamp(y/height,.5f/height,1.f-.5f/height);
+        // A raw packet advances travel before its point has been written.
+        // Stamp only the ordinal stored WITH this point, never a queued
+        // count or an extrapolated Windows pixel. Both can still preview.
+        if(grid && hand.motion>grid->travel && hand.motion==travel.load() &&
+           int(u*width)==hand.point.x-hand.box.left && int(v*height)==hand.point.y-hand.box.top) {
+            const auto field=grid_.load();
+            if(field.generation==generation && field.orbit==grid->orbit && field.epoch==grid->epoch)
+                grid->travel=hand.motion;
+        }
         return true;
     }
     void reset() noexcept {clear();grid_=Grid{};}
@@ -203,6 +213,7 @@ public:
         if(!old.relative || old.window!=w)return;
         auto next=old;
         next.point={old.box.left+short(LOWORD(client)),old.box.top+short(HIWORD(client))};
+        next.motion=0;
         if(old.contains(next.point) && (next.point.x!=old.point.x || next.point.y!=old.point.y))
             state_.compare_exchange_strong(old,next);
     }
@@ -269,7 +280,7 @@ public:
         msg.lParam=key;msg.pt=hand.point;
         ++corrections;
     }
-    void move(HWND w,LONG dx,LONG dy) noexcept {
+    void move(HWND w,LONG dx,LONG dy,uint64_t motion) noexcept {
         auto hand=state_.load();
         if(!hand.window || hand.window!=w)return;
         CURSORINFO ci{sizeof(ci)};
@@ -298,7 +309,7 @@ public:
         next.point={shift(hand.point.x,dx,hand.box.left,hand.box.right),
                     shift(hand.point.y,dy,hand.box.top,hand.box.bottom)};
         spill={hand.point.x+dx-next.point.x,hand.point.y+dy-next.point.y};
-        next.detached=true;
+        next.detached=true;next.motion=motion;
         if(!next.relative && next.point.x==ci.ptScreenPos.x && next.point.y==ci.ptScreenPos.y)next={};
         if(hand.relative)pair(hand,ci.ptScreenPos,dx,dy,turn);
         if(state_.compare_exchange_strong(hand,next) && !hand.detached && !hand.relative)++recoveries;
@@ -318,7 +329,7 @@ public:
         if(!old.relative || old.window!=w || !old.contains(screen) ||
            (old.point.x==screen.x && old.point.y==screen.y))return false;
         auto next=old;
-        next.point=screen;
+        next.point=screen;next.motion=0;
         if(!state_.compare_exchange_strong(old,next))return false;
         ++travel;
         return true;

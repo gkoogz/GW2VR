@@ -1226,7 +1226,12 @@ static void run() {
 #include "MovingPanTests.inl"
 #include "CornerMotion.inl"
 #include "PanBoundary.inl"
+#include "PointerParity.inl"
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="--pointer-parity") {
+        replay::pointer_parity::run();
+        return replay::failures?1:0;
+    }
     if(argc==2 && std::string(argv[1])=="--pan-boundary") {
         replay::pan_boundary::run();
         return replay::failures?1:0;

@@ -1,4 +1,5 @@
 #include "Session.h"
+#include "PointerPresentation.h"
 #include "Blit.h"
 #include "Project.h"
 #include "Theater.h"
@@ -548,7 +549,7 @@ struct Runtime {
 #ifdef GW2VR_PANES
         paneRoom.stop();
 #endif
-        headSample.invalidate();
+        invalidatePointerTracking();
 #ifdef GW2VR_HEAD_THREAD
         world.reset();
 #endif
@@ -772,7 +773,7 @@ struct Runtime {
         const auto stamp=GetTickCount64();
         if ((flags & tracked)!=tracked || xrLocateSpace(view,local,when,&head)!=XR_SUCCESS ||
             (head.locationFlags & required)!=required) {
-            headSample.invalidate();
+            invalidatePointerTracking();
             return;
         }
         const auto& q=head.pose.orientation;
@@ -920,8 +921,7 @@ struct Runtime {
         if(!live) {
             pairTurn={};
             hud.interrupt();
-            pointerRig.store({});
-            headSample.invalidate();
+            invalidatePointerTracking();
             return Views::WaitingForPair;
         }
         auto overlay=hud.prepare(ctx.Get(),frame,settings,now);
@@ -960,18 +960,14 @@ struct Runtime {
         if(settings.worldCursor && frame.info.height) {
             if(!overlay.panel.halfWidth)
                 overlay.panel=settings.hudPlacement(float(frame.info.width)/frame.info.height);
-            overlay.aim(frame.info,desk[0],desk[1]);
             if(rig.time && settings.gameHud)
                 rig.ui=PointerPanel::locate(overlay.panel,desk[0],desk[1],settings.worldScale);
         }
         pointerRig.store(rig);
         if(settings.worldCursor) {
             pointer.info=frame.info;
-            float u,v;
-            const auto read=livePointer.load();
-            if(read && pointer.info.mapped && pointer.info.grid && read(pointer.info.generation,u,v)) {
-                pointer.info.grid.x=u;pointer.info.grid.y=v;
-            }
+            refreshPointerHand(pointer.info);
+            if(pointer.info.height)overlay.aim(pointer.info,desk[0],desk[1]);
             if(!settings.gameHud)pointer.info.grid.route=PointerRoute::FromOverlay;
             if(overlay.onControl(pointer.info) ||
                (pointer.info.grid.route!=PointerRoute::Panel && locatePointer(pointer.info,rig,now)))
@@ -1220,7 +1216,7 @@ struct Runtime {
         if(geometrySelected && !inspecting && !settings.demo) {
             heading.reset();
             surround.reset();
-            headSample.invalidate();
+            invalidatePointerTracking();
             return Views::WaitingForPair;
         }
 #endif
@@ -1251,7 +1247,6 @@ struct Runtime {
                 // independent of the projected pixel used by the game.
                 if(!overlay.panel.halfWidth)
                     overlay.panel=settings.hudPlacement(float(frame.info.width)/frame.info.height);
-                overlay.aim(frame.info,left,right);
                 if(rig.time && settings.gameHud)
                     rig.ui=PointerPanel::locate(overlay.panel,left,right,settings.worldScale);
             }
@@ -1261,12 +1256,8 @@ struct Runtime {
                 // The game samples its mouse once per frame. Read the hand
                 // again for this pair, so the pointer keeps the headset's
                 // rate. Clicks still use the game's own queue.
-                float u,v;
-                const auto now=livePointer.load();
-                if(now && pointer.info.mapped && pointer.info.grid &&
-                   now(pointer.info.generation,u,v)) {
-                    pointer.info.grid.x=u;pointer.info.grid.y=v;
-                }
+                refreshPointerHand(pointer.info);
+                if(pointer.info.height)overlay.aim(pointer.info,left,right);
                 // The original hand owns GUI pixels. A panel can be
                 // clickable even when the projected terrain is behind
                 // the eye or no longer has a valid depth sample.
@@ -1495,7 +1486,7 @@ void Session::join() { if (worker_.joinable()) worker_.join(); }
 void Session::start(LUID adapter, const Settings& settings) {
     if (active_) return;
     join();
-    headSample.invalidate();
+    invalidatePointerTracking();
     bridge.reset();
     menus.reset();
     rendererChanged_=false;
@@ -1637,7 +1628,7 @@ void Session::run(LUID adapter) {
                 // Physical controls still require the foreground GW2 client.
                 presenting = change.state == XR_SESSION_STATE_VISIBLE ||
                              change.state == XR_SESSION_STATE_FOCUSED;
-                if (!presenting) headSample.invalidate();
+                if (!presenting) invalidatePointerTracking();
                 switch (change.state) {
                 case XR_SESSION_STATE_READY: {
                     XrSessionBeginInfo bi{XR_TYPE_SESSION_BEGIN_INFO};
@@ -1791,7 +1782,7 @@ void Session::run(LUID adapter) {
             end.layers = layers;
             auto ticket=headSample.ticket();
             if (ticket && (!presenting || !time.shouldRender || closing || stop_ || center_ || s.demo || !s.immersive)) {
-                headSample.invalidate();
+                invalidatePointerTracking();
                 ticket=0;
             }
             if (time.shouldRender && !closing) {
@@ -1801,7 +1792,7 @@ void Session::run(LUID adapter) {
                     r.pairTurn.submitted(0);
 #endif
                 if (recenter) {
-                    headSample.invalidate();
+                    invalidatePointerTracking();
                     ticket=0;
                     r.heading.reset();
 #ifdef GW2VR_HEAD_THREAD
@@ -1922,7 +1913,7 @@ void Session::run(LUID adapter) {
                     trackingLost=result==Runtime::Views::LostTracking;
                     projected=result==Runtime::Views::Projected;
                     worldReady=!trackingLost && !s.demo;
-                    if (trackingLost) headSample.invalidate();
+                    if (trackingLost) invalidatePointerTracking();
                 }
                 // Keep consuming arriving frames while the game prepares the
                 // next pair. Report worldReady independently of what is shown.
@@ -1970,7 +1961,7 @@ void Session::run(LUID adapter) {
                     layers[0] = reinterpret_cast<const XrCompositionLayerBaseHeader*>(&projection);
                     end.layerCount = 1;
                 }
-                if (!projected) headSample.invalidate();
+                if (!projected) invalidatePointerTracking();
                 if (!projected && !staged && !geometrySelected && !trackingLost && anchor.valid && frame.color) {
                     const auto& lim = r.props.graphicsProperties;
                     const auto& f = frame.info;

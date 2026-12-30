@@ -120,6 +120,14 @@ public:
 };
 inline std::atomic<PresentedPick> presentedPick{};
 
+// A lost VIEW can return before publishing a replacement rig. Revoke the
+// old ray first so a still-current game field cannot use it after loss.
+inline void invalidatePointerTracking() noexcept {
+    pointerRig.store({});
+    presentedPick.store({});
+    headSample.invalidate();
+}
+
 enum class AimSource { None, Presented, Ray, Native, Retained };
 // Single world resolver for free hover, a click and instant key casts.
 // The caller has already given the HUD priority. Keep the producer's rig

@@ -46,6 +46,15 @@ public:
 // Supplied by the input side, called by the headset thread for each pair.
 // Returns the present position of the physical hand in the game's client
 // area, 0 to 1, or false to keep the position from the game's own frame.
-using LivePointer=bool(*)(uint64_t generation,float& u,float& v) noexcept;
+struct PointerGrid;
+using LivePointer=bool(*)(uint64_t generation,float& u,float& v,PointerGrid* grid) noexcept;
 inline std::atomic<LivePointer> livePointer{};
+// Update the pair's private copy, never the source packet or the input queue.
+template<class Frame> bool refreshPointerHand(Frame& f) noexcept {
+    const auto read=livePointer.load();
+    float u,v;
+    if(!read || !f.mapped || !f.grid || !read(f.generation,u,v,&f.grid))return false;
+    f.grid.x=u;f.grid.y=v;
+    return true;
+}
 } // namespace vr

@@ -599,7 +599,7 @@ inline void handPacket(HWND w,const RAWMOUSE& m,bool steering=false) noexcept {
         hand.ignore();
         return;
     }
-    if(travel)++hand.travel;
+    const auto motion=travel ? ++hand.travel : 0;
     if((manualDrag && !hand.relative()) ||
        (m.usButtonFlags&(RI_MOUSE_RIGHT_BUTTON_DOWN|RI_MOUSE_MIDDLE_BUTTON_DOWN|
                           RI_MOUSE_BUTTON_4_DOWN|RI_MOUSE_BUTTON_5_DOWN))) {
@@ -616,10 +616,10 @@ inline void handPacket(HWND w,const RAWMOUSE& m,bool steering=false) noexcept {
             if(std::abs(switchMotion.x)>radius || std::abs(switchMotion.y)>radius) {
                 if(hand.relative()) {
                     clickAnchor=ClickAnchor{};
-                    hand.move(w,m.lLastX,m.lLastY);
+                    hand.move(w,m.lLastX,m.lLastY,motion);
                 } else hand.clear();
             }
-        } else hand.move(w,m.lLastX,m.lLastY);
+        } else hand.move(w,m.lLastX,m.lLastY,motion);
     }
     if(down) {
         const auto now=GetTickCount64();
@@ -824,12 +824,22 @@ inline BOOL WINAPI restorePosition(int x,int y) {
     return done;
 }
 // Headset thread. A camera drag or a grip parks the hand where it was.
-inline bool livePointerNow(uint64_t generation,float& u,float& v) noexcept {
+inline bool livePointerNow(uint64_t generation,float& u,float& v,PointerGrid* grid=nullptr) noexcept {
     const auto w=gameWindow.load();
     if(!worldPointer || !w || !active(w))return false;
     const bool moving=!manualDrag && !splitHand.load() && !held(VK_LBUTTON) && !held(VK_RBUTTON) && !held(VK_MBUTTON) &&
                       !surface.away();
-    return hand.live(generation,moving,u,v);
+    if(!hand.live(generation,moving,u,v,grid))return false;
+    // Preserve an explicit decision for the same pixel. Crossing a control
+    // needs the new pixel's decision, including the click hold and HUD age.
+    if(grid && (int(grid->x*grid->width)!=int(u*grid->width) ||
+                int(grid->y*grid->height)!=int(v*grid->height))) {
+        const auto input=pointerField.load();
+        grid->route=input.generation==generation && input.epoch==grid->epoch && input.orbit==grid->orbit ?
+            pointerRoute(input,u,v,grid->width,grid->height,GetTickCount64(),clickAnchor.load()) :
+            PointerRoute::FromOverlay;
+    }
+    return true;
 }
 inline constexpr WPARAM resumeMouse=~WPARAM(0);
 // Reserve a return slot before substituting a message. A click during
@@ -2707,8 +2717,7 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
                 CURSORINFO ci{sizeof(ci)};
                 if(GetCursorInfo(&ci))hand.place(window,ci.ptScreenPos);
             } else if(m.lLastX || m.lLastY) {
-                ++hand.travel;
-                hand.move(window,m.lLastX,m.lLastY);
+                hand.move(window,m.lLastX,m.lLastY,++hand.travel);
             }
             if(surfaces)surfaceMoved(window,before,false,m);
             if(panelInput.widgetPacket(m.usButtonFlags) || !m.usButtonFlags) {
