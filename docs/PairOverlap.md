@@ -441,3 +441,40 @@ or backwards scene IDs. One intermediate ID was skipped in the control
 and eleven in the test. Check brief effects, player motion and held
 controls on a physical headset before extrapolating these results to
 combat. This experiment does not establish a rate on larger eye targets.
+
+### Testing a less restrictive source threshold
+
+A second comparison at `75aefb3` kept both improvements on. The timing
+host's `highsupply` variant reduced the opening and holding thresholds
+from 1.40 and 1.16 to 1.30 and 1.05 posts per pair only when game posts
+reached 75% of display refresh. One pair was still allowed on the GPU.
+Replaying two earlier busy-map recordings opened neither policy in
+10,650 observations. The quiet scene did exercise the difference.
+
+Six 30-second takes used the same ABBAAB order, room, simulated 80 Hz
+head turns, 1821-square eyes and native 2560 × 1440 game source. The
+columns below are means of the three runs per condition, with each
+percentile calculated within a run. The character stood still.
+
+| Seconds 10–26 | Current player rule | Lower thresholds |
+|---|---:|---:|
+| Fresh stereo pairs/s | 49.95 | 50.62 |
+| Distinct scenes displayed/s | 48.11 | 48.85 |
+| Game source serial advances/s | 65.82 | 64.68 |
+| Tagged player pose advances/s | 44.86 | 45.11 |
+| 95th percentile gap between new scenes, ms | 33.52 | 34.17 |
+| 95th percentile scene age, ms | 86.33 | 85.00 |
+| Displayed scene ID discontinuities, total | 4 | 12 |
+
+Matching consecutive test and control takes (2/1, 3/4, 6/5) with
+`CompareSceneTiming.py` kept 46 of 48 one-second windows. The limits
+were 10% for draw count and ten percentage points each for pose coverage
+and adjacent capture. Fresh pairs went from 50.09 to 50.53/s, and new
+scenes from 48.68 to 48.90/s. Over seconds 4–30, the mean of the scene
+age percentiles increased from 95.35 to 96.67 ms. All six runs passed
+the display interval, interior ray and split actor checks. Those checks
+cannot show whether skipping an intermediate scene hid a brief effect.
+
+Keep the current player rule. The extra scene rate was small, with
+more skipped IDs, lower game supply and no consistent improvement in
+the longest waits. The variant remains confined to the timing host.
