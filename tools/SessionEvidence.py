@@ -93,6 +93,33 @@ def schedule(rows, markers, take):
                 earlyOffers=int(previous[1]), phaseDeadlines=int(previous[2]))
 
 
+def column_check(rows, markers, take):
+    """Verify the selected shader actually ran during the scored turn."""
+    enabled = f"columns-{take:02}" in markers
+    keys = ("colEnabled", "colRequested", "colIssued")
+    if not enabled and not any(k in r for r in rows for k in keys):
+        return {}
+    previous = (0, 0)
+    begin = end = None
+    for row in rows:
+        if any(k not in row for k in keys) or row["colEnabled"] != enabled:
+            raise ValueError("Wrong or missing neutral column policy")
+        counts = (row["colRequested"], row["colIssued"])
+        if any(c != int(c) or c < p for c, p in zip(counts, previous)):
+            raise ValueError("Invalid or reset neutral column counters")
+        if counts[1] > counts[0] or (not enabled and any(counts)):
+            raise ValueError("Unexpected neutral column dispatch")
+        if 10 <= row["s"] < 26:
+            if begin is None:
+                begin = counts
+            end = counts
+        previous = counts
+    if begin is None or (enabled and end[1] <= begin[1]):
+        raise ValueError("No cooperative lighting sample in turn")
+    return dict(columnPolicy=enabled, columnRequests=int(end[0]-begin[0]),
+                columnDispatches=int(end[1]-begin[1]))
+
+
 def intake_check(rows, markers, take):
     """Account for extra starts even when two game frames fit in one refresh."""
     enabled = f"second-{take:02}" in markers
@@ -188,7 +215,7 @@ def verify(directory, requested_sizes=None):
                             turnSamples=len(turns), moving=summary[-6], held=summary[-5],
                             panStep=float(summary[-4]), panP95=float(summary[-3]),
                             panError=float(summary[-2]), **coverage(rows), **schedule(rows, marks, i),
-                            **intake_check(rows, marks, i), **actor_check(rows)))
+                            **column_check(rows, marks, i), **intake_check(rows, marks, i), **actor_check(rows)))
     return dict(revision=meta["revision"], binary=meta["simSha256"],
                 map=target, takes=results)
 

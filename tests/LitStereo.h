@@ -27,6 +27,9 @@
 #include "CornerLight.h"
 #include "TwoPassLight.h"
 #include "SurfaceLight.h"
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
+#include "GainColumns.h"
+#endif
 #include "SceneryLight.h"
 #include "HiddenJoin.h"
 #include "SkyEdge.h"
@@ -316,6 +319,10 @@ private:
     bool cheapCorners_{}; // the far corners of this pair get the cheap light (CornerLight.h)
     ComPtr<ID3D11ShaderResourceView> materialSRV_,gainSRV_,ambientSRV_,receiverSRV_;
     ComPtr<ID3D11RenderTargetView> gainRT_,ambientRT_,receiverRT_;
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
+    ComPtr<ID3D11ComputeShader> columnGain_;
+    ComPtr<ID3D11UnorderedAccessView> columnWrites_[3];
+#endif
     ComPtr<ID3D11RenderTargetView> materialRT_;
     // The neutral reference can still be needed after both eye materials
     // and the display transform have used the scratch target. Exchange
@@ -2700,7 +2707,17 @@ void gainLamp(int2 at,int2 dst,float3 r,float3 raw,float3 shown,float3 ownNormal
     residualEnergy+=dot(delta,delta);
     owned+=1;
 }
+#ifdef COOPERATIVE_GAIN
+// Eight threads visit the columns of each cell. One thread takes the
+// eight contributions in source order. Each row must be fully consumed
+// before the next row may replace it, even in a partially filled group.
+groupshared float4 gainLit[256];
+groupshared float3 gainRaw[256];
+groupshared float3 gainLog[256];
+LightingFit cellGain(float4 p,uint cell,uint column) {
+#else
 LightingFit measureGain(float4 p:SV_Position) {
+#endif
     LightingFit fit=(LightingFit)0;
     float2 grid=fieldSize();
     float ref=readZ(p.xy/grid);
@@ -2732,7 +2749,13 @@ LightingFit measureGain(float4 p:SV_Position) {
             fit.surface.xyz=normalAt(mid,pivot);
         if(pivot>0 && pivot<=1) ref=.08/(zFar*pivot);
     }
+#ifdef COOPERATIVE_GAIN
+    // Neither empty cells nor the unused lanes of the final group can
+    // exit before the last barrier. Zero fails gainHit for every depth.
+    if(!(ref>0 && ref<.998) || p.x>=grid.x) ref=0;
+#else
     if(!(ref>0 && ref<.998)) return fit;
+#endif
     float3 exposure=0;
     float3 meanRaw=0,meanScene=0;
     float rawEnergy=0,crossEnergy=0,sceneEnergy=0;
@@ -2742,7 +2765,49 @@ LightingFit measureGain(float4 p:SV_Position) {
     float owned=0,residualEnergy=0;
     const float3 ownNormal=-fit.surface.xyz; // that one points away from the eye
     const bool checked=neutral && lightKnown() && trueSunColour.w>0 && any(ownNormal!=0) && ref*zFar<lightEnds();
-#ifdef ROW_GAIN
+#ifdef COOPERATIVE_GAIN
+    float3 rawColumn=0,litColumn=0;
+    bool accepted=false;
+    int previousRow=-1;
+    [loop] for(int lineIndex=0;lineIndex<8;lineIndex++) {
+        float2 offset=(float2(column,lineIndex)+.5)*.125;
+        int2 at=int2((floor(p.xy)+offset)*sourceSize/grid);
+        [branch] if(at.y!=previousRow) {
+            float depth=sourceDepth.Load(int3(at,0));
+            float3 r,src,raw;int2 dst;
+            accepted=gainHit(at,depth,mixedTexel(at),ref,r,dst,src,raw);
+            if(accepted) {
+                litColumn=linearColor(src);
+                [branch] if(lightKnown()) {
+                    float3 shown=trueSeen.Load(int3(at,0)).rgb;
+                    raw=underLight(raw,shown,gameDistance(at,depth));
+                }
+            }
+            rawColumn=raw;
+            previousRow=at.y;
+        }
+        uint slot=column*32+cell;
+        gainLit[slot]=float4(litColumn,accepted?1:0);
+        gainRaw[slot]=rawColumn;
+        gainLog[slot]=clamp(log2((litColumn+.006)/(max(rawColumn,0)+.006)),-2.7,3.5);
+        GroupMemoryBarrierWithGroupSync();
+        [branch] if(column==0) {
+            [unroll] for(uint col=0;col<8;col++) {
+                uint index=col*32+cell;
+                if(!gainLit[index].a)continue;
+                float3 raw=gainRaw[index],lit=gainLit[index].rgb;
+                exposure+=gainLog[index];
+                meanRaw+=raw; meanScene+=lit;
+                rawEnergy+=dot(raw,raw);
+                sceneEnergy+=dot(lit,lit);
+                crossEnergy+=dot(raw,lit);
+                count+=1;
+            }
+        }
+        GroupMemoryBarrierWithGroupSync();
+    }
+    if(column || !ref)return fit;
+#elif defined(ROW_GAIN)
     // A repeated row in this neutral cell uses identical source positions,
     // receiver depth and inputs. Reuse the hits, including underLight.
     // Keep the reductions in the original order. Pre-summing the row or
@@ -2894,6 +2959,20 @@ R"hlsl(
     }
     return fit;
 }
+#ifdef COOPERATIVE_GAIN
+RWTexture2D<float4> measuredGain:register(u0);
+RWTexture2D<float4> measuredAmbient:register(u1);
+RWTexture2D<float4> measuredSurface:register(u2);
+[numthreads(32,8,1)]
+void measureColumns(uint3 group:SV_GroupID,uint3 lane:SV_GroupThreadID) {
+    uint2 at=uint2(32*group.x+lane.x,group.y);
+    LightingFit fit=cellGain(float4(at+.5,0,1),lane.x,lane.y);
+    if(lane.y || at.x>=fieldSize().x)return;
+    measuredGain[at]=fit.gain;
+    measuredAmbient[at]=fit.ambient;
+    measuredSurface[at]=fit.surface;
+}
+#endif
 float2 depthSlope(int2 pixel,float d) {
     float2 stepUV=(tangents.yw-tangents.xz)/targetSize;
     return float2(planeSlope(pixel,int2(1,0),d,stepUV.x),
@@ -4261,12 +4340,18 @@ public:
         if(!std::strncmp(name,"surface",7))
             return baked::surfaceTrial(name,target);
 #endif
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
+        if(!std::strcmp(name,"measureColumns"))
+            return baked::columnTrial(name,target);
+#endif
         return baked::lighting(name,target);
 #else
         ComPtr<ID3DBlob> code,err;
         const D3D_SHADER_MACRO opaque[]={{"BEFORE_REFRACTION","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO batched[]={{"BATCHED_GAIN","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO rows[]={{"BATCHED_GAIN","1"},{"ROW_GAIN","1"},{nullptr,nullptr}};
+        const D3D_SHADER_MACRO columns[]={{"BATCHED_GAIN","1"},{"COOPERATIVE_GAIN","1"},{nullptr,nullptr}};
+        const bool perColumn=std::strcmp(name,"measureColumns")==0;
         const bool perRow=std::strcmp(name,"measureRowGain")==0;
         const bool neutral=perRow || std::strcmp(name,"measureNeutralGain")==0;
         const D3D_SHADER_MACRO leading[]={{"BEFORE_REFRACTION","1"},{"LIGHT_FIRST","1"},{nullptr,nullptr}};
@@ -4291,7 +4376,7 @@ public:
             if(FAILED(built))throw std::runtime_error(err?static_cast<const char*>(err->GetBufferPointer()):"Surface lighting");
             return code;
         }
-        const HRESULT hr=D3DCompile(ordinarySource(),std::strlen(ordinarySource()),"LitStereo",scatterFx || resolveFx?effect:perRow?rows:neutral?batched:half?halves:generalHalf?generalHalves:first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
+        const HRESULT hr=D3DCompile(ordinarySource(),std::strlen(ordinarySource()),"LitStereo",scatterFx || resolveFx?effect:perColumn?columns:perRow?rows:neutral?batched:half?halves:generalHalf?generalHalves:first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
                                    scatterFx?"scatter":resolveFx?"resolveCoverage":neutral?"measureGain":before || generalFirst || half || generalHalf?"ps":name,target,
                                    D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&err);
         if(FAILED(hr)) throw std::runtime_error(err?static_cast<const char*>(err->GetBufferPointer()):
@@ -4585,15 +4670,40 @@ public:
         ComPtr<ID3D11Texture2D> tiles,ambient,receiver;
         ComPtr<ID3D11RenderTargetView> ambientTarget,receiverTarget;
         ComPtr<ID3D11ShaderResourceView> ambientView,receiverView;
-        if(FAILED(device_->CreateTexture2D(&d,nullptr,&tiles)) ||
-           FAILED(device_->CreateShaderResourceView(tiles.Get(),nullptr,&view)) ||
-           FAILED(device_->CreateRenderTargetView(tiles.Get(),nullptr,&target)) ||
-           FAILED(device_->CreateTexture2D(&d,nullptr,&ambient)) ||
-           FAILED(device_->CreateShaderResourceView(ambient.Get(),nullptr,&ambientView)) ||
-           FAILED(device_->CreateRenderTargetView(ambient.Get(),nullptr,&ambientTarget)) ||
-           FAILED(device_->CreateTexture2D(&d,nullptr,&receiver)) ||
-           FAILED(device_->CreateShaderResourceView(receiver.Get(),nullptr,&receiverView)) ||
-           FAILED(device_->CreateRenderTargetView(receiver.Get(),nullptr,&receiverTarget))) return false;
+        const auto makeField=[&](auto& image,auto& read,auto& draw) {
+            return SUCCEEDED(device_->CreateTexture2D(&d,nullptr,&image)) &&
+                   SUCCEEDED(device_->CreateShaderResourceView(image.Get(),nullptr,&read)) &&
+                   SUCCEEDED(device_->CreateRenderTargetView(image.Get(),nullptr,&draw));
+        };
+        const auto makeFields=[&] {
+            return makeField(tiles,view,target) &&
+                   makeField(ambient,ambientView,ambientTarget) &&
+                   makeField(receiver,receiverView,receiverTarget);
+        };
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
+        // Try writable views on the same three fields. The ordinary pixel
+        // draw can still use them. Never mix output views across resizes.
+        ComPtr<ID3D11UnorderedAccessView> writes[3];
+        bool made=false;
+        if(columnGain_) {
+            d.BindFlags|=D3D11_BIND_UNORDERED_ACCESS;
+            made=makeFields();
+            d.BindFlags&=~D3D11_BIND_UNORDERED_ACCESS;
+            if(!made) {
+                tiles.Reset();view.Reset();target.Reset();
+                ambient.Reset();ambientView.Reset();ambientTarget.Reset();
+                receiver.Reset();receiverView.Reset();receiverTarget.Reset();
+            }
+            if(made && (FAILED(device_->CreateUnorderedAccessView(tiles.Get(),nullptr,&writes[0])) ||
+                        FAILED(device_->CreateUnorderedAccessView(ambient.Get(),nullptr,&writes[1])) ||
+                        FAILED(device_->CreateUnorderedAccessView(receiver.Get(),nullptr,&writes[2]))))
+                for(auto& output:writes)output.Reset();
+        }
+        if(!made && !makeFields())return false;
+        for(unsigned i=0;i<3;++i)columnWrites_[i]=std::move(writes[i]);
+#else
+        if(!makeFields())return false;
+#endif
         materialCopy_=std::move(texture);materialSRV_=std::move(material);
         materialRT_=std::move(materialTarget);reference_={};neutralPair_={};
         gainRT_=std::move(target);gainSRV_=std::move(view);
@@ -4605,14 +4715,28 @@ public:
     bool measured(const Sample& frame) const {
         return reference_.matches(frame);
     }
-    void measure(ID3D11DeviceContext* ctx,UINT neutralSourceHeight=0) {
+    void measure(ID3D11DeviceContext* ctx,UINT neutralSourceHeight=0
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
+                 ,const columns::Dispatch* work=nullptr
+#endif
+                 ) {
+#ifdef GW2VR_MOTION_AUDIT
+        if(neutralSourceHeight && work && columns::selected()) {
+            ++columns::requested;
+            if(work->valid()) {
+                work->issue(ctx);
+                ++columns::issued;
+                return;
+            }
+        }
+#endif
         ID3D11RenderTargetView* targets[]={gainRT_.Get(),ambientRT_.Get(),receiverRT_.Get()};
         ctx->OMSetRenderTargets(3,targets,nullptr);
         const bool rows=rowGainPS_ && reuseGainRows(neutralSourceHeight,materialHeight_) && switches::gainRows.on();
         const bool batched=neutralSourceHeight && neutralGainPS_ && switches::batchedGain.on();
         ctx->PSSetShader(rows?rowGainPS_.Get():batched?neutralGainPS_.Get():gainPS_.Get(),nullptr,0);
 #ifdef GW2VR_TEST_GAIN_COST
-        audit::probeGain(ctx,ordinarySource(),gainPS_.Get(),rowGainPS_.Get());
+        audit::probeGain(ctx,ordinarySource(),gainPS_.Get(),rowGainPS_.Get(),work);
 #endif
         ctx->Draw(3,0);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
@@ -5338,7 +5462,23 @@ public:
         ctx->PSSetShaderResources(0,3,input);
         ctx->PSSetShaderResources(10,1,materialSRV_.GetAddressOf());
         ctx->PSSetShaderResources(47,1,&mixed);
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
+        // Only this projection has the neutral geometry and the 64-ray
+        // sampling grid. Per-eye fallback measurements have 16 rays.
+        columns::Dispatch work{
+            columnGain_.Get(),(w+tileSize-1)/tileSize,(h+tileSize-1)/tileSize,
+            {columnWrites_[0].Get(),columnWrites_[1].Get(),columnWrites_[2].Get()},
+            constants_.Get(),lamps?true_.constants.Get():nullptr,
+            {input[0],input[1],input[2]},materialSRV_.Get(),
+            {lamps?true_.lampView.Get():nullptr,lamps?true_.cellView.Get():nullptr,
+             lamps?true_.shadow.Get():nullptr,lamps?sample.light:nullptr,
+             lamps?true_.clearView.Get():nullptr,mixed,lamps?true_.patterns.Get():nullptr,
+             lamps?(sourceDirections?sample.normals:observed.normals):nullptr},
+            lamps && true_.patterns?linear_.Get():nullptr,lamps?true_.compare.Get():nullptr};
+        measure(ctx,info.height,&work);
+#else
         measure(ctx,info.height);
+#endif
         ctx->PSSetShaderResources(47,1,none);
         if(lamps) {
             bindTrueLight(ctx,false);
@@ -5489,6 +5629,13 @@ public:
             auto rows=compile("measureRowGain","ps_5_0");
             if(rows)device->CreatePixelShader(rows->GetBufferPointer(),rows->GetBufferSize(),nullptr,&rowGainPS_);
         } catch(...) {rowGainPS_.Reset();}
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
+        columnGain_.Reset();
+        try {
+            auto code=compile("measureColumns","cs_5_0");
+            if(code)device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&columnGain_);
+        } catch(...) {columnGain_.Reset();}
+#endif
         auto response=compile("finishEye","ps_5_0");
         check(device->CreatePixelShader(response->GetBufferPointer(),response->GetBufferSize(),nullptr,&responsePS_),"Eye display response");
         auto point=compile("pointerVS","vs_5_0"),ink=compile("pointerPS","ps_5_0");

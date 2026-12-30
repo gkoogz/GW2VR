@@ -130,6 +130,9 @@ int main(int argc,char** argv) try {
     out<<"#ifdef GW2VR_TEST_EFFECT_ROUTE\n";
     pass("effectTrial",vr::LitStereo::compile,{{"ps_5_0",{"effectResolve"}}});
     out<<"#endif\n";
+    out<<"#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)\n";
+    pass("columnTrial",vr::LitStereo::compile,{{"cs_5_0",{"measureColumns"}}});
+    out<<"#endif\n";
     out<<"#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_SPARSE_LIGHT) || defined(GW2VR_TEST_DENSE_LIGHT)\n";
     pass("surfaceTrial",vr::LitStereo::compile,{{"ps_5_0",{
         "surfaceFirst","surfaceRest","surfaceOpaqueFirst","surfaceOpaqueRest"}}});

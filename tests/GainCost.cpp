@@ -2,10 +2,12 @@
 // GainCost --gpu [--plain] 12 0 7      or    GainCost --warp [--plain] 1 0
 // GainCost --compile checks the baked programs without creating a device.
 // Add --focus to time only the baked general and scheduled shaders.
-// Only the three half-float outputs and only this PS draw are compared.
+// Add --columns for the baked compute variant and completion-fenced timings.
+// Only the three half-float outputs of the neutral stage are compared.
 // Replays use recorded buffers; they do not time neutral geometry or a pair.
 #include <d3d11.h>
-namespace vr::audit {void probeGain(ID3D11DeviceContext*,const char*,ID3D11PixelShader*,ID3D11PixelShader*);}
+#include "GainColumns.h"
+namespace vr::audit {void probeGain(ID3D11DeviceContext*,const char*,ID3D11PixelShader*,ID3D11PixelShader*,const columns::Dispatch*);}
 #define GW2VR_TEST_GAIN_COST
 #define GW2VR_TEST_MIRROR_INPUTS
 #define GW2VR_TEST_SPARSE_LIGHT // read-only access to the source for compilation checks
@@ -14,6 +16,7 @@ namespace vr::audit {void probeGain(ID3D11DeviceContext*,const char*,ID3D11Pixel
 #include "../tools/ShaderCache.h"
 #include <algorithm>
 #include <array>
+#include <chrono>
 #include <cstdio>
 #include <filesystem>
 #include <fstream>
@@ -28,10 +31,10 @@ using Microsoft::WRL::ComPtr;
 void require(bool test,const char* why) {if(!test)throw std::runtime_error(why);}
 
 constexpr const char* names[]{"general","batch4","rows","source","source4","sourceRows"};
-constexpr size_t arms=std::size(names);
+constexpr size_t arms=std::size(names)+1;
 struct Program {const char* label;ComPtr<ID3D11PixelShader> ps;};
 using Programs=std::vector<Program>;
-Programs compile(ID3D11Device* device,bool focus) {
+Programs compile(ID3D11Device* device,bool focus,bool cooperative) {
     static_assert(!LitStereo::reuseGainRows(0,3036));
     static_assert(!LitStereo::reuseGainRows(1440,2699));
     static_assert(LitStereo::reuseGainRows(1440,2700));
@@ -39,7 +42,7 @@ Programs compile(ID3D11Device* device,bool focus) {
     require(LiveSwitch::set("batched-gain",false),"Missing gain path selector");
     require(switches::gainRows.on(),"Missing production row selector");
     Programs shaders;
-    for(size_t k=0;k<(focus?3u:arms);++k) {
+    for(size_t k=0;k<(focus?3u:std::size(names));++k) {
         ComPtr<ID3DBlob> code,error;
         if(k<3)code=baked::lighting(k==2?"measureRowGain":k==1?"measureNeutralGain":"measureGain","ps_5_0");
         else {
@@ -61,16 +64,27 @@ Programs compile(ID3D11Device* device,bool focus) {
         shaders.push_back({names[k],{}});
         if(device)check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shaders.back().ps),"gain PS");
     }
+    if(cooperative) {
+        const auto code=baked::columnTrial("measureColumns","cs_5_0");
+        ComPtr<ID3D11ShaderReflection> info;
+        check(D3DReflect(code->GetBufferPointer(),code->GetBufferSize(),IID_PPV_ARGS(&info)),"column reflection");
+        UINT cols{},rows{},slices{};
+        info->GetThreadGroupSize(&cols,&rows,&slices);
+        require(cols==32 && rows==8 && slices==1,"wrong neutral thread group");
+        shaders.push_back({"columns",{}});
+    }
     return shaders;
 }
 
 // Probe the actual bound pixel program, render targets, viewport, scene
-// inputs, shadows, light masks and calibrated haze. Change only PS and OM.
+// inputs, shadows, light masks and calibrated haze. Use the same three
+// textures for all programs, including the optional compute dispatch.
 struct Pilot {
     ID3D11Device* dev;
     ID3D11DeviceContext* ctx;
     Programs shaders;
     ComPtr<ID3D11PixelShader> selected;
+    const columns::Dispatch* work{};
     unsigned rounds;
     bool hardware,incident,called{},failed{};
     unsigned pose{},receiver{};
@@ -124,6 +138,11 @@ struct Pilot {
             require(rt[i]!=nullptr,"missing gain attachment");
             ComPtr<ID3D11Resource> r;
             rt[i]->GetResource(&r);
+            if(work) {
+                ComPtr<ID3D11Resource> out;
+                work->outputs[i]->GetResource(&out);
+                require(out.Get()==r.Get(),"cooperative output does not match pixel target");
+            }
             check(r.As(&source[i]),"gain attachment texture");
             D3D11_TEXTURE2D_DESC d{};source[i]->GetDesc(&d);
             if(i==0){width=d.Width;height=d.Height;}
@@ -135,6 +154,12 @@ struct Pilot {
         }
     }
     void draw(size_t k) {
+        if(!shaders[k].ps) {
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+            work->issue(ctx);
+            ctx->OMSetRenderTargets(3,targets,nullptr);
+            return;
+        }
         ctx->PSSetShader(shaders[k].ps.Get(),nullptr,0);
         ctx->Draw(3,0);
     }
@@ -168,6 +193,41 @@ struct Pilot {
             Sleep(1);
         }
     }
+    using Timings=std::array<std::vector<double>,arms>;
+    // Alternating PS and CS with adjacent timestamp queries reported
+    // sub-microsecond dispatches followed by slow unrelated draws on one
+    // driver. Force consumption of all outputs and drain each group here.
+    // These are wall times per job including amortized handoff cost.
+    void isolated(Timings& times) {
+        Query fence;
+        D3D11_QUERY_DESC d{D3D11_QUERY_EVENT,0};
+        check(dev->CreateQuery(&d,&fence),"gain completion");
+        const auto complete=[&] {
+            const D3D11_BOX texel{0,0,0,1,1,1};
+            for(int i=0;i<3;++i)
+                ctx->CopySubresourceRegion(stage[i].Get(),0,0,0,0,source[i].Get(),0,&texel);
+            ctx->End(fence.Get());
+            ctx->Flush();
+            const auto until=GetTickCount64()+5000;
+            BOOL done=FALSE;
+            while(!done) {
+                const HRESULT rc=ctx->GetData(fence.Get(),&done,sizeof done,D3D11_ASYNC_GETDATA_DONOTFLUSH);
+                require(SUCCEEDED(rc) && GetTickCount64()<until,"gain completion timed out");
+                if(!done)SwitchToThread();
+            }
+        };
+        const auto used=shaders.size();
+        for(int n=0;n<2;++n)for(size_t k=0;k<used;++k) {draw(k);complete();}
+        using Clock=std::chrono::steady_clock;
+        constexpr unsigned samples=5;
+        for(unsigned r=0;r<rounds;++r)for(size_t i=0;i<used;++i) {
+            const size_t k=(((r&1)?used-1-i:i)+r/2)%used;
+            const auto before=Clock::now();
+            for(unsigned j=0;j<samples;++j)draw(k);
+            complete();
+            times[k].push_back(std::chrono::duration<double,std::micro>(Clock::now()-before).count()/samples);
+        }
+    }
     void run() {
         require(!called,"unexpected second gain draw");called=true;
         inspect();
@@ -188,8 +248,9 @@ struct Pilot {
                 failed=true;
             }
         }
-        std::array<std::vector<double>,arms> times;
-        if(hardware) {
+        Timings times;
+        if(hardware && work)isolated(times);
+        else if(hardware) {
             Query interval,stamp[arms+1];
             D3D11_QUERY_DESC d{D3D11_QUERY_TIMESTAMP_DISJOINT,0};
             check(dev->CreateQuery(&d,&interval),"gain disjoint query");
@@ -370,20 +431,25 @@ void replay(Pilot& trial,bool fixture=false) {
 }
 } // namespace
 void vr::audit::probeGain(ID3D11DeviceContext* ctx,const char* source,
-                          ID3D11PixelShader* general,ID3D11PixelShader* rows) {
+                          ID3D11PixelShader* general,ID3D11PixelShader* rows,const columns::Dispatch* work) {
     require(current && current->ctx==ctx && !std::strcmp(source,LitStereo::sparseShaderSource()),"unexpected gain hook");
     require(general && rows && general!=rows,"missing program on the renderer");
     current->shaders[0].ps=general;
     current->shaders[2].ps=rows;
+    if(!current->shaders.back().ps) {
+        require(work && work->valid(),"missing cooperative dispatch");
+        current->work=work;
+    }
     current->run();
 }
 int main(int argc,char** argv) try {
     int start=1;
-    bool hardware=false,warp=false,compileOnly=false,plain=false,focus=false;
+    bool hardware=false,warp=false,compileOnly=false,plain=false,focus=false,cooperative=false;
     unsigned receiver{};
     for(;start<argc;++start) {
         const auto arg=argv[start];
         if(!std::strcmp(arg,"--focus"))focus=true;
+        else if(!std::strcmp(arg,"--columns"))cooperative=true;
         else if(!std::strcmp(arg,"--receiver") && start+1<argc) {
             receiver=std::stoul(argv[++start]);
             require(receiver>=256 && receiver<=4096,"invalid receiver size");
@@ -396,15 +462,15 @@ int main(int argc,char** argv) try {
     }
     require(int(hardware)+int(warp)+int(compileOnly)==1 &&
             (compileOnly?(!plain && argc==start):argc>start+1),
-        "Usage: GainCost [--focus] (--compile | --gpu|--warp [--plain] [--receiver pixels] rounds pose [pose ...])");
-    if(compileOnly) {compile(nullptr,focus);return 0;}
+        "Usage: GainCost [--focus] [--columns] (--compile | --gpu|--warp [--plain] [--receiver pixels] rounds pose [pose ...])");
+    if(compileOnly) {compile(nullptr,focus,cooperative);return 0;}
     const auto rounds=std::stoul(argv[start]);
     require(rounds && rounds<=1000,"invalid number of rounds");
     ComPtr<ID3D11Device> dev;
     ComPtr<ID3D11DeviceContext> ctx;
     check(D3D11CreateDevice(nullptr,hardware?D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,nullptr,0,
         nullptr,0,D3D11_SDK_VERSION,&dev,nullptr,&ctx),"gain device");
-    const auto shaders=compile(dev.Get(),focus);
+    const auto shaders=compile(dev.Get(),focus,cooperative);
     std::puts("pose,variant,grid_w,grid_h,active,gain_words_changed,ambient_words_changed,surface_words_changed,rounds,median_us,p90_us");
     bool failed=false;
     for(int i=start+1;i<argc;++i) {

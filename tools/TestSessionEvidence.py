@@ -1,7 +1,7 @@
 import hashlib
 import unittest
 
-from SessionEvidence import actor_check, coverage, intake_check, isolate, schedule, source_sizes, starts
+from SessionEvidence import actor_check, column_check, coverage, intake_check, isolate, schedule, source_sizes, starts
 from IntakeTiming import keys
 
 WORLD = b"Game phase world, was loading. Tick age 0 ms, own link 1, world drawn 1, interface drawn 1, map 375, cursor 1.\n"
@@ -9,6 +9,25 @@ TAKE = b"2026-12-30 00:43:00.100 [INFO] Timing worker. Take 1, map 375, target 3
 
 
 class SessionEvidenceTest(unittest.TestCase):
+    def test_column_dispatches_are_observed(self):
+        base = dict(s=10, colEnabled=1, colRequested=4, colIssued=3)
+        end = dict(base, s=25.9, colRequested=10, colIssued=10)
+        result = column_check([base, end], ["columns-02"], 2)
+        self.assertEqual(result, dict(columnPolicy=True, columnRequests=6, columnDispatches=7))
+        self.assertEqual(column_check([dict(s=10)], [], 1), {})
+        control = dict(base, colEnabled=0, colRequested=0, colIssued=0)
+        self.assertFalse(column_check([control], [], 1)["columnPolicy"])
+        for rows, markers in (
+                ([base, end], []),
+                ([dict(base, colEnabled=0)], []),
+                ([base, dict(end, colIssued=11)], ["columns-02"]),
+                ([base, dict(end, colIssued=0)], ["columns-02"]),
+                ([base, dict(end, colIssued=3)], ["columns-02"]),
+                ([base, dict(end, s=26)], ["columns-02"]),
+                ([base, dict(s=25)], ["columns-02"])):
+            with self.assertRaises(ValueError):
+                column_check(rows, markers, 2)
+
     def test_marker_retries_do_not_infer_displayed_scenes(self):
         base = dict({k: 0 for k in keys}, s=10, source=1, scene=1, inExtra=77)
         last = dict(base, s=25.98, source=3, scene=3, inMarker=1, inPossible=1, inPosts=2)

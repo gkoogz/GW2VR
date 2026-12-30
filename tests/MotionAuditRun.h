@@ -67,6 +67,7 @@
 #include "PairRoom.h"
 #include "ActorDelta.h"
 #include "SurfaceLight.h"
+#include "GainColumns.h"
 #ifdef GW2VR_TEST_LOCAL_BASE
 #include "AnimationFrame.h"
 #endif
@@ -105,6 +106,7 @@ inline void close() noexcept {
     jointSamples=0;
     residentJoints=false;restoredJoints=0;
     surface_light::arm(false);
+    columns::arm(false);
     shorterFloor=false;
     twinMode=Twin::Off;
     intake.arm(false,false);
@@ -236,6 +238,7 @@ inline bool begin() noexcept {
     legacyMix=marker("oldmix");
     legacyUpload=marker("oldupload");
     surface_light::arm(marker("surfacelight"));
+    columns::arm(marker("columns"));
 #ifdef GW2VR_TEST_LOCAL_BASE
     const bool local=marker("localbase"),source=marker("sourcebase");
     if(local && source) {close();return false;}
@@ -427,6 +430,7 @@ inline bool begin() noexcept {
     std::fputs(" psOffered psRepeated psSaved psSkipped psPacked",stream);
 #endif
     std::fputs(" dlGeneral dlOpaque dlStockGeneral dlStockOpaque",stream);
+    std::fputs(" colEnabled colRequested colIssued",stream);
     std::fputs(" srSurplus srPhase srOpen srOffered srStarts srHigh\n",stream);
     return true;
 }
@@ -570,6 +574,10 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
 #endif
     std::fprintf(stream," %u %u %u %u",surface_light::hits[0].load(),surface_light::hits[1].load(),
                  surface_light::ordinary[0].load(),surface_light::ordinary[1].load());
+    // Read completions before offers. An in-progress dispatch may span
+    // a display sample, but a completed job always had an offer.
+    const auto sentColumns=columns::issued.load();
+    std::fprintf(stream," %u %u %u",unsigned(columns::selected()),columns::requested.load(),sentColumns);
     std::fprintf(stream," %u %u %u %u %u %u\n",unsigned(surplus.load()),unsigned(phaseCapture.load()),
                  supplyOpen.load(),supplyEarly.load(),phaseStarts.load(),unsigned(highSupply.load()));
 }
