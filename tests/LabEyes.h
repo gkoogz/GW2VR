@@ -31,6 +31,10 @@
 #include "MotionLayers.h"
 #include "PrepareAhead.h"
 #endif
+#ifdef GW2VR_TEST_SCENE_JOB
+#include "ScenePromise.h"
+#include "SceneReference.h"
+#endif
 #ifdef GW2VR_EYE_AUDIT
 #include "EyeAudit.h"
 #endif
@@ -240,7 +244,12 @@ class Eyes {
     // Only one build can be pending. Keep verified, device-independent
     // material links through scene retirement and map transitions.
     std::shared_ptr<MaterialLinkCache> programs_=std::make_shared<MaterialLinkCache>();
+#ifdef GW2VR_TEST_SCENE_JOB
+    audit::ScenePromise<NativeStereo> pending_;
+    audit::SceneReference neutralJob_;
+#else
     std::future<std::unique_ptr<NativeStereo>> pending_;
+#endif
     struct BuildScene {
         Microsoft::WRL::ComPtr<ID3D11Device> dev;
         ClipSource clip;
@@ -445,6 +454,9 @@ class Eyes {
         auto batch=takeBatch();
         if(!batch) return;
         importedThisFrame_=true;
+#ifdef GW2VR_TEST_SCENE_JOB
+        neutralJob_.cancel();
+#endif
         building_=batch->sequence;
         const auto received=receivedAt_=monotonicMs();
         lastImport_.evidence=batch->evidence;
@@ -804,6 +816,9 @@ public:
         sibling_.retire();
 #endif
         solid_.Reset();solidView_.Reset();clear_=false;
+#ifdef GW2VR_TEST_SCENE_JOB
+        neutralJob_={};
+#endif
         live_.reset();spare_.reset();lighting_={};nextLight_={};lit_={};parity_={};scenes_={};imports_={};fxImports_={};markImports_={};
         for(auto& picture:own_) picture={};
         for(auto& reader:blocks_) reader={};
@@ -857,6 +872,21 @@ public:
     bool packetReady() const {
         return pending_.valid() && pending_.wait_for(std::chrono::seconds(0))==std::future_status::ready;
     }
+#ifdef GW2VR_TEST_SCENE_JOB
+    bool tryReference(ID3D11Device* device,ID3D11DeviceContext* ctx,unsigned w,unsigned h,DXGI_FORMAT format) {
+        if(displays || !live_ || !show || failed || discard || panorama || !continuous || !rememberTurns ||
+           !followAvatar || liveFront || menuActive_ || refreshing_ || shading.load()!=solidSurfaces ||
+           basicGeometry || building_<=mapThrough.load() || !packetReady() || !neutralJob_.claim(building_))
+            return false;
+        auto* subject=pending_.peek();
+        if(!subject || !subject->count() || !nextLight_.surfaceColor || !nextLight_.opaqueColor ||
+           !nextLight_.depth || !subject->encodedOutput())return false;
+        const bool normals=subject->lamps() && subject->primaryLight() && !subject->normals() &&
+                           switches::lightRest.on();
+        return neutralJob_.render(device,ctx,*subject,nextLight_.info,building_,w,h,format,
+                                  offCameraLight.load(),normals);
+    }
+#endif
     // Only the separate world worker, in place of one idle poll. While
     // this slot is occupied we cannot start another packet anyway.
     bool waitForBuilder(double remainingMs) const {
@@ -879,6 +909,9 @@ public:
         for(auto& slots:actorHeld_) slots.reset();
 #endif
         presentation_.begin();
+#ifdef GW2VR_TEST_SCENE_JOB
+        if(!displays && audit::earlyReference.mode && audit::earlyReference.mode!=2)neutralJob_.retire(ctx);
+#endif
         panWindow_={};
 #ifdef GW2VR_MOTION_AUDIT
         panGate_=audit::motion::PanGate::NoWorld;
@@ -1528,11 +1561,27 @@ public:
             const bool ready=lit_.measureReference(ctx,rt,w,h,lighting_,[&](auto* reference,const Eye& camera) {
                 captured=true;
                 ID3D11ShaderResourceView* normals=nullptr;
+#ifdef GW2VR_TEST_SCENE_JOB
+                if(!displays && lighting_.separated && audit::earlyReference.mode==4 && neutralJob_.claim(sequence_)) {
+                    D3D11_RENDER_TARGET_VIEW_DESC desc{};reference->GetDesc(&desc);
+                    ComPtr<ID3D11Device> dev;ctx->GetDevice(&dev);
+                    neutralJob_.render(dev.Get(),ctx,*live_,lighting_.info,sequence_,w,h,desc.Format,stableLight_.value(),
+                                       shine.lamps && shine.light && !shine.normals && switches::lightRest.on());
+                }
+                if(!displays && lighting_.separated && audit::earlyReference.mode &&
+                   neutralJob_.match(ctx,*live_,lighting_.info,sequence_,reference,w,h,stableLight_.value(),
+                                    shine.lamps && shine.light && !shine.normals && switches::lightRest.on()))
+                    return LitStereo::ReferenceBuffers(neutralJob_.depth(),neutralJob_.normals());
+#endif
                 auto* sourceDepth=live_->drawReference(ctx,reference,w,h,camera,&stableLight_,
                     // A live light includes its pixel-aligned direction.
                     // Avoid replaying a second, differently sampled normal
                     // pass for the neutral camera. Keep it for older input.
                     shine.lamps && shine.light && !shine.normals && switches::lightRest.on()?&normals:nullptr);
+#ifdef GW2VR_TEST_SCENE_JOB
+                if(!displays && audit::earlyReference.mode && audit::earlyReference.mode!=2)
+                    neutralJob_.verify(ctx,reference,sourceDepth,normals);
+#endif
 #ifdef GW2VR_TEST_SHADE_POOL
                 const auto& work=live_->submission();
                 audit::shadeStats.saves+=work.eyeCopiesSaved;

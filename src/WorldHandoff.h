@@ -13,6 +13,7 @@ class WorldHandoff {
     double sent_{}, prediction_{};
     float period_{};
     unsigned good_{};
+    unsigned cooldown_{};
 
     void publish(uint64_t generation) noexcept {
         if(permit_.load(std::memory_order_relaxed)!=generation)
@@ -26,6 +27,15 @@ public:
     static constexpr bool boundary(unsigned part) noexcept {
         // Neutral replay, opaque surfaces, lighting, end of eye.
         return !known(part) || part==2 || part==9 || part==13 || part==21;
+    }
+    // The thread polls just before xrWaitFrame. Its last submission is
+    // normally still running. A second outstanding use of a display image
+    // means that even the refresh before it has not finished. Make room
+    // immediately without waiting for a slow EndFrame to confirm trouble.
+    void outstanding(uint64_t frames,bool missing) noexcept {
+        if(!missing && frames<2)return;
+        publish(0);
+        cooldown_=4;
     }
 
     // One writer, after xrEndFrame. The host and XR clocks are different.
@@ -41,7 +51,8 @@ public:
         else if(good_<warmup)++good_;
         epoch_=valid?generation:0;
         sent_=now;prediction_=predicted;period_=ms;
-        publish(good_==warmup?epoch_:0);
+        publish(!cooldown_ && good_==warmup?epoch_:0);
+        if(cooldown_ && paced)--cooldown_;
     }
     bool allowed(uint64_t generation) const noexcept {
         return generation && permit_.load(std::memory_order_relaxed)==generation;

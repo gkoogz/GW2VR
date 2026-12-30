@@ -388,6 +388,9 @@ if(BUILD_TESTING)
     add_executable(WorldSplitTests tests/WorldSplitTests.cpp)
     target_compile_options(WorldSplitTests PRIVATE /W4)
     add_test(NAME WorldSplit COMMAND WorldSplitTests)
+    add_executable(ScenePromiseTests tests/ScenePromiseTests.cpp)
+    target_compile_options(ScenePromiseTests PRIVATE /W4)
+    add_test(NAME ScenePromise COMMAND ScenePromiseTests)
     add_executable(InputBatchTests tests/InputBatchTests.cpp)
     target_compile_options(InputBatchTests PRIVATE /W4)
     add_test(NAME InputBatch COMMAND InputBatchTests)
@@ -1151,6 +1154,7 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_CONSTANT_STORAGE)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_MATERIAL_TIMING GW2VR_TEST_INPUT_BATCH GW2VR_TEST_WORLD_SPLIT)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_LAYOUT_SHARE GW2VR_TEST_PAIR_TIMELINE)
+    target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_SCENE_JOB)
     target_include_directories(GW2VRMotionHost PRIVATE ${lab_INCLUDE_DIRECTORIES} ${openxr_SOURCE_DIR}/include)
     target_compile_definitions(GW2VRMotionHost PRIVATE ${lab_COMPILE_DEFINITIONS} GW2VR_STANDALONE
         GW2VR_PLAYER_RELEASE GW2VR_MOTION_AUDIT GW2VR_TEST_LOCAL_BASE GW2VR_TEST_BLOCK_DELTA GW2VR_TEST_INDEX_PAGES

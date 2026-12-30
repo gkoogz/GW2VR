@@ -133,6 +133,16 @@ int main() {
     for(unsigned i=0;i<Gate::warmup;++i)push();
     CHECK(!display.allowed(71));
     push();CHECK(display.allowed(71) && !display.allowed(70));
+    display.outstanding(1,false);
+    CHECK(display.allowed(71));
+    commands.begin(display,ease,71,true);
+    CHECK(!commands.handoff(5));
+    display.outstanding(2,false);
+    CHECK(!display.allowed(71) && commands.handoff(5));
+    for(unsigned i=0;i<4;++i){push();CHECK(!display.allowed(71));}
+    push();CHECK(display.allowed(71) && commands.handoff(5));
+    display.outstanding(0,true);
+    CHECK(!display.allowed(71) && stable());
     commands.begin(display,ease,71,false);
     CHECK(commands.handoff(8));
     commands.begin(display,ease,71,true);

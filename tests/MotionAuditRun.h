@@ -27,6 +27,9 @@
 #ifdef GW2VR_TEST_WORLD_SPLIT
 #include "WorldSplit.h"
 #endif
+#ifdef GW2VR_TEST_SCENE_JOB
+#include "ReferenceCounts.h"
+#endif
 #ifdef GW2VR_TEST_INPUT_BATCH
 #include "InputBatch.h"
 #endif
@@ -116,6 +119,9 @@ inline void close() noexcept {
 #endif
 #ifdef GW2VR_TEST_WORLD_SPLIT
     worldSplit.arm(false);
+#endif
+#ifdef GW2VR_TEST_SCENE_JOB
+    earlyReference.arm(0);
 #endif
 #ifdef GW2VR_TEST_INPUT_BATCH
     inputBatch.arm(false);
@@ -226,6 +232,10 @@ inline bool begin() noexcept {
     worldSplit.arm(marker("splitguard") ? 6u : marker("splitlarge") ? 5u : marker("slotstage") ? 4u : marker("slotpair") ? 3u :
                    marker("spliteye") ? 2u : marker("splitstage") ? 1u : 0u,
                    marker("crossa") ? 1u : marker("crossb") ? 2u : 0u);
+#endif
+#ifdef GW2VR_TEST_SCENE_JOB
+    earlyReference.arm(marker("provenow") ? 4u : marker("provesurface") ? 3u :
+                       marker("provefirst") ? 1u : marker("scenefirst") ? 2u : 0u);
 #endif
 #ifdef GW2VR_TEST_INPUT_BATCH
     inputBatch.arm(marker("inputbatch"));
@@ -347,6 +357,9 @@ inline bool begin() noexcept {
 #endif
 #ifdef GW2VR_TEST_WORLD_SPLIT
     worldSplit.header(stream);
+#endif
+#ifdef GW2VR_TEST_SCENE_JOB
+    earlyReference.header(stream);
 #endif
 #ifdef GW2VR_TEST_INPUT_BATCH
     inputBatch.header(stream);
@@ -477,6 +490,9 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
 #endif
 #ifdef GW2VR_TEST_WORLD_SPLIT
     worldSplit.record(stream);
+#endif
+#ifdef GW2VR_TEST_SCENE_JOB
+    earlyReference.record(stream);
 #endif
 #ifdef GW2VR_TEST_INPUT_BATCH
     inputBatch.record(stream);

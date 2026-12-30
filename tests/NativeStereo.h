@@ -1947,6 +1947,19 @@ public:
     void enableSurfaces(bool valid,bool intervalOnly=false) {
         surfaceReady_=valid;intervalReady_=valid || intervalOnly;
     }
+#ifdef GW2VR_TEST_SCENE_JOB
+    bool referenceSurfaces() const noexcept {return surfaceReady_;}
+    // A source reference uses surfaceLight, which cannot be an interval.
+    // Predict only the permission to replay that class. Do not mark
+    // other effects ready or publish the prediction to either eye.
+    ID3D11ShaderResourceView* drawPending(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,
+                   UINT w,UINT h,const Eye& eye,NeutralLight* stable,ID3D11ShaderResourceView** directions,
+                   bool expected) {
+        struct Restore {bool& value;bool original;~Restore(){value=original;}} restore{surfaceReady_,surfaceReady_};
+        surfaceReady_=expected;
+        return drawReference(ctx,rt,w,h,eye,stable,directions);
+    }
+#endif
     bool encodedOutput() const noexcept {return displayEncoded_;}
     unsigned screenInputs() const {
         return (surfaceReady_?screenInputs_:0) | (intervalReady_?visibleInputs_:0);

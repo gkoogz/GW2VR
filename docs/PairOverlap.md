@@ -248,3 +248,27 @@ start. A fresh world pair and several desktop frames were issued in
 the meantime. Driver timestamps cannot attribute the delay to a single
 draw. Detecting a missed deadline after the fact leaves a chance to
 reduce this backlog sooner.
+
+### An outstanding display picture
+
+In run 51 the worker reverted to ordinary handoffs for four good display
+ticks after seeing a second pending display completion query. The query
+was already being polled before waiting for the next refresh. Scored
+takes 02–05 used the same sweep and alternating method. The two
+differences were +0.73 and −0.18 pairs/s. Overall delivery went from
+34.70 to 34.98 pairs/s, 28.94 to 29.41 scenes/s and 37.58 to 37.56
+game frames/s. Each arm had one long display gap. Scene age p95 fell
+from 139.76 to 138.02 ms, but pair gap p95 rose from 38.76 to 39.89 ms.
+251 trial pairs used the fallback, with 14.02 handoffs per pair on
+average. Only three of eight blocks matched the workload tolerances.
+
+For the trial gap in take 02 the most delayed display submission waited
+32.62 ms before 0.43 ms of GPU work. The world pair in that interval
+had finished CPU issue before the next display picture was even issued.
+Reacting after the second submission cannot change those queued commands.
+
+Using only calibrated samples inside the same scored intervals,
+from CPU issue of the first timestamp to the last GPU stamp, a repeat
+averaged 17.37 / 16.22 ms. A new scene averaged 25.99 / 25.82 ms. The
+display pass averaged 3.86 / 4.30 ms with p99 of 16.88 / 17.88 ms.
+Most of the lost time was before the first display GPU stamp.

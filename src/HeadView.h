@@ -92,6 +92,7 @@ public:
             if(ctx->GetData(done_[(finished_+1)%marks].Get(),&yes,sizeof yes,D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK)break;
             ++finished_;
         }
+        world.outstanding(marked_-finished_,unmarked_);
         for(size_t i=0;i<rests_.size();)
             if(finished_>=rests_[i].after) {
                 world.pairs.rested(unsigned(rests_[i].slot));

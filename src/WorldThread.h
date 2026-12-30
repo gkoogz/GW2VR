@@ -177,6 +177,7 @@ public:
         ease_=pressure;
         handoffs_.observe(generation,now,predicted,period,live && !pressure);
     }
+    void outstanding(uint64_t frames,bool missing) noexcept {handoffs_.outstanding(frames,missing);}
     // Stop early after a problem. ended() tells when nothing is held any more.
     void fail(const char* why) {
         {
@@ -659,6 +660,14 @@ private:
             }
             check(device->GetDeviceRemovedReason(),"World device");
             now=CameraTrack::now();
+#ifdef GW2VR_TEST_SCENE_JOB
+            // Only after a pair was sealed. Keep the incoming scene and
+            // its camera private until the usual adoption at the next draw.
+            if(audit::earlyReference.mode && audit::earlyReference.mode!=4 && flying>=0 && early && !lab::failed && drawn>=20 &&
+               audit::motion::fixedPixels && !commands.recenter && !commands.missing &&
+               eyes.tryReference(device.Get(),ctx.Get(),q.output.eye[0].width,q.output.eye[0].height,q.format))
+                continue;
+#endif
             if(turn==WorldPace::Turn::Builder && eyes.waitForBuilder(due-now))continue;
             // Check under the publisher's lock so a scene cannot arrive
             // between looking for it and going to sleep. Upload outside
