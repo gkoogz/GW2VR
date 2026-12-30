@@ -8,6 +8,7 @@
 #include "WheelZoom.h"
 #include "GeometryStart.h"
 #include "SceneryCadence.h"
+#include "CaptureDeadline.h"
 #include <utility>
 namespace vr::lab {
 // One producer, one queued capture at most. The display can build in parallel.
@@ -123,11 +124,18 @@ struct Control {
     ULONGLONG earliest{};
 #ifdef GW2VR_MOTION_AUDIT
     double nextSceneMs{};
+    CaptureDeadline sceneClock;
+    bool phasePermission{};
 #endif
     void nextScene(ULONGLONG now) noexcept {
         earliest=now+1000/std::max(1,refreshHz);
 #ifdef GW2VR_MOTION_AUDIT
-        nextSceneMs=monotonicMs()+1000./std::max(1,refreshHz);
+        const double at=monotonicMs();
+        nextSceneMs=at+1000./std::max(1,refreshHz);
+        if(phasePermission && refreshHz==walkingHz && walking() && audit::motion::phaseCapture) {
+            sceneClock.started(at);
+            ++audit::motion::phaseStarts;
+        } else sceneClock.clear();
 #endif
     }
     bool sceneDue(ULONGLONG now) const noexcept {
@@ -136,9 +144,12 @@ struct Control {
         // Change only the clock used to measure the 60 Hz limit, keeping
         // the ordinary approval from each capture lane and the import gate.
         if(earliest && nextSceneMs && refreshHz==walkingHz && walking()) {
-            const bool precise=monotonicMs()>=nextSceneMs;
+            const double at=monotonicMs();
+            const bool precise=at>=nextSceneMs;
             if(precise && !due)++audit::motion::timeGain;
             if(!precise && due)++audit::motion::timeHold;
+            if(phasePermission && sceneClock.active(at) && audit::motion::phaseCapture)
+                return sceneClock.due(at);
             if(audit::motion::fineClock)return precise;
         }
 #endif

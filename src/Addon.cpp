@@ -807,6 +807,8 @@ struct Addon {
 #ifdef GW2VR_MOTION_AUDIT
             allowed=allowed && !audit::motion::spaced.load();
             audit::motion::overlap=allowed;
+            labControl.phasePermission=allowed && display.head.world>=38;
+            if(!labControl.phasePermission)labControl.sceneClock.clear();
 #endif
             graphics->batch.allowAdjacent(allowed);
         }

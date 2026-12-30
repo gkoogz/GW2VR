@@ -66,6 +66,55 @@ public:
     }
 };
 
+// Only spend an unsampled interval when the game has been supplying
+// more scenes than this worker can render. Read frame serials from the
+// existing request so neither the game nor the display has to wait.
+// Discard one short window on a reset. No rate is inferred from a single
+// fast pair or a jump after a stall.
+class SourceRate {
+    uint64_t generation_{},source_{};
+    double last_{},first_{},changed_{};
+    float period_{};
+    unsigned pairs_{},posts_{};
+    bool plenty_{};
+public:
+    void reset() noexcept {*this={};}
+    bool ready(double now,uint64_t gen,float period) const noexcept {
+        return plenty_ && gen==generation_ && std::abs(period-period_)<=.05f &&
+            now>=last_ && now-last_<=4*period && now-changed_<=4*period;
+    }
+    bool observe(double now,uint64_t gen,float period,uint64_t source,bool live) noexcept {
+        if(!live || !gen || !source || !(now>0 && std::isfinite(now)) || !(period>=10 && period<=17)) {
+            reset();
+            return false;
+        }
+        if(gen!=generation_ || source<source_ || source-source_>8 || std::abs(period-period_)>.05f ||
+           now<=last_ || now-last_>4*period || (source==source_ && now-changed_>4*period)) {
+            reset();
+            generation_=gen;period_=period;source_=source;
+            changed_=first_=last_=now;
+            return false;
+        }
+        if(source>source_)changed_=now;
+        // Clamp credit for bursts. Even if the display missed several
+        // serials, one previous interval cannot fund the next window.
+        posts_+=unsigned(std::min<uint64_t>(3,source-source_));
+        source_=source;last_=now;
+        ++pairs_;
+        const double elapsed=now-first_;
+        if(elapsed>=360) {
+            // Begin with at least 1.4 posts per pair and enough source
+            // frames to fill 74% of this headset's refreshes. Keep a
+            // smaller margin once the extra pairs start arriving.
+            const double minRatio=plenty_ ? 1.16 : 1.40;
+            const double minDuty=plenty_ ? .66 : .74;
+            plenty_=pairs_>=12 && posts_>=minRatio*pairs_ && posts_*period>=minDuty*elapsed;
+            posts_=pairs_=0;first_=now;
+        }
+        return plenty_;
+    }
+};
+
 // Motion-host trial. StereoSampleInterval times one pair in four. Keep
 // the measured GPU budget for the intervening three, only while the
 // display is healthy. Age the sample from the start of the timed draw,

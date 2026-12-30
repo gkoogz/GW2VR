@@ -4,6 +4,7 @@
 #include "GamePostTiming.h"
 #include "OrbitCapture.h"
 #include "WorldPace.h"
+#include "CaptureDeadline.h"
 #include "StereoGpuTime.h"
 #include "EarlyFlush.h"
 #include "LateImage.h"
@@ -187,6 +188,63 @@ bool freshPace() {
     return !p.carry(1040,7,10,1,0,true) && !sample(NAN).carry(1040,7,10,1,0,true) &&
            !sample(0).carry(1040,7,10,1,0,true) && !sample().carry(1180,7,10,1,0,true);
 }
+bool enoughSources() {
+    vr::SourceRate rate;
+    uint64_t source=100;
+    double now=1000;
+    auto update=[&](unsigned step,double ms=20.,uint64_t gen=1,float period=12.5f) {
+        source+=step;now+=ms;
+        return rate.observe(now,gen,period,source,true);
+    };
+    for(unsigned i=0;i<100;++i) if(update(1))return false;
+    for(unsigned i=0;i<40;++i)update(i%2==0 ? 2:1);
+    if(!rate.ready(now,1,12.5f) || rate.ready(now+51.,1,12.5f) || rate.ready(now,2,12.5f) ||
+       rate.ready(now,1,11.1f) || rate.ready(now-1.,1,12.5f))return false;
+    for(unsigned i=0;i<36;++i)update(1);
+    if(rate.ready(now,1,12.5f))return false;
+    auto settle=[&] {
+        for(unsigned i=0;i<45;++i)update(2);
+        return rate.ready(now,1,12.5f);
+    };
+    if(!settle() || update(1,51.) || !settle() || update(1,20,2) || !settle() ||
+       update(1,20,1,11.1f) || !settle() || update(40) || !settle())return false;
+    source=20;
+    if(update(1) || !settle() || update(1,-1.) || !settle() ||
+       rate.observe(now,1,12.5f,source,false) || rate.ready(now,1,12.5f))return false;
+    if(!settle())return false;
+    for(unsigned j=0;j<3;++j)update(0);
+    if(rate.ready(now,1,12.5f))return false;
+    // No burst can open the path if steady rate is slow.
+    for(unsigned i=0;i<90;++i) if(update((i%12) ? 1:7,25.))return false;
+    return true;
+}
+bool phaseClock() {
+    vr::CaptureDeadline clock;
+    if(clock.active(1000.) || clock.due(1000.))return false;
+    for(unsigned fps:{32u,45u,60u,72u,80u,90u,120u,165u,240u}) {
+        unsigned starts=0;
+        double last=0;
+        clock.clear();
+        for(unsigned i=0;i<10*fps;++i) {
+            double now=1000.+i*1000./fps;
+            if(!clock.active(now) || clock.due(now)) {
+                if(now-last<9.)return false;
+                clock.started(now);last=now;++starts;
+                if(clock.due(now) || !clock.active(now))return false;
+            }
+        }
+        if(starts>601 || starts<9*std::min(55u,fps))return false;
+    }
+    clock.started(22000.);
+    clock.started(22022.);
+    if(!clock.due(22034.) || clock.due(22030.) || clock.active(20000.) ||
+       clock.active(22100.))return false;
+    clock.started(22090.);
+    if(clock.due(22100.) || !clock.due(22107.))return false;
+    clock.started(NAN);
+    return !clock.active(25000.) && !clock.due(25000.);
+}
+
 bool gamePostTiming() {
     vr::GamePostTiming timer;
     if(timer.observe(0,90).intervals || timer.observe(1,100).intervals ||
@@ -781,6 +839,8 @@ int main() {
     if(!worldPace())return 37;
     if(!worldWakes())return 79;
     if(!freshPace())return 80;
+    if(!enoughSources())return 81;
+    if(!phaseClock())return 82;
     if(!viewPrediction())return 78;
     if(!importTiming())return 31;
     if(!boundedWait())return 35;

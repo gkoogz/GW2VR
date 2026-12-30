@@ -384,6 +384,7 @@ private:
         WorldPace pace;
 #ifdef GW2VR_MOTION_AUDIT
         FreshPace fresh;
+        SourceRate supply;
         audit::PairRoom timing;
         bool extended=false;
         bool waitScene=false;
@@ -477,8 +478,12 @@ private:
 #ifdef GW2VR_MOTION_AUDIT
             // Recheck on every wake, including pressure or a zone change
             // between scheduling a pair and the builder finishing it.
-            if(!early || lab::failed)fresh.reset();
-            if(extended && !fresh.valid(now,q.info.generation,q.periodMs)) {
+            if(!early || lab::failed || commands.recenter || commands.missing) {
+                fresh.reset();supply.reset();
+            }
+            if(extended && (!fresh.valid(now,q.info.generation,q.periodMs) ||
+               (audit::motion::surplus && (!handoffs_.allowed(q.info.generation) ||
+                !supply.ready(now,q.info.generation,q.periodMs))))) {
                 extended=false;first=due;
             }
             bool shifted=false;
@@ -638,7 +643,15 @@ private:
 #ifdef GW2VR_TEST_PAIR_TIMELINE
                         earnest=potential;
 #endif
-                        extended=carry && audit::motion::freshPace;
+                        const auto& size=pairs[unsigned(index)].size.eye;
+                        const bool plenty=supply.observe(started,q.info.generation,q.periodMs,q.info.sequence,
+                            valid && !commands.missing && !commands.recenter &&
+                            WorldHandoff::fits(size[0].width,size[0].height) &&
+                            WorldHandoff::fits(size[1].width,size[1].height));
+                        if(plenty)++audit::motion::supplyOpen;
+                        const bool spare=plenty && handoffs_.allowed(q.info.generation);
+                        extended=carry && (audit::motion::surplus ? spare : bool(audit::motion::freshPace));
+                        if(extended && potential<due)++audit::motion::supplyEarly;
                         if(extended)first=potential;
                         timing.begin(started,submitted,potential,due,q.info.generation,q.periodMs,
                             q.stereo.eyes[0],valid);
@@ -653,7 +666,7 @@ private:
                         pairs.drop(unsigned(index));
                         first=due=now+4;
 #ifdef GW2VR_MOTION_AUDIT
-                        extended=false;fresh.reset();timing.reset();
+                        extended=false;fresh.reset();timing.reset();supply.reset();
 #endif
                     }
                 }
