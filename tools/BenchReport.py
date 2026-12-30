@@ -65,6 +65,8 @@ def compare(pairs, variant):
                 reasons.add("slower game supply")
         if b["pairsHz"] < .96*a["pairsHz"]:
             notes.add("fewer stereo pairs")
+        if a.get("motion",{}).keys()!=b.get("motion",{}).keys():
+            raise ValueError("Different motion workloads")
         impacts.append({k:round(b[k]-a[k],4) for k in ("scenesHz","first50","first95",
                        "displayHz","pairsHz","gameHz","missedPct","hold99")})
     def center(group, key):
@@ -112,6 +114,14 @@ def compare(pairs, variant):
         elif max(drops)>2*abs(margin):
             uncertain.add(reason+" outlier")
     hz_floor = max(.03*center(aa,"scenesHz"), 2/(END-START), scatter("scenesHz"))
+    # A good average must not hide a new coverage hole during a turn.
+    for phase in aa[0].get("motion",{}):
+        for metric,limit in (("insidePct",.12),("outsidePct",.35),("panDistance95",1.0)):
+            diffs=[b["motion"][phase][metric]-a["motion"][phase][metric] for a,b,_ in pairs]
+            if fmean(diffs)>limit and min(diffs)>0:
+                reasons.add(phase+" "+metric)
+            elif max(diffs)>2*limit:
+                uncertain.add(phase+" "+metric+" varies")
     age_floor = max(.05*center(aa,"first50"), 3., scatter("first50"))
     up = min(d["scenesHz"] for d in impacts) > 0 and difference("scenesHz") > hz_floor
     faster = (max(d["first50"] for d in impacts) < 0 and
@@ -176,7 +186,8 @@ def summarize(folder):
         take["arm"], take["pair"] = case["arm"], case["pair"]
     return dict(data, model=MODEL if plan else "legacy", window=[START,END],
                 variant=plan["variant"] if plan else None, orbit=plan["orbit"] if plan else None,
-                environment=meta.get("environment"),graphicsUnchanged=unchanged)
+                environment=meta.get("environment"),graphicsUnchanged=unchanged,
+                glance=bool(plan and plan.get("glance")))
 
 
 def decide(runs):
@@ -189,7 +200,7 @@ def decide(runs):
     variant = runs[0]["variant"]
     groups, hashes = defaultdict(list), set()
     for run in runs:
-        if (not run.get("environment") or
+        if (not run.get("environment") or run.get("glance")!=runs[0].get("glance") or
                 any(run[k]!=runs[0][k] for k in ("binary","model","variant","map","environment","orbit","window"))):
             raise ValueError("Control, host, environment or workload recipe changed")
         for r in run["takes"]:
@@ -210,7 +221,7 @@ def decide(runs):
     return results
 
 
-def table(runs):
+def table(runs, *, motion=False):
     print(f"Seconds [{START}, {END}) per take. First and p95 are measured from capture to first submit in ms.")
     print(" # arm rig         eye     Hz  game   XR  pairs scenes first   p95 hold99  miss% GPUlate%  slow%   pan95   rays% split")
     for run in runs:
@@ -223,6 +234,14 @@ def table(runs):
                   f"{v['gameHz']:5.1f} {v['displayHz']:5.1f} {v['pairsHz']:5.1f} {v['scenesHz']:5.1f} "
                   f"{v['first50']:5.1f} {v['first95']:5.1f} {v['hold99']:6.1f} {v['missedPct']:6.2f} "
                   f"{late:>8} {v['pressurePct'][2]:6.1f} {v['pan95']:7.2f} {v['outsidePct']:7.3f} {v['split']:4}")
+            if motion:
+                print("     phase     yaw max   scenes  age95  delta95  pan95  edge rays%  inner rays%   slow%")
+                for phase,m in v["motion"].items():
+                    speed=m["peakYawDegPerSec"]
+                    peak=f"{speed:.1f}" if speed is not None else "-"
+                    print(f"     {phase:<10} {peak:>6}  {m['scenesHz']:6.1f}  {m['sceneAge95']:5.0f}  "
+                          f"{m['headDelta95']:6.2f}  {m['panDistance95']:6.2f}  "
+                          f"{m['outsidePct']:9.3f}   {m['insidePct']:9.3f}  {m['slowPct']:6.1f}")
     for decision in decide(runs):
         rig,size,hz,percent,source,strict,_ = decision["group"]
         print(f"{rig} {size} {percent}% {hz}Hz on {source} {'one-slot' if strict else 'ordinary'} "

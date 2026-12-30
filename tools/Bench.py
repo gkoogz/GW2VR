@@ -36,6 +36,7 @@ def parse(argv):
             cmd.add_argument("--repeat",action="store_true",help="Single view ABBA confirmation")
             cmd.add_argument("--reverse",action="store_true",help="Reverse each pair")
             cmd.add_argument("--orbit",action="store_true")
+            cmd.add_argument("--glance",action="store_true",help="Look and stop at three calibrated speeds")
         if name in ("check","arm","replay"):
             cmd.add_argument("--jobs",type=int,default=3)
         if name=="replay":
@@ -59,6 +60,7 @@ def parse(argv):
         if name=="report":
             cmd.add_argument("directory",nargs="+",type=Path)
             cmd.add_argument("--json",action="store_true",help="Machine-readable data to stdout")
+            cmd.add_argument("--motion",action="store_true",help="Break out still periods and turns")
     return parser.parse_args(argv)
 
 
@@ -67,7 +69,7 @@ def main(argv):
     cmd = args.command
     if cmd in ("plan","arm"):
         plan = design(args.target,args.variant,args.suite,args.view,repeat=args.repeat,
-                      reverse=args.reverse,strict=args.strict,orbit=args.orbit)
+                      reverse=args.reverse,strict=args.strict,orbit=args.orbit,glance=args.glance)
         describe(plan)
         if cmd=="plan":
             return
@@ -77,7 +79,7 @@ def main(argv):
             import json
             print(json.dumps(dict(runs=runs,comparison=decide(runs)),indent=2,allow_nan=False))
         else:
-            table(runs)
+            table(runs,motion=args.motion)
         return
     lab = Lab(args.lab)
     if cmd=="status":

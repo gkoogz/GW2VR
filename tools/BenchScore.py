@@ -1,6 +1,7 @@
 """Measurement for a single guarded True VR worker take, without retaining images."""
 from collections import Counter
 import hashlib
+import math
 from statistics import fmean, median
 
 from BenchPlan import START, END
@@ -8,6 +9,42 @@ from CopyTiming import read as read_jobs
 from MotionTiming import percentile, report
 from QueueTiming import metrics
 from SceneDelivery import SOURCE
+
+
+def motion_windows(rows):
+    """Separate deliberate turns, rest and recovery; measure rather than infer head velocity."""
+    glance = bool(rows[0].get("srGlance"))
+    windows = [("still",4,9,0)]
+    if glance:
+        windows += [("glance60",9,15,60), ("glance120",15,21,120), ("glance200",21,27,200)]
+    else:
+        windows += [("circle",9,19,None), ("sweep",19,27,None)]
+    windows.append(("settle",27,29,0))
+    result = {}
+    for name,start,end,speed in windows:
+        v = [r for r in rows if start<=r["s"]<end]
+        if len(v)<2 or v[0]["s"]>start+.1 or v[-1]["s"]<end-.1:
+            raise ValueError(f"Missing head samples for {name}")
+        pairs = list(zip(v,v[1:]))
+        stamp = [b["submit"] for a,b in pairs if b["scene"]!=a["scene"]]
+        pans = [abs(math.degrees(math.remainder(b["panTarget"]-b["panShown"],math.tau))) for b in v]
+        peak = None
+        if "srHeadYaw" in v[0]:
+            peak=max(abs(math.degrees(b["srHeadYaw"]-a["srHeadYaw"]))/(b["s"]-a["s"])
+                     for a,b in pairs if b["s"]>a["s"])
+        if glance and (peak is None or abs(peak-speed)>1.5):
+            raise ValueError(f"Missed the requested head velocity in {name}")
+        result[name]=dict(frames=len(v), peakYawDegPerSec=round(peak,1) if peak is not None else None,
+            scenesHz=round(1000*len(stamp)/(v[-1]["submit"]-v[0]["submit"]),3),
+            sceneAge95=round(percentile([r["sceneAge"] for r in v],.95),2),
+            headDelta95=round(percentile([r["turnDeg"] for r in v],.95),2),
+            panDistance95=round(percentile(pans,.95),3),
+            edgeFramePct=round(100*fmean(r["outside"]>0 for r in v),3),
+            interiorFramePct=round(100*fmean(r["interior"]>0 for r in v),3),
+            outsidePct=round(100*fmean(r["outside"] for r in v)/2048,4),
+            insidePct=round(100*fmean(r["interior"] for r in v)/1568,4),
+            slowPct=round(100*fmean(r["ease"]==2 for r in v),2))
+    return result
 
 
 def display_jobs(rows, jobs):
@@ -120,5 +157,5 @@ def measure(path, data, info):
         posePct=100*fmean(bool(r["pose"]) for r in fresh), split=sum(r["adPlayerSplit"]>0 for r in fresh),
         actors=fmean(r["adRendered"] for r in fresh), skips=skipped, pan95=float(standard[16]),
         outsidePct=uncovered, insidePct=inner, draws=fmean(r["calls"] for r in changes),
-        workload=workload, **display_jobs(rows, jobs))
+        workload=workload, motion=motion_windows(rows), **display_jobs(rows, jobs))
     return {key: round(val,4) if isinstance(val,float) else val for key,val in result.items()}

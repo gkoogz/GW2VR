@@ -154,12 +154,13 @@ def schedule(rows, markers, take):
     single = f"singlelead-{take:02}" in markers
     slots = f"slotbudget-{take:02}" in markers
     fence = f"fenceclock-{take:02}" in markers
+    glance = f"glance-{take:02}" in markers
     if (high and steady) or ((high or steady) and not want[0]) or (display and not steady):
         raise ValueError("Choose one supply policy with the source guard")
     fields = ("srSurplus", "srPhase", "srOpen", "srOffered", "srStarts")
     if not rows:
         raise ValueError("No rows for scheduling check")
-    if not any((*want, single, slots, fence)) and not any(k.startswith("sr") for k in rows[0]):
+    if not any((*want, single, slots, fence, glance)) and not any(k.startswith("sr") for k in rows[0]):
         return {}  # An older recording without the counters.
     deferred = 0
     previous = (0, 0, 0)
@@ -169,7 +170,7 @@ def schedule(rows, markers, take):
         if ([row[f] for f in fields[:2]] != want or row.get("srHigh", 0) != high or
                 row.get("srSustained", 0) != steady or row.get("srDisplay", 0) != display or
                 row.get("srSingleLead", 0) != single or row.get("srSlotBudget", 0) != slots or
-                row.get("srFenceClock", 0) != fence):
+                row.get("srGlance", 0) != glance or row.get("srFenceClock", 0) != fence):
             raise ValueError("Timing policy differs from the recorded trial")
         count = row.get("srDeferred", 0)
         if count < deferred or count != int(count) or (not fence and count):
@@ -185,7 +186,7 @@ def schedule(rows, markers, take):
     # The counters label offers and scheduled deadlines, never completed frames.
     return dict(sourcePolicy=want[0], phasePolicy=want[1], highSupply=high, sustained=steady,
                 displayPolicy=display, singleLead=single, sourceAllowed=int(previous[0]),
-                slotBudget=slots, fenceClock=fence, deferredRefreshes=deferred,
+                slotBudget=slots, fenceClock=fence, deferredRefreshes=deferred, glance=glance,
                 earlyOffers=int(previous[1]), phaseDeadlines=int(previous[2]))
 
 

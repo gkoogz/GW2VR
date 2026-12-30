@@ -190,7 +190,7 @@ inline bool begin() noexcept {
         // threaded True VR path. Reject conflicting motion experiments.
         if(GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES ||
            GetFileAttributesA(GW2VR_AUDIT_DIR "depth")!=INVALID_FILE_ATTRIBUTES ||
-           marker("sight") || marker("depth") || marker("pan") || marker("fast") ||
+           marker("sight") || marker("depth") || marker("pan") || marker("fast") || marker("glance") ||
            !cameraObservation.open(take)) {close();return false;}
     }
     reference=marker("reference") && marker("sight")?0:-1;
@@ -366,6 +366,8 @@ inline bool begin() noexcept {
 #endif
     eventPairs=0;eventWakes=0;freshStarts=0;
     fast=marker("fast");
+    glance=marker("glance");
+    if(fast && glance) {close();return false;}
     depthTest=marker("depth") && storage::reserve(Layers::budget);
     std::fprintf(stream,"s submit predict projected stage geometry thread scene source pair pairAge "
                         "sceneAge fresh gpu warp wait begin prepare eyes flush acquire end ease failed w h turnDeg moveMM outside interior lead dwell pose joints reversals mixed "
@@ -453,7 +455,7 @@ inline bool begin() noexcept {
     std::fputs(" dlGeneral dlOpaque dlStockGeneral dlStockOpaque",stream);
     std::fputs(" colEnabled colRequested colIssued",stream);
     std::fputs(" srSurplus srPhase srOpen srOffered srStarts srHigh srSustained srDisplay srSingleLead"
-               " srSlotBudget srFenceClock srDeferred srRig\n",stream);
+               " srSlotBudget srFenceClock srDeferred srRig srGlance srHeadYaw\n",stream);
     return true;
 }
 template<class W>
@@ -602,9 +604,10 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     // a display sample, but a completed job always had an offer.
     const auto sentColumns=columns::issued.load();
     std::fprintf(stream," %u %u %u",unsigned(columns::selected()),columns::requested.load(),sentColumns);
-    std::fprintf(stream," %u %u %u %u %u %u %u %u %u %u %u %u %u\n",unsigned(surplus.load()),unsigned(phaseCapture.load()),
+    std::fprintf(stream," %u %u %u %u %u %u %u %u %u %u %u %u %u",unsigned(surplus.load()),unsigned(phaseCapture.load()),
                  supplyOpen.load(),supplyEarly.load(),phaseStarts.load(),unsigned(highSupply.load()),
                  unsigned(sustainedSupply.load()),unsigned(displaySupply.load()),unsigned(singleLead.load()),
                  unsigned(slotBudget.load()),unsigned(fenceClock),deferredRefreshes,rig.id);
+    std::fprintf(stream," %u %.7f\n",unsigned(glance),fake::currentYaw());
 }
 } // namespace vr::audit::motion

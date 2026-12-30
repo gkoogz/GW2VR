@@ -9,9 +9,38 @@ namespace vr::audit::motion {
 // in a gentle circle, then make one faster side-to-side turn. End at rest.
 // The character does not move. Angles are radians and distances are metres.
 inline constexpr double duration=30.;
-inline bool fast{};
+inline bool fast{},glance{};
+// Reproducible checks at fixed peak velocities. A short acceleration
+// ramp at each end leaves both the prediction error at a stop and a
+// steady-speed interval observable. No game bindings or avatar movement.
+inline fake::Head glancePose(double t) noexcept {
+    fake::Head p;
+    if(!(t>=9. && t<27.))return p;
+    const double speed=t<15.?60.:t<21.?120.:200.;
+    const double within=std::fmod(t-9.,6.);
+    constexpr double ramp=.12, rad=.017453292519943295;
+    constexpr struct {double start, distance;} strokes[]={
+        {.2,36.},{1.4,-72.},{3.1,36.},{4.2,-36.},{5.2,36.}
+    };
+    double angle=0;
+    for(const auto& stroke:strokes) {
+        const double s=within-stroke.start;
+        if(s<=0)break;
+        const double length=std::abs(stroke.distance), elapsed=length/speed+ramp;
+        const double remain=elapsed-s;
+        const double done=s>=elapsed?length:
+            s<ramp?speed*s*s/(2*ramp):
+            remain<ramp?length-speed*remain*remain/(2*ramp):speed*(s-.5*ramp);
+        angle+=std::copysign(done,stroke.distance);
+    }
+    p.yaw=float(angle*rad);
+    p.x=.086f*std::sin(p.yaw);
+    p.z=.086f*(1-std::cos(p.yaw));
+    return p;
+}
 inline fake::Head pose(double t) noexcept {
     if(cameraTest)return cameraPose(t);
+    if(glance)return glancePose(t);
     fake::Head p;
     const auto wave=[](double seconds,double laps) {
         return float(seconds*6.283185307179586* laps);

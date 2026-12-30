@@ -10,7 +10,7 @@ from BenchLab import MAX_DATA, MIN_FREE, capacity, exclusive, sha, write_json
 from BenchPlan import design, validate, View, MODEL, START, END
 from BenchReport import compare, decide
 from BenchRun import Trial, checked_id, progress, request
-from BenchScore import display_jobs
+from BenchScore import display_jobs, motion_windows
 
 
 def sample(**extra):
@@ -35,6 +35,22 @@ class PlanTests(unittest.TestCase):
             self.assertEqual(f"singlelead-{i:02}" in trial["markers"],t["arm"]=="B")
         self.assertEqual(View.parse("tall:144:75").extent(),"1620x1800")
         self.assertEqual([t["arm"] for t in design(1,reverse=True,repeat=True)["takes"]],list("BAAB"))
+
+    def test_glances_require_recorded_starts_stops_and_peaks(self):
+        plan=design(1,"one",glance=True,repeat=True)
+        validate(plan)
+        self.assertEqual(sum(k.startswith("glance-") for k in plan["markers"]),4)
+        rows=[dict(s=t/100,srHeadYaw=0,srGlance=1,submit=t*10,scene=t//5,
+                   sceneAge=40,panTarget=0,panShown=0,turnDeg=0,ease=0,
+                   outside=1,interior=0) for t in range(400,2900)]
+        with self.assertRaises(ValueError):
+            motion_windows(rows)
+        import math
+        for k,speed in enumerate((60,120,200)):
+            rows[520+k*600]["srHeadYaw"]=math.radians(speed)/100
+        data=motion_windows(rows)
+        self.assertEqual(data["glance200"]["peakYawDegPerSec"],200.)
+        self.assertEqual(data["settle"]["peakYawDegPerSec"],0.)
 
     def test_refuse_unbounded_or_unreviewed_conditions(self):
         for kwargs in ({"views":["frame:90:200"]},{"views":["frame:80:61"]},
@@ -95,6 +111,8 @@ class ReportTests(unittest.TestCase):
         for other in (run,dict(run,model="legacy"),dict(run,environment={}),dict(run,map=701)):
             with self.assertRaises(ValueError):
                 decide([run,other])
+        with self.assertRaises(ValueError):
+            decide([run,dict(run,glance=True)])
         mixed=deepcopy(run)
         mixed["takes"][0]["requestedHz"]=80
         with self.assertRaises(ValueError):

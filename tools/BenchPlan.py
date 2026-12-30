@@ -51,7 +51,7 @@ class View:
 
 
 def design(target, variant="same", suite="quick", views=None, *, repeat=False, reverse=False,
-           strict=False, orbit=False):
+           strict=False, orbit=False, glance=False):
     if type(target) is not int or not 0 < target <= 0xffffffff:
         raise ValueError("A nonzero numeric map ID is required")
     if variant not in VARIANTS or suite not in SUITES:
@@ -74,12 +74,15 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
                 flags.append("displayrate")
             if strict:
                 flags.append("fenceclock")
+            if glance:
+                flags.append("glance")
             if arm == "B":
                 flags.extend(VARIANTS[variant])
             number = len(takes)+1
             markers.extend(f"{tag}-{number:02}" for tag in flags)
             takes.append(dict(arm=arm, pair=index+1, **asdict(view), extent=view.extent()))
     return dict(model=MODEL, requestedMap=target, variant=variant, views=list(map(str, specs)),
+                **({"glance":True} if glance else {}),
                 repeat=repeat, reverse=reverse, strict=strict, orbit=orbit,
                 maxBytes=(64+len(takes)*24)*MIB, markers=markers, takes=takes,
                 scalePercent=[t["scale"] for t in takes])
@@ -89,6 +92,7 @@ def validate(plan):
     if plan.get("model") != MODEL:
         raise ValueError("Incompatible measurement model")
     flags = {key: plan[key] for key in ("repeat", "reverse", "strict", "orbit")}
+    flags["glance"]=plan.get("glance",False)
     if (not all(type(item) is bool for item in flags.values()) or
             plan != design(plan["requestedMap"], plan["variant"], views=plan["views"], **flags)):
         raise ValueError("Inconsistent trial plan")
@@ -98,6 +102,7 @@ def describe(plan):
     validate(plan)
     print(f"{MODEL}  map {plan['requestedMap']}  {'Orbit' if plan['orbit'] else 'Fixed'}  "
           f"{'one-slot' if plan['strict'] else 'ordinary'}  A stock / B {plan['variant']}")
+    print("60/120/200 deg/s glances" if plan.get("glance") else "circle and continuous turn")
     for i, take in enumerate(plan["takes"], 1):
         print(f"{i:02} {take['arm']}  {take['rig']:<8} {take['hz']:3} Hz  "
               f"{take['scale']:3}%  {take['extent']} per eye")

@@ -2,6 +2,7 @@
 #include "TimingMap.h"
 #include "TimingScale.h"
 #include "TimingRig.h"
+#include "MotionPose.h"
 #include "FrameLens.h"
 #include "StudyGuard.h"
 #include "MotionAudit.h"
@@ -144,6 +145,25 @@ int main(int argc,char** argv) try {
     std::ofstream(dir/"scale100-01")<<"";
     expect(!timingScale(root.c_str(),1),"Conflicting resolutions accepted");
     fs::remove(dir/"scale60-01");fs::remove(dir/"scale100-01");
+    motion::glance=true;
+    expect(motion::pose(8.99).yaw==0 && motion::pose(27).yaw==0,"Unbounded glance");
+    for(int i=0;i<3;++i) {
+        const double start=9.+6*i, expected=i==0?60.:i==1?120.:200.;
+        float peak=0;
+        auto previous=motion::pose(start);
+        for(int j=1;j<=6000;++j) {
+            const auto head=motion::pose(start+j*.001);
+            expect(std::abs(head.yaw)<.629f && !head.pitch,"Glance left intended angular sector");
+            peak=std::max(peak,57295.78f*std::abs(head.yaw-previous.yaw));
+            previous=head;
+        }
+        expect(std::abs(peak-expected)<.01 && previous.yaw==0,"Glance speed or endpoint changed");
+        const auto current=motion::pose(start+.2);
+        expect(motion::predict(start+.2,.06).yaw==current.yaw &&
+               motion::pose(start+.26).yaw>current.yaw,"Simulator predicted an unseen start");
+    }
+    motion::glance=false;
+    expect(motion::pose(10).yaw!=motion::glancePose(10).yaw,"Glance leaked into normal tests");
     TimingRig rig;
     const auto select=[&](std::string_view a="",std::string_view b="") {
         return rig.select([&](std::string_view key){return key==a || key==b;});
