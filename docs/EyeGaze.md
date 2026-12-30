@@ -99,6 +99,25 @@ in headset frame rate.
 
 ## Decision and next steps
 
+### Archived 3036-square views
+
+Two older views had no matching incident data. Run them with
+`GW2VR_COST_INCIDENT` unset, leaving continuous flow on. The measurements
+still cover two calls on one recorded eye, with 14 and 30 repetitions
+in opposite program orders. They cannot tell us the cost of live lamps.
+
+| View | Skip exterior lighting | Skip both corrections | Inner correction |
+|---|---:|---:|---:|
+| Gate 0 | 2.029 / 2.256 | 0.278 / 0.162 | −0.242 / −0.252 |
+| Gate 8 | 2.253 / 2.185 | 0.240 / 0.176 | −0.260 / −0.316 |
+
+The three columns give median milliseconds saved across two calls.
+In 64 separate verification comparisons per route, all 129,306,608
+protected comparisons per route agreed. Alpha and depth matched. At
+worst the number of pixels off by over four codes was 8,348,176 for the
+first route, 76,915 for the second and 4,470 for the last. A simple
+scaling of the smaller timing by the number of pixels is unreliable.
+
 Keep these experiments offline. The additional tests and loop divergence cost
 more time than the saved reads in this implementation. A larger experiment
 would need to reduce the area of the expensive shading passes themselves.
