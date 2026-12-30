@@ -15,6 +15,26 @@ def entries(mode=1):
 
 
 class PoseTwinTests(unittest.TestCase):
+    def test_kept_indices_and_source_lag(self):
+        rows = entries(3)
+        for i, r in enumerate(rows):
+            r["adJointRestored"] = 10+i*3
+        rows[1].update(adSliding=0, adJoined=0, adMembers=6, adTwinMembers=6)
+        rows[1]["adPose"] = rows[0]["adPose"]
+        _, c = analyze(rows)
+        self.assertEqual(c["restored"], 3*(len(rows)-1))
+        self.assertEqual((c["proofStill"], c["lost"], c["lostOnChange"]), (1,1,1))
+        self.assertEqual(c["proofDelayUs"]-c["standardDelayUs"], 25000)
+        rows[-1]["adJointRestored"] = 0
+        with self.assertRaisesRegex(ValueError, "resident joint"):
+            analyze(rows)
+
+    def test_reject_future_pose(self):
+        rows = entries(2)
+        rows[-1]["adTwinPose"] = rows[-1]["adSample"]+.1
+        with self.assertRaisesRegex(ValueError, "beyond its source"):
+            analyze(rows)
+
     def test_identical_and_repeated(self):
         rows = entries()
         rows.insert(1, dict(rows[0], s=10.0125, predict=212.5))

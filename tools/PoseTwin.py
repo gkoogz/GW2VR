@@ -66,7 +66,18 @@ def analyze(rows, start=10., end=26.):
             raise ValueError("Input clock or draw membership changed")
         counts["matched"] += 1
         counts["rescued"] += int(bool(b["Sliding"]) and not a["Sliding"])
-        counts["lost"] += int(bool(a["Sliding"]) and not b["Sliding"])
+        loss = bool(a["Sliding"]) and not b["Sliding"]
+        counts["lost"] += int(loss)
+        if loss and previous and previous[0]["Members"] != a["Members"]:
+            counts["lostOnChange"] += 1
+        if "adJointRestored" in r:
+            restores = r["adJointRestored"]
+            if (restores < 0 or int(restores) != restores or
+                    ("lastRestored" in counts and restores < counts["lastRestored"])):
+                raise ValueError("Invalid resident joint counter")
+            if "lastRestored" in counts:
+                counts["restored"] += int(restores - counts["lastRestored"])
+            counts["lastRestored"] = int(restores)
         counts["tested"] += int(b["Tested"])
         counts["accepted"] += int(b["Accepted"])
         counts["affine"] += int(b["Affine"])
@@ -76,6 +87,9 @@ def analyze(rows, start=10., end=26.):
                 counts[reason] += int(bool(int(b["Failure"]) & (1 << bit)))
         for side, this in enumerate((a, b)):
             name = ("standard", "proof")[side]
+            if this["Pose"] > this["Sample"] + .002:
+                raise ValueError("Animation predicted beyond its source")
+            counts[name+"DelayUs"] += round(1000*(this["Sample"] - this["Pose"]))
             counts[name+"Off"] += int(not this["Sliding"])
             counts[name+"Mixed"] += int(bool(this["Mixed"]))
             counts[name+"Split"] += int(bool(this["Split"]))
@@ -85,6 +99,7 @@ def analyze(rows, start=10., end=26.):
                 if elapsed <= 0:
                     raise ValueError("Invalid display deadline")
                 step = this["Pose"] - prev["Pose"]
+                counts[name+"Still"] += int(abs(step) <= .002)
                 counts[name+"Stops"] += int(bool(prev["Sliding"]) and not this["Sliding"])
                 counts[name+"Back"] += int(step < -.002)
                 counts[name+"Jump"] += int(abs(step - elapsed) > 20)
@@ -93,17 +108,19 @@ def analyze(rows, start=10., end=26.):
         previous = a, b, r["predict"]
     if not counts["steps"]:
         raise ValueError("No consecutive matched inputs")
+    counts.pop("lastRestored", None)
     return mode, counts
 
 
 def report(label, mode, values):
     print(label, mode, *(f"{k}={values[k]}" for k in
-                         "pairs absent matched steps tested accepted rescued lost".split()))
+                         "pairs absent matched steps tested accepted rescued lost lostOnChange restored".split()))
     if values["affine"] or values["failures"]:
         print("  Check", *(f"{k}={values[k]}" for k in
                            "affine failures bounds nonfinite scale skew flip basis travel prior display".split()))
     for name in ("standard", "proof"):
-        print(" ", name, *(f"{k}={values[name+k]}" for k in "Off Stops Back Jump Split Mixed".split()),
+        print(" ", name, *(f"{k}={values[name+k]}" for k in "Off Stops Still Back Jump Split Mixed".split()),
+              f"meanDelayMs={values[name+'DelayUs']/values['matched']/1000:.3f}",
               f"meanAbsStepMs={values[name+'StepUs']/values['steps']/1000:.3f}")
 
 

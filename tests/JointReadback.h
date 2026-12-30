@@ -1,6 +1,6 @@
 #pragma once
 #include "JointMotion.h"
-#include "Snapshot.h"
+#include "MeshResidency.h"
 #include <wrl/client.h>
 
 namespace vr {
@@ -52,6 +52,7 @@ public:
 private:
     Microsoft::WRL::ComPtr<ID3D11Buffer> buffer_;
     std::shared_ptr<JointCertificate> active_;
+    std::weak_ptr<MeshRange> mesh_;
     JointAddress address_{};
     Range range_{};
     bool submitted_{};
@@ -60,9 +61,27 @@ public:
     void reset() noexcept {
         buffer_.Reset();
         active_.reset();
+        mesh_.reset();
         submitted_=false;
     }
     void scene() noexcept {submitted_=false;}
+    // The original vertex and index range must be resident and live
+    // again. A new owner still needs its own unique binding and clock.
+    // In particular, never recover the previous shader's palette rows.
+    static bool restore(const Snapshot& s,JointCertificate& key,UINT bytes) noexcept {
+        if(!reuseJointSet() || !s.reuseMesh || !s.meshRange || !s.meshRange->jointSet ||
+           !s.meshRange->ready.load(std::memory_order_acquire) || !s.vs || !s.vs->joints ||
+           !s.meshRange->topology || s.meshRange->topology->stride!=s.stride ||
+           s.singlePlacement || s.instanceStride || s.instanceCount!=1 ||
+           s.splitVertices || s.vertexSample || s.surfaceOnly || s.transientGeometry ||
+           s.overlay!=OverlayBlend::None || bytes%16 || s.vs->joints.rows>bytes/16 ||
+           s.meshRange->jointOffset!=offset(s) || key.known())return false;
+        key.publish(s.vs->joints,s.meshRange->jointSet);
+#ifdef GW2VR_MOTION_AUDIT
+        if(key.bones())audit::restoredJoints.fetch_add(1,std::memory_order_relaxed);
+#endif
+        return true;
+    }
     void offer(ID3D11DeviceContext* c,const std::shared_ptr<JointCertificate>& key,const Snapshot& s,
                ID3D11Buffer* vb,UINT firstV,UINT bytesV,ID3D11Buffer* ib,UINT firstI,UINT bytesI,
                UINT width,UINT constants) noexcept {
@@ -96,6 +115,7 @@ public:
         c->CopySubresourceRegion(buffer_.Get(),0,0,0,0,vb,0,&vertices);
         c->CopySubresourceRegion(buffer_.Get(),0,range.indices(),0,0,ib,0,&indices);
         range_=range;
+        if(reuseJointSet())mesh_=s.meshRange;
         address_=s.vs->joints;
         active_=key;
     }
@@ -110,6 +130,11 @@ public:
             c->Unmap(buffer_.Get(),0);
         }
         active_->publish(address_,mask);
+        if(mask && active_->bones()==mask)if(auto mesh=mesh_.lock()) {
+            mesh->jointOffset=range_.offset;
+            mesh->jointSet=mask;
+        }
+        mesh_.reset();
         active_.reset();
     }
 };

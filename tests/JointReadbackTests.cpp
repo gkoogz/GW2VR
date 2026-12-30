@@ -116,6 +116,65 @@ template<class I> void check(Fixture& f) {
     f.offer<I>(next,3,17);f.complete();
     require(next->bones()==0x20051u && pending->needed(),"Reset reused a pending mask");
 }
+void resident(Fixture& f) {
+    f.reader.reset();
+    MeshResidency bank;
+    std::array<uint8_t,80> vertices{};
+    vertices[20]=5;vertices[52]=1;vertices[71]=31;
+    const std::array<uint16_t,5> indices={0,0,2,3,1};
+    auto v=f.buffer(vertices,D3D11_BIND_VERTEX_BUFFER);
+    auto i=f.buffer(indices,D3D11_BIND_INDEX_BUFFER);
+    auto other=f.buffer(indices,D3D11_BIND_INDEX_BUFFER);
+    auto acquire=[&](Snapshot& d,ID3D11Buffer* ib,unsigned first=2) {
+        D3D11_BUFFER_DESC vd{},id{};
+        v->GetDesc(&vd);ib->GetDesc(&id);
+        return bank.acquire(d,v.Get(),vd,16,64,ib,id,first,2,3);
+    };
+    auto seed=f.snap;
+    bank.start(1,true);
+    require(!acquire(seed,i.Get()) && seed.meshRange,"Missing immutable seed");
+    auto key=requested();
+    f.reader.offer(f.ctx.Get(),key,seed,v.Get(),16,64,i.Get(),2,6,2,bytes);
+    f.complete();
+    require(key->bones()==0x80000023u && seed.meshRange->jointSet==key->bones(),"Missing range proof");
+    JointCertificate next;
+    auto visible=f.snap;
+    bank.start(2,true);
+    require(!acquire(visible,i.Get()),"Unpublished range reused");
+    seed.streamedVB=std::make_shared<StreamTicket>();
+    seed.streamedVB->state=StreamTicket::done;seed.streamedVB->bytes=80;
+    seed.vbOffset=16;seed.vbBytes=64;seed.indices={0,2,3};
+    seed.meshRange->publish(seed,v.Get(),seed.streamedVB);
+    require(!JointReadback::restore(seed,next,bytes),"Seed carried over before reuse");
+    // Leave this mesh out for three whole game scenes.
+    for(unsigned scene=3;scene<=6;++scene)bank.start(scene,true);
+    require(!acquire(visible,other.Get()) && !acquire(visible,i.Get(),4),"Unrelated index range reused");
+    require(acquire(visible,i.Get()) && visible.reuseMesh,"Lost resident key");
+    visible.layout.front().offset=8;
+    require(!JointReadback::restore(visible,next,bytes) && !next.known(),"Wrong attribute offset");
+    visible.layout.front().offset=4;
+    visible.vs=std::make_shared<Program>();
+    require(!JointReadback::restore(visible,next,bytes),"Restored across an unproved program");
+    visible.vs->joints={25,1024};
+    require(JointReadback::restore(visible,next,bytes) && next.bones()==key->bones() &&
+            next.row(bytes)==25 && !f.reader.busy(),"Reused shader rows or reread the mesh");
+    visible.vs->joints={19,64};
+    JointCertificate shortPalette;
+    require(JointReadback::restore(visible,shortPalette,bytes) && !shortPalette.bones(),
+            "Large index was usable on a shorter palette");
+    bank.clear();
+    bank.start(1,true);
+    auto cold=f.snap;
+    require(!acquire(cold,i.Get()) && cold.meshRange && !cold.meshRange->jointSet,"Stale masks after reset");
+    auto orphan=requested();
+    f.reader.scene();
+    f.reader.offer(f.ctx.Get(),orphan,cold,v.Get(),16,64,i.Get(),2,6,2,bytes);
+    std::weak_ptr<MeshRange> ref=cold.meshRange;
+    cold.meshRange.reset();bank.clear();
+    require(ref.expired(),"Pending proof pinned a discarded page");
+    f.complete();
+    require(orphan->known(),"Orphaned handoff stuck");
+}
 void linkage() {
     auto a=std::make_unique<AnimationFeed>(),b=std::make_unique<AnimationFeed>();
     a->linkJoint(7,*b,true);
@@ -138,6 +197,7 @@ int main() try {
     linkage();
     Fixture f;
     check<uint16_t>(f);check<uint32_t>(f);
+    resident(f);
     std::puts("Compiled skinning shader and validated nonblocking R16/R32 reads, linkage, cancellation and rejection.");
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"Joint readback: %s\n",e.what());return 1;}

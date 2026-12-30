@@ -521,7 +521,7 @@ public:
         source_->linkJoint(k,*previousFeed_,true);
         if(!source_->jointKeys)return;
         const auto& key=(*source_->jointKeys)[k];
-        if(!key || !key->needed())return;
+        if(!key || key->known() || JointReadback::restore(s,*key,bytes) || !key->needed())return;
         joints_.offer(c,key,s,vb,firstV,bytesV,ib,firstI,bytesI,width,bytes);
     }
     void remember(ID3D11DeviceContext* c,Snapshot& s,ID3D11Buffer* vb,ID3D11Buffer* ib,

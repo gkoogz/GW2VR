@@ -8,10 +8,14 @@ namespace vr {
 namespace audit {
 inline std::atomic<bool> demandPose{};
 inline std::atomic<unsigned> jointSamples{};
+inline std::atomic<bool> residentJoints{};
+inline std::atomic<unsigned> restoredJoints{};
 }
 inline bool useJointDemand() noexcept {return audit::demandPose.load(std::memory_order_relaxed);}
+inline bool reuseJointSet() noexcept {return audit::residentJoints.load(std::memory_order_relaxed);}
 #else
 inline constexpr bool useJointDemand() noexcept {return true;}
+inline constexpr bool reuseJointSet() noexcept {return true;}
 #endif
 
 // One certificate belongs to the entire immutable draw key. Its owner

@@ -325,6 +325,7 @@ public:
         out.jointHits=feed.jointHits;
         out.jointEligible=feed.jointEligible;
         out.jointRejected=feed.jointRejected;
+        out.jointRestored=audit::restoredJoints.load(std::memory_order_relaxed);
         if(out.joint.slot && out.joint.slot<slots && feed.jointKeys) {
             const auto& key=(*feed.jointKeys)[out.joint.slot];
             out.jointRoute=!key?1:!key->known()?2:!key->bones()?3:4;

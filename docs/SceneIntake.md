@@ -672,3 +672,39 @@ In this mode `adJointEligible`, `adJointReads`, `adJointHits` and
 `adJointRejected` count linked, pending, valid and rejected **slots** in
 the scene when selected. They are not counts of GPU reads. The player
 build omits the probes, the forced samples and the second solver.
+
+### On-demand comparison in the hall
+
+Run 67 alternated which solver supplied the displayed player. In the
+two identical-policy controls, the host requested four meshes at startup
+to check the handoff and both clocks agreed on all 1,625 pairs. In the
+four normal comparisons there were no forced samples. The two histories
+received 3,216 matching inputs and made 375 exact comparisons in the
+10–26 second turn windows. All 375 passed the transform checks.
+
+| Animation measure | Original | On demand |
+| --- | ---: | ---: |
+| Pairs with interpolation off | 264 | 107 |
+| Transitions into a stop | 182 | 86 |
+| Unchanged content times | 203 | 96 |
+| Advances differing from the display interval by over 20 ms | 276 | 139 |
+| Mean absolute step error | 8.845 ms | 7.671 ms |
+| Mean delay behind the newest available pose | 26.099 ms | 28.128 ms |
+
+The new history smoothed 160 additional pairs but lost three. Each loss
+occurred on an increase from 24 to 26 player parts and lasted one
+delivered pair. Neither solver mixed clothing, went backwards or split
+the player group in these windows. Content time is an animation clock,
+not a measurement of a moving pixel. The dual-solver test cannot measure
+the change in overall GPU throughput. The roughly 2 ms increase in
+buffered animation time matters when judging the result in a headset.
+
+A follow-up can keep the verified index set in the resident mesh. Eight
+bytes describe the blend attribute offset and the used indices. The
+producer writes them. A pending read holds only a weak reference. The
+original immutable vertex and index ranges already define the residency
+key. A current draw must match that key and the attribute and qualify
+independently for its own new shader and binding. The mask cannot make
+a draw visible or restore animation after a camera reset. The host
+switch `residentjoints` isolates this behavior. `adJointRestored` counts
+new bindings that reused a mask since the start of that take.

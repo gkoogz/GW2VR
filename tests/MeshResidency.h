@@ -14,6 +14,11 @@ struct MeshRange {
     std::shared_ptr<const VerifiedIndices> topology;
     UINT offset{},bytes{},pageBytes{};
     std::atomic<bool> ready{};
+    // Producer-only. All keys for this range have the same immutable
+    // buffers, offsets, index format and count, stride and vertex bound.
+    // The attribute offset can still differ between input layouts. Store
+    // only the index set, never the shader binding or any pose values.
+    unsigned jointOffset{},jointSet{};
 
     // Sole writer on the eye device during import. Publication is optional.
     void publish(const Snapshot& s,ID3D11Buffer* page,const std::shared_ptr<StreamTicket>& ticket) noexcept {

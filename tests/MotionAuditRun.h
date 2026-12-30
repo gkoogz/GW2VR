@@ -102,6 +102,7 @@ inline void close() noexcept {
     checkAffine=false;
     demandPose=false;
     jointSamples=0;
+    residentJoints=false;restoredJoints=0;
     twinMode=Twin::Off;
     intake.arm(false,false);
 #ifdef GW2VR_TEST_LOCAL_BASE
@@ -202,6 +203,8 @@ inline bool begin() noexcept {
     checkAffine=checkTail.load() && marker("affinepose");
     demandPose=checkTail.load() && marker("demandpose");
     jointSamples=demandPose.load() && marker("samplejoint")?4u:0u;
+    residentJoints=demandPose.load() && marker("residentjoints");
+    restoredJoints=0;
     twinMode=!checkTail.load()?Twin::Off:marker("sametwin")?Twin::Control:
              marker("prooftwin")?Twin::Compare:marker("reversetwin")?Twin::Reverse:Twin::Off;
     checkPalette=checkTail.load() || (actorProbe.load() && !skinSurvey.load() && marker("palette"));

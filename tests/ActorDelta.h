@@ -40,7 +40,7 @@ struct ActorSource {
     unsigned gapSlot{};
     unsigned raw{},held{},live{},split{},mixed{},playerSplit{};
     unsigned jointReads{},jointHits{},jointTested{},jointAccepted{};
-    unsigned jointEligible{},jointRejected{};
+    unsigned jointEligible{},jointRejected{},jointRestored{};
     unsigned jointRoute{},jointFirst{},jointMask{};
     unsigned affine{},failure{};
 };
@@ -84,7 +84,7 @@ struct ActorDelta : ActorSource {
         std::fputs(" adJointReads adJointHits adJointTested adJointAccepted adJointRoute adJointFirst adJointMask",f);
         std::fputs(" adAffine adFailure",f);
         TwinResult::header(f);
-        std::fputs(" adJointEligible adJointRejected",f);
+        std::fputs(" adJointEligible adJointRejected adJointRestored",f);
     }
     void record(FILE* f) const noexcept {
         std::fprintf(f," %llu %u %u %u %u %u %u %u %u %u %u",
@@ -113,7 +113,7 @@ struct ActorDelta : ActorSource {
         std::fprintf(f," %u %u %u",jointRoute,jointFirst,jointMask);
         std::fprintf(f," %u %u",affine,failure);
         twin.record(f);
-        std::fprintf(f," %u %u",jointEligible,jointRejected);
+        std::fprintf(f," %u %u %u",jointEligible,jointRejected,jointRestored);
     }
 };
 } // namespace vr::audit
