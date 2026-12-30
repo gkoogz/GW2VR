@@ -99,6 +99,47 @@ public:
         return true;
     }
     uint64_t stamp() const noexcept {return at_;}
+    // Bound a small horizontal turn around a SHORTENED arm. The depth
+    // probe already covers neighbouring headings. Retain the original
+    // seat distance and use only room proved by its current point field.
+    // The reference and both presentation eyes share this one budget.
+    float turnArc(const BoomRay& ray,float seated,uint64_t now) const noexcept {
+        if(!at_ || now<at_ || now-at_>165 || count_<5 || !source_.matches(ray) ||
+           !(seated>3.f && seated<ray.length)) return 0;
+        float offset[3],motion2=0,cosine=0;
+        for(int k=0;k<3;++k) {
+            offset[k]=source_.pivot[k]-ray.pivot[k];
+            motion2+=offset[k]*offset[k];
+            cosine+=ray.axis[k]*source_.axis[k];
+        }
+        if(!(motion2<.64f && cosine>.95f)) return 0;
+        const auto& d=ray.axis;
+        const float flat=std::hypot(d[0],d[2]),radius=seated*flat;
+        if(!(radius>=2.f && radius<=25.f)) return 0;
+        const float nx=d[0]/flat,nz=d[2]/flat;
+        // In a frame aligned with the current horizontal arm, a point of
+        // the arm can travel at most R*a sideways and R*a*a/2 inwards.
+        // Enlarge a capsule about the arm by the latter, and clip the
+        // former against every measured obstacle. This bounds the whole
+        // swept interval, including between and opposite the end poses.
+        constexpr float maximum=.149f; // 4.5 deg render + 4 deg display
+        float side=radius*maximum;
+        const float guard=.46f+.016f*(seated-BoomRay::start)+.5f*radius*maximum*maximum;
+        const float guard2=guard*guard;
+        for(unsigned i=0;i<count_;++i) {
+            const auto* p=points_[i].xyz;
+            const float x=p[0]+offset[0],y=p[1]+offset[1],z=p[2]+offset[2];
+            const float lateral=std::abs(nx*z-nz*x);
+            if(lateral>side+guard) continue;
+            const float radial=x*nx+z*nz;
+            const float t=std::clamp(radial*flat+y*d[1],BoomRay::start,seated);
+            const float a=radial-t*flat,b=y-t*d[1],gap2=a*a+b*b;
+            if(gap2>=guard2) continue;
+            side=std::min(side,lateral-std::sqrt(guard2-gap2));
+            if(!(side>0)) return 0;
+        }
+        return side/radius;
+    }
     float distance(const BoomRay& ray,uint64_t now) const noexcept {
         if(!at_ || now<at_ || now-at_>340 || !source_.matches(ray)) return 0;
         float offset[3];

@@ -18,6 +18,7 @@ class BoomProbe {
     BoomLimit limit_;
     BoomContact contact_;
     BoomField field_;
+    float turnArc_{};
 #ifdef GW2VR_FRAME_AUDIT
     audit::MotionSources::Depth evidence_;
 #endif
@@ -44,13 +45,16 @@ class BoomProbe {
                SUCCEEDED(device->CreateQuery(&q,&fence_));
     }
 public:
+    float turnArc() const noexcept {return turnArc_;}
     void reset() noexcept {
+        turnArc_=0;
         field_.clear();previous_={};last_=0;limit_={};contact_={};scene_=0;
     }
     template<class World>
     bool update(ID3D11Device* device,ID3D11DeviceContext* ctx,World& world,
                 const good_render::Camera& camera,WalkObserver& observer,bool history,
-                uint64_t now,unsigned sequence) noexcept {
+                uint64_t now,unsigned sequence,bool allowTurn=false) noexcept {
+        turnArc_=0;
         const auto ray=BoomRay::from(camera,observer);
         if(!ray.length || !sequence) {reset();return false;}
         if(failed_) return false;
@@ -96,7 +100,9 @@ public:
                 ctx->End(fence_.Get());
                 pending_=true;last_=now;scene_=sequence;previous_=ray;
             }
-            return ray.shorten(camera,length,observer);
+            const bool contact=ray.shorten(camera,length,observer);
+            if(contact && allowTurn) turnArc_=field_.turnArc(ray,length,now);
+            return contact;
         } catch(...) {failed_=true;return false;}
     }
 };

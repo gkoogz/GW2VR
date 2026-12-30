@@ -11,8 +11,10 @@ namespace vr::audit::motion {
 enum PanGate : unsigned {
     NoWorld=1, NoSeat=2, NoAlignment=4, Delayed=8, Wall=16, Mode=32,
     NoView=64, DifferentFeet=128, DifferentYaw=256, NoClock=512,
-    ChangedSeat=1024, NoHeading=2048, Expired=4096, NoObserver=8192, Held=16384
+    ChangedSeat=1024, NoHeading=2048, Expired=4096, NoObserver=8192, Held=16384,
+    ClearedTurn=32768
 };
+inline std::atomic<bool> contactTurn{};
 // Exercise the presentation path with actual game cadence, uploads and
 // stereo geometry. These angles are confined to private copies of the view
 // returned by Bridge. No clicks, input packets or game state are changed.

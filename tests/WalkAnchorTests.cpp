@@ -86,6 +86,24 @@ void boomAngles() {
     require(submit() && field.distance(ray,1010)==40.f,"One ray blocked the seat");
     for(float& v:depth) v=.01f;
     require(submit() && std::abs(field.distance(ray,1010)-9.1f)<1e-4f,"Wrong reversed-Z distance");
+    const float seated=field.distance(ray,1010);
+    require(field.turnArc(ray,seated,1010)>.148f,"A straight wall disabled a tangent turn");
+    require(field.turnArc(ray,seated,1166)==0 && field.turnArc(ray,seated,950)==0,
+            "Old contact data reopened the turn window");
+    auto shifted=ray;
+    shifted.pivot[0]+=.9f;
+    require(field.turnArc(shifted,seated,1010)==0,"A cut or large step reused turn clearance");
+    const auto close=.08f/(seated-BoomRay::start);
+    for(int side:{-1,1}) {
+        const auto adjacent=middle*stride+middle+5*side;
+        depth[adjacent]=close;
+        require(submit(),"Side point field");
+        const float arc=field.turnArc(ray,seated,1010);
+        require(arc>.015f && arc<.055f,"Side obstruction failed to bound the complete turn");
+        depth[adjacent]=.01f;
+    }
+    depth[middle*stride+middle]=close;
+    require(submit() && !field.turnArc(ray,seated,1010),"An obstacle inside the seating volume allowed a turn");
     require(field.distance(ray,1350)==0 && field.distance(ray,950)==0,"Stale wall");
     depth.fill(0);
     for(unsigned y=middle-3;y<=middle+3;++y)
@@ -890,6 +908,15 @@ void turnBetweenPairs() {
         auto moved=drawn;
         require(moved.presentPan(source,pair,latest,yaw,1.4f) && sign*yaw>0 &&
                 (radius!=14.f || std::abs(yaw-latest.desk)<.05f*degree),"Dropped a fast turn between pairs");
+        auto contact=pair;
+        contact.turnArc=0;
+        auto placed=drawn;
+        float guarded=0;
+        require(!placed.presentPan(source,contact,latest,guarded,1.4f) && guarded==0,
+                "Pan changed a blocked seat");
+        contact.turnArc=.012f;
+        require(placed.presentPan(source,contact,latest,guarded,1.4f) &&
+                guarded*sign>0 && guarded*sign<=.012f,"Pan exceeded residual wall clearance");
         for(float room:{.15f,.45f,1.f,1.4f}) {
             latest.desk=sign*20*degree;
             yaw=0;moved=drawn;

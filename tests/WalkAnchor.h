@@ -253,7 +253,8 @@ struct WalkObserver {
         // Long arms and near-full head turns leave less room. Ease into
         // the bound, with a 1:1 response for small corrections.
         const float radius=std::hypot(pos[0]-avatar[0],pos[2]-avatar[2]);
-        const float limit=std::min(.06981317f,std::min(1.f,room)/(std::max(.01f,radius)+.15f));
+        if(!(pair.turnArc>0))return false;
+        const float limit=std::min({.06981317f,pair.turnArc,std::min(1.f,room)/(std::max(.01f,radius)+.15f)});
         const float direct=limit*.7f,tail=limit-direct;
         const float extra=std::max(0.f,std::abs(delta)-direct);
         const float amount=extra>0?std::copysign(direct+tail*(extra/(extra+tail)),delta):delta;

@@ -1254,8 +1254,13 @@ public:
         // game camera only. It must not feed a stair bounce back into it.
         stats_.aim=seatFit_.aim(observer_,anchor_);
         boomContact_=false;
+#ifdef GW2VR_MOTION_AUDIT
+        const bool checkArc=!displays && audit::motion::contactTurn.load(std::memory_order_relaxed);
+#else
+        constexpr bool checkArc=false;
+#endif
         if(observer_.valid && cameraOrigin==0 && live_ && show && !failed)
-            boomContact_=boom_.update(device,ctx,*live_,anchor_,observer_,history_,now,sequence_);
+            boomContact_=boom_.update(device,ctx,*live_,anchor_,observer_,history_,now,sequence_,checkArc);
         // A transient gap in geometry must not discard confirmed wall
         // clearance. World, mode and avatar changes still retire it.
         else if(!fixed || !live_ || !show || failed || !player_.valid ||
@@ -1339,14 +1344,18 @@ public:
             observerYaw=-std::atan2(observer_.forward[0],observer_.forward[2]);
             avatarActive=true;
         } else releaseHeading();
-        if(!displays && active && followSeat && aligned && !delayed_ && !boomContact_ &&
+        const float safeTurn=boomContact_?boom_.turnArc():1.f;
+        if(!displays && active && followSeat && aligned && !delayed_ && safeTurn>0 &&
            (fixed || (orbit && pairOrbit_.valid)) && tracked.valid && tracked.hasFeet &&
-           tracked.sourceTick==seatPose_.tick && tracked.desk==pairDeskYaw_)
+           tracked.sourceTick==seatPose_.tick && tracked.desk==pairDeskYaw_) {
             panWindow_=tracked.turn;
+            panWindow_.turnArc=safeTurn;
+        }
 #ifdef GW2VR_MOTION_AUDIT
         using G=audit::motion::PanGate;
         panGate_=(!active?G::NoWorld:0u) | (!followSeat?G::NoSeat:0u) | (!aligned?G::NoAlignment:0u) |
             (delayed_?G::Delayed:0u) | (boomContact_?G::Wall:0u) |
+            (boomContact_ && safeTurn>0?G::ClearedTurn:0u) |
             (!(fixed || (orbit && pairOrbit_.valid))?G::Mode:0u) |
             (!tracked.valid || !tracked.hasFeet?G::NoView:0u) |
             (tracked.sourceTick!=seatPose_.tick?G::DifferentFeet:0u) |
@@ -1360,7 +1369,9 @@ public:
     // display. Do this after camera feedback and the boom collision test.
     // The direct renderer and the producer keep their normal camera time.
     void frameTurn(float ahead) noexcept {
-        if(!displays && observer_.pan(anchor_,panWindow_.advance(ahead),pairDeskYaw_)) {
+        const float advance=panWindow_.advance(ahead);
+        if(!displays && observer_.pan(anchor_,advance,pairDeskYaw_)) {
+            if(boomContact_) panWindow_.turnArc=std::max(0.f,panWindow_.turnArc-std::abs(advance));
             held_.observer=observer_;
             held_.deskYaw=pairDeskYaw_;
         }

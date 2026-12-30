@@ -18,6 +18,9 @@ struct PanWindow {
     MotionSegment segment{};
     float age{};
     bool dragging{};
+    // Unlimited in open space. In contact this is a symmetric angular
+    // interval in radians measured about the collision-tested heading.
+    float turnArc{1.f};
     bool steering() const noexcept {return drag>0 && sample>=drag && sample-drag<=100;}
     // Only locate the native reference along a segment GW2VR already owns.
     // No change to the trajectory, input, physical head pose or game camera.
@@ -25,7 +28,7 @@ struct PanWindow {
         if(!steering() || !(ahead>0 && age>=0 && age<100))return 0;
         const float end=age+std::min({ahead,32.f,100.f-age});
         const float delta=segment.at(end).offset-segment.at(age).offset;
-        constexpr float limit=.07853982f; // 4.5 degrees in the reference only
+        const float limit=std::min(.07853982f,std::max(0.f,turnArc*.5f));
         return std::isfinite(delta)?std::clamp(delta,-limit,limit):0.f;
     }
     bool meets(const PanWindow& newer) const noexcept {

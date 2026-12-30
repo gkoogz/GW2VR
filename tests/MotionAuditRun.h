@@ -181,6 +181,7 @@ inline bool begin() noexcept {
     wide=marker("wide");
     swivel=marker("swivel");
     deskTrial.start(marker("pan"),marker("plain"));
+    contactTurn=marker("contactturn");
     spaced=marker("spaced");
     pollPairs=marker("poll");
     testStalls=marker("stall")?2:0;
