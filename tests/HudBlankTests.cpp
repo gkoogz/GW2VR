@@ -17,8 +17,9 @@ using Program=ComPtr<ID3D11ComputeShader>;
 using Device=ID3D11Device;
 using Context=ID3D11DeviceContext;
 void check(bool ok,const char* what) {if(!ok)throw std::runtime_error(what);}
-Program compile(Device* d,const std::filesystem::path& path,bool trial) {
-    const D3D_SHADER_MACRO defs[]={{"GW2VR_TEST_HUD_BLANK","1"},{nullptr,nullptr}};
+Program compile(Device* d,const std::filesystem::path& path,bool trial,bool witness=false) {
+    const D3D_SHADER_MACRO defs[]={{"GW2VR_TEST_HUD_BLANK","1"},
+        {witness?"GW2VR_VERIFY_HUD_BRANCH":nullptr,witness?"1":nullptr},{nullptr,nullptr}};
     ComPtr<ID3DBlob> code,error;
     const UINT flags=D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3;
     const auto hr=D3DCompileFromFile(path.c_str(),trial?defs:nullptr,nullptr,"cs","cs_5_0",flags,0,&code,&error);
@@ -58,7 +59,7 @@ struct Read {
     ~Read() {ctx->Unmap(stage.Get(),0);}
 };
 enum Bits : UINT {same=1,mask=2,panels=4,names=8,resume=16,compass=32,full=64,stats=128,letters=256<<8};
-enum Scene {empty,art,threshold,fade,windowOnly};
+enum Scene {empty,art,threshold,fade,windowOnly,onePixel,oneName,oneWindow};
 struct Frame {UINT flags;Scene scene;};
 struct Params {UINT w,h;float range;UINT flags;};
 
@@ -127,20 +128,33 @@ template<class Draw> void measure(Device* d,Context* c,const char* label,Draw dr
     }
 }
 
-void series(Device* d,Context* c,const Program (&program)[2],UINT w,UINT h,bool scaled,bool timing=false) {
+void series(Device* d,Context* c,const Program (&program)[2],UINT w,UINT h,bool scaled,bool timing=false,
+            ID3D11ComputeShader* witness=nullptr,bool bgra=false) {
     const UINT sw=scaled?w*3/4:w,sh=scaled?h*3/4:h;
     const UINT gw=(w+3)/4,gh=(h+3)/4;
     const UINT normal=(scaled?0u:UINT(same))|mask|panels|names|resume|full|stats;
-    const Frame frames[]={{normal,empty},{normal,art},{normal,art},{normal,threshold},
+    std::vector<Frame> frames{{normal,empty},{normal,art},{normal,art},{normal,threshold},
         {normal|compass|letters,empty},{normal|compass|letters,art},{normal&~resume,art},
         {normal&~full,windowOnly},{normal&~full,art},{normal,fade},{normal,empty},
         {normal&same,empty},{normal&same,art}};
+    if(witness) {
+        if(w*h>1024*1024) {
+            // Keep a continuous history through a HUD change and a clear.
+            frames={{normal,empty},{normal|letters|compass,art},{normal,oneName},
+                    {normal,oneWindow},{normal,empty}};
+        } else {
+            frames.insert(frames.end(),{{normal,oneName},{normal&~resume,oneName},
+                {normal,onePixel},{normal,oneWindow},{normal&~panels,onePixel},
+                {normal&~full,oneWindow},{normal&~mask,oneName},{normal,empty}});
+        }
+    }
     std::array<Image,10> sources;
     std::array<std::vector<UINT>,10> pixels;
     for(UINT i=0;i<sources.size();++i) {
         const bool world=i==0 || i==2 || i==3;
         const UINT width=world?sw:w,height=world?sh:h;
-        sources[i].make(d,width,height,i==2?DXGI_FORMAT_R32_FLOAT:DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_SHADER_RESOURCE);
+        const auto format=bgra && i!=3 && i!=9?DXGI_FORMAT_B8G8R8A8_UNORM:DXGI_FORMAT_R8G8B8A8_UNORM;
+        sources[i].make(d,width,height,i==2?DXGI_FORMAT_R32_FLOAT:format,D3D11_BIND_SHADER_RESOURCE);
         pixels[i].resize(size_t(width)*height);
     }
     struct Outputs {Image ink,grid,proof[2];} out[2];
@@ -172,7 +186,7 @@ void series(Device* d,Context* c,const Program (&program)[2],UINT w,UINT h,bool 
     ComPtr<ID3D11SamplerState> linear;
     check(SUCCEEDED(d->CreateSamplerState(&sampler,&linear)),"linear");
     c->CSSetSamplers(0,1,linear.GetAddressOf());
-    unsigned long long compared=0;
+    unsigned long long compared=0,skipped=0,observed=0;
     for(UINT step=0;step<std::size(frames);++step) {
         const auto [flags,scene]=frames[step];
         const UINT write=step&1;
@@ -182,7 +196,8 @@ void series(Device* d,Context* c,const Program (&program)[2],UINT w,UINT h,bool 
         c->CSSetConstantBuffers(0,2,constants);
         for(UINT y=0;y<h;++y)for(UINT x=0;x<w;++x) {
             const UINT at=y*w+x,random=(at+step*747796405u)*2654435761u;
-            const UINT bg=scene==empty || scene==threshold || scaled?0xff606060u:0xff000000u|(random&0xffffff);
+            const bool adversarial=scene==onePixel || scene==oneName || scene==oneWindow;
+            const UINT bg=scene==empty || scene==threshold || scaled || adversarial?0xff606060u:0xff000000u|(random&0xffffff);
             if(x<sw && y<sh) {
                 const UINT z=y*sw+x;
                 pixels[0][z]=bg;
@@ -208,6 +223,20 @@ void series(Device* d,Context* c,const Program (&program)[2],UINT w,UINT h,bool 
             if(scene==art && x>60 && x<111 && y>57 && y<73)after=0xff80cc30;
             if(scene==threshold)after+=((y/4)%4)*0x10101;
             if(scene==windowOnly && y<20)fixed^=0xffffff;
+            // Each possible address in a 4x4, each RGB channel, and the
+            // last real pixel of an incomplete edge cell. A name or a
+            // late control may exactly match the final composited color.
+            const UINT tile=(x/4)+(y/4)*gw;
+            if(adversarial && (((x&3)+4*(y&3))==tile%16 || (x==w-1 && y==h-1))) {
+                const UINT delta=((tile/16)%7)<<(8*((tile/112)%3));
+                if(scene==onePixel)fixed=after=bg+delta;
+                if(scene==oneWindow)after=bg+delta;
+                if(scene==oneName) {
+                    fixed=after=bg+delta;
+                    if((flags&resume) && (tile&16))pixels[8][at]=after;
+                    else pixels[6][at]=after;
+                }
+            }
             pixels[1][at]=after;pixels[4][at]=fixed;
         }
         const UINT required[]{0,0,0,mask,panels,names,names,resume,resume,letters};
@@ -218,7 +247,7 @@ void series(Device* d,Context* c,const Program (&program)[2],UINT w,UINT h,bool 
             c->UpdateSubresource(sources[i].tex.Get(),0,nullptr,pixels[i].data(),4*width,0);
             inputs[i]=sources[i].srv.Get();
         }
-        const auto draw=[&](UINT arm,const Stamps* stamps) {
+        const auto draw=[&](UINT arm,const Stamps* stamps,ID3D11ComputeShader* probe=nullptr) {
             auto& a=out[arm];
             const UINT sentinel[4]{0x12345678};
             if(!stamps)c->ClearUnorderedAccessViewUint(a.grid.uav.Get(),sentinel);
@@ -226,7 +255,7 @@ void series(Device* d,Context* c,const Program (&program)[2],UINT w,UINT h,bool 
             c->ClearUnorderedAccessViewFloat(a.ink.uav.Get(),clear);
             inputs[10]=step?a.proof[1-write].srv.Get():nullptr;
             ID3D11UnorderedAccessView* dest[]{a.ink.uav.Get(),a.grid.uav.Get(),a.proof[write].uav.Get()};
-            c->CSSetShader(program[arm].Get(),nullptr,0);
+            c->CSSetShader(probe?probe:program[arm].Get(),nullptr,0);
             c->CSSetShaderResources(0,11,inputs);
             c->CSSetUnorderedAccessViews(0,3,dest,nullptr);
             if(stamps)c->End(stamps->begin.Get());
@@ -262,6 +291,26 @@ void series(Device* d,Context* c,const Program (&program)[2],UINT w,UINT h,bool 
         compare("ink",out[0].ink,out[1].ink,4);
         compare("grid",out[0].grid,out[1].grid,4);
         compare("history",out[0].proof[write],out[1].proof[write],8);
+        if(witness) {
+            // The witness never supplies input to a later comparison.
+            // It reads the same old proof and writes only to the spare arm.
+            draw(1,nullptr,witness);
+            Read result(d,c,out[1].grid);
+            size_t hits=0;
+            for(UINT y=0;y<gh;++y)for(UINT x=0;x<gw;++x) {
+                UINT cell=0;std::memcpy(&cell,result.row(y)+x*4,4);
+                hits+=cell==0xffffffffu;
+            }
+            if(!(flags&full) && (flags&panels))check(hits==0,"shortcut on a short window strip");
+            if(scene==empty && !(flags&compass) && !(flags&letters))
+                check(hits==size_t(gw)*gh,"empty cell coverage");
+            if(scene==oneName || scene==oneWindow || scene==onePixel)
+                check(hits<size_t(gw)*gh,"all changed cells disappeared");
+            skipped+=hits;
+            observed+=size_t(gw)*gh;
+            // The instrumented shader must not influence next frame's proof.
+            draw(1,nullptr);
+        }
         // Reuse these exact inputs and the same read-only proof source.
         // The alternate proof target is written identically on each pass.
         if(timing) {
@@ -273,17 +322,29 @@ void series(Device* d,Context* c,const Program (&program)[2],UINT w,UINT h,bool 
     c->ClearState();
     std::printf("HUD blank %ux%u scaled=%u, %zu frames, %llu identical bytes\n",
                 w,h,unsigned(scaled),std::size(frames),compared);
+    if(witness)std::printf("HUD coverage BGRA=%u skipped %llu of %llu valid cells\n",unsigned(bgra),skipped,observed);
 }
 }
 int main(int argc,char** argv) try {
-    if(argc<2)throw std::runtime_error("Expected HudExtract.hlsl [--warp|--timing]");
+    if(argc<2)throw std::runtime_error("Expected HudExtract.hlsl [--timing | [--coverage] [--warp]]");
+    const bool coverage=argc>=3 && std::strcmp(argv[2],"--coverage")==0;
     const bool timing=argc==3 && std::strcmp(argv[2],"--timing")==0;
-    const bool warp=!timing && vr::test::software(argc-1,argv+1);
+    const int shift=coverage?2:1;
+    const bool warp=!timing && vr::test::software(argc-shift,argv+shift);
     ComPtr<Device> d;
     ComPtr<Context> c;
     check(vr::test::create(warp,nullptr,0,&d,&c) && d->GetFeatureLevel()>=D3D_FEATURE_LEVEL_11_0,"D3D11 device");
     if(!warp)check(vr::test::hardware(d.Get()),"hardware device");
     const Program program[]{compile(d.Get(),argv[1],false),compile(d.Get(),argv[1],true)};
+    if(coverage) {
+        const Program witness=compile(d.Get(),argv[1],true,true);
+        for(bool bgra:{false,true})for(bool scaled:{false,true})
+            series(d.Get(),c.Get(),program,385,323,scaled,false,witness.Get(),bgra);
+        for(const auto [w,h]:{std::pair{1080u,1080u},std::pair{1920u,1080u},
+                std::pair{3440u,1440u},std::pair{3840u,2160u}})
+            series(d.Get(),c.Get(),program,w,h,false,false,witness.Get(),w==3440);
+        return 0;
+    }
     series(d.Get(),c.Get(),program,321,273,false);
     series(d.Get(),c.Get(),program,319,265,true);
     if(timing)series(d.Get(),c.Get(),program,2560,1440,false,true);

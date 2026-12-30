@@ -44,6 +44,29 @@ In the repeat (delta26) the check matched 21 of 32 seconds, averaging
 29.28 against 29.20/s. These measurements justify the isolated saving
 but do not establish a gain in play. Keep it in the timing host.
 
+## December 30 · Exercise the shortcut on changing inputs
+
+Run `HudBlankTests.exe src/HudExtract.hlsl --coverage --warp` from this
+checkout. This is a software rasterizer check. The reference and candidate
+keep independent histories. A third, instrumented shader marks which valid
+cells used the early exit. Its markings never enter either history. A run
+that accidentally disables the shortcut on every cell cannot pass.
+
+| Inputs | Frames | Identical output bytes | Marked cells / valid cells |
+|---|---:|---:|---:|
+| 385 × 323, native and scaled, RGBA and BGRA | 84 | 179,585,616 | 328,128 / 659,988 |
+| 1,080 square | 5 | 87,177,600 | 244,072 / 364,500 |
+| 1,920 × 1,080 | 5 | 154,982,400 | 437,357 / 648,000 |
+| 3,440 × 1,440 BGRA | 5 | 364,364,800 | 1,050,967 / 1,548,000 |
+| 3,840 × 2,160 | 5 | 600,268,800 | 1,761,930 / 2,592,000 |
+
+The fixtures include moving labels, overlapping controls, a dimmed dialog
+and return to an empty layout. The 104 frames checked 1,386,379,216
+bytes. The shortcut ran on 3,822,454 of 5,812,488 valid cells. That count
+describes these inputs only. It cannot predict saved milliseconds, the
+mix of a particular map, or which pair met a headset deadline. The next
+gate compares outputs on the same live input before any timed trial.
+
 ## Preparing the prior layout while the game paints its next HUD
 
 The motion host can start **one** CPU layout at WORLD_FINISHED or
