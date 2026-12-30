@@ -5,7 +5,7 @@ from statistics import fmean
 import json
 import re
 
-from BenchPlan import START, END, MODEL, validate
+from BenchPlan import START, END, MODEL, DESKTOP_TESTS, validate
 from BenchScore import measure
 from SessionEvidence import verify
 
@@ -148,6 +148,8 @@ def compare(pairs, variant):
         decision = "REVIEW" if up or faster else "NO CLEAR GAIN"
     if decision=="REVIEW" and "legacy trace without focus checks" in notes:
         decision="INCONCLUSIVE"
+    if variant in DESKTOP_TESTS:
+        decision="DIAGNOSTIC"
     return dict(result, decision=decision, flags=sorted(reasons|uncertain),
                 sceneFloorHz=round(hz_floor,3), ageFloorMs=round(age_floor,2))
 
@@ -179,6 +181,9 @@ def summarize(folder):
         if not plan:
             continue
         case = plan["takes"][i]
+        expected_limit=DESKTOP_TESTS.get(plan["variant"],("",0))[1] if case["arm"]=="B" else 0
+        if take["timing"]["desktopLimit"]!=expected_limit:
+            raise ValueError("Desktop experiment does not match the trial")
         if (take.get("rig") != case["rig"] or take["eyeSize"] != case["extent"] or
                 take["requestedHz"] != case["hz"] or take["scalePercent"] != case["scale"] or
                 take["fenceClock"] != plan["strict"] or not take["sourceAtStart"]):

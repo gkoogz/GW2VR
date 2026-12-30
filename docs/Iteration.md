@@ -193,6 +193,16 @@ calculation, and `both` enables both changes. These are test switches.
 `--strict` models a display with one outstanding slot. It does not run the
 real headset compositor or the streaming encoder.
 
+The `desktop30`, `desktop60` and `flush` comparisons isolate the cost of
+competition with the desktop queue. They can affect game input and source
+rate. Use these controls for stationary diagnosis only. The first requests
+30 ms between desktop pictures, the second requests a 60 Hz interval with
+at most 4 ms of waiting, and the third flushes without a delay. Only the B
+arm enables the control, from seconds 6 to 27. The normal 4–29 s table
+retains both transitions. A result for the steady 8–26 s interval should
+always identify that shorter interval. The runner checks the source stamps
+inside and outside the interval and never recommends a desktop limit.
+
 * `quick` uses two 60% measurements. `scale` checks 60%, 70% and 100%
   on the same simulated 90 Hz display. `range` tests different aspect ratios,
   lens angles, IPDs and refresh rates. `refresh` keeps 60% and changes the clock.

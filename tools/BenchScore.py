@@ -92,6 +92,22 @@ def display_jobs(rows, jobs):
                 gpuWait95=percentile(gaps,.95) if calibrated else None)
 
 
+def desktop_limit(rows, jobs):
+    # The guarded source-rate experiment is active only between seconds
+    # 6 and 27. Read actual source issuance well inside that window and
+    # on both ends. Use the CPU clock, never the delayed GPU stamps.
+    def markers(a,b):
+        window=[r["submit"] for r in rows if a<=r["s"]<b]
+        if not window:
+            raise ValueError("Missing desktop limit interval")
+        return {j["limit"] for j in jobs
+                if j["eye"]==0 and window[0]<j["issued"]<window[-1]}
+    middle=markers(7,26)
+    if len(middle)!=1 or markers(4,5.5)!={0} or markers(27.5,29)!={0}:
+        raise ValueError("Interrupted desktop experiment or missing control")
+    return middle.pop()
+
+
 def measure(path, data, info):
     jobs_path = path.with_name(path.name.replace("pace-", "copytime-"))
     jobs = read_jobs(jobs_path)
@@ -154,6 +170,7 @@ def measure(path, data, info):
     result = dict(
         start=START, end=END, jobsSha256=hashlib.sha256(jobs_path.read_bytes()).hexdigest(),
         displayHz=rate*len(steps), gameHz=rate*source, pairsHz=rate*len(fresh),
+        desktopLimit=desktop_limit(rows,jobs),
         scenesHz=rate*len(changes), redrawHz=rate*(len(fresh)-len(changes)),
         sceneAge50=median(r["sceneAge"] for r in rows),
         predictedFirst50=median(r["predict"]-r["sdBegan"] for r in changes),

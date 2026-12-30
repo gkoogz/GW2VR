@@ -10,7 +10,7 @@ from BenchLab import MAX_DATA, MIN_FREE, capacity, exclusive, sha, write_json
 from BenchPlan import design, validate, View, MODEL, START, END
 from BenchReport import compare, decide
 from BenchRun import Trial, checked_id, progress, request
-from BenchScore import display_jobs, motion_windows, trace_quality
+from BenchScore import desktop_limit, display_jobs, motion_windows, trace_quality
 
 
 def sample(**extra):
@@ -21,6 +21,20 @@ def sample(**extra):
 
 
 class PlanTests(unittest.TestCase):
+    def test_desktop_experiment_proof(self):
+        plan=design(1043,"desktop30",repeat=True,strict=True)
+        self.assertEqual([m for m in plan["markers"] if m.startswith("pace")],
+                         ["pace30-02","pace30-03"])
+        rows=[dict(s=i/10,submit=i*100.) for i in range(40,290)]
+        jobs=[dict(eye=0,issued=i*100.+3,limit=30 if 60<=i<270 else 0) for i in range(40,290)]
+        self.assertEqual(desktop_limit(rows,jobs),30)
+        jobs[0]["limit"]=30
+        with self.assertRaises(ValueError):
+            desktop_limit(rows,jobs)
+        jobs[0]["limit"]=jobs[90]["limit"]=0
+        with self.assertRaises(ValueError):
+            desktop_limit(rows,jobs)
+
     def test_player_uses_no_experiment_matrix(self):
         plan=design(1,player=True,glance=True,views=["frame:90:100"])
         validate(plan)

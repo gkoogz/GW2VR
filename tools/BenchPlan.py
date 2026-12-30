@@ -14,8 +14,10 @@ BASE = ("pan", "fixedpx", "actors", "copytime", "splitguard", "contactturn", "su
         "phasecapture", "tailmask", "demandpose", "residentjoints", "columns", "sustained",
         "turnrest")
 # A reviewed change to this list needs a corresponding evidence check.
+DESKTOP_TESTS = {"flush": ("paceflush",1), "desktop60": ("pace60hz",17), "desktop30": ("pace30",30)}
 VARIANTS = {"same": (), "one": ("singlelead",), "slots": ("slotbudget",),
-            "both": ("singlelead", "slotbudget")}
+            "both": ("singlelead", "slotbudget"),
+            **{name:(marker,) for name,(marker,_) in DESKTOP_TESTS.items()}}
 SUITES = {
     "quick": ("frame:90:60",),
     "scale": ("frame:90:60", "frame:90:70", "frame:90:100"),
