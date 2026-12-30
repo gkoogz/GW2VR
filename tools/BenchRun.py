@@ -108,8 +108,9 @@ def progress(folder, stamp, suffix):
         return ("measuring" if len(records)>n else "waiting for world"), receipts
     if not n:
         raise ValueError("The initial request is missing")
+    files=("pace",) if stamp.get("playerProbe")==1 and stamp["trial"].get("player") else ("pace","copytime")
     if any(not (folder/f"{prefix}-{n:02}.tsv").exists() or
-           (folder/f"{prefix}-{n:02}.tsv").stat().st_size==0 for prefix in ("pace","copytime")):
+           (folder/f"{prefix}-{n:02}.tsv").stat().st_size==0 for prefix in files):
         return "finishing", n
     return ("finished" if n==count else "next"), n
 

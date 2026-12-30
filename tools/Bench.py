@@ -39,6 +39,8 @@ def parse(argv):
             cmd.add_argument("--glance",action="store_true",help="Look and stop at three calibrated speeds")
         if name in ("check","arm","replay"):
             cmd.add_argument("--jobs",type=int,default=3)
+        if name in ("check","arm","plan"):
+            cmd.add_argument("--player",metavar="COMMIT",help="Run the minimal comparison on a trusted player revision")
         if name=="replay":
             cmd.add_argument("--record",help="Save these local measurements with a new ID")
             cmd.add_argument("--baseline",help="Compare with the saved ID and reject output changes")
@@ -69,11 +71,21 @@ def main(argv):
     cmd = args.command
     if cmd in ("plan","arm"):
         plan = design(args.target,args.variant,args.suite,args.view,repeat=args.repeat,
-                      reverse=args.reverse,strict=args.strict,orbit=args.orbit,glance=args.glance)
+                      reverse=args.reverse,strict=args.strict,orbit=args.orbit,glance=args.glance,
+                      player=bool(args.player))
         describe(plan)
         if cmd=="plan":
             return
     if cmd=="report":
+        from BenchLab import load_json
+        if load_json(args.directory[0]/"Run.json").get("playerProbe"):
+            from BenchPlayerScore import show, score
+            if args.json:
+                import json
+                print(json.dumps({"runs":[score(d) for d in args.directory]},indent=2,allow_nan=False))
+            else:
+                show(args.directory)
+            return
         runs = [summarize(p) for p in args.directory]
         if args.json:
             import json
@@ -82,6 +94,9 @@ def main(argv):
             table(runs,motion=args.motion)
         return
     lab = Lab(args.lab)
+    if getattr(args,"player",None):
+        from BenchPlayer import PlayerLab
+        lab = PlayerLab(lab,args.player)
     if cmd=="status":
         if not (lab.lab/ACTIVE).exists():
             print("No active trial in this lab.")
@@ -101,7 +116,7 @@ def command(lab, args, plan):
         replay(lab, args)
         return
     if cmd=="check":
-        lab.check(host=args.host,jobs=args.jobs)
+        lab.check(host=args.host or bool(args.player),jobs=args.jobs)
         return
     trial = Trial(lab)
     if cmd=="arm":
@@ -119,6 +134,11 @@ def command(lab, args, plan):
     if cmd in ("run","finish"):
         directory = trial.finish(partial=cmd=="finish" and args.partial)
         if directory:
+            from BenchLab import load_json
+            if load_json(directory/"Run.json").get("playerProbe"):
+                from BenchPlayerScore import show
+                show([directory])
+                return
             run = summarize(directory)
             write_json(directory/"score.json",dict(runs=[run],comparison=decide([run])))
             table([run])

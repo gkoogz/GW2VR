@@ -106,6 +106,47 @@ absolute deviation. A single timing change is a lead to investigate.
   captured view, pass and sampled draws. It cannot certify unseen surfaces,
   stereo alignment, moving characters or every pixel of a complete frame.
 
+## Comparing two committed players
+
+Use `--player COMMIT` on `check` and `arm` for a small, shared timing
+probe instead of the full diagnostic host. The comparison supports reviewed
+ancestors of this checkout starting with `8c3c501`. Read the changes before
+building an unfamiliar revision. The two commands below build the .25 and
+.26 renderers with a common simulated clock. They leave the working tree
+alone. The lab needs room for one private build per commit.
+
+```powershell
+python -B tools/Bench.py check --lab $lab --player 8c3c501
+python -B tools/Bench.py check --lab $lab --player 1851bc7
+```
+
+In the live workflow below, add `--player 8c3c501 --checked` to the first
+arm, finish and verify the restore, then repeat with a new ID and
+`--player 1851bc7 --checked`. Use the same map, hardware, settings, game
+source size and views, then reverse the launch order. Each A and B in
+one launch repeats the **same** revision. Use `--variant same`.
+
+The builder exports tracked source to the data drive, links the simulated
+display instead of the loader, disables the distribution client, adds
+a guarded start and suppresses settings writes. It reads the submitted
+pair and scene clocks at the same places in each revision. No trace from
+the larger host, extra material timing, experimental renderer switches,
+media capture or older installer is needed. The two test DLLs are private,
+instrumented builds. They cannot establish physical streaming cost,
+input feel, image equality or a GPU comparison on another computer.
+An unsupported source layout, changed comparison probe or failed source
+check stops the comparison. Never put these binaries into a release.
+
+The player table reports unique new worlds per second and fresh pairs
+separately. The gap and age columns are milliseconds. The 100 ms column
+counts long holds. The slow and high columns give the percentage of
+submissions under any backoff and the strongest backoff respectively.
+The last columns split world delivery into the stationary and moving
+parts of the requested motion. A normal display clock and a one-slot
+clock are different experiments. The report rejects mismatched clocks,
+source dimensions, motion and test probes.
+Rows flagged for loss of focus or reversed scene order are diagnostic only.
+
 ## Live trials and restoration
 
 Plan and authorize the location, foreground use, resolutions and duration

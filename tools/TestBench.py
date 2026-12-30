@@ -21,6 +21,14 @@ def sample(**extra):
 
 
 class PlanTests(unittest.TestCase):
+    def test_player_uses_no_experiment_matrix(self):
+        plan=design(1,player=True,glance=True,views=["frame:90:100"])
+        validate(plan)
+        self.assertEqual(set(plan["markers"]),
+                         {"worker","glance-01","glance-02","ninety-01","ninety-02","scale100-01","scale100-02"})
+        with self.assertRaises(ValueError):
+            design(1,"slots",player=True)
+
     def test_strict_balanced(self):
         trial=design(1043,"both","range",strict=True)
         validate(trial)
@@ -245,8 +253,11 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(progress(folder,stamp,text),("measuring",1))
         text+=b" VR capture stopped. Shaders 3, errors 0, captures 33, failed 0.\n"
         self.assertEqual(progress(folder,stamp,text),("finishing",1))
-        for f in ("pace","copytime"):
-            (folder/(f+"-01.tsv")).write_text("data")
+        (folder/"pace-01.tsv").write_text("data")
+        self.assertEqual(progress(folder,stamp,text),("finishing",1))
+        simple=dict(stamp,playerProbe=1,trial=design(1,player=True))
+        self.assertEqual(progress(folder,simple,text),("next",1))
+        (folder/"copytime-01.tsv").write_text("data")
         self.assertEqual(progress(folder,stamp,text),("next",1))
         for bad in (text.replace(b"errors 0",b"errors 1"),text.replace(b"map 1,",b"map 2,")):
             with self.assertRaises(ValueError):

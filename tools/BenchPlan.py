@@ -51,11 +51,13 @@ class View:
 
 
 def design(target, variant="same", suite="quick", views=None, *, repeat=False, reverse=False,
-           strict=False, orbit=False, glance=False):
+           strict=False, orbit=False, glance=False, player=False):
     if type(target) is not int or not 0 < target <= 0xffffffff:
         raise ValueError("A nonzero numeric map ID is required")
     if variant not in VARIANTS or suite not in SUITES:
         raise ValueError("Unknown trial or suite")
+    if player and variant!="same":
+        raise ValueError("A player comparison uses a single committed renderer for the whole launch")
     if views is not None and (suite != "quick" or not 1 <= len(views) <= 3):
         raise ValueError("Choose one suite or one to three explicit views")
     specs = [View.parse(x) for x in (views if views is not None else SUITES[suite])]
@@ -67,10 +69,10 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
     takes, markers = [], ["worker"] + (["orbit"] if orbit else [])
     for index, view in enumerate(pairs):
         for arm in ("BA" if bool(index % 2) != reverse else "AB"):
-            flags = list(BASE) + [RATE_TAG[view.hz], f"scale{view.scale}"]
+            flags = ([] if player else list(BASE)) + [RATE_TAG[view.hz], f"scale{view.scale}"]
             if view.rig != "frame":
                 flags.append(view.rig)
-            if 60/.74 < view.hz <= 100:  # Match SourceRate::playerWindow.
+            if not player and 60/.74 < view.hz <= 100:  # Match SourceRate::playerWindow.
                 flags.append("displayrate")
             if strict:
                 flags.append("fenceclock")
@@ -82,6 +84,7 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
             markers.extend(f"{tag}-{number:02}" for tag in flags)
             takes.append(dict(arm=arm, pair=index+1, **asdict(view), extent=view.extent()))
     return dict(model=MODEL, requestedMap=target, variant=variant, views=list(map(str, specs)),
+                **({"player":True} if player else {}),
                 **({"glance":True} if glance else {}),
                 repeat=repeat, reverse=reverse, strict=strict, orbit=orbit,
                 maxBytes=(64+len(takes)*24)*MIB, markers=markers, takes=takes,
@@ -93,6 +96,7 @@ def validate(plan):
         raise ValueError("Incompatible measurement model")
     flags = {key: plan[key] for key in ("repeat", "reverse", "strict", "orbit")}
     flags["glance"]=plan.get("glance",False)
+    flags["player"]=plan.get("player",False)
     if (not all(type(item) is bool for item in flags.values()) or
             plan != design(plan["requestedMap"], plan["variant"], views=plan["views"], **flags)):
         raise ValueError("Inconsistent trial plan")
@@ -100,8 +104,9 @@ def validate(plan):
 
 def describe(plan):
     validate(plan)
+    arms="same player revision, no experimental switches" if plan.get("player") else f"A stock / B {plan['variant']}"
     print(f"{MODEL}  map {plan['requestedMap']}  {'Orbit' if plan['orbit'] else 'Fixed'}  "
-          f"{'one-slot' if plan['strict'] else 'ordinary'}  A stock / B {plan['variant']}")
+          f"{'one-slot' if plan['strict'] else 'ordinary'}  {arms}")
     print("60/120/200 deg/s glances" if plan.get("glance") else "circle and continuous turn")
     for i, take in enumerate(plan["takes"], 1):
         print(f"{i:02} {take['arm']}  {take['rig']:<8} {take['hz']:3} Hz  "
