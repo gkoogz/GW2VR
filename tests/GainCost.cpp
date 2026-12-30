@@ -159,7 +159,6 @@ struct Pilot {
     }
     void draw(size_t k) {
         if(!shaders[k].ps) {
-            ctx->OMSetRenderTargets(0,nullptr,nullptr);
             work->issue(ctx);
             ctx->OMSetRenderTargets(3,targets,nullptr);
             return;
@@ -171,8 +170,20 @@ struct Pilot {
         const float fill=k?12.f:-12.f;
         const float clear[]{fill,fill,fill,fill};
         for(auto* target:targets)ctx->ClearRenderTargetView(target,clear);
-        draw(k);
-        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        if(shaders[k].ps) {
+            draw(k);
+            ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        } else {
+            // Enter with the actual pixel targets still bound. Verify
+            // the compute handoff outside the timed loop, before readback.
+            ctx->OMSetRenderTargets(3,targets,nullptr);
+            work->issue(ctx);
+            ID3D11RenderTargetView* held[3]{};
+            ctx->OMGetRenderTargets(3,held,nullptr);
+            bool empty=true;
+            for(auto* rt:held)if(rt){rt->Release();empty=false;}
+            require(empty,"cooperative lighting kept an output target bound");
+        }
         auto data=fields();
         ctx->OMSetRenderTargets(3,targets,nullptr);
         return data;

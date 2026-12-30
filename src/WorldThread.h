@@ -486,7 +486,7 @@ private:
             bool shifted=false;
 #else
             constexpr bool guardSupply=true;
-            constexpr auto window=SourceRate::Window::Sustained;
+            const auto window=SourceRate::playerWindow(q.periodMs);
 #endif
             // Recheck on every wake, including pressure or a zone change
             // between scheduling a pair and the builder finishing it.

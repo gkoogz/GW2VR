@@ -33,6 +33,9 @@ struct Dispatch {
                params && source[0] && source[1] && source[2] && material;
     }
     void issue(ID3D11DeviceContext* context) const {
+        // Replace the pixel draw's output bindings before using its
+        // attachments as UAVs. Leave the same empty OM for the next pass.
+        context->OMSetRenderTargets(0,nullptr,nullptr);
         context->CSSetConstantBuffers(0,1,&params);
         context->CSSetConstantBuffers(6,1,&light);
         context->CSSetShaderResources(0,3,source);

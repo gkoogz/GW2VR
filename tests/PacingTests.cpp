@@ -275,6 +275,10 @@ bool sustainedSupply() {
 bool displaySupply() {
     using Rate=vr::SourceRate;
     using Window=Rate::Window;
+    for(float period:{0.f,8.333f,12.34f,12.5f,1000.f/72,1000.f/60,18.f})
+        if(Rate::playerWindow(period)!=Window::Sustained)return false;
+    for(float period:{10.f,1000.f/90,12.33f})
+        if(Rate::playerWindow(period)!=Window::Display)return false;
     for(unsigned hz:{60u,72u,80u,90u,100u}) {
         const float period=1000.f/hz;
         Rate rate;

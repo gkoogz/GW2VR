@@ -73,6 +73,7 @@ public:
 // Discard one short window on a reset. No rate is inferred from a single
 // fast pair or a jump after a stall.
 class SourceRate {
+    static constexpr double entryShare=.74;
     uint64_t generation_{},source_{};
     double last_{},first_{},changed_{};
     float period_{};
@@ -80,6 +81,12 @@ class SourceRate {
     bool plenty_{};
 public:
     enum class Window { Standard, HighSupply, Sustained, Display };
+    // Keep the measured sustained policy until its initial refresh
+    // requirement would exceed the 60 Hz world capture clock. Unknown
+    // or unsupported periods cannot open either path in observe().
+    static constexpr Window playerWindow(float period) noexcept {
+        return period>=10 && entryShare*1000.>60.*period ? Window::Display : Window::Sustained;
+    }
     void reset() noexcept {*this={};}
     bool ready(double now,uint64_t gen,float period) const noexcept {
         return plenty_ && gen==generation_ && std::abs(period-period_)<=.05f &&
@@ -114,7 +121,7 @@ public:
             // only when supply fills at least three of four refreshes.
             const bool high=policy==Window::HighSupply && posts_*period>=.75*elapsed;
             const double minRatio=high?(plenty_ ? 1.05 : 1.30):(plenty_ ? 1.16 : 1.40);
-            const double minDuty=plenty_ ? .66 : .74;
+            const double minDuty=plenty_ ? .66 : entryShare;
             // A producer running at the capture clock can have a smaller
             // posts/pair ratio precisely because a faster shader worked.
             // Test that clock directly. Still demand a post for each pair,
