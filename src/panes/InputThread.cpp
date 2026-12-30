@@ -10,6 +10,9 @@ namespace {
 constexpr UINT dropMessage=WM_APP+0x47,mouseMessage=dropMessage+1,settleMessage=dropMessage+2;
 std::atomic<bool> mouseWanted{},mouseStands{};
 std::atomic<uint32_t> settleAsked{},settleDone{};
+// Only the headset thread starts the room, once for both helpers. Each
+// helper owns its reservation through its final write, even after timeout.
+std::atomic<unsigned> activeHelpers{};
 void wakeDesk() noexcept {if(const DWORD desk=deskThread)PostThreadMessageW(desk,WM_NULL,0,0);}
 constexpr int homeId=0x4757;
 // Between the hook and the game's window callback. No keys, only times.
@@ -31,6 +34,7 @@ unsigned __stdcall enter(void* raw) {
     PeekMessageW(&m,nullptr,WM_USER,WM_USER,PM_NOREMOVE);
     (*own)->id=GetCurrentThreadId();
     (*own)->run();
+    --activeHelpers;
     return 0;
 }
 
@@ -350,13 +354,15 @@ void HomeKeeper::beat(bool away,HotKey want,uint64_t now) noexcept {
     else failed_=now|1;                                      // another program has it
 }
 
+bool Runner::drained() noexcept {return activeHelpers==0;}
 bool Runner::start(std::shared_ptr<Loop> loop) noexcept {
     if(thread_)return true;
     if(!loop)return false;
     auto* own=new(std::nothrow) std::shared_ptr<Loop>(loop);
     if(!own)return false;
+    ++activeHelpers;
     thread_=reinterpret_cast<HANDLE>(_beginthreadex(nullptr,0,enter,own,0,nullptr));
-    if(!thread_) {delete own;return false;}
+    if(!thread_) {--activeHelpers;delete own;return false;}
     loop_=std::move(loop);
     return true;
 }

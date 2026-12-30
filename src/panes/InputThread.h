@@ -105,6 +105,8 @@ public:
     bool start(std::shared_ptr<Loop>) noexcept;
     void stop() noexcept;
     bool running() const noexcept {return thread_!=nullptr;}
+    // A timed-out stop releases the handle before the last hub write.
+    static bool drained() noexcept;
 private:
     std::shared_ptr<Loop> loop_;
     HANDLE thread_{};

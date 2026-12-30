@@ -2,6 +2,7 @@
 // Installs no hook, registers no key, sends no input and never comes to the
 // front.
 #include "panes/DeskWorker.h"
+#include "panes/PaneRoom.h"
 #include "Settings.h"
 #include <cstdio>
 #include <cstdlib>
@@ -422,6 +423,44 @@ void threads() {
     }
 }
 
+// Simulate a hung cross-process call. This thread never takes focus, reads
+// a key, or touches a real window. Its last write represents Desk::leave.
+void delayedExit() {
+    struct Delayed final:Loop {
+        std::atomic<bool> entered{},orphaned{},release{};
+        void run() noexcept override {
+            entered=true;
+            while(!release)Sleep(1);
+            hub.lease.desk=0;
+        }
+        void abandon() noexcept override {orphaned=true;}
+    };
+    const auto until=[](auto done){
+        for(const auto end=GetTickCount64()+2500;!done();Sleep(1))if(GetTickCount64()>end)return false;
+        return true;
+    };
+    auto old=std::make_shared<Delayed>();
+    {
+        Runner worker;
+        require(worker.start(old) && until([&]{return old->entered.load();}),"Old session running");
+        worker.stop();
+        require(old->orphaned,"Stop must remain bounded");
+    }
+    Settings settings;
+    settings.paneAltTab=settings.paneInput=false;
+    auto next=std::make_unique<PaneRoom>();
+    const auto tick=[&]{next->beat({&settings,true,true,nullptr,false,GetTickCount64()});};
+    hub.lease.desk=77;
+    tick();
+    require(!next->report().on && !next->report().failed && !hub.enabled && hub.lease.desk==77,
+            "Restart cannot take the hub away from a retiring helper");
+    old->release=true;
+    require(until([&]{tick();return next->report().on;}),"Restart automatically after the final callback");
+    require(hub.enabled && !next->report().failed,"The new room owns the hub");
+    next->stop();
+    require(!hub.enabled && !hub.lease.desk && !deskThread,"The replacement closes normally");
+}
+
 // Both windows are our own, invisible and far outside of every monitor.
 void restore() {
     WNDCLASSW c{};
@@ -489,6 +528,7 @@ int main() {
     home();
     window();
     threads();
+    delayedExit();
     restore();
     std::puts("PASS: the keys of the panel, Alt+Tab, the hook's conditions, the way home and restoring.");
     return 0;

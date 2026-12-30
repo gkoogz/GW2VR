@@ -96,8 +96,11 @@ void PaneRoom::beat(const Beat& b) noexcept {
     if(!b.wanted) {stop();return;}
     lost_=b.lost;
     if(!b.lost)homeWhy_=Refusal::None;
-    if(!b.shows) {rest(b.now);return;}
+    if(!b.shows) {if(started_)rest(b.now);return;}
     if(!started_) {
+        // A helper stuck in another window can outlive its entire room.
+        // Let VR continue. Retry on the next beat, before using any queue.
+        if(!Runner::drained())return;
         // Whatever an earlier session left behind.
         Event e;Answer a;Request r;
         while(hub.play.events.pop(e) || hub.desk.events.pop(e)) {}
