@@ -313,13 +313,19 @@ struct PointerMap {
     PointerProjection projection{};
     PointerSurface surface{};
     struct Pixel { int x{},y{}; };
-    Pixel pixel(int x,int y,int width,int height) const noexcept {
+    // A cast may need the same finite intersection after the camera moves.
+    // Never reconstruct its range from the projected client pixel.
+    Pixel pixel(int x,int y,int width,int height,PointerContact* contact=nullptr) const noexcept {
+        if(contact)*contact={};
         if(x<0 || y<0 || x>=width || y>=height) return {x,y};
         const float u=(x+.5f)/width,v=(y+.5f)/height;
         if(projection) {
             auto hit=surface.move(projection,field,u,v);
             if(!hit.z)hit=projection.contact(u,v);
-            if(hit.z) return {std::min(width-1,int(hit.x*width)),std::min(height-1,int(hit.y*height))};
+            if(hit.z) {
+                if(contact)*contact=hit;
+                return {std::min(width-1,int(hit.x*width)),std::min(height-1,int(hit.y*height))};
+            }
         }
         const auto at=field.at(u,v);
         return {PointerField::pixel(x,width,at.x),PointerField::pixel(y,height,at.y)};

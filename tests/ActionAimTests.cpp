@@ -591,6 +591,229 @@ int main(){
         keyTap.clear();
         std::puts("PASS: the head camera waits for a tapped skill key to come up, not for a movement key, a typed key or a key that is held as a rule.");
     }
+    // One action, one finite contact. The same mock window, cursor and
+    // receiver as above. All ages below are synthetic. No added sleeps.
+    {
+        constexpr int width=1280,height=743;
+        const auto begin=[&](POINT at) {
+            reset();castPoint.clear();actions.gameplay=true;aimSettle=false;
+            cursorPos=place(at);
+            aim(at,false);
+            return pointerField.load();
+        };
+        const auto asPoint=[](PointerMap::Pixel p) {return POINT{p.x,p.y};};
+        const auto pressAt=[&](POINT expected,const PresentedPick& ref) {
+            const auto before=actions.starts.load(),bad=actions.mismatch.load();
+            key('E');
+            const auto received=drain();
+            const auto observed=actions.target.load();
+            REQUIRE(!received.empty() && received.back().message==WM_KEYDOWN && received.back().wParam=='E');
+            REQUIRE(actions.starts==before+1 && observed.delivered && actions.mismatch==bad);
+            REQUIRE(same(observed.pixel,expected) && same(lastHover.load(),expected));
+            if(ref.time) {
+                REQUIRE(castPoint.live(GetTickCount64()) && castPoint.point.travel==hand.travel.load());
+                const auto view=castView.load();
+                REQUIRE(view.id==before+1 && view.source==ref.source);
+                for(int i=0;i<3;++i) {
+                    REQUIRE(std::abs(castPoint.point.local[i]-ref.local[i])<.001f);
+                    REQUIRE(std::abs(view.local[i]-ref.local[i])<.001f);
+                }
+            } else REQUIRE(!castPoint.until);
+            key('E',true);
+            const auto released=drain();
+            REQUIRE(!released.empty() && released.back().message==WM_KEYUP && released.back().wParam=='E');
+        };
+
+        enum class Change { Camera,Hand,Generation,Epoch,Mode,Lost,OldPose,RigEpoch,Expired,Outside };
+        const auto late=[&](const PresentedPick& ref,PointerInput input,Change why) {
+            const auto now=GetTickCount64();
+            REQUIRE(now>310 && castPoint.live(now));
+            castPoint.since=now-310;
+            castPoint.until=castPoint.since+CastPoint::hold;
+            castPoint.point.time=castPoint.since;
+            actions.frame(now+310);
+            REQUIRE(!actions.current(w,now));
+            auto rig=pointerRig.load();
+            rig.time=now;
+            // The old point genuinely moves across the image. A cached
+            // 2D coordinate cannot pass the valid camera control.
+            input.source.position[0]+=.5f;
+            input.travel=hand.travel.load();
+            input.original.projection=rig.projection(input.source.camera(),input.original.projection.game,
+                                                    input.original.projection.inverseMetres);
+            REQUIRE(input.original.projection);
+            const auto goodInput=input;
+            const auto goodRig=rig;
+            PointerMap::Pixel follow{};
+            REQUIRE(ref.project(input,width,height,follow));
+            const auto wanted=coords(asPoint(follow));
+            REQUIRE(wanted!=castPoint.pixel && wanted!=coords(other) && castPoint.pixel!=coords(other));
+            switch(why) {
+            case Change::Camera:break;
+            case Change::Hand:
+                REQUIRE(hand.track(w) && hand.place(w,place({906,480})));
+                input.travel=hand.travel.load();break;
+            case Change::Generation:rig.generation=++input.generation;break;
+            case Change::Epoch:rig.epoch=++input.epoch;break;
+            case Change::Mode:rig.orbit=input.orbit=!input.orbit;break;
+            case Change::Lost:rig={};break;
+            case Change::OldPose:rig.time=now-121;break;
+            case Change::RigEpoch:++rig.epoch;break;
+            case Change::Expired:break;
+            case Change::Outside:
+                input.source.position[0]+=100.f;
+                REQUIRE(!ref.project(input,width,height,follow));
+                break;
+            }
+            enableFor(w);pointerRig.store(rig);submitPointer(input);
+            if(why==Change::Expired)fieldThrough=now-1;
+            const auto freeMove=[&] {
+                MSG move{w,WM_MOUSEMOVE,0,coords(other)};
+                keepCastPoint(w,move);
+                return move.lParam;
+            };
+            if(why==Change::Camera || why==Change::Hand) {
+                REQUIRE(freeMove()==wanted && castPoint.live(GetTickCount64()));
+            } else {
+                REQUIRE(freeMove()==coords(other) && !castPoint.until);
+                // A recovered stream does not revive an old action.
+                pointerRig.store(goodRig);submitPointer(goodInput);
+                REQUIRE(freeMove()==coords(other));
+            }
+        };
+        for(const auto change:{Change::Camera,Change::Hand,Change::Generation,Change::Epoch,Change::Mode,
+                               Change::Lost,Change::OldPose,Change::RigEpoch,Change::Expired,Change::Outside}) {
+            const auto input=begin(spot);
+            const auto& map=input.original;
+            const auto contact=map.projection.contact(map.field.sourceX,map.field.sourceY);
+            const auto ref=PresentedPick::aimed(input,contact,GetTickCount64());
+            REQUIRE(ref.time);
+            pressAt(asPoint(map.pixel(spot.x,spot.y,width,height)),ref);
+            late(ref,input,change);
+        }
+
+        // Sky is still a direction and the key is still owed. There is
+        // no finite point to hold, including one from an earlier action.
+        {
+            auto input=begin(spot);
+            auto& map=input.original;
+            const auto prior=map.projection.contact(map.field.sourceX,map.field.sourceY);
+            const auto finite=PresentedPick::aimed(input,prior,GetTickCount64());
+            REQUIRE(finite.time);
+            castPoint.aim(finite,coords(spot),GetTickCount64());
+            map.projection.inverseMetres=0;
+            REQUIRE(map.projection.contact(map.field.sourceX,map.field.sourceY).z<0);
+            submitPointer(input);
+            pressAt(asPoint(map.pixel(spot.x,spot.y,width,height)),{});
+        }
+
+        // A valid lowering can still put the feet outside the client.
+        // Committing that candidate would change the next hover even
+        // when the key's first pixel was correctly left on the body.
+        for(int cause=0;cause<4;++cause) {
+            const POINT p{737,700};
+            auto input=begin(p);
+            const auto& map=input.original;
+            const auto contact=map.projection.contact(map.field.sourceX,map.field.sourceY);
+            auto ref=PresentedPick::aimed(input,contact,GetTickCount64());
+            REQUIRE(ref.time);
+            auto& d=input.drop;
+            d.metres=cause==3?5.9f:1.2f;
+            d.generation=input.generation;
+            std::copy_n(ref.local,3,d.local);
+            std::copy_n(input.source.position,3,d.position);
+            std::copy_n(input.source.front,3,d.front);
+            std::copy_n(input.source.up,3,d.up);
+            if(cause==1)++d.generation;
+            if(cause==2)d.local[0]+=1.f;
+            auto candidate=ref;
+            const bool moved=candidate.lower(d);
+            REQUIRE(moved==(cause==0 || cause==3));
+            PointerMap::Pixel pixel{};
+            REQUIRE((moved && candidate.project(input,width,height,pixel))==(cause==0));
+            if(!cause)ref=candidate;
+            REQUIRE(ref.project(input,width,height,pixel));
+            submitPointer(input);
+            const auto lowered=actions.lowered.load();
+            pressAt(asPoint(pixel),ref);
+            REQUIRE(actions.lowered==lowered+unsigned(!cause));
+            late(ref,input,Change::Camera);
+        }
+
+        // Solve the physical plane y = grade * z. Fill a small native
+        // depth tile at the first hand position, then move 24 pixels
+        // before the next producer tick. There is no submitted ring.
+        for(float grade:{-.08f,0.f,.12f}) {
+            const POINT start{737,540},moved{737,564};
+            auto input=begin(start);
+            auto& map=input.original;
+            auto& projection=map.projection;
+            const auto& src=input.source;
+            const auto rig=pointerRig.load();
+            const auto& f=map.field;
+            const auto ray=projection.direction(f.sourceX,f.sourceY);
+            const float up=grade*src.up[2]-src.up[1],front=grade*src.front[2]-src.front[1];
+            const float distance=src.position[1]-grade*src.position[2];
+            // In this zero-yaw fixture the right axis is parallel to X.
+            projection.inverseMetres=(up*ray.v[1]+front*ray.v[2])/
+                (ray.length*(rig.origin[1]-grade*rig.origin[2]));
+            const auto contact=projection.contact(f.sourceX,f.sourceY);
+            REQUIRE(contact.z>0);
+            const auto box=PointerRect::around(width,height,int(contact.x*width),int(contact.y*height),true);
+            constexpr float farPlane=500.f;
+            std::vector<float> depth(size_t(box.cols)*box.rows);
+            for(int row=0;row<box.rows;++row) {
+                const float y=(1-2*(box.top+row+.5f)/height)*projection.game.tanY;
+                const float z=distance/(up*y+front);
+                REQUIRE(z>0 && z<farPlane);
+                std::fill_n(depth.data()+size_t(row)*box.cols,box.cols,z/farPlane);
+            }
+            CameraDelta identity{};
+            for(int k:{0,4,8})identity.rotation[k]=1;
+            const PointerPatch crop{box,depth.data(),box.cols,farPlane};
+            map.surface=PointerSurface::fit(crop,projection.game,projection.game,identity,contact);
+            REQUIRE(map.surface);
+            const float v=(moved.y+.5f)/height;
+            const auto hit=map.surface.move(projection,f,f.sourceX,v);
+            const auto simple=projection.contact(f.sourceX,v);
+            REQUIRE(hit.z>0 && simple.z>0 && std::abs(hit.z-simple.z)>.1f);
+            const auto ref=PresentedPick::aimed(input,hit,GetTickCount64());
+            REQUIRE(ref.time && std::abs(distance-up*ref.local[1]-front*ref.local[2])<.002f);
+            const auto expected=asPoint(map.pixel(moved.x,moved.y,width,height));
+            REQUIRE(expected.x==int(hit.x*width) && expected.y==int(hit.y*height));
+            REQUIRE(expected.x!=int(simple.x*width) || expected.y!=int(simple.y*height));
+            submitPointer(input);
+            REQUIRE(hand.track(w) && hand.place(w,place(moved)));
+            REQUIRE(hand.travel!=input.travel);
+            pressAt(expected,ref);
+            late(ref,input,Change::Camera);
+        }
+
+        // Reject a sample outside its original viewport. A valid old
+        // sample that projects outside a new view must allow a fresh ray.
+        {
+            constexpr int x=1241,y=924;
+            pick_test::Pair base(x,y,.30f,.5f,false,5000);
+            const auto old=PresentedPick::ring(base.f,5000);
+            REQUIRE(old.time);
+            auto invalid=base.f;
+            invalid.cursorX=1.f;
+            REQUIRE(!PresentedPick::ring(invalid,5000).time);
+            invalid=base.f;invalid.cursorY=-.001f;
+            REQUIRE(!PresentedPick::ring(invalid,5000).time);
+            auto next=base.input;
+            auto rig=base.rig;
+            next.source.position[0]+=100.f;
+            rig.origin[0]+=100.f;
+            PointerMap::Pixel pixel{};
+            REQUIRE(!old.project(next,pick_test::w,pick_test::h,pixel));
+            REQUIRE(resolveWorld(next,rig,old,5000,next.travel,x,y,pick_test::w,pick_test::h,pixel)==AimSource::Ray);
+            const auto fresh=next.updated(rig,5000).pixel(x,y,pick_test::w,pick_test::h);
+            REQUIRE(pixel.x==fresh.x && pixel.y==fresh.y && pixel.x>0 && pixel.x<pick_test::w-1);
+        }
+        castPoint.clear();clearField();keyTap.clear();
+        std::puts("PASS: ground correction, rejected drops, sky, view changes and cast ownership at 310 ms.");
+    }
     reset();worldPointer=false;enableFor(nullptr);
     checkGround();
     checkPan();

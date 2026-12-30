@@ -565,6 +565,7 @@ void reasons() {
     relativeHand(false);click({0,0,2000},false);
     expect(g.movedRaw==raw+1 && g.movedCursor==cursor+1 && g.slow==slow+1 && g.longest>=2000,"Reasons for refused clicks");
     // A still hold that was already turning the character is not a click.
+    const auto turned=g.steered.load();
     relativeHand(false);
     physicalRight=true;
     packet(0,0,RI_MOUSE_RIGHT_BUTTON_DOWN);push(WM_RBUTTONDOWN,MK_RBUTTON);
@@ -572,6 +573,7 @@ void reasons() {
     physicalRight=false;
     packet(0,0,RI_MOUSE_RIGHT_BUTTON_UP);
     expect(push(WM_RBUTTONUP).empty(),"Click at the end of a turn");
+    expect(g.steered==turned+1 && g.slow==slow+1 && g.movedRaw==raw+1,"Turn attributed to a timeout or mouse drift");
 }
 #endif
 } // namespace

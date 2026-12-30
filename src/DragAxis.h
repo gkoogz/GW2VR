@@ -450,9 +450,17 @@ struct PickSpace {
     bool atHand{};
     AimSource source{};
 };
+// Only the keyboard path retains a finite target. Preserve the observation
+// that produced this hover even if XR publishes again before the key goes out.
+struct ActionPick {
+    PresentedPick point{};
+    uint64_t motion{};
+    int width{},height{};
+};
 inline bool mapHover(HWND window,MSG& msg,PickSpace* world=nullptr,
-                     const PointerInput* sampled=nullptr) noexcept {
+                     const PointerInput* sampled=nullptr,ActionPick* pick=nullptr) noexcept {
     if(world)*world={};
+    if(pick)*pick={};
     if(msg.message!=WM_MOUSEMOVE || msg.wParam&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2) ||
        !window || window!=msg.hwnd || !worldPointer || window!=gameWindow.load() ||
        GetTickCount64()>fieldThrough || !active(window)) return false;
@@ -461,6 +469,8 @@ inline bool mapHover(HWND window,MSG& msg,PickSpace* world=nullptr,
     if(!GetClientRect(window,&r) || !PtInRect(&r,p)) return false;
     const auto input=sampled ? *sampled:pointerField.load();
     const auto now=GetTickCount64();
+    const auto motion=hand.travel.load();
+    if(pick) {pick->motion=motion;pick->width=r.right;pick->height=r.bottom;}
     // A visible desktop control owns its original pixel. Compensating
     // for the game camera here would shift the click during a head turn.
     if(pointerRoute(input,(p.x+.5f)/r.right,(p.y+.5f)/r.bottom,r.right,r.bottom,
@@ -469,8 +479,10 @@ inline bool mapHover(HWND window,MSG& msg,PickSpace* world=nullptr,
         return true;
     }
     PointerMap::Pixel pixel{};
-    const auto source=resolveWorld(input,pointerRig.load(),presentedPick.load(),now,hand.travel.load(),
-                                   p.x,p.y,r.right,r.bottom,pixel);
+    const auto rig=pointerRig.load();
+    const auto shown=presentedPick.load();
+    const auto source=resolveWorld(input,rig,shown,GetTickCount64(),motion,
+                                   p.x,p.y,r.right,r.bottom,pixel,pick?&pick->point:nullptr);
     if(source==AimSource::None)return false;
     if(world && input.generation) {
         const auto& field=input.original.field;
@@ -1114,13 +1126,15 @@ struct RightGrip {
     bool tap(ULONGLONG now) const noexcept {
         const auto held=now-since.load();
         const int moved=travel.load();
-        if(moved<=slack() && held<patience())return true;
+        // High sensitivity can issue a body turn inside the tap allowance.
+        // Once we sent that command the same press cannot also be a click.
         if(turns.load()!=turnsBefore)return false;
+        if(moved<=slack() && held<patience())return true;
         if(panel && !byText)return moved<=slack();
         return moved<=(byText?slack():3) && held<hold;
     }
     // Aggregates only. Why a released press was not a click.
-    std::atomic<unsigned> panels{},worlds{},movedRaw{},movedCursor{},slow{},blocked{},crowded{};
+    std::atomic<unsigned> panels{},worlds{},movedRaw{},movedCursor{},slow{},blocked{},crowded{},steered{};
     std::atomic<unsigned> beside{},unseen{}; // on the interface only by its text nearby, no picture to ask
     // Only text nearby, no window under the hand. It may be a name, and it
     // may be the ground between two names: room to wobble, the world's times.
@@ -1128,6 +1142,7 @@ struct RightGrip {
     std::atomic<unsigned> longest{}; // ms, of a motionless press that was too slow
     void refuse(ULONGLONG now,bool receiving) noexcept {
         if(travel>slack()) {++(byCursor?movedCursor:movedRaw);return;}
+        if(turns.load()!=turnsBefore) {++steered;return;}
         if(!tap(now)) {
             ++slow;
             longest=std::max(longest.load(),unsigned(std::min<ULONGLONG>(now-since.load(),60000)));
@@ -2004,19 +2019,19 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     hover.lParam=MAKELPARAM(client.x,client.y);
     hover.pt=screen;
     PickSpace world{};
-    if(!mapHover(w,hover,&world,&input))return actions.miss(actions.noProjection);
-    PresentedPick ground{},shown{};
-    RECT rc{};
-    if(world.generation && GetClientRect(w,&rc)) {
-        const auto map=input.updated(pointerRig.load(),now);
-        ground=PresentedPick::aimed(input,map.projection.contact((client.x+.5f)/rc.right,(client.y+.5f)/rc.bottom),now);
-        shown=world.source==AimSource::Presented?presentedPick.load():ground;
+    ActionPick pick{};
+    if(!mapHover(w,hover,&world,&input,&pick))return actions.miss(actions.noProjection);
+    auto& shown=pick.point;
+    if(world.generation) {
+        auto adjusted=shown;
         PointerMap::Pixel feet{};
-        const bool lowered=shown.lower(input.drop) && shown.project(input,rc.right,rc.bottom,feet);
-        if(lowered)hover.lParam=MAKELPARAM(feet.x,feet.y);
-        if(event.message!=WM_KEYDOWN)ground={};
-        else if(lowered) {++actions.lowered;actions.lastDrop=input.drop.metres;}
-        else if(input.drop || input.drop.hidden) {++actions.hidden;actions.lastDrop=input.drop?input.drop.metres:-input.drop.hidden;}
+        if(adjusted.lower(input.drop) && adjusted.project(input,pick.width,pick.height,feet)) {
+            shown=adjusted;
+            hover.lParam=MAKELPARAM(feet.x,feet.y);
+            if(event.message==WM_KEYDOWN) {++actions.lowered;actions.lastDrop=input.drop.metres;}
+        } else if(event.message==WM_KEYDOWN && (input.drop || input.drop.hidden)) {
+            ++actions.hidden;actions.lastDrop=input.drop?input.drop.metres:-input.drop.hidden;
+        }
     }
     const POINT pixel{short(LOWORD(hover.lParam)),short(HIWORD(hover.lParam))};
     auto game=pixel;
@@ -2027,7 +2042,8 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     const auto previous=lastHover.load();
     const bool refresh=returning || owned || previous.x!=pixel.x || previous.y!=pixel.y;
     const auto frame=lastPickFrame.load();
-    const bool wait=(aimSettle || !switches::castAtOnce.on()) && owned && ground.time && !pendingMouse.first.hwnd && frame && now-frame<=250;
+    const bool wait=(aimSettle || !switches::castAtOnce.on()) && owned && event.message==WM_KEYDOWN &&
+                    shown.time && !pendingMouse.first.hwnd && frame && now-frame<=250;
     if(returning)pendingMouse.first=event;
     else if(refresh && (!gazeMessage || !pendingMouse.reserve(w,wait?hover:event)))return actions.miss(actions.noQueue);
     if(owned && !wait && !pendingMouse.reserve(w,hover)) {
@@ -2037,16 +2053,20 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     // Keep this only through a short client input tick. New physical
     // movement can immediately replace the hand. A press that reaches
     // the game directly needs no wait, even on a slow render frame.
-    actions.target=PointerAction::Target{w,pixel,game,input.generation,input.epoch,hand.travel.load(),
+    actions.target=PointerAction::Target{w,pixel,game,input.generation,input.epoch,pick.motion,
                                          now+PointerAction::lifetime+(wait?CastSettle::limit:0),input.orbit};
     actions.armed=true;
     if(event.message==WM_KEYDOWN) {
-        if(ground.time && switches::castKeepsPoint.on())castPoint.aim(shown,hover.lParam,now);
+        if(shown.time && switches::castKeepsPoint.on())castPoint.aim(shown,hover.lParam,now);
         else castPoint.clear();
         const unsigned id=++actions.starts;
         keyTap.down(event.wParam,now);
         // A held key goes out with a newer pixel than this one.
-        if(!wait)castView=CastView{id,ground.source,{ground.local[0],ground.local[1],ground.local[2]}};
+        if(!wait) {
+            CastView current{id,input.source,{}};
+            PointerMap::Pixel check{};
+            if(shown.project(input,pick.width,pick.height,check,current.local))castView=current;
+        }
     }
     if(!world.generation) {
         ++actions.panels;
@@ -2094,7 +2114,14 @@ inline void finishHeldCast(HWND w,MSG& msg) noexcept {
         auto hover=settle.hover;
         const auto input=pointerField.load();
         PointerMap::Pixel p{};
-        if(now<=fieldThrough && settle.point.project(input,rc.right,rc.bottom,p))hover.lParam=MAKELPARAM(p.x,p.y);
+        CastView current{actions.starts.load(),input.source,{}};
+        const auto rig=pointerRig.load();
+        if(now>fieldThrough || !rig.current(GetTickCount64(),input.orbit,input.generation,input.epoch) ||
+           !settle.point.project(input,rc.right,rc.bottom,p,current.local)) {
+            // Keep key order, but never feed a pixel from the retired camera to the game.
+            actions.clear();castPoint.clear();startCast(w);return;
+        }
+        hover.lParam=MAKELPARAM(p.x,p.y);
         const POINT pixel{short(LOWORD(hover.lParam)),short(HIWORD(hover.lParam))};
         auto game=pixel;
         if(ClientToScreen(w,&game)) {
@@ -2102,10 +2129,7 @@ inline void finishHeldCast(HWND w,MSG& msg) noexcept {
                                                  now+PointerAction::lifetime,input.orbit};
             actions.armed=true;
             msg=hover;
-            // Measured like a cast sent at once: this pixel, this camera.
-            const auto map=input.updated(pointerRig.load(),now);
-            const auto at=PresentedPick::aimed(input,map.projection.contact((pixel.x+.5f)/rc.right,(pixel.y+.5f)/rc.bottom),now);
-            if(at.time)castView=CastView{actions.starts.load(),at.source,{at.local[0],at.local[1],at.local[2]}};
+            castView=current;
         }
     }
     startCast(w);
@@ -2352,8 +2376,14 @@ inline void keepCastPoint(HWND w,MSG& m) noexcept {
     if(m.message!=WM_MOUSEMOVE || m.wParam&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2))return;
     RECT rc{};
     PointerMap::Pixel p{};
-    if(now<=fieldThrough && GetClientRect(w,&rc) && castPoint.point.project(pointerField.load(),rc.right,rc.bottom,p))
-        castPoint.pixel=MAKELPARAM(p.x,p.y);
+    const auto input=pointerField.load();
+    const auto rig=pointerRig.load();
+    if(!worldPointer || now>fieldThrough || !rig.current(GetTickCount64(),input.orbit,input.generation,input.epoch) ||
+       !GetClientRect(w,&rc) || !castPoint.point.project(input,rc.right,rc.bottom,p)) {
+        castPoint.clear();
+        return;
+    }
+    castPoint.pixel=MAKELPARAM(p.x,p.y);
     if(m.lParam!=castPoint.pixel) {m.lParam=castPoint.pixel;++actions.kept;}
 }
 

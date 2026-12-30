@@ -38,6 +38,7 @@ struct State {
     bool physicalArrow{};
     int key{},downs{},ups{},moves{},tries{},aChanges{},dChanges{},received{},attempted{};
     int lastX{},lastY{},vert{};
+    unsigned rightDown{},rightUp{};
     std::deque<MSG> queue;
     std::deque<ULONG> tags;
     std::array<std::byte,1300> link{};
@@ -110,7 +111,27 @@ namespace ImGui {static replay::Gui& rehearsalIO() {return replay::io;}}
 #define SendInput replay::mouse
 #define CallNextHookEx replay::next
 #define MapVirtualKeyW(...) 0u
+// An XR submit can complete after the window thread resolved a point.
+// Test-only scheduling boundary. The real resolver still runs exactly once.
+#include <PointerPresentation.h>
+namespace replay {
+struct Publication {
+    vr::PresentedPick next{};
+    bool armed{};
+    unsigned swaps{};
+} publication;
+static vr::AimSource afterResolve(vr::AimSource source) noexcept {
+    if(publication.armed && source==vr::AimSource::Presented) {
+        publication.armed=false;
+        vr::presentedPick.store(publication.next);
+        ++publication.swaps;
+    }
+    return source;
+}
+}
+#define resolveWorld(...) ::replay::afterResolve(::vr::resolveWorld(__VA_ARGS__))
 #include <LabHeadInput.h>
+#undef resolveWorld
 #undef MapVirtualKeyW
 #undef CallNextHookEx
 #undef SendInput
@@ -129,6 +150,11 @@ namespace ImGui {static replay::Gui& rehearsalIO() {return replay::io;}}
 #undef GetTickCount64
 #undef GetIO
 
+// Reuse ActionAim's moving sloped-plane fixture with the sentinel window.
+#define REQUIRE(expr) ::replay::check(bool(expr),#expr)
+#include "PresentedPick.inl"
+#undef REQUIRE
+
 namespace replay {
 namespace ax=vr::axis;
 struct Adapter : vr::lab::HeadInputWindows {
@@ -137,6 +163,8 @@ struct Adapter : vr::lab::HeadInputWindows {
 };
 static MSG dispatch(MSG m) {
     ax::cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&m));
+    if(m.message==WM_RBUTTONDOWN)++g.rightDown;
+    if(m.message==WM_RBUTTONUP)++g.rightUp;
     if(m.message==WM_LBUTTONDOWN) {
         check(!g.look && (!g.left || !ax::orbitWindow),"duplicate camera capture");
         ++g.tries;g.look=true;
@@ -998,6 +1026,110 @@ static void castDuringStrafe() {
     check(worst<=40,"Unnecessary camera backoff after action");
     std::printf("PASS: %u instant casts during right pan, A/D and headset sway, 30/60/80 Hz. Longest private camera restart %u ms.\n",total,worst);
 }
+// Q-008. Short world strokes with simultaneous strafe. A count on the
+// down packet is horizontal only. The usual step(dx) would also add Y.
+static void shortGripAudit() {
+    for(bool look:{false,true})for(bool split:{false,true})for(int gain:{100,200})
+    for(int dx:{8,9})for(int duration:{210,220}) {
+        Rig r({"tap",100,80});
+        const auto pose=look?gaze:still;
+        ax::clearField();ax::actions.gameplay=true;
+        r.control.splitSteering(split,float(gain));
+        r.interval=10;
+        while(r.next()<500)r.step(pose,false,0,-1);
+        const int first=r.next();
+        const auto turns=ax::grip.turns.load(),taps=ax::grip.taps.load();
+        const float start=r.body;
+        r.step(pose,true,0,-1,dx);
+        check(ax::grip.owns(window)==split,"unexpected right owner");
+        while(r.next()<first+duration)r.step(pose,true,0,-1);
+        const auto commands=ax::grip.turns.load()-turns;
+        if(split)check(!ax::grip.panel && ax::grip.travel==dx,"world stroke changed");
+        r.step(pose,false,0,-1);
+        const auto accepted=ax::grip.taps.load()-taps;
+        const auto drift=delta(r.body,start);
+        check(g.a && !g.d && !g.right,"lost strafe or right-up");
+        r.finish();
+        ax::clearField();ax::actions.gameplay=false;
+        std::printf("look %d split %d gain %d X %d ms %d commands %u turn %.2f tap %u right %u/%u\n",
+            int(look),int(split),gain,dx,duration,commands,drift,accepted,g.rightDown,g.rightUp);
+        check(g.rightDown==g.rightUp && g.rightDown<=1,"right edges unbalanced");
+        if(!split)check(!commands && !accepted && g.rightDown==1,"native right changed owner");
+        else {
+            check(g.rightDown==accepted,"tap and outgoing pair disagree");
+            if(dx>8 || duration>=220)check(!accepted,"over-limit world tap");
+            if(gain==100 && dx==8 && duration==210)check(accepted==1,"ordinary tap lost");
+            if(gain==200 && dx==8 && duration==210)check(commands && std::abs(drift)>.1f,"turn control missing");
+            expect(!commands || !accepted,"a single hold both steered and clicked");
+        }
+    }
+}
+
+// Q-009. The key target, retained point and forwarded hover should all
+// belong to the same presentation. Change only the submit schedule.
+static void publicationAudit() {
+    using namespace vr;
+    (void)&pick_test::run; // Only the shared fixture is needed here.
+    for(bool orbit:{false,true})for(int change:{0,1,2}) {
+        Rig r({"publish"});
+        ax::clearField();ax::actions.gameplay=true;ax::castPoint.clear();
+        constexpr int x=1241,y=924,w=pick_test::w,h=pick_test::h;
+        pick_test::Pair a(x,y,.30f,1.f,orbit,g.time-40);
+        pick_test::Pair b(x,y,.32f,1.f,orbit,g.time-20);
+        pick_test::Pair now(x,y,.34f,1.f,orbit,g.time);
+        ++b.f.sequence;
+        auto input=now.input;
+        input.travel=ax::hand.travel.load();
+        a.f.grid.travel=b.f.grid.travel=input.travel;
+        pointerRig.store(now.rig);
+        ax::submitPointer(input);
+        const auto ring=[](const pick_test::Frame& f,uint64_t t) {
+            PointerPresentation pair{};
+            pair.observe(0,&f,t);pair.observe(1,&f,t);
+            return pair.take(true);
+        };
+        const auto old=ring(a.f,g.time-20),next=ring(b.f,g.time);
+        PointerMap::Pixel p{},q{};
+        check(old.pixel(input,g.time,input.travel,x,y,w,h,p) &&
+              next.pixel(input,g.time,input.travel,x,y,w,h,q) &&
+              (p.x!=q.x || p.y!=q.y),"two distinct submitted contacts required");
+        presentedPick.store(old);
+        publication={change==2?PresentedPick{}:next,change!=0,0};
+        const auto matched=ax::actions.presented.load(),bad=ax::actions.mismatch.load();
+        event(WM_KEYDOWN,'E');drain();
+        const auto target=ax::actions.target.load();
+        const auto hover=ax::lastHover.load();
+        const bool held=ax::castPoint.live(g.time) && ax::castPoint.point.same(old);
+        check(publication.swaps==unsigned(change!=0) && !publication.armed &&
+              ax::actions.presented==matched+1 && target.delivered,"missed interleaving or key");
+        const bool first=target.pixel.x==p.x && target.pixel.y==p.y;
+        const bool sent=hover.x==p.x && hover.y==p.y;
+        const auto mismatches=ax::actions.mismatch.load()-bad;
+        event(WM_KEYUP,'E');drain();
+        // Simulate a later unpressed hover with fresh producer data.
+        // The key's 40 ms target has aged out. CastPoint can still apply.
+        g.time+=310;
+        ax::actions.frame(g.time);
+        input.source.position[0]+=.50f;
+        now.rig.time=g.time;
+        pointerRig.store(now.rig);
+        ax::submitPointer(input);
+        PointerMap::Pixel ref{},other{};
+        check(old.project(input,w,h,ref) && next.project(input,w,h,other) &&
+              (ref.x!=other.x || ref.y!=other.y) && (ref.x!=p.x || ref.y!=p.y),
+              "later camera failed to separate targets");
+        MSG move{window,WM_MOUSEMOVE,0,MAKELPARAM(x,y)};
+        ax::keepCastPoint(window,move);
+        const bool kept=move.lParam==MAKELPARAM(ref.x,ref.y);
+        std::printf("orbit %d swap %d targetA %d heldA %d hoverA %d lateA %d mismatches %u\n",
+            int(orbit),change,int(first),int(held),int(sent),int(kept),mismatches);
+        expect(first && held && sent && kept && !mismatches,"split cast identity");
+        r.finish();
+        ax::castPoint.clear();ax::clearField();ax::actions.gameplay=false;
+        pointerRig.store({});publication={};
+    }
+}
+
 static void run() {
     castDuringStrafe();
     firstStroke();
@@ -1041,6 +1173,14 @@ static void run() {
 #include "MouseResponse.inl"
 #include "MovingPanTests.inl"
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="--input-grip") {
+        replay::shortGripAudit();
+        return replay::failures?1:0;
+    }
+    if(argc==2 && std::string(argv[1])=="--input-pick") {
+        replay::publicationAudit();
+        return replay::failures?1:0;
+    }
     if(argc==2 && (std::string(argv[1])=="--moving" || std::string(argv[1])=="--moving-trace")) {
         replay::movingPan(std::string(argv[1])=="--moving-trace");
         return replay::failures?1:0;

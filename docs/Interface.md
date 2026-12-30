@@ -85,6 +85,14 @@ Press **Ctrl+Alt+B** for the full game screen if you need a large window, a dens
 
 The dimmer behind a confirmation can cover the whole screen. A coarse brightness comparison and evidence of a central window distinguish this from a fade. In that case the backdrop also receives UI input. A menu that uses a different draw order or very low contrast may still need the manual full-screen shortcut.
 
+For an instant ground skill, the add-on keeps the finite point chosen for
+the keypress. It can project that same point through later game cameras
+while GW2 resolves the skill. A new click, invalid tracking, a change of
+camera mode or a target leaving the game view can end the hold. GW2 still
+applies its own range, terrain and line-of-sight rules. A short right drag
+that has already turned the character no longer sends a second action
+as a click when you let go.
+
 ## Dynamic resolution
 
 **Picture → Dynamic resolution** has four choices. Each gives up more of the picture for speed than the one before, and the grey text under the dropdown names what the chosen one gives up. The table in [DynamicLevels.h](../src/DynamicLevels.h) is the single source for the eye pass, that text and the tests.
@@ -135,6 +143,16 @@ In True VR Mode, if the game shows part of a name and supplies the artwork, each
 * Check the lower bar with your own zoom, sitting height and headset. The default leaves space for the character in the recorded third-person views. An extreme camera angle, a mount or a narrow field of view can change the clearance.
 
 ## Automated checks
+
+`CastPublication` replaces or withdraws a submitted ring at the instant
+the key handler has resolved it, in Fixed and Orbit. Check the first
+hover, retained contact and new-camera hover 310 ms later. `ShortRightGrip`
+crosses the movement and time boundaries under two gains while strafing.
+`ActionAim` includes three surface slopes, an offscreen correction, sky
+and a change of tracking or map during a cast. `RightClick` checks ordinary
+clicks and the counters for turns within the normal tap allowance.
+These checks exercise the input delivered to a test receiver. To verify
+gameplay, observe where the skill first appears in the world.
 
 The [Depth Mode pointer test](../tests/TheaterRayTests.cpp) renders targets through the world shader and measures the gold ring against the resulting pixels in both eyes. It checks near and far surfaces, a smaller depth texture, head pose, lens asymmetry, curvature, screen and world scale, missing depth, HUD coverage, and fallback menus. The [session test](../tests/PaneSessionTests.cpp) holds a single pixel through a dialog, its dismissal, a desktop fallback and a skill bar. These are synthetic checks. Confirm actual target selection in a physical headset separately.
 

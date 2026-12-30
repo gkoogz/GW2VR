@@ -76,8 +76,10 @@ struct PresentedPick {
         return true;
     }
     // The point alone, wherever the hand has gone since.
-    bool project(const PointerInput& input,int w,int h,PointerMap::Pixel& result) const noexcept {
-        if(!time || generation!=input.generation)return false;
+    bool project(const PointerInput& input,int w,int h,PointerMap::Pixel& result,
+                 float* inCamera=nullptr) const noexcept {
+        if(!time || generation!=input.generation || epoch!=input.epoch || orbit!=input.orbit ||
+           w<=0 || h<=0)return false;
         const auto lens=input.original.projection.game;
         CameraDelta delta{};
         if(!lens.valid() || !relativeCamera(source.camera(),input.source.camera(),delta))return false;
@@ -87,8 +89,10 @@ struct PresentedPick {
         };
         const float z=at(2);
         if(!(z>.1f && std::isfinite(z)))return false;
-        const float u=.5f+.5f*at(0)/(z*lens.tanX),v=.5f-.5f*at(1)/(z*lens.tanY);
+        const float right=at(0),up=at(1);
+        const float u=.5f+.5f*right/(z*lens.tanX),v=.5f-.5f*up/(z*lens.tanY);
         if(!(u>=0 && u<1 && v>=0 && v<1))return false;
+        if(inCamera) {inCamera[0]=right;inCamera[1]=up;inCamera[2]=z;}
         result={int(u*w),int(v*h)};
         return true;
     }
@@ -122,15 +126,25 @@ enum class AimSource { None, Presented, Ray, Native };
 // available for new movement even before it has made it through both eyes.
 inline AimSource resolveWorld(const PointerInput& input,const PointerRig& rig,
                               const PresentedPick& shown,uint64_t now,uint64_t motion,
-                              int x,int y,int width,int height,PointerMap::Pixel& out) noexcept {
+                              int x,int y,int width,int height,PointerMap::Pixel& out,
+                              PresentedPick* retained=nullptr) noexcept {
+    if(retained)*retained={};
     if(x<0 || x>=width || y<0 || y>=height)return AimSource::None;
     if(input.generation) {
         if(!rig.current(now,input.orbit,input.generation,input.epoch))return AimSource::None;
-        if(shown.pixel(input,now,motion,x,y,width,height,out))return AimSource::Presented;
+        if(shown.pixel(input,now,motion,x,y,width,height,out)) {
+            if(retained)*retained=shown;
+            return AimSource::Presented;
+        }
     }
     const auto map=input.updated(rig,now);
     if(input.generation && !map.projection)return AimSource::None;
-    out=map.pixel(x,y,width,height);
+    PointerContact hit{};
+    out=map.pixel(x,y,width,height,retained?&hit:nullptr);
+    if(retained && input.generation && hit.z) {
+        *retained=PresentedPick::aimed(input,hit,now);
+        retained->travel=motion;
+    }
     return input.generation?AimSource::Ray:AimSource::Native;
 }
 } // namespace vr
