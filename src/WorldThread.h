@@ -183,6 +183,10 @@ public:
 #ifdef GW2VR_TEST_HANDOFF
     inline static std::atomic<unsigned> testDelayMs{},testFailAt{},testSkipped{},testLongestDelayMs{};
 #endif
+#ifdef GW2VR_TEST_HEAD
+    inline static std::atomic<bool> testSkipPairFlush{};
+    inline static std::atomic<unsigned> testResubmits{};
+#endif
 private:
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
 #ifdef GW2VR_MOTION_AUDIT
@@ -387,6 +391,7 @@ private:
         if(audit::motion::prebuildStreams && streams.start(device.Get())) eyes.streamPrebuild=&streams.slot;
 #endif
         int flying=-1;
+        bool resubmitted=false;
         double started=0,submitted=0,due=0,first=0;
         uint64_t used=0;
         float cost=0,latency=0,interval=0;
@@ -452,6 +457,16 @@ private:
                                  drawn,submitted-started,now-submitted,int(lab::discard.load()));
 #endif
                     throw std::runtime_error("The graphics card did not finish the world");
+                } else if(!resubmitted && now-submitted>=100.) {
+                    // GetData(DONOTFLUSH) cannot move a buffered event to
+                    // the GPU. A parked world may never submit again. Send
+                    // the existing commands once, without ending a new query,
+                    // releasing the slot or extending the failure deadline.
+                    ctx->Flush();
+                    resubmitted=true;
+#ifdef GW2VR_TEST_HEAD
+                    ++testResubmits;
+#endif
                 }
             }
             const bool wanted=q.tick && (q.prepare || q.hold);
@@ -575,12 +590,16 @@ private:
                         if(extended && now<due && live && eyes.pictureSequence()!=previous)
                             ++audit::motion::freshStarts;
 #else
-                        wake.flush(ctx.Get());
+#ifdef GW2VR_TEST_HEAD
+                        if(!testSkipPairFlush.exchange(false))
+#endif
+                            wake.flush(ctx.Get());
 #endif
                         // The first pair in a zone can spend seconds compiling
                         // materials. Keep that cost in the measured latency,
                         // but the completion fence only exists from here on.
                         submitted=CameraTrack::now();
+                        resubmitted=false;
 #ifdef GW2VR_MOTION_AUDIT
                         audit::issuing[audit::PairIssue::Flushed]=submitted;
                         pairs[unsigned(index)].actorDelta.issued=submitted;

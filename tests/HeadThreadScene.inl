@@ -209,6 +209,8 @@ void park(Session& session,World& world) {
             expect(!shown || shown==next,"The world from before Depth Mode came back");
             return shown==next && session.status().projected;
         },"A scene was not shown after Depth Mode");
+        expect(session.status().head.active && !session.status().head.failed,
+               "Switching to Depth Mode retired the stereo worker");
     }
     lab::staleAfterMs=60000;
 }
@@ -389,6 +391,17 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     expect(session.status().head.active && !session.status().head.failed,"The thread did not start");
     expect(fake::extensionQueries()==2 && session.status().extensions,
            "Threaded stereo and session status did not share the startup extension list");
+    step("A queued completion with no further submission");
+    const auto retries=WorldThread::testResubmits.load();
+    WorldThread::testSkipPairFlush=true;
+    waitFor(session,[]{return !WorldThread::testSkipPairFlush;},"No queued pair to finish");
+    // WARP can also submit commands on its own. Completion may precede
+    // the retry, but the worker must stay live through the next scene.
+    world.scene(session);
+    std::printf("Additional flushes while waiting for the queued event: %u.\n",
+                WorldThread::testResubmits.load()-retries);
+    expect(session.status().head.active && !session.status().head.failed,
+           "A queued but unsubmitted event ended the stereo worker");
     fake::setHead(poses[0]);
     Sleep(300);
     // Exactly one lease for both eyes, taken after the runtime has
