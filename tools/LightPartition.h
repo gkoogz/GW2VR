@@ -12,6 +12,10 @@
 namespace light_partition {
 using sparse_light::Target;
 using sparse_light::recover::Upload;
+// Deliberately wrong output in a local timing fixture only. Ask how
+// much could be saved if a class of unfinished pixels cost nothing.
+enum class Bound { None, Matched, All, Fine };
+inline Bound omit{};
 
 inline size_t where(const std::string& s,const char* text,size_t from) {
     const auto at=s.find(text,from);
@@ -77,6 +81,72 @@ inline ID3DBlob* program(bool sky,bool before) {
     return code.Get();
 }
 
+// For measured receivers the first archive lookup happens at level 2.
+// If level 0 completes with no reserve, level 1 exits before that lookup.
+// Reuse the exact loop and finishing math from the reference shader.
+inline void fineCandidate(std::string& s) {
+    const auto eye=where(s,"float4 lightEye(float4 p)",0);
+    const auto relight=where(s,"float3 relight(Receiver",0);
+    const auto row=where(s,"int2 corner=int2(floor(center))-1;",relight);
+    const auto done=where(s,"} else {",row);
+    const auto finish=where(s,"float3 residual=exposure-knownPoint.rgb;",done);
+    const auto tail=where(s,"\n}",finish);
+    const auto test=where(s,"if(needsEstimate && then.a<=0) {discard;return 0;}",eye);
+    const auto path=where(s,"#ifndef LIGHT_FIRST",test);
+    std::string helper=R"hlsl(
+bool fineLight(Receiver r,float3 raw,out float3 estimate,out float supported) {
+    estimate=0;
+    supported=0;
+    float2 boundary=lightBoundary(r.hit);
+    if(boundary.x>=1 || smoothstep(.08,.18,r.incidence)!=1) return false;
+    float2 center=clamp(r.cell,0,fieldSize()-1);
+    if(any(r.cell!=center)) return false;
+    const float angleTolerance=.024;
+    float4 sum=0,extra=0,knownPoint=0;
+    )hlsl"+s.substr(row,done-row)+R"hlsl(
+    float confidence=smoothstep(0,.62,sum.w);
+    float remaining=1-confidence;
+    if(!(remaining<.001)) return false;
+    supported=1-remaining;
+    float normalizer=confidence/max(sum.w,1.e-6);
+    float3 exposure=sum.rgb*normalizer;
+    float4 ambient=extra*normalizer;
+    )hlsl";
+    const auto result=where(s,"return saturate(exposed",finish);
+    require(result<tail,"Missing local lighting tail");
+    helper+=s.substr(finish,result-finish)+"estimate="+s.substr(result+7,tail-result-7)+"\n    return true;\n}\n";
+    s.insert(path,R"hlsl(
+#ifdef LIGHT_FIRST
+            float supported;
+            if(!fineLight(r,plain,extension,supported)) {discard;return 0;}
+            coarse=max(missing,coarse*supported);
+#endif
+)hlsl");
+    s.replace(test,sizeof("if(needsEstimate && then.a<=0) {discard;return 0;}")-1,R"hlsl(
+        if(needsEstimate && then.a<=0 &&
+           !(matched && independent && !measuredSheet && inside(uv) && z>.08 &&
+             dot(r.hit,r.hit)<=.0196*zFar*zFar)) {discard;return 0;}
+)hlsl");
+    s.insert(relight,helper);
+}
+inline ComPtr<ID3D11PixelShader> firstProgram(ID3D11Device* device,bool before) {
+    std::string s=LitStereo::sparseShaderSource();
+    constexpr char test[]="if(needsEstimate && then.a<=0) {discard;return 0;}";
+    const auto at=where(s,test,where(s,"float4 lightEye(float4 p)",0));
+    if(omit==Bound::Fine)fineCandidate(s);
+    else s.replace(at,sizeof(test)-1,omit==Bound::All ?
+        "if(needsEstimate && then.a<=0) return 0;" :
+        "if(needsEstimate && then.a<=0) {if(matched && independent) return 0; discard;return 0;}");
+    const D3D_SHADER_MACRO macros[]={{"BEFORE_REFRACTION","1"},{"LIGHT_FIRST","1"},{nullptr,nullptr}};
+    ComPtr<ID3DBlob> code,errors;
+    if(FAILED(vr::cache::exact(s.data(),s.size(),"LitStereo",macros+(before?0:1),nullptr,"ps","ps_5_0",
+            D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors)))
+        throw std::runtime_error(errors?static_cast<const char*>(errors->GetBufferPointer()):"Omission PS");
+    ComPtr<ID3D11PixelShader> ps;
+    check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ps),"Omission PS");
+    return ps;
+}
+
 struct Probe final : LitStereo::SparseProbe {
     ComPtr<ID3D11PixelShader> sky,solid;
     ComPtr<ID3D11Resource> marks,owners;
@@ -86,6 +156,10 @@ struct Probe final : LitStereo::SparseProbe {
     UINT path{},calls{};
     void prepare(ID3D11Device* device) {
         require(ready,"Missing stock lighting path");
+        if(omit!=Bound::None) {
+            solid=firstProgram(device,(path&1u)!=0);
+            return;
+        }
         auto make=[&](bool clear,ComPtr<ID3D11PixelShader>& ps) {
             auto* blob=program(clear,(path&1u)!=0);
             check(device->CreatePixelShader(blob->GetBufferPointer(),blob->GetBufferSize(),nullptr,&ps),"Partition PS");
@@ -112,8 +186,10 @@ struct Probe final : LitStereo::SparseProbe {
         if(++calls==1) {
             if(start)ctx->End(start);
             if(split) {
-                ctx->PSSetShader(sky.Get(),nullptr,0);
-                ctx->Draw(3,0);
+                if(sky) {
+                    ctx->PSSetShader(sky.Get(),nullptr,0);
+                    ctx->Draw(3,0);
+                }
                 if(middle)ctx->End(middle);
                 ctx->PSSetShader(solid.Get(),nullptr,0);
             } else if(middle)ctx->End(middle);
@@ -168,6 +244,12 @@ struct Images {
 
 struct Clocked {double total{},issue{},first{},sky{},second{};};
 inline void header() {
+    if(omit!=Bound::None) {
+        std::puts("pose,w,h,clock,samples,path,experiment,stock_ms,trial_ms,stock_first_ms,trial_first_ms,"
+                  "stock_second_ms,trial_second_ms,pending_px,remaining_px,quads_before,quads_after,"
+                  "groups_before,groups_after,changed_px,unintended_rgba,unintended_marks,bad_z,bad_owners,bad_repeat");
+        return;
+    }
     std::puts("pose,w,h,clock,samples,path,stock_ms,split_ms,stock_first_ms,sky_ms,solid_ms,"
               "stock_second_ms,split_second_ms,stock_issue_ms,split_issue_ms,clear_px,invalid_px,"
               "winner_px,pending_px,bad_marks,bad_rgba,bad_z,bad_winners,bad_repeat,bad_stress");
@@ -240,6 +322,8 @@ bool run(Harness& cost,unsigned id,unsigned count,UINT w,UINT h,const Sample& sc
     Images stock,split;
     capture(stock,a,source,false);capture(split,b,source,true);
     UINT clear=0,invalid=0,winners=0,pending=0,badMarks=0,badColor=0,badDepth=0,badOwners=0;
+    residual_light::Footprint original(w,h),remaining(w,h);
+    UINT outside=0,backwards=0;
     for(size_t i=0;i<stock.color.size();++i) {
         require((!stock.marks[i] || stock.marks[i]==65535) && (!split.marks[i] || split.marks[i]==65535),
                 "Nonbinary partition mark");
@@ -247,6 +331,12 @@ bool run(Harness& cost,unsigned id,unsigned count,UINT w,UINT h,const Sample& sc
         clear+=d==0;invalid+=!(d>=0 && d<=1);winners+=stock.owners[i]!=0;pending+=stock.marks[i]==0;
         badMarks+=stock.marks[i]!=split.marks[i];badColor+=stock.color[i]!=split.color[i];
         badDepth+=stock.depth[i]!=split.depth[i];badOwners+=stock.owners[i]!=split.owners[i];
+        if(omit!=Bound::None) {
+            if(!stock.marks[i])original.add(UINT(i%w),UINT(i/w),w);
+            if(!split.marks[i])remaining.add(UINT(i%w),UINT(i/w),w);
+            backwards+=stock.marks[i] && !split.marks[i];
+            outside+=stock.color[i]!=split.color[i] && stock.marks[i]==split.marks[i];
+        }
     }
     auto differences=[](const Images& x,const Images& y) {
         UINT n=0;
@@ -257,6 +347,18 @@ bool run(Harness& cost,unsigned id,unsigned count,UINT w,UINT h,const Sample& sc
     };
     capture(split,a,source,false);
     const UINT repeat=differences(stock,split);
+    if(omit!=Bound::None) {
+        const auto& x=times[0];const auto& y=times[1];
+        std::printf("%u,%u,%u,%s,%u,%u,%s,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,"
+                    "%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u,%u\n",id,w,h,gpu?"gpu":"wall",count,probe.path,
+                    omit==Bound::Fine?"fine":omit==Bound::All?"omitAll":"omitMatched",x.total/count,y.total/count,
+                    gpu?x.first/count:-1.,gpu?y.first/count:-1.,gpu?x.second/count:-1.,gpu?y.second/count:-1.,
+                    original.count,remaining.count,original.quads,remaining.quads,original.groups,remaining.groups,
+                    badColor,outside,backwards,badDepth,badOwners,repeat);
+        if(omit==Bound::Fine)return badMarks && !badColor && !backwards && !badDepth && !badOwners && !repeat;
+        // A bound is useful only if it actually changed the picture.
+        return badColor && badMarks && !outside && !backwards && !badDepth && !badOwners && !repeat;
+    }
     // Optional guard test only. Perturb a small patch of depth bytes while
     // holding the previously generated estimates identical in both draws.
     int stress=-1;

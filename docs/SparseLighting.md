@@ -67,3 +67,38 @@ $env:GW2VR_SPARSE_HALO="32"
 ```
 
 Remove the incident flag for captures with no matching incident record. Do not combine with a forced scaling, history or different camera. The experiments are offline only. A nonzero comparison count disqualifies that change even if timing improved.
+
+## How much can the second lighting pass save?
+
+The first lighting pass leaves a D16 completion mask. The general
+program revisits only unfinished pixels. The offline `SparseLightCost`
+target has three additional experiments on those pixels. All use the
+two real programs and the same recorded eye inputs. Use
+`GW2VR_COST_COMBINED=1` and `GW2VR_COST_INCIDENT=1` on an incident-lit
+capture with matching directions, depth, material and history.
+
+* `--gpu --omit-matched 20 0 7` deliberately omits lighting on deferred
+  pixels that matched the game view and can use the independent field.
+  `--omit-all` is the corresponding upper bound across deferred classes.
+  Both produce incorrect images by design. They require a real color
+  change entirely inside the newly completed pixels.
+* `--gpu --fine-gain 20 0 7` runs the first 4×4 level of the existing
+  light estimator early for qualified pixels. When that is sufficient
+  it writes the exact result. Everything else can still defer. Every
+  RGBA value, D32 value and winning surface must match. The only allowed
+  difference is earlier completion. Replace 7 with the second pose
+  available in that recording.
+
+On eight 1,821-square eyes the first bound retired 1,447,555 of the
+1,880,999 deferred pixels and changed 1,447,455 colors. Median saving
+was 0.679 ms per eye. The exact version retired 808,161 with zero
+color, depth or owner differences. It saved 0.278 ms in the second
+pass but cost 0.320 ms in the first. The median of paired total
+differences was **0.035 ms slower**. That result rules out shipping
+this split. These are path 230 captures without pose tags.
+
+An earlier compact residual queue (`--residual-pack`) also kept colors
+and depths on four views. Total speed ratios were 1.044, 0.965, 0.919
+and 0.929 despite packing and scatter each taking about 0.05–0.06 ms.
+The denser dispatch did not reliably shade the remaining work faster.
+The player continues to use the original completion and residual passes.

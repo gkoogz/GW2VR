@@ -885,9 +885,17 @@ int main(int argc,char** argv) try {
     const bool hardware=spaced || (argc>1 && std::string(argv[1])=="--gpu");
     int start=hardware?2:1;
 #ifdef GW2VR_TEST_SPARSE_LIGHT
-    const bool partition=argc>start && std::string(argv[start])=="--partition";
+    const bool omitMatched=argc>start && std::string(argv[start])=="--omit-matched";
+    const bool omitAll=argc>start && std::string(argv[start])=="--omit-all";
+    const bool fine=argc>start && std::string(argv[start])=="--fine-gain";
+    const bool partition=fine || omitMatched || omitAll || (argc>start && std::string(argv[start])=="--partition");
 #ifndef GW2VR_COST_HAS_PARTITION
     require(!partition,"Build with the LightPartition harness");
+#else
+    if(omitMatched || omitAll || fine) {
+        require(!std::getenv("GW2VR_SPARSE_STRESS"),"No stress with this first pass trial");
+        light_partition::omit=fine?light_partition::Bound::Fine:omitAll?light_partition::Bound::All:light_partition::Bound::Matched;
+    }
 #endif
     const bool queue=argc>start && std::string(argv[start])=="--residual-pack";
     const bool residual=partition || queue || (argc>start && std::string(argv[start])=="--residual");
