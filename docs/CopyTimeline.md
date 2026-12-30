@@ -223,3 +223,31 @@ pair the p90 range across all six was 1.42–2.30 ms. In 24 matched
 seconds, new scenes/s went from 27.65 to 28.64 but stereo pairs/s
 went from 35.18 to 34.76 and median scene age from 104.11 to 104.33 ms.
 The phase experiment stays out of the player.
+
+### Measuring one full stereo cycle
+
+`python tools/StereoCycle.py --pooled-only <take-folder>` joins the first
+display of each pair to its own GPU submission using the worker's begin
+and issue interval. Use the actors and copytime markers. A missing clock,
+two possible matches, an overlapping second flight or a changed published
+pair invalidates the measurement. A skipped GPU job breaks adjacency.
+Rerendering an old scene and holding the same pair are separate cases.
+
+The five elapsed intervals below sum to the time from starting one pair
+to starting the next. The CPU can be issuing commands after the first
+GPU stamp. Its full issue time and the wait for the next display tick
+overlap this cycle. Adding either again would overstate the cost.
+
+| Six takes per location, 10–26 s each | Adjacent cycles | Before first stamp | Queue | GPU span | Completion | Restart | Mean ms | p95 ms |
+|---|---:|---:|---:|---:|---:|---:|---:|---:|
+| Hall | 4,798 | 2.305 | 3.242 | 11.132 | 0.906 | 2.199 | 19.784 | 25.002 |
+| Tower | 3,314 | 2.646 | 3.408 | 20.675 | 1.008 | 1.154 | 28.890 | 38.507 |
+
+The 80 Hz simulator used 1,821 pixels per side. These are two historical
+experiments with different controls. They locate expensive phases and
+cannot establish a speedup. The GPU span includes other work interleaved
+on the adapter. The first column of times may also contain GPU commands
+before the stamp. The reader excluded 23 and 4 gaps respectively. The
+hall had 4,618 fresh cycles at 19.881 ms and 180 repeats at 17.295 ms.
+The tower had 2,726 fresh cycles at 30.000 ms and 588 repeats at 23.742 ms.
+Track the rate of fresh arrivals separately from the display rate.
