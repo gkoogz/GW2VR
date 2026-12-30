@@ -303,3 +303,27 @@ Follow-up tests cover a second packet for the same instant with a
 slightly different camera, a reversal in mid-blend, and a displayed pose
 that still contains earlier unverified object or view motion. The extra
 checks and same-instant correction were tested offline after these runs.
+
+## Replaying one clock for the whole player
+
+Run `python -B tools/PlayoutStudy.py --pooled-only <takes...>` separately
+for each arm. The study advances a single clock between two real poses,
+never beyond the latest sample. A lost link forces the current pose. The
+worker clock drives the model. First display time is used only for scoring.
+These are retrospective estimates. They cannot establish that every
+attachment was eligible before drawing.
+
+| On the 1,685 corrected pairs above | Mean pose age at worker | RMS step error | Steps over 1.5× speed |
+|---|---:|---:|---:|
+| Actual renderer | 81.84 ms | 17.79 ms | 128 |
+| Always show newest | 42.49 ms | 20.79 ms | 295 |
+| Require all classified members | 47.79 ms | 18.53 ms | 211 |
+| Require only members submitted to both eyes | 52.03 ms | 15.36 ms | 144 |
+
+The last rule would have reduced the old arm's 16.27 ms to 13.00 ms,
+but uses the intersection of two lists known only after drawing. It
+misses parts visible in just one eye. Even this optimistic result leaves
+the worst 195.65 ms error untouched in the corrected arm. Before a live
+trial, validate all parts needed by **either** eye, including held rows,
+against both endpoints before choosing a time. Verify actual submission
+afterwards. No pose scheduling change is enabled by this study.

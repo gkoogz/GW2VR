@@ -147,8 +147,52 @@ inline ComPtr<ID3D11PixelShader> firstProgram(ID3D11Device* device,bool before) 
     return ps;
 }
 
+// Restrict the full and residual programs to the same detail experiment.
+// The no-detail arm measures a cost bound only, never a fallback for play.
+enum class Detail { Native, None, Unroll, SkipZero };
+inline Detail detail=Detail::Native;
+inline const char* detailName() {
+    switch(detail) {
+        case Detail::None:return "omit";
+        case Detail::Unroll:return "unroll";
+        case Detail::SkipZero:return "zero";
+        default:return "native";
+    }
+}
+inline ComPtr<ID3D11PixelShader> detailProgram(ID3D11Device* device,bool before,bool first) {
+    std::string s=LitStereo::sparseShaderSource();
+    const auto begin=where(s,"float3 fineTexture(int2 at,",0);
+    const auto end=where(s,"\n}",begin);
+    auto edit=[&](const char* old,const char* replacement){
+        const auto at=where(s,old,begin);
+        require(at<end,"Detail edit outside function");
+        s.replace(at,std::strlen(old),replacement);
+    };
+    if(detail==Detail::None) {
+        const auto body=where(s,"{",begin)+1;
+        s.replace(body,end-body,"return 1;");
+    } else if(detail==Detail::Unroll) {
+        edit("const bool fewer=(flags&67108864u)!=0;","const bool fewer=true;");
+        edit("[loop] for(int i=0;i<(fewer?2:3);++i)","[unroll] for(int i=0;i<2;++i)");
+    } else if(detail==Detail::SkipZero) {
+        edit("mean+=w*eyeMaterial.SampleLevel","[branch] if(w>0) mean+=w*eyeMaterial.SampleLevel");
+    }
+    D3D_SHADER_MACRO macros[3]{};
+    unsigned n=0;
+    if(before)macros[n++]={"BEFORE_REFRACTION","1"};
+    if(first)macros[n++]={"LIGHT_FIRST","1"};
+    ComPtr<ID3DBlob> code,errors;
+    if(FAILED(vr::cache::exact(s.data(),s.size(),"LitStereo",n?macros:nullptr,nullptr,"ps","ps_5_0",
+            D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&errors)))
+        throw std::runtime_error(errors?static_cast<const char*>(errors->GetBufferPointer()):"Detail PS");
+    ComPtr<ID3D11PixelShader> ps;
+    check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&ps),"Detail program");
+    return ps;
+}
+
 struct Probe final : LitStereo::SparseProbe {
     ComPtr<ID3D11PixelShader> sky,solid;
+    ComPtr<ID3D11PixelShader> residual;
     ComPtr<ID3D11Resource> marks,owners;
     ID3D11Query* start{},*middle{},*second{},*end{};
     std::array<uint8_t,576> constants{};
@@ -156,6 +200,11 @@ struct Probe final : LitStereo::SparseProbe {
     UINT path{},calls{};
     void prepare(ID3D11Device* device) {
         require(ready,"Missing stock lighting path");
+        if(detail!=Detail::Native) {
+            solid=detailProgram(device,(path&1u)!=0,true);
+            residual=detailProgram(device,(path&1u)!=0,false);
+            return;
+        }
         if(omit!=Bound::None) {
             solid=firstProgram(device,(path&1u)!=0);
             return;
@@ -176,6 +225,7 @@ struct Probe final : LitStereo::SparseProbe {
         std::memcpy(&flags,static_cast<const uint8_t*>(data)+72,sizeof flags);
         constexpr UINT needed=16u|256u|512u|1024u|8192u;
         require((flags&needed)==needed && !(flags&(8u|128u)),"Unexpected partition lighting flags");
+        if(detail!=Detail::Native)require((flags&4u) && (flags&67108864u),"Need softened eight-tap material");
         if(!ready)std::memcpy(constants.data(),data,bytes);
         else require(!std::memcmp(constants.data(),data,bytes),"Lighting parameters changed during comparison");
         if(capture)winners->GetResource(owners.ReleaseAndGetAddressOf());
@@ -196,6 +246,7 @@ struct Probe final : LitStereo::SparseProbe {
             ctx->Draw(3,0);
         } else {
             if(second)ctx->End(second);
+            if(split && residual)ctx->PSSetShader(residual.Get(),nullptr,0);
             // The renderer has already installed the ordinary residual
             // program and set EQUAL against the same completion buffer.
             ctx->Draw(3,0);
@@ -244,6 +295,11 @@ struct Images {
 
 struct Clocked {double total{},issue{},first{},sky{},second{};};
 inline void header() {
+    if(detail!=Detail::Native) {
+        std::puts("pose,w,h,clock,samples,path,detail,stock_ms,trial_ms,stock_first_ms,trial_first_ms,"
+                  "stock_second_ms,trial_second_ms,changed_px,over_one,max_code,abs_rgb,bad_alpha,bad_marks,bad_z,bad_owners,bad_repeat");
+        return;
+    }
     if(omit!=Bound::None) {
         std::puts("pose,w,h,clock,samples,path,experiment,stock_ms,trial_ms,stock_first_ms,trial_first_ms,"
                   "stock_second_ms,trial_second_ms,pending_px,remaining_px,quads_before,quads_after,"
@@ -324,6 +380,8 @@ bool run(Harness& cost,unsigned id,unsigned count,UINT w,UINT h,const Sample& sc
     UINT clear=0,invalid=0,winners=0,pending=0,badMarks=0,badColor=0,badDepth=0,badOwners=0;
     residual_light::Footprint original(w,h),remaining(w,h);
     UINT outside=0,backwards=0;
+    UINT overOne=0,worst=0,alpha=0;
+    uint64_t totalError=0;
     for(size_t i=0;i<stock.color.size();++i) {
         require((!stock.marks[i] || stock.marks[i]==65535) && (!split.marks[i] || split.marks[i]==65535),
                 "Nonbinary partition mark");
@@ -331,6 +389,15 @@ bool run(Harness& cost,unsigned id,unsigned count,UINT w,UINT h,const Sample& sc
         clear+=d==0;invalid+=!(d>=0 && d<=1);winners+=stock.owners[i]!=0;pending+=stock.marks[i]==0;
         badMarks+=stock.marks[i]!=split.marks[i];badColor+=stock.color[i]!=split.color[i];
         badDepth+=stock.depth[i]!=split.depth[i];badOwners+=stock.owners[i]!=split.owners[i];
+        if(detail!=Detail::Native && stock.color[i]!=split.color[i]) {
+            UINT error=0;
+            for(unsigned shift:{0u,8u,16u}) {
+                const auto e=UINT(std::abs(int(stock.color[i]>>shift&255u)-int(split.color[i]>>shift&255u)));
+                error=std::max(error,e);totalError+=e;
+            }
+            worst=std::max(worst,error);overOne+=error>1;
+            alpha+=(stock.color[i]>>24)!=(split.color[i]>>24);
+        }
         if(omit!=Bound::None) {
             if(!stock.marks[i])original.add(UINT(i%w),UINT(i/w),w);
             if(!split.marks[i])remaining.add(UINT(i%w),UINT(i/w),w);
@@ -347,6 +414,15 @@ bool run(Harness& cost,unsigned id,unsigned count,UINT w,UINT h,const Sample& sc
     };
     capture(split,a,source,false);
     const UINT repeat=differences(stock,split);
+    if(detail!=Detail::Native) {
+        const auto& x=times[0];const auto& y=times[1];
+        std::printf("%u,%u,%u,%s,%u,%u,%s,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,"
+                    "%u,%u,%u,%llu,%u,%u,%u,%u,%u\n",id,w,h,gpu?"gpu":"wall",count,probe.path,
+                    detailName(),x.total/count,y.total/count,gpu?x.first/count:-1.,gpu?y.first/count:-1.,
+                    gpu?x.second/count:-1.,gpu?y.second/count:-1.,badColor,overOne,worst,
+                    static_cast<unsigned long long>(totalError),alpha,badMarks,badDepth,badOwners,repeat);
+        return (detail==Detail::None || !badColor) && !alpha && !badMarks && !badDepth && !badOwners && !repeat;
+    }
     if(omit!=Bound::None) {
         const auto& x=times[0];const auto& y=times[1];
         std::printf("%u,%u,%u,%s,%u,%u,%s,%.5f,%.5f,%.5f,%.5f,%.5f,%.5f,"

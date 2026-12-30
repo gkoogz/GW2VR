@@ -102,3 +102,23 @@ and depths on four views. Total speed ratios were 1.044, 0.965, 0.919
 and 0.929 despite packing and scatter each taking about 0.05–0.06 ms.
 The denser dispatch did not reliably shade the remaining work faster.
 The player continues to use the original completion and residual passes.
+
+## Fine material reads
+
+With the combined lighting path enabled, use `--gpu --detail-off 16 0 8`
+on a compatible saved pair of poses. This is a deliberately destructive
+measurement of the material term in both passes. On two 3,036-square
+views (path 228, eight-tap filter) it saved 0.175 and 0.154 ms per eye.
+It changed 2,203,599 and 2,300,516 pixels respectively, including more
+than half a million on each view by more than one color code. The worst
+error was 100 codes. Two 1,821-square views with incident lights (path
+230) saved about 0.10–0.11 ms each. These are isolated GPU timings.
+
+With `--detail-unroll`, unrolling the two iterations left mixed timings
+and changed 10 and 15 pixels by one code on those large eyes. Adding a
+branch at zero weight (`--detail-zero`) reproduced all outputs on six
+views, but cost another 0.189 and 0.199 ms on the large ones and 0.097
+and 0.078 ms on the two lit views. The two cheaper control views were
+within 0.006 ms. Neither change goes into the player. Both exact trials
+reject any color difference. All three check alpha, completion, depth,
+owners and repeatability separately.
