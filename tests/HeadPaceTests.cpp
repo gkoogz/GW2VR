@@ -3,6 +3,8 @@
 #include "DisplayRetirement.h"
 #include "PairExchange.h"
 #include "WorldInbox.h"
+#include <algorithm>
+#include <array>
 #include <chrono>
 #include <thread>
 #include <cmath>
@@ -150,6 +152,59 @@ void worldInbox() {
             Inbox::napMs(false,true,false,0)==1 && Inbox::napMs(false,false,true,2.5)==2.5 &&
             Inbox::napMs(false,false,true,-2)==1,"idle sleep leaked into a draw or drain");
 }
+// Optional, off the timing-sensitive CTest path. Reproduce the idle wait
+// only. Timer granularity and CPU contention vary by operating system.
+// Counts below are wakeups in this isolated loop, not whole-game metrics.
+void idleReport() {
+    using Clock=std::chrono::steady_clock;
+    using Ms=std::chrono::duration<double,std::milli>;
+    using Inbox=vr::WorldInbox<Clock::time_point>;
+    std::mutex lock;
+    std::condition_variable wake,ready;
+    Inbox inbox(lock,wake);
+    const auto nap=Inbox::napMs(false,false,false,0);
+    for(double delay:{1.,4.,nap}) {
+        std::unique_lock guard(lock);
+        const auto start=Clock::now();
+        unsigned count=0;
+        while(Clock::now() < start+std::chrono::seconds(1)) {
+            wake.wait_for(guard,Ms(delay));
+            ++count;
+        }
+        std::printf("Watchdog %.0f ms, %.2f wakeups/s\n",delay,1000*count/Ms(Clock::now()-start).count());
+    }
+    std::array<double,128> delays{};
+    unsigned timeouts=0;
+    size_t listening=0;
+    std::thread receiver([&] {
+        Inbox::Commands commands;
+        for(auto& d:delays) {
+            {
+                std::unique_lock guard(lock);
+                ++listening;
+                ready.notify_one();
+                while(!inbox.pendingLocked()) {
+                    if(wake.wait_for(guard,Ms(nap))==std::cv_status::timeout)++timeouts;
+                }
+            }
+            const auto sent=inbox.take(commands);
+            d=Ms(Clock::now()-sent).count();
+        }
+    });
+    for(size_t i=0;i<delays.size();++i) {
+        std::unique_lock guard(lock);
+        ready.wait(guard,[&]{return listening>i;});
+        guard.unlock();
+        // Let the consumer actually block. An immediate post can instead
+        // test a condition variable that is still spinning in user space.
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+        inbox.post(Clock::now());
+    }
+    receiver.join();
+    std::sort(delays.begin(),delays.end());
+    std::printf("%zu posts, median %.4f ms, p95 %.4f ms, max %.4f ms, %u watchdog expirations\n",
+        delays.size(),delays[delays.size()/2],delays[(delays.size()*95-1)/100],delays.back(),timeouts);
+}
 void tests() {
     worldInbox();
     retire();
@@ -241,8 +296,9 @@ void replay(const std::filesystem::path& path,unsigned hz) {
 int wmain(int argc,wchar_t** argv) {
     try {
         if(argc==1)tests();
+        else if(argc==2 && std::wstring(argv[1])==L"--idle")idleReport();
         else {
-            require(argc>=4 && std::wstring(argv[1])==L"--replay","expected --replay hz pace-file ...");
+            require(argc>=4 && std::wstring(argv[1])==L"--replay","expected --idle or --replay hz pace-file ...");
             for(int i=3;i<argc;++i)replay(argv[i],std::stoul(argv[2]));
         }
         return 0;
