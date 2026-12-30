@@ -17,13 +17,15 @@ struct PairLead {
     using Value=unsigned long long;
     enum Mode : unsigned { Ordinary, Fence, Tail, Early };
     enum Field : unsigned { Init, Unsupported, Sent, Proven, PriorLeft, Overlap, Blocked, Intervals,
-                            Cycle, Submitted, Observed, Late, Backoff, Count };
+                            Cycle, Submitted, Observed, Late, Backoff, Preparing, Retired, WaitUs, Count };
+    std::atomic<bool> prepareOnly{};
     std::atomic<unsigned> mode{};
     std::atomic<int> requested{2},applied{-1};
     std::atomic<Value> displayWaits{},displayUs{};
     std::array<std::atomic<Value>,Count> totals{};
-    void arm(unsigned m,int priority=2) noexcept {
+    void arm(unsigned m,int priority=2,bool preparation=false) noexcept {
         for(auto& n:totals)n.store(0,std::memory_order_relaxed);
+        prepareOnly=preparation && m==Tail;
         displayWaits=0;displayUs=0;applied=-1;
         requested=(priority==4 || priority==0)?priority:2;
         mode=m<=Early?m:Ordinary;
@@ -31,7 +33,7 @@ struct PairLead {
     static void header(FILE* f) noexcept {
         std::fputs(" tlMode tlInit tlUnsupported tlSent tlProven tlPriorLeft tlOverlap tlBlocked tlIntervals"
                    " tlCycleUs tlSubmittedUs tlObservedUs tlLate tlBackoff"
-                   " tlRequested tlApplied tlSwapWaits tlSwapUs",f);
+                   " tlPreparing tlRetired tlWaitUs tlRequested tlApplied tlSwapWaits tlSwapUs",f);
     }
     void record(FILE* f) const noexcept {
         std::fprintf(f," %u",mode.load(std::memory_order_relaxed));
@@ -58,6 +60,22 @@ class LeadGate {
     double retry_{};
     unsigned stable_{};
 public:
+    // At most two one-millisecond worker waits. Recheck the actual
+    // timeline after every wake. Never delay publication on the display
+    // thread. On a miss the normal bounded two-slot rule still applies.
+    template<class Time,class Ready,class Wait>
+    static bool afterPrepare(PairLead& report,Time time,Ready ready,Wait wait) {
+        const double start=time();
+        report.add(PairLead::Preparing);
+        bool ok=ready();
+        for(unsigned i=0;!ok && i<2 && time()-start<1.6;++i) {
+            if(!wait())break;
+            ok=ready();
+        }
+        if(ok)report.add(PairLead::Retired);
+        report.add(PairLead::WaitUs,PairLead::us(time()-start));
+        return ok;
+    }
     void pause(double now) noexcept {
         retry_=now+250;
         stable_=0;

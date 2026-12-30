@@ -323,6 +323,13 @@ public:
                  const ActorSlots& drawn,const ActorSlots& held,double period) const noexcept {
         if(!goal_)return;
         static_cast<audit::ActorSource&>(out)=sourceReport_;
+        out.jointReads=feed.jointReads;
+        out.jointHits=feed.jointHits;
+        if(out.joint.slot && out.joint.slot<slots && feed.jointKeys) {
+            const auto& key=(*feed.jointKeys)[out.joint.slot];
+            out.jointRoute=!key?1:!key->known()?2:!key->bones()?3:4;
+            if(key) {out.jointMask=key->bones();out.jointFirst=key->row(65536);}
+        }
         if(out.joint.slot && feed.skinSurveyRows && out.joint.slot<feed.skinSurveyRows->size() && decision_==1)
             out.skin=(*feed.skinSurveyRows)[out.joint.slot];
         out.legacyViewRows=audit::legacyView.load(std::memory_order_relaxed);
@@ -948,6 +955,22 @@ private:
                 blend=matches(mine);
                 Why why=!read ? Place : !close ? Far : !upright ? Turned : Joints;
 #ifdef GW2VR_MOTION_AUDIT
+                // Keep identity, lens, placement, motion and turn checks.
+                // The only override is for the heuristic over UNREAD
+                // tail rows. Neither streamed nor held samples qualify.
+                if(!blend && upright && !kept && !row.vertexBytes && !was.vertexBytes &&
+                   playerLane && feed.his(i) && feed.selected[i] && !feed.streamed[i] &&
+                   feed.toPrevious[i] && feed.jointKeys && audit::checkJoints.load(std::memory_order_relaxed)) {
+                    const auto& evidence=(*feed.jointKeys)[i];
+                    if(evidence && evidence->row(row.bytes)) {
+                        ++sourceReport_.jointTested;
+                        blend=evidence->agrees(row.bytes,unsigned(p.row),goal,now,out,
+                                               audit::checkPalette.load(std::memory_order_relaxed));
+                        if(!blend && same && audit::checkTail.load(std::memory_order_relaxed))
+                            blend=evidence->samePrefix(row.bytes,unsigned(p.row),last,theirs,mine);
+                        sourceReport_.jointAccepted+=blend;
+                    }
+                }
                 if(monitor) {
                     ++sourceReport_.streamsChecked;
                     sourceReport_.streamsMoved+=carried;

@@ -18,7 +18,7 @@ namespace vr {
 // count, even if the corresponding weight happens to be zero.
 struct JointAddress {
     unsigned first{},rows{};
-    explicit operator bool() const noexcept {return first && first+3<=rows;}
+    explicit operator bool() const noexcept {return first && rows<=4096 && first<=rows && rows-first>=3;}
     enum class Issue : uint8_t { None, Signature, Declaration, Opcode, Lanes,
         Read, Unknown, Overlap, Argument, Shape, Incomplete };
     static JointAddress recognize(std::string_view text,unsigned input,Issue& out) noexcept {

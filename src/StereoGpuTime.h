@@ -218,7 +218,7 @@ public:
 #ifdef GW2VR_TEST_WORLD_SPLIT
     void beginSplitSample(uint64_t generation,bool live,const std::atomic<unsigned>& ease) const noexcept {
         if(split_)splitSample_.emplace(audit::worldSplit.mode.load(std::memory_order_relaxed),
-            live && generation && generation==healthyGeneration_ && !unavailable_,ease);
+            live && generation && generation==healthyGeneration_ && !unavailable_,ease,&audit::worldSplit.beat);
     }
     static void endSplitSample() noexcept {
         if(splitSample_)audit::worldSplit.add(*splitSample_);

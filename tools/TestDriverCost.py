@@ -42,6 +42,18 @@ class TestDriverCost(TestCase):
         self.assertEqual(out["serialTotalMs"], 26)
         self.assertEqual(out["workerObservedMs"], 28)
         self.assertEqual(out["Overlap"],39)
+        for i,r in enumerate(rows):
+            r.update(tlRequested=2,tlApplied=2,tlSwapWaits=0,tlSwapUs=0,
+                     tlPreparing=i//2,tlRetired=i//4,tlWaitUs=(i//2)*500)
+        out=analyze(rows,0,1)
+        self.assertEqual(out["prepared"],39)
+        self.assertEqual(out["retiredBeforeDraw"],19)
+        self.assertEqual(out["waitBeforeDrawMs"],.5)
+        for k, v in (("tlRetired",40),("tlPreparing",43),("tlWaitUs",-1)):
+            edited=[dict(row) for row in rows]
+            edited[79][k]=v
+            with self.assertRaises(ValueError):
+                analyze(edited,0,1)
         for k in ("tlMode", "tlProven", "tlInit", "tlSent"):
             copy=[r.copy() for r in rows]
             copy[79][k]=0

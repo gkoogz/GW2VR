@@ -18,6 +18,8 @@ struct ActorSource {
     unsigned gap{},cause{},sibling{},prior{},relation{},first{},count{},priorFirst{},priorCount{},beyond{};
     unsigned gapSlot{};
     unsigned raw{},held{},live{},split{},mixed{},playerSplit{};
+    unsigned jointReads{},jointHits{},jointTested{},jointAccepted{};
+    unsigned jointRoute{},jointFirst{},jointMask{};
 };
 // Immutable with the world pair. A slot is a draw input, not a distinct
 // character. Submission in both eyes does not imply any visible pixels.
@@ -55,6 +57,7 @@ struct ActorDelta : ActorSource {
         std::fputs(" adViewTrials adViewProof adViewSaved adViewLost adViewAccepted adOldView",f);
         std::fputs(" adGapSlot adSourceBase adBaseRows adSourceRows adJOldFirst adJOldN",f);
         SkinSurvey::header(f);
+        std::fputs(" adJointReads adJointHits adJointTested adJointAccepted adJointRoute adJointFirst adJointMask",f);
     }
     void record(FILE* f) const noexcept {
         std::fprintf(f," %llu %u %u %u %u %u %u %u %u %u %u",
@@ -79,6 +82,8 @@ struct ActorDelta : ActorSource {
                      streamsUsed,legacyViewRows);
         std::fprintf(f," %u %u %u %u %u %u",gapSlot,sourceBase,repaired,sourceRows,joint.oldFirst,joint.oldCount);
         skin.record(f);
+        std::fprintf(f," %u %u %u %u",jointReads,jointHits,jointTested,jointAccepted);
+        std::fprintf(f," %u %u %u",jointRoute,jointFirst,jointMask);
     }
 };
 } // namespace vr::audit

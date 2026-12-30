@@ -15,9 +15,32 @@ namespace vr::audit {
 struct CopyFrame {
     unsigned copies{},bytes{},vertices{},poses{},fallback{},duplicates{},pages{};
     unsigned known{},immutable{},immutableBytes{},aliases{},aliasBytes{};
+    unsigned offers{},released{},lateUs{},flushUs{};
     bool twice{};
 };
 inline thread_local CopyFrame copyFrame;
+// The head thread has actually submitted both eyes. A single game-context
+// draw within this small window can flush the commands accrued so far.
+// Never wait for a slot and never carry debt over a display interval.
+class DisplayRelease {
+    std::atomic<double> after_{};
+public:
+    void signal(double when) noexcept {after_.store(when,std::memory_order_relaxed);}
+    template<class Time,class Submit>
+    void admit(CopyFrame& log,Time time,Submit submit) noexcept {
+        if(!after_.load(std::memory_order_relaxed))return;
+        const auto last=after_.exchange(0.,std::memory_order_relaxed);
+        if(!(last>0.))return;
+        ++log.offers;
+        const double now=time(),dt=now-last;
+        if(!(dt>=0. && dt<=1.5))return;
+        submit();
+        const double cost=time()-now;
+        ++log.released;
+        log.lateUs+=unsigned(dt*1000.);
+        if(cost>=0. && cost<1000.)log.flushUs+=unsigned(cost*1000.);
+    }
+};
 // For a census only. No address is ever dereferenced or compared across
 // game submissions, and no source is kept alive by the census.
 struct Bindings {
@@ -110,21 +133,30 @@ class CopyTimeline {
     unsigned limit_{}; // display thread
     std::atomic<unsigned> period_{};
     std::atomic<bool> service_{};
+    bool phase_{},permitted_{};
 public:
+    DisplayRelease release;
+    void submitted(double when) noexcept {if(permitted_)release.signal(when);}
     static constexpr unsigned budget=3u<<20;
     unsigned active() const noexcept {return active_.load(std::memory_order_acquire);}
     bool twice() const noexcept {return active() && twice_.load(std::memory_order_relaxed);}
     unsigned period() const noexcept {return period_.load(std::memory_order_relaxed);}
     unsigned configured() const noexcept {return limit_;} // display thread only, including before warmup
     bool service() const noexcept {return service_.load(std::memory_order_relaxed);}
-    void pace(bool ready) noexcept {period_.store(ready?limit_:0,std::memory_order_relaxed);}
-    bool begin(const char* name,unsigned run,bool duplicate,unsigned delay=0,bool service=false) noexcept {
+    void pace(bool ready) noexcept {
+        permitted_=phase_ && ready;
+        if(!permitted_)release.signal(0.);
+        period_.store(ready?limit_:0,std::memory_order_relaxed);
+    }
+    bool begin(const char* name,unsigned run,bool duplicate,unsigned delay=0,bool service=false,bool phase=false) noexcept {
         const std::lock_guard guard(lock_);
+        if(phase && (delay || duplicate || service))return false;
         if(delay && (duplicate || !PictureDelay::supported(delay)))return false;
         if(service && delay!=28 && delay!=30)return false;
         if(!run || file_ || !name || fopen_s(&file_,name,"wx") || !file_)return false;
         count_=dropped_=0;
         twice_=duplicate;
+        phase_=phase;
         limit_=delay;
         service_=service;
         pace(false);
@@ -140,6 +172,7 @@ public:
         data_[count_++]={eyes,serial,issued,start,end,seen,eyes?CopyFrame{}:frame,issue};
     }
     void close() noexcept {
+        phase_=false;
         pace(false);
         active_=0;
         service_=false;
@@ -147,16 +180,18 @@ public:
         limit_=0;
         if(!file_)return;
         std::fputs("eye id issued start end seen copies bytes vertices poses fallback duplicates pages twice "
-                   "known immutable immutableBytes aliases aliasBytes finished handed shift kind limit\n",file_);
+                   "known immutable immutableBytes aliases aliasBytes finished handed shift kind limit "
+                   "offers released lateUs flushUs\n",file_);
         for(unsigned i=0;i<count_;++i) {
             const auto& r=data_[i];
             const auto& f=r.frame;
             std::fprintf(file_,"%u %u %.6f %.6f %.6f %.6f %u %u %u %u %u %u %u %u %u %u %u %u %u "
-                "%.6f %.6f %.6f %u %u\n",
+                "%.6f %.6f %.6f %u %u %u %u %u %u\n",
                 r.stream,r.serial,r.issued,r.start,r.end,r.seen,f.copies,f.bytes,f.vertices,
                 f.poses,f.fallback,f.duplicates,f.pages,unsigned(f.twice),
                 f.known,f.immutable,f.immutableBytes,f.aliases,f.aliasBytes,
-                r.issue.finished,r.issue.handed,r.issue.shift,r.issue.kind,r.issue.limit);
+                r.issue.finished,r.issue.handed,r.issue.shift,r.issue.kind,r.issue.limit,
+                f.offers,f.released,f.lateUs,f.flushUs);
         }
         std::fprintf(file_,"# dropped %u\n",dropped_);
         std::fclose(file_);file_=nullptr;

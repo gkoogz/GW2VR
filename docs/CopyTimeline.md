@@ -200,3 +200,26 @@ fell from 55.89 to 53.08 ms and queue time rose from 9.06 to 10.20 ms.
 Median scene age was 103.73 vs 103.92 ms. A long display gap occurred
 in one trial. Extra admissions did not improve stereo delivery or median
 age. Keep the wait out of the player.
+
+## Submitting the desktop immediately after a display update
+
+Run 45 tested `slotflush` without sleeps, resolution changes or extra
+draws. The display posts the time it actually flushed a pair of projected
+head views. The game context consumes each signal at most once. Only a
+draw within 1.5 ms can flush accumulated work. A separate worker
+experiment delays optional submissions near a predicted display update.
+
+`tools/DisplayReleaseTiming.py` reports display GPU waits over 10–26 s
+and separately while no stereo pair was pending at any point between
+display issue and GPU start. Count a pair from CPU issue through GPU
+completion using the calibrated adapter clock. Excluding only the span
+between the first and last GPU timestamps would miss queued work.
+
+In 02, 03 and 06 the game flushed 3,306 times from 3,759 offers and the
+calls cost 178–194 microseconds on average by take. Display wait p90
+was 7.35, 8.43 and 7.08 ms vs 7.30, 8.29 and 6.99 ms in the three
+ordinary takes. Both groups had one long display gap. Without a pending
+pair the p90 range across all six was 1.42–2.30 ms. In 24 matched
+seconds, new scenes/s went from 27.65 to 28.64 but stereo pairs/s
+went from 35.18 to 34.76 and median scene age from 104.11 to 104.33 ms.
+The phase experiment stays out of the player.

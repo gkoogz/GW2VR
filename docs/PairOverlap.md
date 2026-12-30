@@ -100,3 +100,98 @@ by collision or a held frame may be intentional.
 
 Neither alternative demonstrated a joint gain in throughput and display
 delivery. Keep +2 in the player. Priority overrides are test-only.
+
+## Timing the handoff against the display
+
+The motion host reports when both head images have been sent to the
+driver. After three consecutive intervals with less than 1.5 ms error
+at the same refresh rate, the worker may combine optional handoffs from
+2 ms before to 0.75 ms after the expected next submission. The headset
+never waits for this. An invalid interval, reset, pressure, unknown
+stage or end of eye retains the ordinary handoff. Missing a deadline
+restores the normal rules without polling. `slotpair` tries it on the
+ordinary boundaries, `slotstage` on grouped stages. `splitlarge` separately
+uses larger groups and keeps the handoff after the source replay,
+opaque draw, lighting and end of each eye. All modes retain the final
+completion marker, HUD and eye-specific transforms.
+
+Run 46 compared these timings in GW2 with a simulated 80 Hz headset,
+the same 1,821 square pixels per eye, a stationary player and the same
+view motion. All six 10–26 s windows had zero long display gaps or swap
+waits. In 02 and 05, the 34 handoffs per pair fell to 26–27. Across 11
+matched seconds stereo pairs/s went from 37.55 to 37.37. In 03 and 04
+there were about 13 handoffs and CPU time in those calls fell to
+4.17–4.36 ms vs 5.02–5.16 ms. Across 15 matched seconds pairs/s went
+from 37.18 to 36.47. The selection of seconds has a large effect on
+these rates. The first grouped window alone beat the first ordinary one.
+
+## Within-session checks
+
+`crossa` and `crossb` switch between the ordinary and experimental
+handoffs every two seconds using opposite ABBA sequences. Each eye pair
+takes a single snapshot of that decision. The steady part of each arm
+starts 250 ms in and ends just before its two-second boundary. This leaves
+four neighboring comparisons per take. Each take also has its own full
+display-gap and retirement counts, including transition time. Keep
+those separate from the short-window totals. Do not interpret four
+comparisons in one scene as four independent game sessions.
+
+Run `python tools/AlternatingTiming.py <directory>` for order, workload,
+controls and the subset within 10% draws, 15% texture volume and ten
+percentage points of pose coverage. The program rejects changed mode,
+missing samples and timing counter resets. Age and gap percentiles in
+the summary are averages of the per-window percentiles.
+
+Run 47 used the same setup as 46. Each method had one take of each
+order. All eight neighboring comparisons per method are included.
+Entries are ordinary / trial. Long gaps exceed 18.75 ms. A swap wait
+measures waiting for the driver to retire an earlier display image.
+
+| Group | Pairs/s | Scenes/s | Game/s | Scene p50 ms | Scene p95 ms | Pair gap p95 ms | Long gaps | Swap waits |
+|---|---|---|---|---|---|---|---|---|
+| Eye | 34.21 / 34.82 | 28.73 / 29.71 | 35.28 / 34.82 | 105 / 101 | 143 / 135 | 39.68 / 37.87 | 0 / 1 | 0 / 4 |
+| Large | 34.73 / 35.88 | 28.56 / 29.61 | 35.52 / 34.81 | 104 / 100 | 134 / 136 | 38.46 / 38.10 | 1 / 0 | 2 / 1 |
+| Phased stages | 33.62 / 35.18 | 27.93 / 28.56 | 37.15 / 36.32 | 108 / 105 | 144 / 137 | 38.04 / 40.79 | 0 / 0 | 2 / 2 |
+
+Large groups won six of eight pair comparisons and six of the seven
+meeting the workload criteria. Phased stages also won six of eight,
+but the interval between pictures was less consistent. Through the
+full 4–30 s window, both long gaps across six takes are accounted for in
+the table, including the one in the ordinary portion of take 02. No
+projection failures or missing texture transfers were recorded. There
+were no stuck turns during seconds 9.75–25.75. These are simulator
+results. Wait for a repeat and an end-to-end check before promotion.
+
+## Preparation during right-eye work
+
+`tailprep` uses the earlier left-eye proof and the bounded flight queue.
+The worker starts the next complete scene and allocates its own images.
+Before issuing that scene's eye draws, it publishes any completed pair
+and rechecks the ticket. If the driver is still busy it can spend at
+most two one-millisecond waits on the existing worker event. A late
+or stale wake grants no permission to display. Only the fence can do
+that. The display never waits here. The experiment retains the original
+two-flight limit on a timeout and records how many previous submissions
+actually completed before the first new eye draw. `tlOverlap` counts
+a preparation begun with the previous pair still in the queue. It does
+not imply two sets of eye draws were in flight simultaneously.
+
+Run 48 used six 30 s takes at 1821 px per eye and 80 Hz. Order was
+ordinary, preparation, both, both, preparation, ordinary. Both includes
+large groups. During seconds 10–26 the previous pair retired before
+the next draw on only 74 of 299 early preparations alone and 101 of
+389 combined. The worker did not spend measurable time waiting. The
+event can already be signalled while GPU retirement is pending.
+
+| Method | Pairs seen/s | Scenes seen/s | GW2/s | Display gaps >18.75 ms | Swap waits | Worker interval ms |
+|---|---|---|---|---|---|---|
+| Ordinary | 33.56 | 28.91 | 35.46 | 3 | 3 | 29.83 |
+| Preparation | 34.75 | 29.50 | 36.61 | 2 | 4 | 28.84 |
+| Both | 36.12 | 28.78 | 36.55 | 3 | 11 | 27.66 |
+
+The combined result looks attractive until checking scene arrival.
+Across 28 matched seconds scenes fell from 28.96 to 28.51 per second
+and the mean of the scene gap p95s grew from 52.65 to 57.07 ms. The
+number of stereo draws rose without the same gain in new world data.
+Preparation alone had a 6% lighter draw workload after matching. Keep
+this experiment in the simulator. Retest large groups by themselves.

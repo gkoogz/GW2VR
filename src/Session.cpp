@@ -1013,6 +1013,13 @@ struct Runtime {
         const auto drawn=CameraTrack::now();
         headView.mark(ctx.Get());
         ctx->Flush();
+#ifdef GW2VR_TEST_COPY_TIME
+        audit::copyTimeline.submitted(CardStamps::now());
+#endif
+#ifdef GW2VR_TEST_WORLD_SPLIT
+        if(audit::worldSplit.mode.load(std::memory_order_relaxed)>=audit::WorldSplit::Phased)
+            audit::worldSplit.beat.sent(CameraTrack::now(),periodMs);
+#endif
         flushMs=float(CameraTrack::now()-drawn);
         return Views::Projected;
     }

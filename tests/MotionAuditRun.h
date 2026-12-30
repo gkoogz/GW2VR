@@ -93,6 +93,9 @@ inline bool timedOut() noexcept {
 }
 inline void close() noexcept {
     skinSurvey=false;
+    checkJoints=false;
+    checkPalette=false;
+    checkTail=false;
     intake.arm(false,false);
 #ifdef GW2VR_TEST_LOCAL_BASE
     AnimationFeed::supplyLocal=false;
@@ -180,19 +183,25 @@ inline bool begin() noexcept {
     freshPace=marker("ready") || pairTotals.head;
     actorProbe=marker("actors");
     skinSurvey=actorProbe.load() && marker("skinaudit");
+    checkTail=actorProbe.load() && !skinSurvey.load() && marker("tailmask");
+    checkPalette=checkTail.load() || (actorProbe.load() && !skinSurvey.load() && marker("palette"));
+    checkJoints=checkPalette.load() || (actorProbe.load() && !skinSurvey.load() && marker("checkjoints"));
 #ifdef GW2VR_TEST_COPY_TIME
     if(marker("copytime") || marker("doublecb")) {
         const auto file=AuditName::table(GW2VR_AUDIT_DIR,"copytime",take);
         const bool twice=marker("doublecb"),service=marker("pacepick");
+        const bool phase=marker("slotflush");
+        if(phase && (!marker("fixedpx") || marker("captureonly") || marker("halfpx") ||
+           GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES)) {close();return false;}
         const bool low=marker("pace81"),mid=marker("pace53"),fast28=marker("pace28"),
                    fast30=marker("pace30"),flush=marker("paceflush");
         const auto rate=low?81u:mid?53u:fast28?28u:fast30?30u:flush?PictureDelay::flushOnly:0u;
         if(rate && ((low+mid+fast28+fast30+flush!=1) || twice || !marker("fixedpx") || marker("captureonly") ||
-           marker("halfpx") || marker("newonly") || marker("tail") || marker("tailready") ||
+           marker("halfpx") || marker("newonly") || marker("tail") || marker("tailready") || marker("tailprep") ||
            GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES)) {close();return false;}
         if(marker("sight") || marker("sibling") || marker("depth") || marker("camera") ||
            !storage::reserve(12*1024*1024+CopyTimeline::budget) ||
-           !file || !copyTimeline.begin(file.path(),take,twice,rate,service)) {close();return false;}
+           !file || !copyTimeline.begin(file.path(),take,twice,rate,service,phase)) {close();return false;}
     }
 #endif
     legacyGroups=marker("oldgroups");
@@ -207,14 +216,16 @@ inline bool begin() noexcept {
     matCache.arm(marker("matcache"),marker("matsplit"),marker("matverify"));
 #endif
 #ifdef GW2VR_TEST_PAIR_TIMELINE
-    pairLead.arm(marker("tailready") ? 3u : marker("tail") ? 2u : marker("timeline") ? 1u : 0u,
-                 marker("world0") ? 0 : marker("world4") ? 4 : 2);
+    pairLead.arm(marker("tailready") ? 3u : (marker("tail") || marker("tailprep")) ? 2u : marker("timeline") ? 1u : 0u,
+                 marker("world0") ? 0 : marker("world4") ? 4 : 2,marker("tailprep"));
 #endif
 #ifdef GW2VR_TEST_LAYOUT_SHARE
     layoutShare.arm(marker("layoutshare"));
 #endif
 #ifdef GW2VR_TEST_WORLD_SPLIT
-    worldSplit.arm(marker("spliteye") ? 2u : marker("splitstage") ? 1u : 0u);
+    worldSplit.arm(marker("splitlarge") ? 5u : marker("slotstage") ? 4u : marker("slotpair") ? 3u :
+                   marker("spliteye") ? 2u : marker("splitstage") ? 1u : 0u,
+                   marker("crossa") ? 1u : marker("crossb") ? 2u : 0u);
 #endif
 #ifdef GW2VR_TEST_INPUT_BATCH
     inputBatch.arm(marker("inputbatch"));
@@ -387,6 +398,9 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
                    bool failed,unsigned w,unsigned h,double turn,double move,unsigned outside,unsigned interior,float lead,double dwell,
                    const ActorDelta& actorDelta={}) noexcept {
     if(!stream) return;
+#ifdef GW2VR_TEST_WORLD_SPLIT
+    worldSplit.update(seconds);
+#endif
     if(depthTest && seconds>=6.) {
         depthTest=false;Layers::requested=take;
         if(storage::reserve(1024*1024))Coverage::request=take;

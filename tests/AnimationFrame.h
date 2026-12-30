@@ -269,6 +269,23 @@ struct AnimationFeed {
     std::array<uint16_t,AnimationFrame::maxSlots+1> cohort{};
 #ifdef GW2VR_MOTION_AUDIT
     std::unique_ptr<std::array<audit::SkinSurvey,AnimationFrame::maxSlots+1>> skinSurveyRows;
+    using Certificates=std::array<std::shared_ptr<audit::JointCertificate>,AnimationFrame::maxSlots+1>;
+    std::unique_ptr<Certificates> jointKeys;
+    // Only the producer writes the slot table. Workers can fill a
+    // pending certificate atomically even if the next capture has begun.
+    void linkJoint(unsigned i,const AnimationFeed& previous,bool requested) noexcept {
+        if(!i || i>AnimationFrame::maxSlots || !toPrevious[i] || streamed[i])return;
+        const auto was=toPrevious[i];
+        if(was>AnimationFrame::maxSlots || previous.streamed[was])return;
+        auto key=previous.jointKeys ? (*previous.jointKeys)[was] : nullptr;
+        if(!key && !requested)return;
+        try {
+            if(!key)key=std::make_shared<audit::JointCertificate>();
+            if(!jointKeys)jointKeys=std::make_unique<Certificates>();
+            (*jointKeys)[i]=std::move(key);
+        } catch(const std::bad_alloc&) {}
+    }
+    unsigned jointReads{},jointHits{};
 #endif
     // What moves with the player. Written by PlayerParts before ready.
     std::array<uint8_t,AnimationFrame::maxSlots+1> member{};
@@ -441,6 +458,9 @@ struct AnimationFeed {
     void unlink(unsigned slot) noexcept {
         if(slot && slot<=AnimationFrame::maxSlots) {
             fromPrevious[toPrevious[slot]]=0;toPrevious[slot]=0;
+#ifdef GW2VR_MOTION_AUDIT
+            if(jointKeys)(*jointKeys)[slot].reset();
+#endif
         }
     }
     // Equal meshes are told apart by their place in the whole scene. If hair
@@ -1035,6 +1055,19 @@ struct AnimationFeed {
                 selected[d.animationSlot] && his(d.animationSlot) && scenery::skinned(d))
                 (*skinSurveyRows)[d.animationSlot]=audit::SkinSurvey::collect(d);
         } catch(const std::bad_alloc&) {skinSurveyRows.reset();}
+        if(jointKeys)for(const auto& d:draws) {
+            const unsigned k=d.animationSlot;
+            if(!k || k>=jointKeys->size() || !selected[k] || !his(k) || !toPrevious[k])continue;
+            const auto& key=(*jointKeys)[k];
+            if(!key)continue;
+            if(key->known()) {++jointHits;continue;}
+            if(d.vb.empty() || d.reuseMesh || d.streamedVB)continue;
+            ++jointReads;
+            const auto survey=audit::SkinSurvey::collect(d);
+            if(audit::checkPalette.load(std::memory_order_relaxed))
+                key->publish(survey.addressed(d),survey.mask);
+            else key->publish(survey.firstOnly(d));
+        }
 #endif
 #ifdef GW2VR_TEST_LOCAL_BASE
         if(supplyLocal.load(std::memory_order_relaxed)) try {completeLocal(draws);}

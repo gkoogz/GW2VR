@@ -2463,7 +2463,8 @@ public:
         if(!interval && !surfaceOnly && !copies && !shape.direct && !shape.strip && !p.draw.vertexSample &&
            !p.draw.transientGeometry && b.ByteWidth>=16384 && v.Usage==D3D11_USAGE_IMMUTABLE &&
            i.Usage==D3D11_USAGE_IMMUTABLE && vbSize<=(4u<<20)-skinInspected_ &&
-           overlay==OverlayBlend::None && audit::skinSurvey.load(std::memory_order_relaxed) &&
+           overlay==OverlayBlend::None && (audit::skinSurvey.load(std::memory_order_relaxed) ||
+            audit::checkJoints.load(std::memory_order_relaxed)) &&
            scenery::skinned(p.draw) && animation_.observeSkin(p.draw,vb.Get(),ib.Get(),vs,input.Get(),
                vo,io,n,first,base,fmt,b.ByteWidth)) {
             skinInspected_+=vbSize;readSkin=true;
@@ -2579,6 +2580,9 @@ public:
            p.material.data && p.material.data->program)
             animation_.remember(c,p.draw,vb.Get(),ib.Get(),vs,input.Get(),vo,io,n,first,base,fmt,b.ByteWidth,
                                 !inspectVertices,inspectVertices,time_,startMs_);
+#ifdef GW2VR_MOTION_AUDIT
+        if(p.draw.animationSlot)animation_.trackJoints(p.draw,readSkin);
+#endif
 #endif
         if(!surfaceOnly && overlay!=OverlayBlend::None) {
             ++overlays_.staged;

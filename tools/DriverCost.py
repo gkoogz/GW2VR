@@ -9,7 +9,7 @@ from MotionTiming import read
 def analyze(rows, start=10, end=26):
     x = [r for r in rows if start <= r["s"] < end]
     if (len(x)<2 or x[-1]["s"]-x[0]["s"] < end-start-.1 or
-            x[0]["sfMode"] not in (0, 1, 2) or
+            x[0]["sfMode"] not in (0, 1, 2, 3, 4, 5) or
             any(b["s"] <= a["s"] or b["submit"] <= a["submit"] for a,b in zip(x, x[1:])) or
             any(r["failed"] or r["stage"] or not r["projected"] or not r["geometry"]
                 or not r["thread"] or r["sfMode"] != x[0]["sfMode"] for r in x)):
@@ -68,6 +68,11 @@ def analyze(rows, start=10, end=26):
         out["priority"] = actual
         out["swapWaits"] = delta("tlSwapWaits")
         out["swapMs"] = delta("tlSwapUs")/1000
+        if "tlPreparing" in x[0]:
+            count, done, delay = (delta(k) for k in ("tlPreparing","tlRetired","tlWaitUs"))
+            if done > count or (count and (out.get("timeline") != 2 or abs(count-out["Overlap"]) > 2)):
+                raise ValueError("Invalid preparation counters")
+            out.update(prepared=count, retiredBeforeDraw=done, waitBeforeDrawMs=delay/max(1,count)/1000)
     for family in ("New", "Again"):
         n = delta("pi"+family+"N")
         out[family+"N"] = n

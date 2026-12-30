@@ -481,6 +481,14 @@ public:
         if(it==previous_.end())return false;
         const auto& e=it->second;
         if(!e.immutable || !e.skin || e.bytes!=bytes)return false;
+        if(audit::checkJoints.load(std::memory_order_relaxed)) {
+            if(e.ambiguous || e.members.count!=1 || s.splitVertices || s.singlePlacement ||
+               !e.slot || e.slot>AnimationFrame::maxSlots)return false;
+            if(previousFeed_->jointKeys) {
+                const auto& key=(*previousFeed_->jointKeys)[e.slot];
+                if(key && key->known())return false;
+            }
+        }
         // This preference changes staging only. No worker-owned flags
         // may be read while it is still choosing its player parts.
         if(!previousFeed_->ready.load(std::memory_order_acquire))return true;
@@ -490,6 +498,11 @@ public:
                previousFeed_->his(i))return true;
         }
         return false;
+    }
+    void trackJoints(const Snapshot& s,bool requested) noexcept {
+        if(source_ && previousFeed_ && s.animationSlot && !s.splitVertices && !s.singlePlacement &&
+           !s.transientGeometry && scenery::skinned(s) && audit::checkJoints.load(std::memory_order_relaxed))
+            source_->linkJoint(s.animationSlot,*previousFeed_,requested);
     }
 #endif
     void remember(ID3D11DeviceContext* c,Snapshot& s,ID3D11Buffer* vb,ID3D11Buffer* ib,

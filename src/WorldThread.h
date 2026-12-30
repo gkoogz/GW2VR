@@ -535,7 +535,12 @@ private:
 #ifdef GW2VR_TEST_PAIR_TIMELINE
                     leftTicket_=0;
 #endif
-                    if(draw(device.Get(),ctx.Get(),eyes,budget,gpu,warp,q,serial,pairs[unsigned(index)],now)) {
+                    if(draw(device.Get(),ctx.Get(),eyes,budget,gpu,warp,q,serial,pairs[unsigned(index)],now
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+                            ,flights.empty() || !report.prepareOnly ? 0 : flights.front().ticket,
+                            flights.empty() ? nullptr : signals[flights.front().slot].get()
+#endif
+                            )) {
 #ifdef GW2VR_TEST_HANDOFF
                         if(testFailAt && drawn+1>=testFailAt)throw std::runtime_error("Test failure");
                         if(const unsigned ms=testDelayMs) {
@@ -681,7 +686,11 @@ private:
     }
     // Records one pair, live or held. False if there is nothing to draw.
     bool draw(ID3D11Device* device,ID3D11DeviceContext* ctx,lab::Eyes& eyes,WorldBudget& budget,StereoGpuTime& gpu,
-              EyeWarp& warp,const WorldRequest& q,uint64_t serial,WorldPair& pair,double now) {
+              EyeWarp& warp,const WorldRequest& q,uint64_t serial,WorldPair& pair,double now
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+              ,uint64_t priorTicket,PairWake* priorWake
+#endif
+              ) {
         FrameInfo info=q.info;
         const auto& s=q.settings;
         bool live=false;
@@ -723,6 +732,18 @@ private:
         pair.room=q.room;pair.serial=serial;pair.generation=q.info.generation;
         pair.requestMs=q.requestMs;pair.leadMs=q.leadMs;
         pair.held=!live;pair.started=now;pair.heading=false;
+#ifdef GW2VR_TEST_PAIR_TIMELINE
+        if(live && priorTicket && priorWake)
+            audit::LeadGate::afterPrepare(audit::pairLead,[]{return CameraTrack::now();},[&] {
+                const auto done=timeline_.publish(pairs);
+                check(timeline_.status(),"Prepared-pair timeline");
+                return done>=priorTicket;
+            },[&] {
+                if(stop_ || lab::discard || !priorWake->armed())return false;
+                if(priorWake->wait())++audit::motion::eventWakes;
+                return true;
+            });
+#endif
         if(live)gpu.start(ctx,q.info.generation,budget.revision(),adaptive?tick:0);
         StereoGpuTime::split(ctx);
 #ifdef GW2VR_TEST_WORLD_SPLIT

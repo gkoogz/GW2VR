@@ -28,6 +28,9 @@ public:
     }
     // Before each draw of the game on its own context.
     void draw(ID3D11DeviceContext* c) noexcept {
+#ifdef GW2VR_TEST_COPY_TIME
+        audit::copyTimeline.release.admit(audit::copyFrame,[]{return CardStamps::now();},[&]{c->Flush();});
+#endif
         if(!wanted_ || looked_>=most) return;
         ++looked_;
         Microsoft::WRL::ComPtr<ID3D11RenderTargetView> rt;

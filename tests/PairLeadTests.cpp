@@ -45,5 +45,18 @@ int main() {
     counters.arm(1,4);CHECK(counters.requested==4 && counters.applied==-1);
     counters.arm(0,0);CHECK(!counters.requested);
     counters.arm(0,7);CHECK(counters.requested==2);
+    counters.arm(PairLead::Tail,2,true);
+    CHECK(counters.prepareOnly);
+    unsigned waits{};
+    double clock=0.;
+    const auto now=[&]{return clock;};
+    const auto wait=[&]{++waits;clock+=1.;return true;};
+    CHECK(LeadGate::afterPrepare(counters,now,[]{return true;},wait) && waits==0);
+    CHECK(LeadGate::afterPrepare(counters,now,[&]{return waits==1;},wait) && waits==1);
+    CHECK(!LeadGate::afterPrepare(counters,now,[]{return false;},wait) && waits==3);
+    CHECK(!LeadGate::afterPrepare(counters,now,[]{return false;},[&]{clock+=3;return true;}));
+    CHECK(counters.totals[PairLead::Preparing]==4 && counters.totals[PairLead::Retired]==2);
+    CHECK(counters.totals[PairLead::WaitUs]==6000);
+    counters.arm(0);CHECK(!counters.prepareOnly && !counters.totals[PairLead::WaitUs]);
     return 0;
 }

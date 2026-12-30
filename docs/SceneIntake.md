@@ -421,3 +421,54 @@ from 32.81 to 33.07, game frames/s from 37.84 to 39.47 and scenes/s from
 failed adapter clock calibration, so do not infer queue improvements from
 this run. The delivery counts and scene times use the host clock.
 This result does not justify shipping the bundle as a frame rate fix.
+
+## Bone indices the draw can actually read
+
+Runs 42–44 used the same moving view in the motion host at 80 Hz, 60%
+with the actor and copy counters. All comparisons below score 10–26 s.
+There is no player switch. The validation is compiled only into the
+instrumented animation path. `checkjoints` tests mesh use of a single
+palette slot, `palette` the full proven set up to 32 slots. `tailmask`
+also handles the case where both real samples and the displayed sample
+share a landmark range but unrelated positions follow the last active
+bone.
+
+The draw needs an unambiguous immutable mesh link, fixed layout and
+program, a verified four-lane unsigned index source, and the recognized
+straight-line set of palette reads. The survey follows every referenced
+vertex and all four lanes regardless of weight. The reusable proof
+contains only a row, a row bound and an index set. Conflicting proofs
+permanently invalidate the linked entry. The producer limits these
+additional test reads to 4 MiB. A guard check never reuses a prior
+decision about movement. It compares the new pose with the preceding
+real pose and the displayed one. No stale or streamed row can use the
+exception. Identity, player membership, placement, camera and orientation
+checks stay in force.
+
+The first trial with only one bone (03 and 04 against 02 and 05 with
+the same source repair) rescued some parts but whole-player stops
+changed from 96 to 90, and steps off by over 20 ms went from 248 to 253.
+In 30 matched seconds, pairs/s went from 32.45 to 33.41, scenes/s 27.73
+to 27.67 and p95 scene age 146 to 151 ms. No reliable delivery gain.
+
+In run 43 the full set with strict rigid transforms and the source
+repair (02, 03, 06) cleared 120 of 377 part checks. The common failure
+was a verified set of bones 0–2 starting at row 21, where the comparison
+also included three unrelated positions. In 39 matched seconds the
+ordinary candidate delivered 35.52 pairs/s vs 34.23 with the experiment.
+The last two controls had fewer animation stops than the first two
+experiments. Comparing only the first control would overstate the gain.
+
+Run 44 kept the same ordering with the verified landmark exception as
+well. The exception requires each referenced joint to be within 68 game
+units of both samples, even if the overall average would pass. Across
+the three experimental windows 284 of 319 part checks passed. Joint
+failures surveyed fell from 201 to 15 and unselected sibling reports
+from 122 to zero. Whole-player stops fell from 256 to 116, with no
+reported split in either group. But the first control had just 20 stops
+and the last had 151. Nearby actors changed and only 21 of 48 seconds
+matched within the usual tolerances. In these seconds pairs/s went from
+36.17 to 35.62, scenes/s from 29.34 to 29.12 and p95 scene age from
+131.47 to 144.03 ms. This is promising for character continuity in the
+worst intervals, with no evidence of faster stereo rendering. Keep the
+proof in the test host pending an identical-input evaluation.

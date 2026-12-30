@@ -32,6 +32,24 @@ void fixture(bool duplicate) {
     expect(!audit::AuditName::table(tooLong,"pace",3) && !audit::AuditName::control("","pace",2) &&
            !audit::AuditName::table("root/","pace",0),"unscoped or truncated audit path");
     audit::PictureDelay delay;
+    {
+        audit::DisplayRelease slot;
+        audit::CopyFrame f;
+        double t=20.;
+        unsigned clocks{},calls{};
+        const auto draw=[&]{
+            slot.admit(f,[&]{++clocks;return t;},[&]{++calls;t+=.0625;});
+        };
+        draw();expect(!clocks && !calls,"inactive draw read the clock");
+        slot.signal(19.5);draw();draw();
+        expect(calls==1 && clocks==2 && f.offers==1 && f.released==1 && f.lateUs==500 && f.flushUs==62,
+               "release window must admit only one flush");
+        slot.signal(t-1.501);draw();slot.signal(t+.125);draw();
+        slot.signal(t);slot.signal(0.);draw();
+        expect(calls==1 && f.offers==3 && f.released==1,"stale, future or cancelled flush");
+        slot.signal(t-10);slot.signal(t-1.5);draw();
+        expect(calls==2 && f.released==2,"last slot must replace earlier missed slots");
+    }
     double clock=3.;
     unsigned slept=0,polled=0;
     const auto time=[&]{return clock;};
