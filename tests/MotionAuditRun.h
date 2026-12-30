@@ -224,9 +224,10 @@ inline bool begin() noexcept {
         if(phase && (!marker("fixedpx") || marker("captureonly") || marker("halfpx") ||
            GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES)) {close();return false;}
         const bool low=marker("pace81"),mid=marker("pace53"),fast28=marker("pace28"),
-                   fast30=marker("pace30"),flush=marker("paceflush");
-        const auto rate=low?81u:mid?53u:fast28?28u:fast30?30u:flush?PictureDelay::flushOnly:0u;
-        if(rate && ((low+mid+fast28+fast30+flush!=1) || twice || !marker("fixedpx") || marker("captureonly") ||
+                   fast30=marker("pace30"),flush=marker("paceflush"),capture=marker("pace60hz");
+        const auto rate=low?81u:mid?53u:fast28?28u:fast30?30u:flush?PictureDelay::flushOnly:
+                        capture?PictureDelay::captureRate:0u;
+        if(rate && ((low+mid+fast28+fast30+flush+capture!=1) || twice || !marker("fixedpx") || marker("captureonly") ||
            marker("halfpx") || marker("newonly") || marker("tail") || marker("tailready") || marker("tailprep") ||
            GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES)) {close();return false;}
         if(marker("sight") || marker("sibling") || marker("depth") || marker("camera") ||

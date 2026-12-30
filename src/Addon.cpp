@@ -2528,13 +2528,16 @@ void post() {
 #ifdef GW2VR_TEST_POST_COST
                 PostCost::Scope yieldCost(PostCost::PostYield);
 #endif
-                if(!audit::copyTimeline.service())Sleep(wait);
+                if(period==audit::PictureDelay::captureRate) {
+                    static thread_local audit::PictureTimer timer;
+                    timer.rest(wait);
+                } else if(!audit::copyTimeline.service())Sleep(DWORD(wait));
                 else {
 #ifdef GW2VR_TEST_POST_COST
                     PostCost::Scope serviceCost(PostCost::PostService);
 #endif
                     try {
-                        audit::PictureDelay::service(wait,[]{return CardStamps::now();},
+                        audit::PictureDelay::service(unsigned(wait),[]{return CardStamps::now();},
                             [](unsigned ms){Sleep(ms);},[&]{
                                 if(drawsurvey::inDraw || ctx!=drawsurvey::arming.load() ||
                                    GetCurrentThreadId()!=drawsurvey::renderThread ||

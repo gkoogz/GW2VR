@@ -16,6 +16,7 @@
 // A picture is FULL unless every condition holds, asked anew for each one.
 #include "../src/LiveSwitch.h"
 #include "PictureClock.h"
+#include "PictureTimer.h"
 #include <windows.h>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -249,9 +250,8 @@ public:
 // one turn, and a late picture starts a new row instead of catching up.
 class GameCap {
     double next_{};
-    HANDLE timer_{};
+    audit::PictureTimer timer_;
 public:
-    ~GameCap() {if(timer_) CloseHandle(timer_);}
     static double period() noexcept {return switches::cap30.on()?1000./30:switches::cap45.on()?1000./45:0;}
     // How long to wait at this moment, and the turn after it.
     static double wait(double now,double period,double& next) noexcept {
@@ -264,10 +264,7 @@ public:
     double hold(double period) noexcept {
         const double from=steadyMs(),ms=wait(from,period,next_);
         if(!(ms>0)) return 0;
-        if(!timer_) timer_=CreateWaitableTimerExW(nullptr,nullptr,CREATE_WAITABLE_TIMER_HIGH_RESOLUTION,TIMER_ALL_ACCESS);
-        LARGE_INTEGER due;due.QuadPart=-LONGLONG(ms*10000);
-        if(timer_ && SetWaitableTimer(timer_,&due,0,nullptr,nullptr,FALSE)) WaitForSingleObject(timer_,DWORD(ms)+2);
-        else Sleep(DWORD(ms));
+        timer_.rest(ms);
         return steadyMs()-from;
     }
 };

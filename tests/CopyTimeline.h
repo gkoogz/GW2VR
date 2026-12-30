@@ -2,11 +2,13 @@
 #ifndef GW2VR_TEST_COPY_TIME
 #error "Motion host and the isolated copy test only"
 #endif
+#include <algorithm>
 #include <array>
 #include <atomic>
 #include <cmath>
 #include <cstdio>
 #include <mutex>
+#include "PictureTimer.h"
 
 namespace vr::audit {
 // GamePicture and the copies run on the same immediate context thread.
@@ -79,8 +81,11 @@ struct PictureDelay {
     // Keep an independent flush control. A one millisecond *code* always
     // returns zero, even for two callbacks inside the same millisecond.
     static constexpr unsigned flushOnly=1;
+    // Marker for a precise 60 Hz interval. Never hold more than four
+    // milliseconds or carry a deficit into the next game frame.
+    static constexpr unsigned captureRate=17;
     static constexpr bool supported(unsigned ms) noexcept {
-        return ms==flushOnly || ms==28 || ms==30 || ms==53 || ms==81;
+        return ms==flushOnly || ms==captureRate || ms==28 || ms==30 || ms==53 || ms==81;
     }
     unsigned run{},period{};
     double last{};
@@ -100,13 +105,14 @@ struct PictureDelay {
             collect();
         }
     }
-    unsigned wait(unsigned id,unsigned ms,double now) noexcept {
+    double wait(unsigned id,unsigned ms,double now) noexcept {
         if(!std::isfinite(now)) {*this={};return 0;}
         if(!id || !supported(ms) || ms==flushOnly || id!=run || ms!=period || now<=last) {
             run=id;period=ms;last=now;
             return 0;
         }
         const auto elapsed=now-last;
+        if(ms==captureRate)return std::clamp(1000./60.-elapsed,0.,4.);
         return elapsed>=ms?0u:unsigned(ms-elapsed);
     }
 };

@@ -83,6 +83,14 @@ void fixture(bool duplicate) {
            delay.wait(2,81,1036.5)==69 && !delay.wait(2,81,1024.) &&
            !delay.wait(2,1000,1027.) && !delay.wait(2,1000,1040.) &&
            !delay.wait(0,53,1041.) && !delay.wait(0,53,1042.),"bad clock, run or setting carried over");
+    constexpr auto hz60=audit::PictureDelay::captureRate;
+    expect(!delay.wait(1,hz60,2000.) && delay.wait(1,hz60,2011.)==4. &&
+           std::abs(delay.wait(1,hz60,2013.)-(1000./60.-13.))<.00001 &&
+           !delay.wait(1,hz60,2017.),"60 Hz budget, precision or upper bound changed");
+    delay.last=2022.;
+    expect(!delay.wait(1,hz60,2039.) && !delay.wait(2,hz60,2040.) &&
+           !delay.wait(2,hz60,2039.) && !delay.wait(2,hz60,NAN) &&
+           !delay.wait(2,hz60,2040.),"60 Hz trial accrued pacing debt");
     audit::copyFrame={};
     audit::copyFrame.twice=duplicate;
     ComPtr<ID3D11Device> gpu;

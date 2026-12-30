@@ -22,7 +22,7 @@ import SceneTiming
 def balance(limit, groups, post, hz, seconds):
     if hz <= 0 or seconds <= 0 or not post["posts"]:
         raise ValueError("Missing observation period")
-    if limit not in (0, 1, 28, 30, 53, 81):
+    if limit not in (0, 1, 17, 28, 30, 53, 81):
         raise ValueError("Unknown pacing command")
     if groups.get("empty") or not groups.get("display") or not groups.get("fresh"):
         raise ValueError("Need a complete world and fresh stereo pairs")
