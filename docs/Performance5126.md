@@ -1,5 +1,7 @@
 # True VR performance experiment, 0.9.51.26
 
+The [independent review and regression checks](RendererAudit5126.md) cover input, stereo scheduling, restarts and release packaging.
+
 See [the 2× and 3× performance investigation](PerformanceCeiling.md) for the per-stage limits, independent review, stereo image comparison and next architecture to test.
 
 ## What changed
