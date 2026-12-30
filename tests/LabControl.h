@@ -600,6 +600,9 @@ struct Control {
                 (v.ready && manualTravel());
             pacing.observe(pace,v);
             if((!waiting || overlap) && due && !request) skip=pacing.defer(now);
+#ifdef GW2VR_MOTION_AUDIT
+            if(skip)audit::motion::intake.deferred(monotonicMs(),false);
+#endif
         } else pacing.clear();
         if(!skip && captures && (!waiting || overlap) && autoRefresh && show && sourceReady && due && (!merge || atStart)) request=true;
         if(captures && !waiting && merge && !liveFront && !mergeFull && sweepEnabled && show && sourceReady &&
@@ -658,7 +661,7 @@ struct Control {
                     ++in.candidate;
                     if(!in.retry)return false;
                 }
-                if(c.deferLate(at))return false;
+                if(c.deferLate(at)) {in.deferred(monotonicMs(),true);return false;}
                 if(!(plain ? drawsurvey::refresh() : drawsurvey::tryMarkerOverlap(owner,c.captures,c.changes))) {
                     ++in.refused;return false;
                 }
