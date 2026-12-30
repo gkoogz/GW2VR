@@ -1,0 +1,22 @@
+id|section|focus
+NAT|The ordinary game|What Windows and the game do before this add-on participates
+OS|Device, driver and display|Contracts between the host, GPU scheduler, graphics API, compositor and display
+BOOT|Entry and lifetime|Installed files, startup, hooks, process boundaries, ownership and shutdown
+SRC|One game frame|Reliable observations of the unmodified pass sequence and capture points
+CAP|Capturing work|Eligibility, draw calls, state snapshots, storage lifetime and source publication
+BUS|Transferring one scene|Memory domains, synchronization, views, handoff and recovery
+XR|One display interval|Loader, session, time, projection, submission, runtime and hardware
+DEP|Depth Mode|Image reconstruction, stage surface, limitations and cost
+EYE|True VR geometry|Replay, camera transforms, static and moving content, view-space validity
+LIT|Lighting and visibility|Capture space, reference material, eye reconstruction, sky, holes and recovery
+FX|Materials and effects|Alpha, particles, water, projected marks and failure signatures
+HIST|History and animation|World residency, camera continuity, object mobility, poses and eviction
+TIME|Pipelines and clocks|Parallel work, queue ownership, frame deadlines and cadence policy
+CTL|Controls and cameras|Head, desk, game camera, pointer, mouse ownership and player movement
+HUD|Interface and desktop|Extraction, labels, projection, interaction, focus and desktop windows
+LIFE|Scene transitions|Selection, maps, interruption, settings changes and recovery
+LAB|Evidence and reproduction|Comparisons, measurement errors, simulator, replays and playtest design
+EXP|Experiment register|Controlled trials, prior attempts, results, limitations and falsifiers
+FAULT|Diagnostic procedures|Failure signatures, observables, discriminating tests and regression boundaries
+OPS|Build and maintenance|Build graph, distribution, compatibility, data discipline and updating this reference
+NEXT|Open research|Unresolved mechanisms, architectural proposals and acceptance gates

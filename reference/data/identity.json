@@ -1,0 +1,63 @@
+{
+  "id": "PKG26",
+  "status": "verified player install",
+  "asOf": "2026-12-30T19:41:13Z",
+  "build": {
+    "version": "0.9.51.26",
+    "branch": "work/performance-05126",
+    "revision": "1851bc764963b0496e46f45c8c0f41a2d82aa6d8",
+    "reportRevision": "b439648ac2b884435af5c21174e401ff50e3bba6",
+    "builtUTC": "2026-12-30T15:54:27.1733496Z",
+    "target": "GW2VR-Setup",
+    "configuration": "Release",
+    "buildTesting": false,
+    "type": "Standalone player playtest",
+    "installerSha256": "69477a8cb1794591f1dbaed167eb8cfcee1e77e239e5edd4c0a24ddf06d80665",
+    "standaloneSha256": "fa907ac717e5de8ee99e471d3babf776154a0e5bd46052d216d1bf87a3336ad2",
+    "proxySha256": "97b1eb3fd2f0c6ff2207d3ca12eae0786db884a38be216565d7e20007b419dd7",
+    "fixedShadersSha256": "b4d3cf9ec32a4cf162c42533257b6688bdc6455e7462d5e45af247f31312eed7",
+    "verification": "Installer verify, isolated install and remove, upgrade from .25, rollback, settings checks, normalized binaries and fixed shaders",
+    "previous": "0.9.51.25",
+    "previousInstallerSha256": "f26b65e201a684fce466469bba0ad3233444dd822fdbffb2d88dffbefd4627df"
+  },
+  "managed": [
+    {
+      "path": "addons/GW2VR/GW2VR.dll",
+      "sha256": "fa907ac717e5de8ee99e471d3babf776154a0e5bd46052d216d1bf87a3336ad2",
+      "bytes": 10726400
+    },
+    {
+      "path": "addons/GW2VR/runtime/GoodRender.dll",
+      "sha256": "57a692230480ddcef854c6d232764f18018e23e5c359b1c6771d71a5b0ca78e5",
+      "bytes": 652800
+    },
+    {
+      "path": "addons/GW2VR/LICENSES.txt",
+      "sha256": "8806cc58552a828bc67babc07b97a7d18f50c2829bb46617ba6743a1d686702a",
+      "bytes": 22323
+    },
+    {
+      "path": "addons/GW2VR/setup/GW2VR-Setup.exe",
+      "sha256": "69477a8cb1794591f1dbaed167eb8cfcee1e77e239e5edd4c0a24ddf06d80665",
+      "bytes": 12110336
+    },
+    {
+      "path": "dxgi.dll",
+      "sha256": "97b1eb3fd2f0c6ff2207d3ca12eae0786db884a38be216565d7e20007b419dd7",
+      "bytes": 167424
+    }
+  ],
+  "lastTrial": {
+    "id": "delta95",
+    "ended": "2026-12-30T14:35:04.058147-05:00",
+    "graphicsUnchanged": true,
+    "desktopUnchanged": true,
+    "restored": "fa907ac717e5de8ee99e471d3babf776154a0e5bd46052d216d1bf87a3336ad2"
+  },
+  "rig": {
+    "revision": "1f54beb65b37309e134f6fb4b8daa6fb43e720fc",
+    "worktreeHash": "309ec7774637b5c2519b0449612adc205f9e34cf416680c6a75ffa1fb1e812e9",
+    "simSha256": "abd2fed75e03a1bbe55fc185c7e154be58f9182f50dba44208cbbf3dd72c64e6",
+    "buildConfigSha256": "9f2232f2efea0353c13818fccf4cddef3c0bd20ecc5642de3f98691b01b5cd83"
+  }
+}

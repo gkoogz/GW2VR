@@ -1,0 +1,15 @@
+{
+  "format": 1,
+  "edition": "2026.12 / 01",
+  "date": "2026-12-30",
+  "repository": "https://github.com/gkoogz/GW2VR",
+  "player": "0.9.51.26",
+  "sources": {
+    "P": {"revision":"1851bc764963b0496e46f45c8c0f41a2d82aa6d8","label":"Player source / 0.9.51.26"},
+    "R": {"revision":"b439648ac2b884435af5c21174e401ff50e3bba6","label":"Playtest guide and log reader"},
+    "B": {"revision":"1f54beb65b37309e134f6fb4b8daa6fb43e720fc","label":"Timing rig and experiments / separate from player"},
+    "A": {"revision":"8c3c501d8484a1847e4822f6ef6eea7095da3ace","label":"Earlier 0.9.51.25 comparison revision"},
+    "S": {"revision":"d0679eaf203f108b16f39689d0ea3df2f5de569c","label":"Lab only / light specialization checkpoint"},
+    "L": {"revision":"e6391d6e1b4290a61166616886f2bbcd2b3442f9","label":"Lab only / service charge and bounded command prototype"}
+  }
+}
