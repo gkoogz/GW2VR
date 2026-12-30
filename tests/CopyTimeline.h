@@ -10,6 +10,7 @@
 #include <cstdint>
 #include <mutex>
 #include "PictureTimer.h"
+#include "AdmissionShadow.h"
 
 namespace vr::audit {
 // GamePicture and the copies run on the same immediate context thread.
@@ -20,6 +21,7 @@ struct CopyFrame {
     unsigned known{},immutable{},immutableBytes{},aliases{},aliasBytes{};
     unsigned offers{},released{},lateUs{},flushUs{};
     bool twice{};
+    AdmissionSample admission{};
 };
 inline thread_local CopyFrame copyFrame;
 // The head thread has actually submitted both eyes. A single game-context
@@ -170,6 +172,7 @@ class CopyTimeline {
     bool phase_{},permitted_{};
 public:
     DisplayRelease release;
+    AdmissionShadow shadow;
     // Low two bits 1 accepted nonmodal, 2 accepted modal, 3 rejected.
     // Bits 2/3/4 indicate a lower window, compass tiles and labels.
     void layout(unsigned run,unsigned serial,unsigned code) noexcept {
@@ -215,6 +218,7 @@ public:
         phase_=false;
         pace(false);
         const unsigned run=active_.exchange(0);
+        const bool withAdmission=shadow.close(run);
         service_=false;
         const std::lock_guard guard(lock_);
         limit_=0;
@@ -222,15 +226,18 @@ public:
         std::fputs("eye id issued start end seen copies bytes vertices poses fallback duplicates pages twice "
                    "known immutable immutableBytes aliases aliasBytes finished handed shift kind limit "
                    "offers released lateUs flushUs hudN hudProgram hudW hudH hudSceneW hudSceneH "
-                   "hudFlags hudHistory hudLayout stageSample stageMarks\n",file_);
+                   "hudFlags hudHistory hudLayout stageSample stageMarks",file_);
+        if(withAdmission)
+            std::fputs(" qaRun qaAtUs qaAdopted qaCaptured qaImported qaConsumed qaFlags",file_);
+        std::fputc('\n',file_);
         unsigned remaining=budget-1024; // header, trailer and CRLF headroom
         for(unsigned i=0;i<count_;++i) {
             const auto& r=data_[i];
             const auto& f=r.frame;
             const auto& t=r.issue;
             const unsigned result=!r.stream && t.hudN==1 ? layouts_[r.serial%rows].get(run,r.serial) : 0;
-            char line[512];
-            const int n=std::snprintf(line,sizeof line,
+            char line[640];
+            int n=std::snprintf(line,sizeof line,
                 "%u %u %.6f %.6f %.6f %.6f %u %u %u %u %u %u %u %u %u %u %u %u %u "
                 "%.6f %.6f %.6f %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",
                 r.stream,r.serial,r.issued,r.start,r.end,r.seen,f.copies,f.bytes,f.vertices,
@@ -239,6 +246,16 @@ public:
                 r.issue.finished,r.issue.handed,r.issue.shift,r.issue.kind,r.issue.limit,
                 f.offers,f.released,f.lateUs,f.flushUs,t.hudN,t.hudProgram,t.hudW,t.hudH,t.hudSceneW,
                 t.hudSceneH,t.hudFlags,t.hudHistory,result,t.stageSample,t.stageMarks);
+            if(withAdmission && n>0 && unsigned(n)<sizeof line) {
+                const auto& a=f.admission;
+                const auto room=sizeof line-unsigned(n)+1;
+                // Overwrite the original LF. Include the replacement LF in n.
+                const int extra=std::snprintf(line+n-1,room," %u %llu %u %u %u %u %u\n",
+                    a.run,static_cast<unsigned long long>(a.atUs),a.adopted,a.captured,
+                    a.imported,a.consumed,a.flags);
+                if(extra<=0 || unsigned(extra)>=room){dropped_+=count_-i;break;}
+                n+=extra-1;
+            }
             if(n<=0 || unsigned(n)>=sizeof line || unsigned(n)+1>remaining ||
                std::fputs(line,file_)==EOF) {dropped_+=count_-i;break;}
             remaining-=unsigned(n)+1;

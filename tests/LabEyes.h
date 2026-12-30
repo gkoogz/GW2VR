@@ -953,6 +953,9 @@ public:
         const unsigned mapEnd=mapThrough.load();
         if(packetReady()) {
 #ifdef GW2VR_MOTION_AUDIT
+#ifdef GW2VR_TEST_COPY_TIME
+            const unsigned admissionRun=!displays ? audit::copyTimeline.active() : 0;
+#endif
             const auto pickingUp=monotonicMs();
 #endif
 #ifdef GW2VR_EYE_AUDIT
@@ -1158,6 +1161,9 @@ public:
                         displayClock_=intakeClock_;
                         displayClock_.built=audit::motion::costs.finished.load();
                         displayClock_.joined=pickingUp;
+#ifdef GW2VR_TEST_COPY_TIME
+                        audit::copyTimeline.shadow.adopt(admissionRun,sequence_);
+#endif
                         audit::motion::costs.waiting=float(pickingUp-displayClock_.built);
                         audit::motion::costs.joining=float(monotonicMs()-pickingUp);
 #endif
@@ -1529,6 +1535,11 @@ public:
         if(scene.view) {rt=scene.color;w=scene.size.width;h=scene.size.height;}
         if(delayed_) pointer=nullptr;
         const unsigned step=3+7*index;
+#ifdef GW2VR_TEST_COPY_TIME
+        using StagePath=audit::StageEye;
+        auto* const stageEye=StereoGpuTime::traceEye(index);
+        if(stageEye) {stageEye->w=w;stageEye->h=h;}
+#endif
         eyeState(sequence_,0);
         eyeMark(step);
         Eye eye=pose;
@@ -1814,6 +1825,9 @@ public:
             // actual refractive submission. The former supplies the
             // latter's background even with planar reflections disabled.
             const auto refraction=solid ? live_->refractiveInputs() : 0u;
+#ifdef GW2VR_TEST_COPY_TIME
+            if(stageEye)stageEye->refMask=refraction;
+#endif
             const auto layer=refraction ? LitStereo::Layer::OpaqueBeforeRefraction : LitStereo::Layer::Combined;
             auto actorCoverage=live_->poseCoverage();
 #ifdef GW2VR_FRAME_AUDIT
@@ -1918,8 +1932,23 @@ public:
                 const NativeStereo::Refraction inputs{background,depth,mirror};
                 if(nameCover && beforeWater)beforeWater(live_->depthView());
                 else if(nameCover && hud && overlay && overlay->names)keepSolid(ctx);
+#ifdef GW2VR_TEST_COPY_TIME
+                const unsigned priorRefDraws=stageEye?live_->submission().draws:0;
+                if(stageEye) {
+                    stageEye->note(StagePath::Refraction);
+                    stageEye->note(StagePath::Predicate,mirrorTest!=nullptr);
+                    stageEye->note(StagePath::Shared,sharedTest!=nullptr);
+                    stageEye->note(StagePath::NameCopy,nameCover && beforeWater);
+                    stageEye->note(StagePath::MirrorView,mirror!=nullptr);
+                    stageEye->note(StagePath::BackgroundView,background!=nullptr);
+                    stageEye->note(StagePath::DepthView,depth!=nullptr);
+                }
+#endif
                 passMark(9,index);
                 live_->draw(ctx,rt,w,h,eye,false,true,false,false,nullptr,false,nullptr,nullptr,&inputs);
+#ifdef GW2VR_TEST_COPY_TIME
+                if(stageEye)stageEye->refDraws=live_->submission().draws-priorRefDraws;
+#endif
 #ifdef GW2VR_FRAME_AUDIT
                 audit_.surface(ctx,depth,live_->depthView(),lighting_.info.zFar,w,h,index,sequence_,eye);
                 if(!index) audit_.mirrorProbe(ctx,*live_,eye,inputs);
@@ -1951,6 +1980,9 @@ public:
             if(record_.active() && !index) record_.copy(ctx,rt,"fx");
             if(index<2) stats_.fxPixels[index]=fx ? lit_.effectCount(index) : -1;
             (index?stats_.fxRight:stats_.fxLeft)=fx;
+#ifdef GW2VR_TEST_COPY_TIME
+            if(stageEye)stageEye->note(StagePath::Fx,fx);
+#endif
         }
         eyeMark(step+5);
 #ifdef GW2VR_FRAME_AUDIT
@@ -2003,6 +2035,13 @@ public:
             live_->draw(ctx,rt,w,h,eye,false,true,true,false,&stableLight_,true,background,depth,
                         nullptr,nullptr,nullptr,integrated);
             lastImport_.evidence.inputs.eye[index].issue(live_->submission(),solids,true);
+#ifdef GW2VR_TEST_COPY_TIME
+            if(stageEye) {
+                stageEye->note(StagePath::Late);
+                stageEye->lateMask=inputs;
+                stageEye->lateDraws=live_->submission().draws-solids.draws;
+            }
+#endif
 #ifdef GW2VR_FRAME_AUDIT
             {
                 FILE* out=nullptr;

@@ -158,6 +158,7 @@ inline void passMark(unsigned phase,unsigned eye=0) {
 #endif
 }
 inline void smoothMark() {}
+inline void lightMark(unsigned) {}
 inline void eyeState(unsigned scene,unsigned change) {
     if(auto t=EyeTiming::active) {
         t->recording->scene=scene;
@@ -179,6 +180,14 @@ inline void eyeState(unsigned,unsigned) {}
 inline void passMark(unsigned phase,unsigned=0) {
     constexpr uint8_t part[]{2,3,4,5,6,7,10,12,14,15,16,18,19,20};
     if(phase<sizeof part) StereoGpuTime::mark(part[phase]);
+}
+// A step inside a stage. The timing host only, and only for a marked take.
+inline void lightMark(unsigned child) {
+#ifdef GW2VR_TEST_COPY_TIME
+    StereoGpuTime::child(child);
+#else
+    (void)child;
+#endif
 }
 // Closes the smoothing of the edges of a finished eye, so that its time
 // is not counted with the interface that is drawn next.

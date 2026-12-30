@@ -5,7 +5,7 @@ from statistics import fmean
 import json
 import re
 
-from BenchPlan import START, END, MODEL, DESKTOP_TESTS, validate
+from BenchPlan import START, END, MODEL, DESKTOP_TESTS, STAGE_TESTS, validate
 from BenchScore import measure
 from SessionEvidence import verify
 
@@ -30,6 +30,8 @@ def comparable(a,b):
 
 def compare(pairs, variant):
     """Screen one configuration. Thresholds are engineering margins, not confidence intervals."""
+    if variant in STAGE_TESTS:
+        raise ValueError("Stage attribution has no timing comparison")
     if not pairs:
         raise ValueError("Nothing to compare")
     matched, reasons, uncertain, notes, impacts = [], set(), set(), set(), []
@@ -154,11 +156,15 @@ def compare(pairs, variant):
                 sceneFloorHz=round(hz_floor,3), ageFloorMs=round(age_floor,2))
 
 
-def summarize(folder):
+def summarize(folder, *, stages=False):
     """Revalidate original bytes on every comparison. Legacy sets are descriptive only."""
     folder = Path(folder)
     meta = json.loads((folder/"Run.json").read_text(encoding="utf-8-sig"))
     plan = meta.get("trial")
+    if ((plan or {}).get("variant") in STAGE_TESTS) != stages:
+        raise ValueError("Stage observations require their own reader")
+    if not stages and any(folder.glob("stagetime-*.tsv")):
+        raise ValueError("Unplanned stage observations cannot be scored")
     unchanged = True
     if plan is not None:
         validate(plan)
@@ -174,7 +180,12 @@ def summarize(folder):
             raise ValueError("Receipt and plan differ")
         if len(list(folder.glob("*.claimed"))) != len(plan["takes"]) or (folder/"run.once").exists():
             raise ValueError("Incomplete request history")
-    data = verify(folder, analyze=measure)
+    admission = stages and plan["variant"]=="lightmarksAdmission"
+    analyzer = measure
+    if admission:
+        from functools import partial
+        analyzer = partial(measure, admission=True)
+    data = verify(folder, analyze=analyzer)
     blocks = re.split(r" Timing (?:worker|direct|Depth)\.", (folder/"ThisSession.log")
                       .read_text(encoding="utf-8",errors="replace"))[1:]
     for i,(take,block) in enumerate(zip(data["takes"],blocks)):
@@ -186,6 +197,8 @@ def summarize(folder):
             continue
         case = plan["takes"][i]
         expected_limit=DESKTOP_TESTS.get(plan["variant"],("",0))[1] if case["arm"]=="B" else 0
+        if stages:
+            expected_limit=STAGE_TESTS[plan["variant"]]
         if take["timing"]["desktopLimit"]!=expected_limit:
             raise ValueError("Desktop experiment does not match the trial")
         blanks=f"hudblank-{i+1:02}" in plan["markers"]
@@ -217,6 +230,8 @@ def decide(runs):
         if len(runs) != 1:
             raise ValueError("Cannot pool unversioned measurements")
         return []
+    if any(run["variant"] in STAGE_TESTS for run in runs):
+        raise ValueError("Stage observations cannot be pooled for speed")
     variant = runs[0]["variant"]
     groups, hashes = defaultdict(list), set()
     for run in runs:

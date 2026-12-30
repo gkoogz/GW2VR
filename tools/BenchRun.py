@@ -11,7 +11,7 @@ import subprocess
 import time
 
 from BenchLab import directory, load_json, plain, sha, staged, write_json
-from BenchPlan import validate
+from BenchPlan import STAGE_TESTS, validate
 from SessionEvidence import launch_log, starts
 
 PLAYER = "GW2VR.dll"
@@ -109,9 +109,15 @@ def progress(folder, stamp, suffix):
     if not n:
         raise ValueError("The initial request is missing")
     files=("pace",) if stamp.get("playerProbe")==1 and stamp["trial"].get("player") else ("pace","copytime")
+    stage = stamp["trial"].get("variant") in STAGE_TESTS
+    if stage:
+        files+=("stagetime",)
     if any(not (folder/f"{prefix}-{n:02}.tsv").exists() or
            (folder/f"{prefix}-{n:02}.tsv").stat().st_size==0 for prefix in files):
         return "finishing", n
+    if stage:
+        from BenchStages import read_stage
+        read_stage(folder/f"stagetime-{n:02}.tsv",n,stamp["trial"]["takes"][n-1]["arm"])
     return ("finished" if n==count else "next"), n
 
 

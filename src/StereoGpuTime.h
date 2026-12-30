@@ -2,6 +2,9 @@
 #include "CardTime.h"
 #include "SceneryPacing.h"
 #include "WorldHandoff.h"
+#ifdef GW2VR_TEST_COPY_TIME
+#include "../tests/StageTimeline.h"
+#endif
 #ifdef GW2VR_TEST_WORLD_SPLIT
 #include "WorldSplit.h"
 #include <optional>
@@ -106,6 +109,15 @@ private:
     std::array<Microsoft::WRL::ComPtr<ID3D11Query>,marks> mark_;
     std::array<uint8_t,marks> part_{};
     unsigned used_{};
+#ifdef GW2VR_TEST_COPY_TIME
+    static constexpr unsigned childMarks=8;
+    std::array<Microsoft::WRL::ComPtr<ID3D11Query>,childMarks> child_;
+    std::array<uint8_t,childMarks> childId_{};
+    std::array<uint8_t,childMarks> childAfter_{};
+    std::array<audit::StageEye,2> path_{};
+    unsigned childUsed_{},pairRun_{},pairNumber_{};
+    bool recordChildren_{},complete_{};
+#endif
     ID3D11DeviceContext* recording_{};
     GpuParts parts_{};
     uint64_t lightTrial_{};
@@ -153,9 +165,15 @@ private:
         std::array<float,GpuParts::limit> span{};
         std::array<bool,GpuParts::limit> ran{};
         unsigned litEyes=0;
+#ifdef GW2VR_TEST_COPY_TIME
+        std::array<UINT64,marks> when{};
+#endif
         for(unsigned i=0;i<used_ && whole;++i) {
             UINT64 at{};
             whole=ctx->GetData(mark_[i].Get(),&at,sizeof at,flags)==S_OK && at>=before;
+#ifdef GW2VR_TEST_COPY_TIME
+            when[i]=at;
+#endif
             if(whole) {
                 span[part_[i]]+=float(1000.*double(at-before)/double(freq.Frequency));
                 if(part_[i]==13) ++litEyes;
@@ -163,6 +181,28 @@ private:
                 before=at;
             }
         }
+#ifdef GW2VR_TEST_COPY_TIME
+        if(whole && pairRun_) {
+            // A child that is not ready drops all children of this pair,
+            // never the stages and never the ordinary sample.
+            std::array<UINT64,childMarks> inner{};
+            unsigned kept=complete_ ? childUsed_ : 0;
+            for(unsigned i=0;i<childUsed_;++i)
+                if(ctx->GetData(child_[i].Get(),&inner[i],sizeof inner[i],flags)!=S_OK)kept=0;
+            // Keep issue order even on ties. A missing child is a failed
+            // diagnostic sample, never a second verdict on the ordinary marks.
+            unsigned p=0,c=0;
+            bool start=true;
+            audit::stageTimeline.add(pairRun_,pairNumber_,complete_ && kept==childUsed_,path_,1+used_+kept,
+                [&](unsigned& id,double& at) {
+                    UINT64 stamp{};
+                    if(start) {id=audit::StageTimeline::Start;stamp=first;start=false;}
+                    else if(c<kept && childAfter_[c]==p) {id=childId_[c];stamp=inner[c++];}
+                    else {id=part_[p];stamp=when[p++];}
+                    at=CardLedger::ms(stamp,freq.Frequency);
+                });
+        }
+#endif
         if(whole) {
             healthyGeneration_=generation;
             if(lightTrial_ && litEyes==2) lightResult_={lightTrial_,span[13]};
@@ -198,6 +238,11 @@ public:
         ctx->End(start_.Get());
 #ifdef GW2VR_TEST_COPY_TIME
         spans_.workerSample();
+        childUsed_=0;
+        spans_.identity(pairRun_,pairNumber_);
+        if(pairRun_ && audit::stageTimeline.active()!=pairRun_)pairRun_=0;
+        recordChildren_=pairRun_ && audit::stageTimeline.children();
+        if(pairRun_) {path_={};complete_=true;}
 #endif
         used_=0;lightTrial_=0;recording_=ctx;current_=this;
     }
@@ -249,6 +294,29 @@ public:
             c->Flush();CardStamps::handed();
         }
     }
+#ifdef GW2VR_TEST_COPY_TIME
+    // Inside a stage. No handoff and no flush, unlike mark(): a flush here
+    // would change where the headset's draw can get in.
+    static audit::StageEye* traceEye(unsigned i) noexcept {
+        auto* t=current_;
+        return i<2 && t && t->active_ && t->recording_ && t->pairRun_ ? &t->path_[i] : nullptr;
+    }
+    static void child(unsigned id) noexcept {
+        auto* t=current_;
+        if(!t || !t->active_ || !t->recording_ || !t->recordChildren_ || !t->complete_)return;
+        if(t->childUsed_>=childMarks) {t->complete_=false;return;}
+        auto& q=t->child_[t->childUsed_];
+        if(!q) {
+            Microsoft::WRL::ComPtr<ID3D11Device> dev;
+            t->recording_->GetDevice(&dev);
+            const D3D11_QUERY_DESC d{D3D11_QUERY_TIMESTAMP,0};
+            if(FAILED(dev->CreateQuery(&d,&q))) {t->complete_=false;return;}
+        }
+        t->recording_->End(q.Get());
+        t->childAfter_[t->childUsed_]=uint8_t(t->used_);
+        t->childId_[t->childUsed_++]=uint8_t(id);
+    }
+#endif
     void stamp(unsigned part) noexcept {
         if(!active_ || !recording_ || used_>=marks || part>=GpuParts::limit) return;
         auto& q=mark_[used_];

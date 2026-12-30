@@ -109,11 +109,13 @@ def desktop_limit(rows, jobs):
     return middle.pop()
 
 
-def measure(path, data, info):
+def measure(path, data, info, *, admission=False):
     if any(r.get("hpEnable",0)!=0 or r.get("hpIssued",0)!=0 for r in data):
         raise ValueError("A correctness probe cannot be used for timing")
     jobs_path = path.with_name(path.name.replace("pace-", "copytime-"))
     jobs = read_jobs(jobs_path)
+    if not jobs or ("qaRun" in jobs[0])!=admission:
+        raise ValueError("Admission probes require their own diagnostic plan")
     rows = [r for r in data if START <= r["s"] < END]
     standard = report(data, START, END, pan=True, coverage=True)
     if (standard[0] != "worker" or standard[4] or rows[0]["s"] > START+.1 or

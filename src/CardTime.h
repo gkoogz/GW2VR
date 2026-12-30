@@ -407,6 +407,13 @@ public:
         r.hudFlags=flags;r.hudHistory=unsigned(history);
         run=s.run;serial=s.number;
     }
+    // Of the pair that is open now, to join its stage marks to its row.
+    bool identity(unsigned& run,unsigned& pair) const noexcept {
+        run=pair=0;
+        if(!open_ || channel!=2 || !open_->run)return false;
+        run=open_->run;pair=open_->number;
+        return true;
+    }
     void workerSample() noexcept {
         if(open_ && channel==2)open_->issue.stageSample=1;
     }

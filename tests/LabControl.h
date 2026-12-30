@@ -627,6 +627,31 @@ struct Control {
             if(skip)audit::motion::intake.deferred(monotonicMs(),false);
 #endif
         } else pacing.clear();
+#if defined(GW2VR_MOTION_AUDIT) && defined(GW2VR_TEST_COPY_TIME)
+        // Snapshot only. No attempt to refresh, reap, re-read a packet or change a gate.
+        if(const auto shadow=audit::copyTimeline.shadow.read();shadow) {
+            using Mark=audit::AdmissionSample;
+            const auto run=audit::copyTimeline.active();
+            const unsigned imported=importedBatch.load(),consumed=consumedBatch.load();
+            const bool ordinary=walking() && captures>=8 && autoRefresh && show && shown && sourceReady &&
+                !parked && !learnNext && !scanning() && !mapPaused && !overlayThisPost &&
+                !merge && !walkPacket && !liveFront && !retryAfterMap && !request && !changes.load() &&
+                !failed && !discard && worldThisPost;
+            const bool shadowWork=ordinary && (shadowScenery || drawsurvey::graphics().batch.needsShadowFrame());
+            const bool effectWork=ordinary && drawsurvey::graphics().batch.needsEffectFrame();
+            const bool busy=ordinary && due && waiting && !overlap &&
+                drawsurvey::graphics().batch.admission()==CaptureRing::Admission::Busy;
+            const auto instant=monotonicMs();
+            unsigned bits=unsigned(ordinary)*Mark::Ordinary | unsigned(due)*Mark::Due |
+                unsigned(waiting)*Mark::Waiting | unsigned(overlap)*Mark::Overlap |
+                unsigned(skip)*Mark::Skipped | unsigned(request)*Mark::Requested |
+                unsigned(busy)*Mark::OccupiedLane | unsigned(shadowWork)*Mark::ShadowWork |
+                unsigned(effectWork)*Mark::EffectWork;
+            if(imported!=importedBatch.load() || consumed!=consumedBatch.load())bits|=Mark::Raced;
+            audit::copyFrame.admission=audit::copyTimeline.shadow.sample(
+                run,shadow,instant,captures,imported,consumed,bits);
+        }
+#endif
         if(!skip && captures && (!waiting || overlap) && autoRefresh && show && sourceReady && due && (!merge || atStart)) request=true;
         if(captures && !waiting && merge && !liveFront && !mergeFull && sweepEnabled && show && sourceReady &&
            captures<5 && sweep.ready && now-sweep.last<180) request=true;

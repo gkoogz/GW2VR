@@ -240,7 +240,7 @@ class Lab:
             raise ValueError("Incomplete CTest lane")
         # Only timing and storage in this lane. The image-motion suite
         # additionally needs OpenCV and belongs with the offline GPU run.
-        pytests = ["TestBench","TestBenchReplay","TestSessionEvidence","TestSceneHolds","TestSceneTiming",
+        pytests = ["TestBench","TestBenchStages","TestStageObserver","TestBenchReplay","TestSessionEvidence","TestSceneHolds","TestSceneTiming",
                    "TestSceneDelivery","TestCopyTiming","TestQueueTiming","TestQueueBalance",
                    "TestSourceRateReplay","TestPlaytestTiming"]
         call([sys.executable,"-B","-m","unittest",*pytests],env,self.lab/"bench-python.log",

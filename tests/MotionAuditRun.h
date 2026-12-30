@@ -12,6 +12,7 @@
 #endif
 #ifdef GW2VR_TEST_COPY_TIME
 #include "CopyTimeline.h"
+#include "StageTimeline.h"
 #endif
 #include "PageTraffic.h"
 #include "PrepareAhead.h"
@@ -126,6 +127,7 @@ inline void close() noexcept {
 #endif
 #ifdef GW2VR_TEST_COPY_TIME
     copyTimeline.close();
+    stageTimeline.close();
 #endif
     pageTraffic.arm(false);
 #ifdef GW2VR_TEST_MAT_CACHE
@@ -247,10 +249,16 @@ inline bool begin() noexcept {
     checkPalette=checkTail.load() || (actorProbe.load() && !skinSurvey.load() && marker("palette"));
     checkJoints=checkPalette.load() || (actorProbe.load() && !skinSurvey.load() && marker("checkjoints"));
 #ifdef GW2VR_TEST_COPY_TIME
+    const bool admission=marker("admittrace");
+    if(admission && (!marker("copytime") || marker("doublecb") || !marker("fixedpx") ||
+       !actorProbe.load() || marker("captureonly") || marker("halfpx") || marker("newonly") ||
+       marker("ondemand") || marker("slotbudget") || marker("singlelead") ||
+       GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES)) {close();return false;}
     if(marker("copytime") || marker("doublecb")) {
         const auto file=AuditName::table(GW2VR_AUDIT_DIR,"copytime",take);
         const bool twice=marker("doublecb"),service=marker("pacepick");
         const bool phase=marker("slotflush");
+        if(admission)copyTimeline.shadow.arm(take);
         if(phase && (!marker("fixedpx") || marker("captureonly") || marker("halfpx") ||
            GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES)) {close();return false;}
         const bool low=marker("pace81"),mid=marker("pace53"),fast28=marker("pace28"),
@@ -263,6 +271,15 @@ inline bool begin() noexcept {
         if(marker("sight") || marker("sibling") || marker("depth") || marker("camera") ||
            !storage::reserve(TimingRig::paceBytes+CopyTimeline::budget) ||
            !file || !copyTimeline.begin(file.path(),take,twice,rate,service,phase)) {close();return false;}
+        // stagetime: the ordinary marks only. lightmarks: with the children.
+        const bool steps=marker("lightmarks");
+        const bool parents=marker("stagetime");
+        if(steps && parents) {close();return false;}
+        if(steps || parents) {
+            const auto stages=AuditName::table(GW2VR_AUDIT_DIR,"stagetime",take);
+            if(!storage::reserve(TimingRig::paceBytes+CopyTimeline::budget+StageTimeline::budget) ||
+               !stages || !stageTimeline.begin(stages.path(),take,steps)) {close();return false;}
+        }
     }
 #endif
     legacyGroups=marker("oldgroups");

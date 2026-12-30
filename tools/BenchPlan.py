@@ -15,7 +15,10 @@ BASE = ("pan", "fixedpx", "actors", "copytime", "splitguard", "contactturn", "su
         "turnrest")
 # A reviewed change to this list needs a corresponding evidence check.
 DESKTOP_TESTS = {"flush": ("paceflush",1), "desktop60": ("pace60hz",17), "desktop30": ("pace30",30)}
-VARIANTS = {"same": (), "one": ("singlelead",), "slots": ("slotbudget",),
+# Diagnostic arms carry the same limiter and observation schema.
+STAGE_MODEL = "stage-v2"
+STAGE_TESTS = {"lightmarks":30, "lightmarksNative":0, "lightmarksAdmission":0}
+VARIANTS = {**{name:("lightmarks",) for name in STAGE_TESTS}, "same": (), "one": ("singlelead",), "slots": ("slotbudget",),
             "demand": ("ondemand",), "demandSlots": ("ondemand","slotbudget"),
             "blank": ("hudblank",), "demandBlank": ("ondemand","hudblank"),
             "hudproof": ("hudproof",),
@@ -68,6 +71,10 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
     specs = [View.parse(x) for x in (views if views is not None else SUITES[suite])]
     if len(set(specs)) != len(specs) or (repeat and len(specs) != 1):
         raise ValueError("Use a single view with --repeat for a reversed confirmation")
+    staged = variant in STAGE_TESTS
+    if staged and (len(specs)!=1 or specs[0].rig!="frame" or specs[0].hz!=90 or
+                   not (repeat and strict and glance) or orbit or player):
+        raise ValueError("Stage observations need one frame:90 view, --repeat --strict --glance")
     proof = variant == "hudproof"
     if proof and (len(specs)!=1 or repeat or reverse):
         raise ValueError("HUD output comparison uses one view and one untimed take")
@@ -86,7 +93,13 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
                 flags.append("fenceclock")
             if glance:
                 flags.append("glance")
-            if arm in ("B","V"):
+            if staged:
+                if STAGE_TESTS[variant]:
+                    flags.append("pace30")
+                if variant=="lightmarksAdmission":
+                    flags.append("admittrace")
+                flags.append("lightmarks" if arm=="B" else "stagetime")
+            elif arm in ("B","V"):
                 flags.extend(VARIANTS[variant])
             number = len(takes)+1
             markers.extend(f"{tag}-{number:02}" for tag in flags)
@@ -95,7 +108,8 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
                 **({"player":True} if player else {}),
                 **({"glance":True} if glance else {}),
                 repeat=repeat, reverse=reverse, strict=strict, orbit=orbit,
-                maxBytes=(64+len(takes)*24)*MIB, markers=markers, takes=takes,
+                **({"stageSchema":STAGE_MODEL} if staged else {}),
+                maxBytes=(64+len(takes)*(25 if staged else 24))*MIB, markers=markers, takes=takes,
                 scalePercent=[t["scale"] for t in takes])
 
 
@@ -113,6 +127,9 @@ def validate(plan):
 def describe(plan):
     validate(plan)
     arms="same player revision, no experimental switches" if plan.get("player") else f"A stock / B {plan['variant']}"
+    if plan["variant"] in STAGE_TESTS:
+        arms = (f"{STAGE_MODEL} {plan['variant']} A existing / B children, "
+                f"both limit code {STAGE_TESTS[plan['variant']]}, diagnostic only")
     if plan['variant']=='hudproof':
         arms="verify HUD output on the same game frames, no timing verdict"
     print(f"{MODEL}  map {plan['requestedMap']}  {'Orbit' if plan['orbit'] else 'Fixed'}  "

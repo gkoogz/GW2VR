@@ -6,7 +6,7 @@ import sys
 import time
 
 from BenchLab import Lab, exclusive, write_json
-from BenchPlan import design, describe, SUITES, VARIANTS
+from BenchPlan import design, describe, SUITES, VARIANTS, STAGE_TESTS
 from BenchReport import decide, summarize, table
 from BenchRun import ACTIVE, Trial
 
@@ -78,6 +78,13 @@ def main(argv):
             return
     if cmd=="report":
         from BenchLab import load_json
+        if load_json(args.directory[0]/"Run.json").get("trial",{}).get("variant") in STAGE_TESTS:
+            if len(args.directory)!=1:
+                raise ValueError("Review each diagnostic exposure separately")
+            from BenchStages import score
+            import json
+            print(json.dumps(score(args.directory[0]),indent=2,allow_nan=False))
+            return
         if load_json(args.directory[0]/"Run.json").get("trial",{}).get("variant")=="hudproof":
             if len(args.directory)!=1:
                 raise ValueError("HUD verification covers one closed run")
@@ -142,6 +149,13 @@ def command(lab, args, plan):
         directory = trial.finish(partial=cmd=="finish" and args.partial)
         if directory:
             from BenchLab import load_json
+            if load_json(directory/"Run.json").get("trial",{}).get("variant") in STAGE_TESTS:
+                import json
+                from BenchStages import score
+                result = score(directory)
+                write_json(directory/"stage-observation.json",result)
+                print(json.dumps(result,indent=2,allow_nan=False))
+                return
             if load_json(directory/"Run.json").get("trial",{}).get("variant")=="hudproof":
                 import json
                 from BenchHudProof import score

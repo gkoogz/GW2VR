@@ -6772,6 +6772,7 @@ public:
         ID3D11ShaderResourceView* none[4]{};
         if(carryLight) {
             ctx->CopySubresourceRegion(materialCopy_.Get(),0,0,0,0,targetResource.Get(),0,nullptr);
+            lab::lightMark(104); // inside recovery
             ctx->PSSetShaderResources(10,1,materialSRV_.GetAddressOf());
             if(!measured(frame)) {
                 reference_={};
@@ -6951,6 +6952,19 @@ public:
         usedOpaqueLighting=before=before && !useGeneralLighting;
 #endif
         ctx->PSSetShader(before?opaquePS_.Get():ps_.Get(),nullptr,0);
+#ifdef GW2VR_TEST_COPY_TIME
+        using StagePath=audit::StageEye;
+        auto* const stageEye=StereoGpuTime::traceEye(eyeIndex);
+        if(stageEye) {
+            stageEye->note(StagePath::Lit);
+            stageEye->note(StagePath::Opaque,before);
+            stageEye->note(StagePath::Carry,carryLight);
+            stageEye->note(StagePath::Planes,planes);
+            stageEye->note(StagePath::Memory,memory);
+            stageEye->note(StagePath::Scatter,scatter);
+            stageEye->note(StagePath::Recover,recover!=nullptr);
+        }
+#endif
         lab::passMark(7,eyeIndex);
         if(carryLight && scatter) ctx->PSSetShaderResources(4,1,candidateView_.GetAddressOf());
         if(carryLight) ctx->PSSetShaderResources(13,4,prior);
@@ -6970,6 +6984,13 @@ public:
         // nearly the whole eye a second time.
         auto* const leading=!carryLight?nullptr:before?opaqueFirstPS_.Get():firstPS_.Get();
         const bool halves=!memory && carryLight && planes && eyeIndex<2 && prepareHalves(w,h);
+#ifdef GW2VR_TEST_COPY_TIME
+        if(stageEye) {
+            stageEye->note(StagePath::Lamps,lamps);
+            stageEye->note(StagePath::Halves,halves);
+            if(halves) {stageEye->halfW=halves_.across();stageEye->halfH=halves_.down();}
+        }
+#endif
 #if defined(GW2VR_TEST_SIBLING_AUDIT) || defined(GW2VR_TEST_SPARSE_LIGHT)
         bool newHalf=false,readHalf=false,twoPass=false;
 #endif
@@ -7027,6 +7048,10 @@ public:
                 ctx->RSSetViewports(1,&half);
                 ctx->PSSetShader(before?halves_.opaque.Get():halves_.general.Get(),nullptr,0);
                 shadeEye(ctx);
+                lab::lightMark(101); // half-size estimates
+#ifdef GW2VR_TEST_COPY_TIME
+                if(stageEye)stageEye->note(StagePath::NewHalf);
+#endif
                 ctx->RSSetViewports(1,&viewport);
                 ctx->OMSetRenderTargets(litCount,lit,nullptr);
                 if(soften || atmosphere) ctx->OMSetBlendState(edgeBlend_.Get(),nullptr,~0u);
@@ -7034,6 +7059,9 @@ public:
                 side.layer=layer;side.eye=eye;side.info=f;side.known=true;
             }
             if(recall(f,side,halves_.across(),halves_.down(),kept)) {
+#ifdef GW2VR_TEST_COPY_TIME
+                if(stageEye)stageEye->note(StagePath::ReadHalf);
+#endif
 #if defined(GW2VR_TEST_SIBLING_AUDIT) || defined(GW2VR_TEST_SPARSE_LIGHT)
                 readHalf=true;
 #endif
@@ -7052,6 +7080,9 @@ public:
         bool carried=false;
 #endif
         if(auto* rest=restFor(rt,leading)) {
+#ifdef GW2VR_TEST_COPY_TIME
+            if(stageEye)stageEye->note(StagePath::Split);
+#endif
 #if defined(GW2VR_TEST_SIBLING_AUDIT) || defined(GW2VR_TEST_SPARSE_LIGHT)
             twoPass=true;
 #endif
@@ -7088,15 +7119,23 @@ public:
             const bool surface=surface_light::available() && family && surface_light::fits(data.flags,before) &&
                 !memory && !leave && !sceneryWork.plan.read() && !sceneryWork.record() && activeCover_>=2;
             surface_light::count(before,surface);
+#ifdef GW2VR_TEST_COPY_TIME
+            if(stageEye) {
+                stageEye->note(StagePath::Surface,surface);
+                stageEye->note(StagePath::Reading,sceneryWork.plan.read());
+            }
+#endif
             if(sceneryWork.plan.read()) {
                 sceneryLight_.read(ctx,sceneryWork,[&]{shadeEye(ctx);});
             } else {
                 ctx->PSSetShader(surface?family.first.Get():leading,nullptr,0);
                 shadeEye(ctx);
             }
+            lab::lightMark(102); // leading pass
             ctx->OMSetDepthStencilState(restOnly_.Get(),0);
             ctx->PSSetShader(surface?family.rest.Get():(before?opaquePS_.Get():ps_.Get()),nullptr,0);
             shadeEye(ctx);
+            lab::lightMark(103); // what it left
 #if defined(GW2VR_MOTION_AUDIT) && defined(GW2VR_TEST_LIGHT_CARRY)
             }
 #endif
@@ -7105,6 +7144,9 @@ public:
         } else {sceneryLight_.invalidate();shadeEye(ctx);}
 #if defined(GW2VR_MOTION_AUDIT) && defined(GW2VR_TEST_LIGHT_CARRY)
         if(trial && !carried)audit::motion::carryFallback.fetch_add(1,std::memory_order_relaxed);
+#ifdef GW2VR_TEST_COPY_TIME
+        if(stageEye)stageEye->note(StagePath::Carried,carried);
+#endif
 #endif
 #ifdef GW2VR_FRAME_AUDIT
         lastLightAction=unsigned(sceneryWork.plan.action);
@@ -7128,6 +7170,9 @@ public:
         }
 #endif
         if(sceneryWork.record()) {
+#ifdef GW2VR_TEST_COPY_TIME
+            if(stageEye)stageEye->note(StagePath::Saving);
+#endif
             // Before pose lighting, sky repair, refraction, effects, UI,
             // cursor and colour grading. Their results are never cached.
             sceneryLight_.record(ctx,sceneryWork,targetResource.Get(),materialCopy_,materialSRV_,materialRT_,
@@ -7184,6 +7229,9 @@ public:
             poseLight_=actors.streams->render(ctx,poseVS_.Get(),posePS_.Get(),surfaceRaster_.Get(),
                                               [&](uint8_t tag){return actors.moved.has(tag);});
         if(neighbours) ctx->PSSetShaderResources(33,1,none);
+#ifdef GW2VR_TEST_COPY_TIME
+        if(stageEye)stageEye->note(StagePath::Pose,poseLight_);
+#endif
         lab::eyeMark(7+7*eyeIndex);
         if(planes || angular) {
             ID3D11SamplerState* blank=nullptr;
