@@ -1,11 +1,16 @@
 id|section|focus
 NAT|The ordinary game|What Windows and the game do before this add-on participates
 OS|Device, driver and display|Contracts between the host, GPU scheduler, graphics API, compositor and display
+OXR|External OpenXR contracts|The runtime, its exposed clocks and devices, view configuration and submission obligations
+IO|Host and human interfaces|Process, window, input, shell, configuration and third-party boundaries
+ENV|Operating envelope|GPU clocks, bandwidth, display, headset, memory, CPU, settings and transport variation
+PKG|Delivered components|Installer transactions, managed files, user settings, package boundaries and optional services
 BOOT|Entry and lifetime|Installed files, startup, hooks, process boundaries, ownership and shutdown
+USER|Player experience|What each option changes, effective scope, defaults and restart requirements
 SRC|One game frame|Reliable observations of the unmodified pass sequence and capture points
 CAP|Capturing work|Eligibility, draw calls, state snapshots, storage lifetime and source publication
 BUS|Transferring one scene|Memory domains, synchronization, views, handoff and recovery
-XR|One display interval|Loader, session, time, projection, submission, runtime and hardware
+XR|One display interval|Player implementation of discovery, session, time, eye projection and runtime handoff
 DEP|Depth Mode|Image reconstruction, stage surface, limitations and cost
 EYE|True VR geometry|Replay, camera transforms, static and moving content, view-space validity
 LIT|Lighting and visibility|Capture space, reference material, eye reconstruction, sky, holes and recovery
@@ -16,6 +21,7 @@ CTL|Controls and cameras|Head, desk, game camera, pointer, mouse ownership and p
 HUD|Interface and desktop|Extraction, labels, projection, interaction, focus and desktop windows
 LIFE|Scene transitions|Selection, maps, interruption, settings changes and recovery
 LAB|Evidence and reproduction|Comparisons, measurement errors, simulator, replays and playtest design
+CASE|Rendering case histories|Incidents, negative controls, interventions and remaining retest boundaries
 EXP|Experiment register|Controlled trials, prior attempts, results, limitations and falsifiers
 FAULT|Diagnostic procedures|Failure signatures, observables, discriminating tests and regression boundaries
 OPS|Build and maintenance|Build graph, distribution, compatibility, data discipline and updating this reference

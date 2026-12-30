@@ -1,0 +1,484 @@
+# HUD-01 | Which interface is missing and which clock owns it?
+> player | HUD overlay UI extraction handoff generation stale frame | HUD-02 HUD-03 HUD-07 CTL-11 DEP-01 LIFE-01 SRC-09
+@a P src/Addon.cpp 160-169,177-202,1897-1915,2475-2500
+@b P src/HudExtract.cpp 198-242,252-271,340-362,365-408
+@c P src/HudExtract.h 95-106
+@d P src/HudFrame.h 100-115,189-199
+@e P src/Bridge.cpp 321-335,348-390,424-460,463-498
+@f P src/HudHandoff.h 7-34
+@g P src/HudDraw.cpp 272-318
+@h P src/HudDraw.h 60-80
+@i P src/Addon.cpp 1463-1485
+
+## Separate the three image sources
+
+CODE.route[a,g] True VR asks for extraction when either gameHud or worldLabels is enabled and a current walking pair exists. Without requested geometry, immersive Depth uses its own worldLabels flag to request separation. A complete game picture can still contain controls when no extraction runs. Demo and nonimmersive settings drop out of wantsHud.
+
+CODE.menus[a] The add-on Settings surface follows showMenus and MenuCapture. It can exist without a game HUD layout. On the ordinary live path the add-on submits menus before publishing the bridge packet. On a nonordinary panel it withholds the ordinary HUD source. Identify the missing surface before diagnosing a shared texture.
+
+CODE.moments[b,c] WORLD_FINISHED closes prior native collection and starts eligible name observation. BEFORE_WINDOWS copies the intermediate color. UI_FINISHED submits the final target with any usable mask. The post callback also ends the transient capture. Finish clears transient flags and the view ticket. Reset can discard the extractor itself, including the last layout.
+
+CODE.decode[b] Collection tries three pending slots newest first. A nonwaiting grid read can still be busy. Decoding quads can also defer the slot. The accepted layout receives decodedMs and stays paired with its own color. A separation rejection clears the latest result and retires older candidates. A busy read and a rejected image therefore have different persistence.
+
+## Keep packet and layout time distinct
+
+MATH.age[d] A matching nonzero generation, timestamp, dimensions and valid lens are mandatory. Before decode the age limit is 180 ms. Decoding itself must finish within 180 ms of capture. Afterward either capture age at most 180 ms or decode age at most 140 ms suffices. A layout decoded at 170 ms could still qualify at 310 ms.
+
+CODE.transfer[e,f] A camera-only packet can carry a pointer depth tile on plane zero and changed interface color on plane one. Ordinary stereo uses plane three for changed HUD. Pending replacement requires a newer eligible layout and matching resources. When both packets are ready the reader tries the newer first. Successful fallback leaves the newer candidate pending.
+
+CODE.stall[g,h] A stale but coherent layout can be drawn once after a simultaneous stall. Conditions include a preceding fresh pair within 400 ms, source capture at least 180 ms old, valid decode before or at capture, layout age at most 400 ms and consistent dimensions, generation and sequence. The result is displayOnly. The control test refuses it.
+
+CHECK.localize[b,e,g,i] Compare HUD and UI callbacks, submitted, ready, rejected, expired and bridge fallback counts across two qualifying reports. Then simulate a stopped game producer versus a fresh game with missing UI. Only the simultaneous stall can use the one-pair exception. Repeated interaction with an expired layout would violate the control boundary.
+
+# HUD-02 | Reconstructing transparent UI from several pictures
+> player | alpha opacity masking compute HUD atlas world before after | HUD-01 HUD-03 HUD-04 HUD-06 DEP-05 OS-12 SRC-09
+@a P CMakeLists.txt 36-45,57-69,181-188,1170-1183
+@b P src/HudExtract.cpp 21-58,81-112,114-151,410-461
+@c P src/HudExtract.cpp 462-510
+@d P src/HudExtract.hlsl 1-18,38-55,93-122,129-175
+@e P src/HudExtract.hlsl 184-218,224-294,312-358,360-391
+@f P src/HudExtract.hlsl 392-414,428-486,494-547
+@g P src/Bridge.cpp 45-68
+
+## Rebuild the input set
+
+CODE.program[a] BakeHud generates programs used by the shared video library. The player links that library. The separately compiled MotionHost definitions for the blank-tile trial and accelerated HUD scan are poor evidence for a change to the installed player. Check the target that owns the translation unit and shader.
+
+CODE.inputs[b,c,d] The extractor needs a pending world, final output, depth and valid lens. It can add pre-window color, color snapshots around two name intervals, a lettering texture and prior tile evidence. A supplied surface mask is dropped if ownership, texture view, mip, supported format or dimensions relative to depth fail. The remaining extraction can continue.
+
+CODE.bounds[b] Input color accepts recognized RGBA8 or BGRA8 variants with a single slice, mip and sample. Resize requires each dimension from 64 through 8192 and at most 12 times 1,048,576 pixels. The output reserves a base image, full or roughly one-third additional window rows and, when space permits, separate name and 256-row lettering regions.
+
+CODE.dispatch[b,c,e] Each 16 by 16 compute group covers 64 by 64 output pixels, with a two-cell evidence rim. The shader synchronizes shared data before rejecting out-of-bounds work. A cleared RGBA8 output receives extracted color. A separate R32_UINT grid carries measurements to CPU staging. Only after dispatch does the producer mark the slot pending.
+
+## Understand what opacity means here
+
+MATH.floor[d,f] For normalized final channel A and background B, a brightening needs at least (A minus B) divided by one minus B in alpha. A darkening needs at least (B minus A) divided by B. Denominators have a 0.004 floor. The largest channel bound is saturated. Recovered premultiplied color clamps A minus the transmitted background between zero and alpha.
+
+CODE.fit[d,e] Equal resolution uses direct background loads with a change floor of 1.5/255. Resampling uses 4.5/255. Each four-by-four tile contributes variation, cross terms and faint-pixel evidence. A wider weighted neighborhood estimates transmission and residual error. Fallback and dimming tests reduce reliance on that estimate when the background provides little contrast.
+
+CODE.history[c,e] A previous proof texture can be bound for less than 500 ms. Fully covered cells can reuse evidence with a nominal retention factor of 0.875. Inconsistent residuals or excess motion can discard it. An untouched tile clears proof. This history is separate from the layout freshness test.
+
+CODE.layers[d,f,g] Name changes above 0.5/255 can replace the underlying comparison color to avoid extracting the letters a second time. Changes above 2/255 between intermediate and final output identify windows. The bridge copies the base plus applicable window bounds, lettering width and expanded isolated-name bounds.
+
+CHECK.falsify[d,e,f] Composite a known translucent rectangle first over a uniform field, then a patterned field, using identical alpha. Compare recovered premultiplied color, coverage and residual against both backgrounds. Repeat at unequal resolutions. Equal final RGB can correspond to multiple alpha and foreground combinations, so the first image alone cannot certify faithful reconstruction.
+
+# HUD-03 | Minimap, skill row and who owns a transparent gap
+> player | compass minimap map HUD skills panel modal click hit test | HUD-01 HUD-02 HUD-04 CTL-05 CTL-11 LIFE-01 SRC-09
+@a P src/HudQuads.cpp 138-193
+@b P src/HudExtract.cpp 295-298,462-473
+@c P src/HudExtract.hlsl 22-34,474-493,523-547
+@d P src/HudLabels.cpp 60-135,990-1031,1043-1095
+@e P src/HudFrame.h 84-99,148-188
+@f P src/DragAxis.h 406-414,453-474
+@g P src/Addon.cpp 1465-1476
+
+## The compass is a specific draw classification
+
+CODE.signature[a,b] HudQuads looks for an 80-byte vertex stride, 64-byte pixel constants, 240-byte vertex constants and triangle-list topology. Its compass candidate also needs BGRA8 UNORM or sRGB in texture slot zero and BC3 UNORM in slots one and two. It copies the transform once. Returning false from that branch does not mean capture of the constants failed.
+
+CODE.rectangle[c] The shader requires the compass flag and a tile on the right half. It validates nearly equal axis scales from 0.35 to 4, negligible cross terms, anchoring near the right edge and proximity to the top or bottom. Extent must exceed 64 pixels on both axes and remain below 48 percent of width and 70 percent of height.
+
+CODE.opaque[b,c,d] A complete four-by-four tile inside a two-pixel inset uses the final picture at full opacity and removes competing window ink there. Count 17 marks a tile with peak channel above 0.04. Count 18 marks the darker case. The CPU treats either as map coverage. A frame counts as dark source when at least 95 percent of its detected compass tiles are dark.
+
+LIMIT.cause[a,b,c,g] Zero compass frames points toward draw recognition, transform rejection or upstream layout failure. A growing dark-source count indicates that qualifying tiles were already dark at extraction. It cannot by itself identify the game setting, missing asset or later blend responsible for the headset appearance.
+
+## Classify a location within the sheet
+
+CODE.skills[d,e] Fallback centers the skill band with half-width equal to the smaller of 29 percent of width and 33 percent of height. Initial top is 83 percent of height. Detection searches for nearly continuous bottom rows, then symmetric spans around center. At least three candidate spans can replace the fallback extent. A docked right-hand area constrains paint expansion.
+
+CODE.modal[d] Changes above 57 percent of total pixels require broadInterface evidence. Separated windows with limited underlying and late coverage can pass directly. The alternate dimmer test requires a concentration of related codes, evidence in all quadrants and enough dense inner cells. Only that latter success sets modal. Failure rejects the layout.
+
+CODE.gaps[d,e,f] A valid modal layout owns even blank interior pixels. Otherwise bit 0x40 indicates direct panel ownership. A gap also qualifies if each cardinal direction meets two consecutive marked cells within the search reach, clamped to five through 24 cells. This enclosure test runs before the 0x80 detached-name exclusion.
+
+CODE.density[e,f] Remaining points require at least six coverage units in the center cell or an average of six across the clipped three-by-three neighborhood. The skills rectangle then distinguishes Skills from Panel. The mouse dispatcher treats both as interface points. This classification operates on normalized hand coordinates.
+
+CHECK.probe[c,d,e] Hold hand position over a zero-coverage inventory slot, remove one side of its two-cell enclosure and repeat. Also test an isolated detached label and a dark detected compass tile. The empty slot should lose panel status when the enclosure fails and ordinary density stays low. Darkness alone should leave the compass interactive.
+
+# HUD-04 | How a draw becomes a moving name or combat number
+> player | nameplate label quad tracking lag combat numbers glyph | HUD-01 HUD-02 HUD-03 HUD-05 CTL-11 CAP-03
+@a P src/HudQuads.h 20-26,55-61,68-91
+@b P src/HudQuads.cpp 14-46,48-99,138-165
+@c P src/HudQuads.cpp 194-248,250-299
+@d P src/HudFrame.h 12-21,127-140
+@e P src/HudLabels.cpp 904-960,1096-1145,1146-1188
+@f P src/HudTrack.h 23-39,147-175,329-386
+@g P src/HudTrack.h 421-475,476-528
+@h P src/Addon.cpp 1463-1485
+
+## Recognize the drawing contract
+
+CODE.shape[a,b,c] HudQuads observes the active context at first index zero and nonnegative base. A miss can close the isolated run. Ordinary candidates need four in-bounds vertices, stride 32, 56 or 80 bytes, triangle list and pixel constants of 96 bytes. Vertex constants occupy 176 bytes or 208 at stride 80. Compass and combat have separate signatures.
+
+CODE.storage[a,b,c] Up to 192 records retain geometry and constant buffers in 624 bytes apiece, with vertex and pixel constants at offsets 320 and 528. The staging read uses DO_NOT_WAIT. Stride 32 can carry text, 56 art, 80 a fill. After isolation, combat uses 48-byte pixel constants, BGRA8 digits at stride 56 and up to two pending BC3 accents.
+
+MATH.range[b] Noncombat requires reciprocal target size, compatible scale, near to far ratio and agreement of ps[7] times 0.0254 divided by farMetres with one within 0.0001. Metres equal (ps[k] + ps[k+1]) times farMetres divided by ps[7], with k equal to 21 for fill and 20 otherwise. The band must lie in 0 through 256 before conversion. Depth must exceed 0.25 m and stay below farMetres.
+
+CODE.bounds[b,c,d] Boxes must intersect, span at least three pixels per dimension and fit 60% width and 16% height limits. A fill must paint at least half a pixel in width. Text keeps a packed UV region and bottom-center contact. Isolated white text can index a 256-pixel sheet when the far UV edges agree with its dimensions within 0.01 pixel. Individual recovery also requires opacity and atlas containment.
+
+## Resolve duplicates and temporal matches
+
+CODE.filter[d,e] An isolated name with fewer than four printed units survives only under eyeAllSubmitted with individual recovery. Visible isolated text at identical pixel bounds collapses to the nearer candidate. At more than 128 native entries unseen candidates are pruned farthest first until exhausted or back to 128. Native stabilization precedes a modal or full-list early return.
+
+CODE.numbers[b,e] Combat starts with screen origin and glyph shape checks, including digit width strictly between 0.32 and 0.85 times height. The later combatText path groups consecutive same-origin digits and an associated accent. Fixed controls, skills, compass, detached cells or unsplit windows can block the group. Absence of numbers alone need not implicate native range decoding.
+
+CODE.identity[f,g] Companions require range agreement within 0.0025 m and a vertical gap at most three quarters of the taller height, plus horizontal tests. Text takes lead over art, then wider over narrower. Lead X and bottommost contact Y define the group. Historical matching considers region, projected contact and depth. Two plausible matches cancel the choice.
+
+CODE.time[f,g] Prediction requires matching generation and dimensions, valid lenses, orderly time and sequence, elapsed time at most 105 ms and camera translation at most 5 m. Known views under 90 ms apart can supply a timing estimate with at least three witnesses. When lagBase exceeds 600 the correction updates textLag within zero through 1.2 frames.
+
+CHECK.reacquire[e,f,g,h] Use a synthetic pair of visible isolated words at identical bounds but different depths. Expect one duplicate and the nearer depth. Advance 106 ms and present a fresh valid quad. Fresh decoding may succeed while historical prediction must vanish. Compare Nameplates and Label detail counters against hidden, duplicate and tracking decisions separately.
+
+# HUD-05 | Per-eye occlusion and the limits of ink recovery
+> player | names depth mask overlap atlas billboard eye visible words | HUD-02 HUD-04 DEP-05 EYE-03 EYE-11 CASE-09
+@a P src/HudDraw.h 34-54,85-88
+@b P src/HudDraw.cpp 46-70,75-103,168-239,242-252
+@c P src/HudDraw.cpp 321-348,350-381,383-417
+@d P src/HudFrame.h 12-21,136-139
+@e P src/HudDraw.hlsl 36-57,199-222,238-274,275-289
+@f P src/HudDraw.hlsl 295-316,320-336
+@g P src/HeadView.h 228-255
+@h P src/HudLabels.cpp 1096-1114
+
+## Separate ownership, placement and obstruction
+
+CODE.ownership[a,b] Partition admits in-bounds positive boxes between 0.1 and 10,000 m exclusive. If the list exceeds 192, combat numbers win priority, then nearer entries. Nonisolated runs supply panel cut lines. A visible individually addressable word can own an overlap according to location and draw order. Ordered isolated pieces covered by multiple foreign words can be dropped as crowded.
+
+CODE.order[b,c] Pieces sort stably by descending layer within class, with negative ink combat numbers drawn after other captions. The draw emits the captions before the panels without a depth stencil view bound. The supplied scene image enters the shader as a resource. A missing piece can originate in partition before depth is consulted.
+
+CODE.observer[c,e] Labels require a relative camera transform, translation below 80 m and a usable point matrix. In the world path, removing signed half IPD along eye right supplies a shared observer for orientation. Contact plus correction and range establish a pivot. The cross of world up and viewing direction gives the horizontal billboard axis, with a fallback for near degeneracy.
+
+MATH.scale[e] Glyph offsets from contact in normalized image coordinates multiply twice the lens tangents, with vertical sign inverted, then observer range. This keeps the nominal angular size tied to the source image. Name scale multiplies those offsets except on the negative combat layer. Projection still uses the individual eye.
+
+## Which pixels may come back
+
+CODE.cover[c,d,g] The non-theater path enables cover for a nonzero mode, Texture2D depth and a successful projection into the covering eye. HeadView records reached depth and the actual successful eye, including after a retry at the drawn position. Only the matching eye index receives that texture. Its complete flag comes from that eye in the seat.
+
+CODE.contamination[e] A 32 by 8 sample grid compares the page with existing print. Foreign classification requires at least six bright page samples, print on at least half, and anomalous tint on at least three quarters of printed samples. This changes available glyph color before visibility. Reads clamp to the piece, with extra filtering for larger footprints.
+
+MATH.unknown[f,g] sightline gathers four depth samples and weights them by bilinear coverage. Positive values are known. Zero is known only for a complete scene. The free test is sampled depth times test.x times spot.z at most 0.08. Behind-eye and outside-image positions contribute wholly unknown coverage. A disabled test returns seen ink.
+
+CODE.modes[d,e,f,h] gameMask uses original visibility. bothMasks can further suppress it. With an eligible sheet, eyeVisibleWords, the default, uses whole glyph times free coverage plus seen ink times unknown coverage for visible words. eyeAllSubmitted can also recover individually eligible unseen words. Otherwise seen ink multiplies the sum of free and unknown weights.
+
+CHECK.hole[d,f,g,h] Give a partially printed word a valid sheet, positive test, in-bounds projection and four zero depths. Toggle completeness. In default mode previously blank letters should stay blank for unknown coverage and can return for known free space. Remove all printed evidence and repeat. Default admission then rejects the word before the shader can restore it.
+
+# HUD-06 | Resizing the game versus bending its HUD
+> player | aspect ratio resize windowed match game curvature tilt bulge | HUD-01 HUD-03 HUD-07 DEP-02 CTL-10 IO-12 IO-13 USER-08
+@a P src/VrMenu.cpp 556-617
+@b P src/Addon.cpp 2292-2299,2318-2320
+@c P src/ClientAspect.h 8-42
+@d P src/AspectWindow.h 77-117,119-149,178-201,272-323
+@e P src/Settings.h 64-71
+@f P src/HudDraw.cpp 272-290,308-318
+@g P src/HudPlacement.h 11-76,78-102,157-180
+@h P src/HudProjection.h 7-35
+@i P src/HudDraw.hlsl 59-82,222-229
+
+## Upstream layout can change the pixels GW2 produces
+
+CODE.scope[a,b] True VR exposes a game aspect ratio independently of the show-HUD switch. The add-on feeds the choice to AspectWindow when active, immersive, outside Depth and not stopping, provided the window procedure callbacks exist. Otherwise the update in that block uses choice zero. Its width and height inputs come from the swap description.
+
+MATH.square[c] The six explicit choices run from 16 by 9 through square. Ordinary fit rounds the target width or height using integer arithmetic and centers the largest fitting rectangle. Native square with both dimensions above two uses height equal to the smaller of monitor height and monitor width minus two, then adds two to that height for width. On 1920 by 1080 this means 1082 by 1080 at X 419.
+
+CODE.window[d] Installation must run on the owning thread with an eligible nonminimized window. It saves original bounds, style and placement, rejects boxes smaller than 800 by 600, moves the frame and checks both client size and client origin on screen. A failed install invokes restore. A client that already fits can report Applied even where resizing is unavailable.
+
+CODE.convergence[a,d] A pending command times out at 2500 ms. Applied normally displays as Waiting until the presented size and client both agree with expected pixels. A sustained mismatch over 1800 ms requests restoration and marks failure. Losing focus or minimizing clears the mismatch timer. Refusal for the same choice and window suppresses retries. Match game clears the choice before a fresh attempt.
+
+## Downstream geometry changes where the pixels appear
+
+CODE.inputs[a,e,f,g] HudDraw fits the True VR panel to decoded HUD width divided by height. Supported fit aspect is 0.25 through 6. Size clamps to 70 through 130 percent. Tilt clamps to zero through 88 degrees down. The default drop is 51.5 degrees and default curvature 40 percent. Reset HUD position also resets True VR aspect. Depth has separate geometry.
+
+MATH.pitch[g] The base vertical half tangent is tan(35.75 degrees) times size fraction, capped at 2.30 divided by aspect. With zero curve the tilt of the center equals requested drop minus arctangent of that half tangent. At default size and ordinary widescreen aspect this gives 15.75 degrees down for a flat panel. Curvature recomputes extent before pinning the bottom.
+
+MATH.surface[g,h,i] Curvature below 0.5 percent selects a flat base. A curved point uses longitude for horizontal direction and hyperbolic tangent for vertical position. At normalized column x from minus one to one, bulge stretches vertical displacement by one plus bulge fraction times (1 minus x squared). Shader longitude interpolates between boundaries of 96 columns. The pointer uses local differences at UV offsets of 0.001.
+
+CODE.shift[a,g] Height translates vertically up to 1.25 m either way. Forward shifts along the floor from minus 0.6 through 2 m around the nominal 2.2 m surface. The near-edge estimate can increase that shift to maintain 0.06 m clearance.
+
+CHECK.localize[c,d,g,i] Change only bulge on an established layout. Both sides retain their vertical scale while the center changes. A simultaneous client resize calls for inspecting the aspect choice, particularly after Reset. Compare client and presented dimensions before attributing a displaced minimap to curvature.
+
+# HUD-07 | Settings can share the camera without sharing a drag
+> player | Settings menu ImGui overlay controls ownership click capture | HUD-01 HUD-06 HUD-08 CTL-03 CTL-05 USER-08 IO-14
+@a P src/Addon.cpp 177-226,1349-1388,1845-1854,2120-2131
+@b P src/MenuCapture.h 19-24
+@c P src/MenuCapture.cpp 119-175,275-292
+@d P src/MenuFeed.cpp 38-67,74-115
+@e P src/Session.cpp 783-806
+@f P src/DragAxis.h 530-549,2416-2431,2660-2680
+@g P src/host/MenuInput.h 12-56
+@h P src/host/Window.cpp 206-265,286-307,347-348
+@i P src/Addon.cpp 2060-2108,2133-2169
+
+## Publishing Settings, the icon and other add-on windows
+
+CODE.paint[i] paint admits the icon and quick controls only with positive display dimensions and outside Starting, also suppressing them in Loading unless counting down. A visible main Settings window is handled separately. MenuWish routes changed settings, mode selection, start, stop, recenter and panel requests back to the add-on. Opening the windows row closes Settings.
+
+CODE.route[a] showMenus uses a separate menu picture for live immersive operation outside demo. Geometry requires walking with a current pair. Depth requires world labels enabled or HUD disabled. Outside these cases it stops this feed. The pointer prefers the ImGui position under panel camera, else a visible foreground client cursor. Theater limits the latter to menu boxes or a captured left or right drag.
+
+CODE.capture[b,c] The producer examines draw data at 24 ms intervals, computing clipped bounds with one pixel of margin. The digest includes dimensions, geometry, indices, texture identity and command details. An unchanged picture can be skipped until the 400 ms refresh. The renderer skips user callbacks, empty commands, missing textures and empty clips. Changes inside a reused texture need not change the digest.
+
+CODE.transfer[c,d,e] The shared target and reader each try key zero with zero timeout. A missed writer acquisition is retryable immediately. Pointer coordinates travel independently. A reader can see new coordinates before copying a new image. The foreground sheet has opacity one minus stage.pane and uses HUD placement. Enabling worldCursor suppresses this sheet's own cursor.
+
+LIMIT.counter[a,c] The producer clears before attempting upload and ends the feed even if upload returns false. A nonzero updates count and the one-time menu log establish neither nontransparent pixels nor successful consumption by both eyes.
+
+## Which device events can reach the game
+
+CODE.concurrent[a,f] Concurrent Settings needs an active axis window, a visible menu, projected current pair, auto aim, immersive operation, no demo, no sheet input and no text request. settingsCamera also checks the widget callback, target, message path and a retained hand. Failure leaves the visible menu exclusive for steering. Hover alone is passed as state.
+
+CODE.patch[a] A camera patch under Settings probes the back buffer and records offset, frame number, window and clearance. The concurrent branch accepts that result only on the same ImGui frame and window. A successful patch can trigger another steering decision. Ordinarily a hidden cursor and right alone can dismiss Settings in active walking play outside menu capture and Orbit.
+
+CODE.pairing[f,g,h] The host tracks menu and game buttons independently. A menu-owned down reserves its release. A game-owned button prevents a new widget grab. The queue path can replace consumed widget messages with WM_NULL. In eligible foreground panel input the raw path updates hand travel and strips motion and button data from owned packets, retaining expected releases across hover exit.
+
+CHECK.drag[a,f,g,h] Exercise a left press on a slider, move off, then release in a queue fixture. Verify the host mask and pending raw release both clear and the game receives no unmatched up. Reverse the starting location with a game button held. Widget capture must stay out of that drag. Repeat with text requested to isolate loss of concurrent steering.
+
+# HUD-08 | Lost focus, headset prompts and the monitor exit card
+> player | foreground minimized focus return notice exit hold monitor | HUD-07 HUD-11 HUD-12 LIFE-01 XR-04 IO-14 OXR-05 USER-08
+@a P src/FocusNotice.cpp 9-23,179-195,229-239
+@b P src/FocusWatch.h 9-49
+@c P src/Session.cpp 1626-1635,1758-1779,1862-1880
+@d P src/FocusNotice.h 18-35,47-73,77-106,109-123
+@e P src/FocusReport.h 13-31,36-52
+@f P src/Addon.cpp 233-281,865-888
+@g P src/FlatNotice.h 17-30,33-50
+@h P src/FlatNotice.cpp 7-37
+@i P src/VrMenu.cpp 619-623
+
+## Three tests answer different questions
+
+CODE.front[a,b,c,f] Foreground::read asks which process owns the foreground window, whether the game root is iconic and, while another process is in front, whether the cursor points at the nonminimized game root. A foreground window in the game process counts as ours. Session separately tracks XR_SESSION_STATE_FOCUSED. The monitor button checks exact foreground identity.
+
+CODE.loss[b,c,f] With a known game window, another foreground process immediately establishes loss. No identifiable foreground window preserves the prior state through 1000 ms, then asserts loss. An unknown game window resets the watch. A new loss increments an eight-bit episode counter, skipping zero on wrap. Minimization sticks in wasMinimised for the episode. lostMs updates during loss.
+
+CODE.presentation[a,c,d] Session feeds desktop loss into pane handling, VrStage, backgroundGame and the headset notice. Pane handling can amend the wording request. The notice requires enabled, eligible, lost and either quick mode or 900 ms elapsed. Wording distinguishes a competing window, Windows refusing focus and an elevated foreground. A changing click hint can take 500 ms to settle.
+
+MATH.opacity[d] Fade-in and fade-out integrate toward one and zero over nominal 350 and 180 ms with at most 34 ms credited per step. A long pause cannot complete a fade in one call. Changing between hung and following placement first drains existing opacity. Following starts gliding past 12 degrees and stops below two, with a 0.25 s easing time.
+
+LIMIT.log[b,e,f] Focus returned reports game posts counted by FocusReport, maximum interval between its samples, delta of lab::shown and the watch's last loss duration. The completion post is counted and the interval can include a gap from before the episode. A paused producer may miss the start. These quantities cannot recover a trace of all headset frames.
+
+## A local exit action
+
+CODE.card[f,i] The monitor card requires flatNotice, XR running, no stop pending and a presentation. Overlapping Settings can suppress it. It draws onto the swap back buffer. Arming needs a cursor query converted to client coordinates, foreground output window and no ImGui mouse capture. Primary and secondary respect swapped mouse buttons.
+
+CODE.hold[f,g,h] The card demands a fresh primary press inside its button and 1000 ms of sustained hold. Other button, lost readiness or release cancels. Initial samples under 150 ms reset accumulated relative movement and break flags. After settling, over 120 net counts on either axis or extra raw button flags can cancel. A visible cursor must remain on the card. Success calls stopVr.
+
+CHECK.clocks[a,b,c,d,f,h] Feed an initially focused fixture 1000 ms with no foreground, then one more millisecond. Expect the loss edge only on the latter sample, followed by the notice delay unless quick. Repeat with a valid other-process foreground to remove the grace period. Keep the XR state constant. A monitor hold must remain disarmed while that process stays in front.
+
+# HUD-09 | Desktop pictures, stale previews and transfer limits
+> player | panes windows desktop capture popup memory budget thumbnail | HUD-10 HUD-11 HUD-12 TIME-01 OS-07 USER-10
+@a P src/Addon.cpp 507-520,2287-2289
+@b P src/VrMenu.cpp 624-653
+@c P src/panes/PaneRoom.cpp 94-127,173-193,402-432,499-547
+@d P src/panes/WindowList.cpp 72-78,150-196
+@e P src/panes/WindowCapture.cpp 688-731,740-769,803-840
+@f P src/panes/WindowCapture.cpp 239-250,349-393,394-433,478-549
+@g P src/panes/WindowCapture.h 17-27,38-52,56-85
+@h P src/panes/WindowCapture.cpp 105-117,1014-1062,1090-1135
+@i P src/Session.cpp 1758-1776
+
+## Three gates before the first frame
+
+CODE.access[a,b,c,i] In the distribution renderer the effective panes switch combines the saved preference with windowsAllowed access. Settings describes it as Pro Forever and requires the 3D pointer for use. The heartbeat distinguishes wanted from able to show. It starts input and desktop helpers after prior workers drain. Opening the row requests capture, provided no focus loss, notice or pending row interferes.
+
+CODE.list[d,e] The window list drops game-process, invisible, shell, cloaked, untitled and recognized SteamVR entries. An explicit app window passes the remaining style test. Otherwise the window must be unowned without tool-window or no-activate flags. Description records title, elevation, display affinity, aspect and logical width at 96 DPI. Later identity tests compare handle, process and thread.
+
+CODE.image[e,f] A protected display affinity marks a guarded source. Checks at roughly 100 ms intervals can close its session and return NoPicture. Ordinary windows use CreateForWindow, a free-threaded frame pool and requests to omit cursor and border when supported. newest drains up to eight frames, retaining the last surface with content size and system-relative time.
+
+LIMIT.popup[e,f] Popup IDs on the piece path use CreateForMonitor on the nearest monitor. Only afterward does the worker intersect window frame bounds with monitor bounds and crop the delivered texture. A popup spanning monitors can be truncated. Other visible pixels within the rectangle could enter the crop. A window-only source assumption would miss that boundary.
+
+## Why some windows move more slowly
+
+CODE.requests[c,f,g] A pointed or actively used open pane requests 60 frames per second, another visible pane 30, an off-view pane two. Popups request 30, chosen thumbnails ten. Other thumbnails request a single picture with a 400 ms timeout. These are scheduling inputs. Age above 40 ms can trigger early repoll. A low-rate pane with a picture can park after ten seconds.
+
+MATH.memory[f,g] The desktop estimate defaults to 400 MiB. For a nonthumbnail session let F equal width times height times four bytes. S is F or one quarter of F for half dimensions. The estimate adds four thirds of S, twice S and, when open, twice F. It can park slow sessions, try half dimensions then refuse with Memory. This accounting excludes thumbnails and cannot bound total device use.
+
+CODE.reduction[f] Repeated halving targets at most 640 by 400 for thumbnails or the pixel count of 3840 by 2160 for windows, limited to six reductions. Dimensions under 32 pixels before reduction fail. Pool resize waits 150 ms after change. A changed sent extent introduces a further pacing wait of 100 ms.
+
+MATH.budget[g,h] Reader updates bank five million pixels or half under easing, capped at eight million. Lowest rank wins, then least recently served. If the winner exceeds current credit up to that cap, selection stops. A larger offer can run at full credit and incur debt. A 3840 by 2160 offer costs 8,294,400 pixels.
+
+CHECK.preview[c,f,h] Supply a thumbnail then delay the main stream. Reader::window may return the thumbnail while stale remains true. Resume the main stream, then minimize and wait for state refresh. A retained picture can go stale again. Record view existence, stale, refusal and priority separately to distinguish missing capture from a delayed transfer.
+
+# HUD-10 | Choosing, arranging and closing desktop panes
+> player | switcher row shelf tile pin drag resize double click windows | HUD-06 HUD-09 HUD-11 HUD-12 HUD-13 USER-10
+@a P src/panes/PaneRoom.cpp 10-27,186-247,249-275,295-325
+@b P src/panes/Switcher.h 12-47,52-69,98-125
+@c P src/panes/Types.h 8-20
+@d P src/panes/Shelf.h 10-45,71-115,116-149,159-164
+@e P src/panes/Shelf.h 180-183,210-224,227-240,243-261
+@f P src/panes/Place.h 32-39,44-56
+@g P src/panes/Place.cpp 104-117,203-216,231-236
+
+## The row is a chooser with its own timeline
+
+CODE.open[a] panelAsked toggles a pinned row. Opening saves the existing list and asks for a refresh. A fresh list can open immediately. The previous list suffices after 120 ms. After 1500 ms even no list produces a row. Steps and an early selection can accumulate while waiting. Focus loss shuts the row.
+
+CODE.select[a,b] Row passes gameFirst false, so index zero identifies the first desktop entry. Steps wrap in either direction. Wheel input accumulates complete WHEEL_DELTA units with positive wheel stepping backward. A tile press records its ID and release must match. A Choose event instead resolves the current selection. It can finish an opening that has yet to become visible.
+
+CODE.animation[b,c] A pinned row can start appearing immediately. An unpinned one waits 150 ms from the request. Nominal fade-in is 120 ms and fade-out 140 ms, integrating up to 100 ms per tick with smoothstep output. The list can be larger than the displayed set of at most twelve in-view tiles and a backing panel. Closing leaves fading tiles inert.
+
+## A chosen entry joins the shelf
+
+CODE.reopen[a,c,d] Up to six panes can be open. A matching window and process reuse an ID, update the entry, request restoration if iconic, move to front and pulse for 600 ms. A visibility estimate below 0.6 also triggers repositioning. The shelf key omits the thread ID used later for capture. A Gone result closes the corresponding pane.
+
+MATH.size[e,f,g] Opening width in the pane's angular units starts at 0.05 times logical width clamped to 36 through 72 and capped at 45 times aspect. Reading width starts at the larger of 1.35 times opening width and ten times logical width divided by twelve times pixels per degree. Both pass width and aspect-dependent height limits. A 1280 logical pixel widescreen window at 20 pixels per degree gives 64 and 86.4.
+
+CODE.place[d,e] Placement starts ahead with the lower center aimed eight degrees down, trying alternating four-degree horizontal offsets before falling back to straight ahead. Offset candidates need at least 0.6 visibility and the overlap score must be at most 0.25. Nominal distance is HUD near distance minus 0.20 m constrained to 0.8 through 1.90 m. Deeper target distances separate by at least 0.02 m.
+
+CODE.drag[d,e] Grabbing the bar permits wheel distance changes of 0.1 m per wheel unit before clamping. The corner also supports grabbing. Two presses on the same bar within 450 ms toggle reading or opening size around the 90 percent reading-width threshold. Size and position glide for 0.3 s. A matching close release removes the shelf item, requesting Forget for a restored window.
+
+CHECK.use[a,d,e,f] Compare a matching content press and release with input enabled at angular travel 0.15 and 0.16 degrees near level pitch. Use is requested only up to 3.1 times 0.05 degrees. Confirm the request carries window identity and release UV. Repeat with input disabled. A pane on the shelf is insufficient evidence of desktop control.
+
+# HUD-11 | Alt+Tab, pinned rows and the key that brings GW2 back
+> player | AltTab hook keyboard ownership shortcuts raw input pinned | HUD-08 HUD-10 HUD-12 LIFE-01 IO-16 IO-18 USER-10
+@a P src/panes/InputThread.h 10-26,41-58,76-88
+@b P src/panes/InputThread.cpp 25-29,54-99,103-145,187-241
+@c P src/panes/InputThread.cpp 257-301,303-327,333-355
+@d P src/panes/KeyGate.h 10-31,35-77,80-108,109-138
+@e P src/panes/Board.h 96-117,120-146
+@f P src/panes/PaneRoom.cpp 116-127,208-232,249-275
+@g P src/VrMenu.cpp 630-653
+
+## Admission depends on the input path
+
+CODE.deaf[a,b,c,g] HookKeeper checks registered raw input about once per second when wanted. Enumeration failure with its 64-entry buffer, a qualifying generic-desktop keyboard or keypad registration, or page-only registration can force GameReads and removal. This status can indicate failed inspection. It does not establish that the game actually consumed a particular keystroke.
+
+CODE.ready[a,b,c] The low-level keyboard hook starts Waiting. A heard key down promotes Ready. Hook installation retries are spaced by about a second and limited to three until reset. A foreground transition can reset attempts. An Alt down seen by the window more than 200 ms after installation and 50 ms after last hearing can flag a missed hook for renewal.
+
+CODE.lease[a,b,e] Fresh play requires a nonzero headset heartbeat within 300 ms and game heartbeat within 2000 ms. The hook requires enabled and awake, the actual game in front, Alt+Tab enabled, keys primed and no probe to open a new row. The window path can operate a pinned panel with play freshness and Settings closed. It cannot open via Alt+Tab.
+
+## Follow one chord to release
+
+CODE.chord[b,d,f] Ctrl or Windows modifiers block a new takeover. Plain Alt+Tab opens with index zero because PaneRoom keeps only negative initial steps. Shift starts one backward. Later Tab steps in the appropriate direction. Left and right also step. Enter and Space choose. Escape closes. While active, Up, Down and F4 can be consumed by the panel key set without generating navigation.
+
+CODE.pair[d,f] The gate records passed, owned or muted keys. A release is consumed for an owned key. Repeats step no faster than every 120 ms. Releasing the last Alt before 150 ms without stepping emits Tap. A later release emits Choose. Both select the current entry. A polling tick detecting Alt gone instead closes. A selection can be pending before list delivery.
+
+CODE.orphan[b,c,d] Matching character messages are withheld using scan position until release or focus loss. Previously passed repeats retain their routing. Silence of 2500 ms allows a fresh classification for a key with a prior event timestamp. An unpinned panel with no open gate is closed after 300 ms. These controls cover distinct missing-message paths.
+
+CODE.home[a,b,c,e] Away from GW2 in Using, Alt+Tab can instead issue a home shortcut with a fresh 300 ms headset and 500 ms desktop lease. The separate registered return chord maps the configured scan using the foreground layout with fallback. Mouse and modifier keys fail. F1 through F24 may stand alone. Others require Ctrl or Alt. Registration uses MOD_NOREPEAT.
+
+CHECK.split[a,b,d,f] In a timed event fixture compare Alt release at 149 and 150 ms, then simulate an undelivered release followed by a poll. Expect Tap, Choose and Close respectively. With Ctrl held from the start, Tab must pass. Repeat while Using with a fresh desktop lease. A plain home chord should issue a return request without cycling the row.
+
+# HUD-12 | A desktop click can move a real window and transfer focus
+> player | windows elevation keyboard mouse return covered click focus | HUD-08 HUD-09 HUD-10 HUD-11 HUD-13 IO-14 IO-17 IO-18
+@a P src/panes/DeskWorker.cpp 8-29,51-91,92-126,131-165
+@b P src/panes/DeskWorker.cpp 166-220,221-236,238-299,300-350
+@c P src/panes/InputThread.cpp 149-185,397-413
+@d P src/panes/Board.h 96-118,140-147
+@e P src/panes/MouseGate.h 21-71,87-105,107-144
+@f P src/panes/Types.h 8-17
+@g P src/Session.cpp 1624-1635
+@h P src/Addon.cpp 874-883
+
+## Transferring control out of the game
+
+CODE.admit[a,b,c] DeskWorker checks the requested handle, thread and process. Input disabled or swapped primary buttons produce NoInput. A higher integrity target, denied process query or unreadable integrity level can produce Elevated. Hung targets are rejected. An iconic target first needs restoration. Entering publishes a new focus serial. The worker requires mouse hook arming within a nominal 100 ms and requests key settling.
+
+CODE.front[a,b] A visible last active popup can be the foreground target. A matching root owner or process qualifies as belonging. bring checks for up to 60 ms then makes up to two more attempts with 150 ms waits. Its helper can briefly place an eight-pixel square layered tool window under the cursor and issue a tagged click when the helper is underneath.
+
+CODE.target[a,b] The requested UV clamps to zero through 0.9999 relative to extended frame bounds with a window-rectangle fallback. An off-monitor point can trigger an asynchronous window move toward the nearest work area. A covered target gets 120 ms to clear, then a possible temporary topmost promotion and 300 ms more. An already topmost covered target fails directly.
+
+LIMIT.inject[a,b] The accepted path sets cursor position, publishes bounds and popup rectangles, enters Using, then requests a tagged left down and up. The click helper ignores the SendInput return count. A successful request status cannot certify receipt or which control acted. leave removes temporary topmost status. There is no matching rollback of the off-monitor reposition in that routine.
+
+## Who owns the next movement
+
+CODE.real[a,c,d,e,f] The mouse hook distinguishes its own tag. Active interception uses the desktop lease plus real bounds fresh within 500 ms. While Using, the real pane and up to three qualifying popups can keep normal mouse delivery. A real drag stays real even beyond bounds. Without a held real button, crossing out can initialize a free virtual hand from the clamped edge and overshoot.
+
+CODE.return[b,d,e] Outside content, a left or right miss can reserve Home for release under the same Using serial. Closed-pane requests are also serial checked. A click additionally requires continuing ownership of the foreground. Loss to an unrelated foreground for more than 250 ms ends use. A disappearing, minimized or hidden target instead initiates home.
+
+CODE.path[a,b] Home intersects the hand ray with the game sheet, constraining each UV to 0.02 through 0.98 or defaulting to center. Click return tries direct foreground acquisition with 500 ms wait on acceptance and 120 ms otherwise. Shortcut return can use bring. A successful return from use places the cursor in the game client. Failure can report ElevatedFront or KeptFocus.
+
+CHECK.race[b,d,g,h] In a mock desktop begin a home click, then advance the focus serial to a different pane before release. No direct-return count should accrue. Repeat with a stable serial. Correlate successful click return with any subsequent focused-to-visible XR event within 600 ms. The counter establishes timing association only.
+
+# HUD-13 | Crossing between the game pointer and a desktop pane
+> player | SurfaceHand free ring pane spill raw message drag wheel pointer | CTL-10 CTL-13 HUD-06 HUD-07 HUD-10 HUD-12 IO-13
+@a P src/panes/SurfaceHand.h 21-30,44-119,125-170
+@b P src/panes/SurfaceHand.h 183-214,222-245,258-317
+@c P src/panes/SurfaceHand.h 319-357,359-399
+@d P src/panes/Types.cpp 5-25,34-52,53-81
+@e P src/panes/Types.h 19-20,63-68
+@f P src/panes/Place.cpp 50-55,135-174
+@g P src/panes/Place.h 32-39
+@h P src/panes/Ring.h 12-42
+@i P src/panes/PaneRoom.cpp 335-379
+
+## Which surface does the ray actually hit?
+
+CODE.snapshot[b,d,i] PaneRoom publishes the game sheet, row, shelf, any recent menu boxes, ring state and optional gold sight. SurfaceHand needs a foreground pointer, a pointer-enabled scene, live items and a scene at most 100 ms old. goldSight can carry the displayed angular offset from a previous game-sheet point to the current point when that offset exceeds one degree.
+
+MATH.intersect[d,e,f] Pane::meets transforms the ray into local shape space. Flat intersection needs forward component at least 0.05 and positive travel. Curvature invokes a sphere intersection with inverse longitude and inverse hyperbolic tangent. The inverse divides vertical displacement by the bulge stretch. Meeting the extended surface alone does not establish content. The unit box includes zero and excludes one.
+
+CODE.priority[d,e,i] hit checks noncontent items such as row tiles first, then content in published order. Within a content item the corner precedes close, bar, popup and image. Menu boxes are consulted last. A menu-only hit sets the menu flag but evaluates false as a pane hit because its part remains None. Nearest geometric distance alone cannot predict the owner.
+
+## Leaving, steering and returning
+
+CODE.cross[a,b] Eligible relative motion onto a pane immediately changes to Free and gives back the old game UV. At an edge without a direct hit, spill accumulates per axis until magnitude 16. Opposite direction or an interval over 250 ms can clear that accumulation. At threshold, the free hand receives only excess motion. A game button, grip or outstanding withheld press blocks this departure path.
+
+MATH.motion[d,f,g,h] A new serial resets ring origin and integrated travel. Gain is 0.05 degrees per unit. Horizontal change divides by cosine of pitch floored at 0.5. Pitch decreases with positive Y and clamps to plus or minus 80 degrees. The displayed point can be rim constrained. Missing the game sheet drives red toward one over 120 ms.
+
+CODE.pairing[a,b,c] Left-down ownership is shared between raw and window streams through up to four press records with 400 ms pairing. An already held game button or grip favors the game. A free miss or quiet interval can withhold without awarding a pane. A repeated down on one stream can cancel the unfinished press. Only the first completion emits the owned release or cancellation.
+
+CODE.home[b,c] Homeward waits through a grip, outstanding press or unseen stationary ring. It needs a sheet hit free of pane hits. If the pointer has yet to go outside, UV must clear a 0.002 rim. A stale free scene freezes motion, then a gap over 500 ms can cancel and return to game with 250 ms of settling. Lost reachability can cancel immediately.
+
+CHECK.duplicate[a,b,c] Deliver a raw left down over a tile, matching window down 10 ms later, then reverse the stream order for releases. Expect one Press and one Release. Repeat while replacing the scene with an expired snapshot and a gap over 500 ms before release. Expect cancellation without a later game click from the withheld pair.
+
+# HUD-14 | A keyboard opening requires two successful eye draws
+> player | keyboard camera passthrough alpha aperture depth headset | HUD-06 HUD-09 HUD-15 DEP-01 XR-06 OXR-11 USER-10
+@a P src/Session.cpp 239-248,485-500,630-648,1001-1012
+@b P src/Session.cpp 1123-1137,1394-1406,1408-1459
+@c P src/Session.cpp 1757-1758,1784-1787,1807-1814,1947-1962
+@d P src/DeskWindow.h 24-50,52-87,88-109,121-153
+@e P src/Settings.h 89-92
+@f P src/Settings.cpp 52-55,219-224
+@g P src/panes/PaneRoom.h 74-75
+@h P src/panes/PaneRoom.cpp 335-345,377-400
+@i P src/VrMenu.cpp 655-698
+
+## What the camera option controls
+
+CODE.capability[a,c,e,i] The keyboard switch defaults off. Session marks passthrough available if primary stereo environment blend enumeration succeeds and includes ALPHA_BLEND in its eight-entry buffer. A valid anchor allows KeyboardSearch to step, gated by the switch, immersive setting and that capability. Rendering has further gates. The player code here generates an opening. It receives no keyboard camera pixels in these functions.
+
+MATH.place[d,f] The opening lies on a horizontal plane with center (right, minus down, minus forward) relative to the seat. The nominal position is centered, 0.42 m ahead and 0.42 m down. Width defaults to 0.56 m. A stored depth of zero means 0.42 times current width, giving 0.2352 m initially. Explicit nonzero depth is normalized into 0.10 through 0.60 m for ordinary finite settings.
+
+CODE.ray[d] DeskWindow validates quaternion squared length within 0.01 of one, ordered eye tangents and width greater than 0.05 m. Eye position scales with worldScale. Each ray needs vertical component below minus 0.05 and eye height over 0.02 m above the plane. Intersection is rotated into keyboard axes and tested against a rounded rectangle with 0.03 m corners and a 0.018 m inner fade.
+
+CODE.visibility[a,c,d] The first eligible openDesk call tests a 32 by 32 grid of sample centers. A positive opening must intersect a tangent radius below 0.73 to start, or 0.90 to stay visible. Subsequent calls that frame share the shown decision. Each eye still computes its own constants. A narrow visible sliver may miss the coarse grid.
+
+## Follow the alpha all the way to submission
+
+MATH.blend[a,c,d] The shader returns black and alpha one minus the opening fraction. The blend multiplies existing RGB by that alpha and overwrites destination alpha. The frame starts opaque with opening count zero. Exactly two successful draws in a projected or staged submission enable source texture alpha and ALPHA_BLEND. Draw success counts issued work, independent of the number of open pixels.
+
+CODE.order[a,b] drawRoom calls foreground before openDesk, then notice, desktop windows, panel and pointer. The True VR and stage paths also have branches calling openDesk without drawing a desktop room. Later drawing can occupy pixels within the opening. A visible pane overlapping the desk is compatible with successful alpha preparation.
+
+INFER.depth[b,c,g,h] On the ordinary seated Depth projection branch, drawRoom is conditional on paneRoom.drawn(). The alternative calls depthPoint alone. PaneRoom bases shown on scene items or its pointer. With neither present, this branch appears unable to increment openings even with blend capability and keyboard enabled. The separate stage path has its own call.
+
+CHECK.matrix[a,b,c,d] Hold pose and blend support constant. In a renderer fixture compare ordinary Depth with no panes, Depth with a displayed row, a staged panel and a True VR pair. Record eligibility, wanted, opening count and layer flags. A blank image with two openings needs inspection of actual ray intersection and later compositing before questioning capability.
+
+# HUD-15 | Finding the keyboard from controllers or typing
+> player | hand tracking grips controllers keyboard fitting scan codes | HUD-14 HUD-11 XR-09 OXR-13 USER-10
+@a P src/Session.cpp 579-602,635-637,1614-1615,1807-1814
+@b P src/KeyboardSearch.h 31-67,69-105,136-188
+@c P src/KeyboardSearch.h 193-245,248-276,278-317
+@d P src/RestingPair.h 8-51
+@e P src/KeyPresses.h 10-43
+@f P src/KeyFinder.h 30-48,55-91,94-114,127-141
+@g P src/KeyFinder.h 145-176,179-202,203-247,248-266
+@h P src/Addon.cpp 80-90,890-912
+@i P src/VrMenu.cpp 655-698
+
+## Two endpoints for a manual fit
+
+CODE.optional[a,b,c] Hand tracking, hand data source selection, performance-counter conversion and the Valve Frame controller profile are optional at instance creation. Failure with extras can retry without them. Controller search first tries synchronized left and right grip spaces with tracked positions. Its fallback tries both palms with valid positions, requesting controller data when that source selector is available.
+
+CODE.hold[c,d,i] A changed nonzero lay request starts a search. The menu advises resting both controllers for two seconds. The solver requires 1.5 s of plausible samples with neither controller straying more than 8 mm from its initial point. It expires after more than 120 s. A missing or implausible pair breaks the rest interval.
+
+MATH.pose[c,d,h] Horizontal separation must be strictly between 0.2 and 0.8 m, height difference below 0.06 m, midpoint below the head by more than 0.15 and less than 1.1 m and within 1.1 m horizontally. The averaged midpoint drops 0.02 m. Horizontal span gains 0.06 m. Turn resolves toward the facing direction. The add-on copies five clamped fields on a new laid count and reconfigures.
+
+## What a typing fit can infer
+
+CODE.samples[c,e,h] The listener transiently queues physical scan positions and high-resolution timestamps in 32 slots. It filters repeated and extended downs and recognized injected input. Message delay below 250 ms adjusts the timestamp. Taking a slot clears it. Up to two samples are consumed each step and those older than half a second are skipped for fitting. The diagnostic line reports aggregate counts and movement.
+
+CODE.hands[b,c,f] Joint location tries converted press time when possible, retrying at display time when no tips were obtained. The model assumes a 19.05 mm pitch and enumerated staggered scan ranges. Keys over 40 mm left of center exclude right-hand candidates. At most ten finite tips per press, six samples per scan and 40 presses are retained in the fitter.
+
+MATH.solver[f,g] A solve requires 16 samples and four distinct keys. Positive nearest-tip weight uses horizontal radius 25 mm and vertical radius 30 mm. With sufficient spread, seven initial turn offsets span roughly plus or minus 30 degrees. Up to twelve hypotheses undergo weighted refinement. A rival above 85 percent score separated at the mean key by over 13 mm horizontally rejects the winner.
+
+CODE.accept[f,g] At least four distinct inlier keys, 60 percent inliers and certainty at least one are required. Searching needs three fresh samples between attempts at least a second apart. Tracking needs six fresh samples and ten or sixty seconds depending on fit count. Nine misses in the last twelve trigger reacquisition. The existing found flag can persist while searching again.
+
+CODE.motion[a,c,h] A new typing fit displaces the resting controller solution. The target for typing sits 8 mm below the fit. Displayed placement eases with a 0.35 s time constant, taking at most 100 ms per step. Reference-space change calls roomChanged to forget learned placement. The saved controller update follows the separate laid counter.
+
+CHECK.separation[c,d,f,g,h] Feed two controllers 0.40 m apart at plausible height, restart the hold with a 9 mm displacement, then sustain rest. Expect 0.46 m width. Independently feed a hundred repeats of one scan with valid tips. Heard may increase, but neither the distinct-key nor sample-count requirement for a fresh typing fit can pass.

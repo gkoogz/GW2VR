@@ -1,5 +1,7 @@
 # GW2VR
 
+For maintainers, start with the [GW2VR system reference](reference/README.md). It connects the original game, graphics pipeline, runtime and hardware to the shipped implementation, past trials, their limits and unresolved decisions.
+
 **0.9.51.26 performance candidate.** True VR keeps frequently used meshes, reuses more texture storage when memory is available and can wake the renderer as soon as the GPU finishes. Fresh scenes arrived sooner in some comparisons. Fixed Mode at 80 Hz showed little difference at similar workloads. See the [test results, limits and reproduction steps](docs/Performance5126.md). No new settings are required.
 
 **0.9.51.25 test build.** [Smooth head motion](docs/SmoothHeadMotion.md) in True VR now takes a fresher stereo view, keeps Orbit on its pivot through a turn and updates mouse steering between renders. Improved depth checks reduce foreground outlines on distant scenery. To try it, enable **Smooth head motion** in Advanced, then stop and start VR. See the [measurements and limits](docs/SmoothHeadMotion.md#evidence) for what the headset rate means.

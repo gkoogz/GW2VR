@@ -1,0 +1,7 @@
+/.local/
+/__pycache__/
+/tools/__pycache__/
+*.pdf
+*.sqlite*
+*.zip
+*.tmp

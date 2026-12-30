@@ -1,0 +1,4 @@
+id|title|lanes|scope|reading
+PATH|One world through two output systems|game tap driver gpu display transfer world head runtime headset|mixed|Dependencies of ordinary desktop presentation and True VR. Desktop and headset edges can overlap. Row number is a reading aid, never a measured duration.
+CLOCK|One requested display interval|world gpu head runtime headset|mixed|A typical successful world pair. Scene production and pair retirement cross interval boundaries. Arrows ending in the runtime have no automatic physical display evidence.
+FEEDBACK|How head motion can affect later visible content|runtime head control game driver tap world|mixed|The camera loop affects a later game frame. Distinguish a denied request, a world lacking a surface and a recent pose viewing an older scene.

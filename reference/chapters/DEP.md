@@ -1,0 +1,247 @@
+# DEP-01 | When Depth is live, staged or showing a flat picture
+> player | depth mode selection stereo projection fallback geometry | DEP-02 DEP-04 DEP-07 LIFE-01 BUS-11 XR-06
+@a P src/Addon.cpp 629-634,1892-1914,2204-2229,2458-2473
+@b P tests/LabControl.h 169-173,212-247
+@c P src/Settings.h 125-133
+@d P src/Bridge.cpp 33-34,156-184,299-307,320-349
+@e P src/Bridge.cpp 424-458,463-489,539-564
+@f P src/Session.cpp 1818-1833,1848-1860,1869-1898,1903-1917
+@g P src/Session.cpp 1035-1058,1938-1974,2210-2228
+@h P src/Project.cpp 12-17,212-219
+@i P tests/ProjectionTests.cpp 125-165
+@j P CMakeLists.txt 173-185,1041-1045
+
+## Selecting a different source of stereo
+
+CODE.choose[a,b] Choosing Depth records the mode. When launching or already busy it enables immersive, clears the present budget and close-on-ready latch, calls selectDepth and deselects geometry in Session. A healthy walking capture outside map pause and retry can be parked with scheduling disabled. Other active captures may end. Returning to geometry can unpark or queue a rebuild.
+
+CODE.world[a,c,d] Depth capture is wanted when immersive or when stereo has positive strength. During capture, WORLD_FINISHED must be outside the map with camera, linear depth, context and a positive finite far plane. Bridge copies the bound world target and R32_FLOAT-compatible depth and derives a lens from vertical FOV and aspect. Publication consumes the pending far plane once.
+
+CODE.packet[d,e] The ordinary full stereo packet needs the same device as the saved world. Plane zero carries final game color, one carries world color and two carries depth. Changed extracted HUD can travel separately. A ready unread packet normally blocks another publication. The native-pair camera-only alternative can instead send a small depth tile. That tile cannot stand in for the full Depth input.
+
+CODE.age[d,e,f] Reader receives keepFlat from geometrySelected. A live packet is stale at 1000 ms or a generation mismatch. Leaving a captured world or a publication gap at least 1000 ms advances generation. The static-source exception bypasses time expiry only. A camera-only packet is discarded when geometry is deselected.
+
+## A stereo status bit does not identify a stereo world
+
+CODE.project[f,h] Live immersive Depth outside demo needs a valid anchor, valid lens, positive zFar and all three images. Lens construction admits vertical radians strictly between 0.01 and 3.13 and aspect above 0.05 through 16. Project::draw throws for missing color, world, depth, height or valid lens. Earlier dispatch checks normally prevent that call.
+
+CODE.sheet[f,g] Missing projection input selects theaterScreen for immersive Depth. Stage can retain a pane and request a two-eye projected sheet once entered. renderStage needs two valid eye poses and can fit the theater to the pane. If neither projected nor staged, a separate quad fallback requires no selected geometry, no tracking loss, a valid anchor and frame color.
+
+CODE.status[f,g] Session sets stereo for projected, staged or two composition layers. Stage can therefore be stereo while projected and worldReady are false. Its map, portrait and loading messages use the pane layer kind. A generic immersive waiting message does not identify the missing plane.
+
+CHECK.drop[f,g,i,j] The separate ProjectionTests target builds Session with FakeXR and a resize test definition outside the player target. Its fixture specifies a transition from a stereo source to missing depth with color, then back. Compare projected, stage, worldReady and eye images across that boundary. Expected staged eyes differ even when both view one flat picture. Distinct eye hashes alone cannot certify reconstructed scene disparity.
+
+# DEP-02 | A fixed room surface fitted to both eyes
+> player | Depth theater optics aperture lens anchor roll fit scale desk | DEP-01 DEP-03 HUD-06 CTL-08 XR-05 OXR-09 USER-08
+@a P src/Session.cpp 87-128,1187-1197,1277-1282,1345-1355
+@b P src/Theater.h 10-47,50-85
+@c P src/Settings.h 75-81
+@d P src/HudPlacement.h 41-76,87-102
+@e P src/HudProjection.h 7-36
+@f P src/Project.cpp 21-36,220-245
+@g P src/VrMenu.cpp 586-615
+@h P tests/TheaterRayTests.cpp 126-147
+
+## Establish room coordinates before fitting
+
+CODE.anchor[a] Anchor::place stores local head position and yaw when orientation and position are valid. Anchor::relative removes the saved yaw from each view orientation and rotates relative translation, dividing by worldScale. It stores tangents of the four eye FOV angles. The additional 1.8 m vertical offset belongs to demo. renderViews requires two views with valid orientation and position.
+
+CODE.physical[a,b] Outside inspection and demo, Theater::fit receives both relative eyes, scale and frame width divided by height. It multiplies positions by scale again, preserving physical translation in recentered metres. Center is their midpoint. The fitting coordinate system uses a normalized orientation sum after choosing quaternion signs with a dot product. A nonfinite or near-zero sum fails.
+
+CODE.fit[b] Fit removes the average head orientation from each eye orientation and rotates signed half-baseline into that frame. It tests four boundary plane normals per eye against a hypothetical upright screen 2 m ahead. This uses inter-eye offsets and relative eye rotations. Actual theater eyes still retain the full relative pose for looking at the resulting surface.
+
+MATH.constraint[b] For rotated normal n and offset p, clearance is minus n dot (p.x, p.y, 2 + p.z). Span is twice the sum of absolute n.x times aspect and absolute n.y. Span must exceed 0.0001 and clearance 0.001. Starting at 1.6, the minimum clearance divided by span across both eyes becomes the half-height tangent before a 0.93 margin.
+
+## Settings modify the fit
+
+MATH.example[b,c,d] With symmetric unit tangents, aligned views, 64 mm baseline and aspect 16 by 9, the horizontal constraint contributes (2 minus 0.032) divided by (2 times 16/9), about 0.5535. The tighter horizontal side wins over vertical one. At default size the flat half-height tangent becomes about 0.515. The full screen height at 2 m is about 2.06 m.
+
+CODE.layout[b,c,d,g] Size multiplies the fitted tangent at 70 through 130 percent. The theater uses center tilt limited to plus or minus 60 degrees with zero default and no bottom pin. Curvature, bulge, lift and forward share the HUD shape routine. The margin describes the initial flat fit. Deliberate enlargement, bending or changing position can put edges out of view.
+
+LIMIT.coverage[a,e,f] rotationCoverage tests a 32 by 32 grid in each eye against the rectangular tangent bounds and averages both eyes. It has no eye translation, lift, mesh bow, depth, occlusion or actual pixel readback. A coverage change on turning is compatible with a stationary screen. Agreement with a lit-pixel fraction is approximate.
+
+CHECK.invariant[a,b,h] Use the asymmetric and negated-quaternion cases suggested in TheaterRayTests. Negating one quaternion representation must preserve the fit. Translate both eyes equally. The aperture should remain constant while projected screen position changes. Change worldScale while recomputing relative eyes from the same physical views and compare stored room positions before looking at disparity.
+
+# DEP-03 | Convergence and the meaning of Stereo depth
+> player | disparity world scale physical IPD baseline convergence mesh | DEP-02 DEP-04 DEP-05 DEP-06 CTL-08 USER-15 NAT-06
+@a P src/Theater.h 12-35,50-58,77-84
+@b P src/WorldStereo.h 10-44
+@c P src/HudProjection.h 13-35
+@d P src/HudDraw.hlsl 59-82,83-118,155-165
+@e P src/Project.cpp 96-120,126-145,220-251
+@f P src/Session.cpp 1277-1288,1345-1355,1410-1419
+@g P src/VrMenu.cpp 530-545
+@h P tests/TheaterRayTests.cpp 126-166
+
+## Keep three distances separate
+
+CODE.gain[a,b,f,g] Stereo depth selects a separate percent for Depth and for the two True VR modes. Values from 100 through 120 map to gain from 1 through 1.2. Invalid percentages revert to 100. The theater's sceneScale equals worldScale divided by that gain. The aperture, eye origins and eye midpoint remain in recentered physical metres.
+
+CODE.vectors[c,d,e] In theater placement, the desk matrix uses scale one. theaterEye.xyz stores eye position with Z sign reversed and adjustments for lift and forward. baseline.xyz is that eye minus the shared midpoint with the same Z convention. Its fourth field carries mesh row count. theaterEye.w holds inverse sceneScale. The scalar screen distance is surface.metres plus surface.forward.
+
+MATH.step[d] Let U and V be derivatives of the tilted physical surface with respect to normalized image coordinates and R the ray from eye to surface. For baseline B, stereoStep returns components B dot (V cross R) and B dot (R cross U), both divided by U dot (V cross R). Absolute determinant below 0.00001 returns zero displacement.
+
+CODE.curve[d] The shader differentiates the curved shell using longitude and vertical hyperbolic terms. Bulge couples the vertical derivative into the horizontal one through the slope of the arch. Vertices carry UV and local stereoStep together. Interpolating across the mesh allows disparity to vary across a curved or steeply tilted image.
+
+## Read the sign from the source lookup
+
+MATH.mapping[c,d,e] Write S for screen UV, B for its projected stereoStep, D for scalar screen distance and Z for positive sampled depth in game metres. The theater assigns base equal to S minus B and delta equal to B times D divided by sceneScale. For a stable valid depth, source UV equals S plus B times (D divided by (sceneScale times Z) minus one).
+
+MATH.zero[a,c,e] With a 2 m screen and unit world scale, unboosted Z equal to 2 m produces zero shift. At 120 percent the same depth gives a factor of 0.2 and convergence moves to 2.4 game metres. At world scale two with the same boost, convergence is 1.2 game metres. The far limit tends to minus B in each case.
+
+INFER.lean[a,c,d,e] A common translation cancels from the baseline. The gaze ray and physical projection still change, so leaning can move the image within the eye. The equation supplies binocular disparity from the difference between eyes. It has no independent camera revealing the far side of an object as the viewer moves sideways.
+
+CHECK.separate[d,e,h] Hold room geometry fixed and compare markers at 0.93 m and 12 m plus an interface marker. The centered TheaterRayTests case expects increasing separation of the near and far disparities by roughly 1.18 at 118 percent, within 0.045, and under 0.1 pixel movement in interface disparity. A common movement of all three points suggests a physical geometry change.
+
+# DEP-04 | Solving a depth warp at foreground silhouettes
+> player | Project shader depth inverse iteration disocclusion edge fade | DEP-01 DEP-03 DEP-05 DEP-08 SRC-05 NAT-05
+@a P src/Project.cpp 38-65,74-80,96-121,123-161
+@b P src/Project.cpp 175-193,212-251,252-271
+@c P src/HudDraw.hlsl 155-165
+@d P src/Bridge.cpp 156-184,435-448,539-562
+@e P src/Session.cpp 1408-1428
+
+## One source gives several possible correspondences
+
+CODE.textures[a,b,d] Project binds the captured world at texture zero, normalized linear depth at one and final desktop at two. Color uses linear sampling and depth uses point sampling, both clamped at image boundaries. A positive view depth in metres is recovered by multiplying the depth sample by zFar. Inserting a conventional hardware depth buffer here would break the solver's scale.
+
+CODE.inputs[a,b,c] The theater vertex program sends interpolated surface UV and a displacement vector into the pixel program. A cursor-only pass returns marker ink before reconstruction. In the world pass a theater pixel begins at unit weight. The alternate nonscreen projection uses directional bounds and a 0.036 normalized edge fade instead.
+
+MATH.seed[a] For base and delta as defined by the theater projection, the first estimate takes the minimum normalized depth at base and at offsets of one quarter, one half and all of delta. Initial UV equals base plus delta divided by the larger of 0.08 and that minimum times zFar. This biases the search toward nearer surfaces when several depths share the displaced ray.
+
+MATH.iterate[a] Three fixed iterations sample Z at current UV and compute next UV as base plus delta divided by max(Z, 0.08). Only the last measures the Euclidean UV residual and fetches the candidate depth. If candidate depth is less than 90 percent of current Z and the residual exceeds 0.0005, the code keeps the current UV.
+
+## What fills a hole
+
+CODE.weight[a] The residual is measured before any last-step rejection. Weight multiplies one minus smoothstep between 0.006 and 0.030. Z below 0.08 or Z plus eye origin Z at most 0.01 forces zero weight. Coordinates outside the texture can still sample clamped edge values. The theater omits the additional final UV boundary fade of the nonscreen branch.
+
+MATH.fallback[a,e] Color converts to linear RGB. In theater the unshifted world color at screen UV backs the reconstructed sample. Weight zero returns that backing before optional desktop and pointer blending. At residual 0.018 the smoothstep sits halfway, so a valid sample contributes half. This can produce a soft double edge even when depth values themselves are precise.
+
+LIMIT.missing[a,b,d] The solver has one source color and depth per source coordinate. It can choose a different existing texel or blend with the original, but a strip hidden behind a foreground object can lack any corresponding source color. Increasing disparity can expose larger gaps. More iterations alone cannot supply unseen pixels.
+
+CHECK.step[a,b,e] In a synthetic depth texture put a narrow foreground stripe before a contrasting distant plane and disable HUD and cursor. Compare a uniform-depth control to a ray alternating across the edge. Trace four seed reads, three updates and the candidate read. Verify residual attenuation even when the last candidate is rejected. Repeat at half disparity to distinguish disocclusion from an incorrect constant color transform.
+
+# DEP-05 | Game HUD, floating text and fallback desktop blending
+> player | depth overlay theater menu atlas labels alpha desktop split | DEP-03 DEP-04 DEP-06 HUD-01 HUD-04 HUD-05 HUD-07
+@a P src/Session.cpp 1175-1178,1277-1289,1410-1431
+@b P src/HudDraw.cpp 272-318,321-350,383-417
+@c P src/HudDraw.hlsl 111-118,166-195,305-315,320-337
+@d P src/Project.cpp 145-160,234-250
+@e P src/VrMenu.cpp 556-562,586-617
+@f P src/Addon.cpp 160-169,177-201,1897-1902
+
+## The two switches produce four useful cases
+
+CODE.selector[a,b,e,f] Depth uses hud and depthLayout.worldLabels independently. The latter requests extraction. Session attempts a split only for a seated theater with geometry deselected and labels enabled. HudDraw::prepare requires ordinary non-camera-only source, valid theater aperture, full image set, valid lens and matching HUD resources. A nonnull returned image sets split.
+
+CODE.unsplit[a,d,f] With HUD on and labels off, the first projection requests the desktop difference. The same path handles unavailable separation with HUD on. At the original screen UV, the shader takes the maximum absolute RGB channel difference between final and world images. A smoothstep from 0.015 to 0.075 blends the linearized final color into the reconstructed scene.
+
+LIMIT.difference[d] This fallback has no semantic UI mask. Changed pixels from another source can look like HUD. A low-contrast control can contribute little. The final image already includes its backing, so this blend can bring some unshifted world along with translucent text. A faint stationary patch around an icon is consistent with this route.
+
+CODE.separated[a,b] With both options on and extraction usable, the first projection omits desktop blending. HudDraw then draws eligible names and panels in that order. If neither can draw or the overlay becomes invalid, Session repeats projection with desktop blending. Partial success counts as success. Missing names with otherwise valid panels need not cause a second projection.
+
+CODE.hidden[a,b,f] With HUD off, seated rendering requests a separate path even if no extraction was attempted. With labels on a usable split can still draw names. Turning both off leaves the world. Neither hidden-HUD case retries with desktop colors on failure. When the desktop fallback is absent, a menu feed can be composited separately at theater placement and unit scale.
+
+## A word uses one contact
+
+CODE.anchor[b,c] In theater HudDraw creates a symmetric reference eye from the source lens. The relative camera transform must exist and translation stay below 80 m. The shader projects the corrected contact or rectangle center, requiring forward depth above 0.08 and normalized coordinates strictly inside minus 0.5 through 1.5 before accepting the projection.
+
+MATH.inverse[c] theaterContact applies the disparity correction at the original UV, then reevaluates the step at the shifted UV while still adding to the original. Each glyph corner follows the shared anchor plus its own relative offset. Name scaling excludes negative combat layers. Fragments outside the final unit screen are discarded. The theater sets a negative test sentinel and relies on seen ink.
+
+CHECK.routes[a,b,c,d] Hold the same scene and toggle HUD and names independently. In a fixture with a current overlay, remove only the camera transform supporting captions. With panels intact expect one world projection and panels. Remove all panels too while keeping HUD on and split prepared. A failed overlay draw should now trigger a second projection. Compare menu visibility separately.
+
+# DEP-06 | How the theater ray chooses a target depth
+> player | depth gold pointer cursor artwork panel world ring targeting | DEP-03 DEP-05 CTL-10 CTL-13 HUD-03 HUD-13
+@a P src/Session.cpp 1290-1299,1327-1335,1413-1429,1432-1447
+@b P src/TheaterRay.h 8-43
+@c P src/Project.cpp 81-157,204-210,273-307,310-331
+@d P src/HudDraw.hlsl 111-118,119-154
+@e P src/HudFrame.h 147-188
+@f P src/GoldRay.hlsli 87-132
+@g P tools/BakeHud.cpp 40-53
+@h P tests/TheaterRayTests.cpp 94-115,169-207
+@i P CMakeLists.txt 1072-1076
+
+## Pick the plane at the original game pixel
+
+CODE.enter[a,b,c,g] The theater gold path needs a valid seated aperture, both cursor switches and initialized ray resources. Initialization attempts the shaders on feature level 11 or above. BakeHud compiles the shared pointer programs with GW2VR_THEATER_RAY. Frame cursor UV can be overridden by the menu pointer. Normalized coordinates must lie in zero inclusive through one exclusive.
+
+CODE.route[b,e] The initial layer is Panel for menu or nonordinary source. For ordinary play a hidden HUD or displayOnly overlay returns World. An unsplit or missing overlay chooses Desktop. With a split, a modal layout or positive HudFrame::over control chooses Panel. A dimensioned layout missing the expected coverage grid falls back to Artwork.
+
+CODE.ink[a,c,d] A failed overlay with desktop fallback can force Desktop for an ordinary nonmenu ray. Desktop tests maximum channel difference of at least 0.045 between final and world, the midpoint of the fallback blend range. Artwork checks alpha above 0.1 in the scaled atlas row and, when eligible, in extra lower-window rows at the same source coordinate.
+
+CODE.depth[d] Depth is point sampled at that coordinate. Validity requires raw greater than zero and at most 1.01, finite converted Z above 0.08 m. Invalid or near-far-plane raw at least 0.998 marks a nonpanel target uncertain. A valid far sample can still receive disparity. Invalid depth retains the screen hit. A panel stays on the sheet.
+
+## Keep origin and contact independent
+
+MATH.contact[b,d,f] The virtual hand apex comes from panel.emitter rotated by the mean head orientation and translated by the eye midpoint. Each eye transforms that shared apex locally. A valid world contact uses theaterContact and multiplies the complete clip vector by Z divided by max(effective convergence depth, 0.001). This preserves the projected pixel while supplying metric range to the beam.
+
+CODE.draw[c,f] drawRay rejects missing resources, nonpositive focal lengths, nonfinite geometry or an emitter at most 0.01 in front. It issues 18 vertices. The contact ring's shader radius clamps 0.0058 times vertical focal length to 3.15 through 12 pixels. The CPU's separate radius parameter clamps 0.053 times that focal length to 16 through 86.
+
+CODE.fallback[a,c] A desktop pane pointer suppresses the theater mark. Otherwise an attempted gold draw that returns false can request the cursor-only projection. Without gold, an unsplit ordinary pass can include the wedge directly. A separate game interface defers its marker until later. Those alternatives can differ visually while agreeing on source coordinates.
+
+CHECK.registration[b,d,e,h,i] TheaterRayTests defines hardware and software cases. It independently measures a reference mark and a rendered ring, requiring centroid error at most 1.15 pixels and ring weight above eight, then checks three vertex texture slots are clear. Include an enclosed inventory gap, detached text, modal backdrop and invalid depths. Changing the layer at fixed UV must leave the hand apex unchanged.
+
+# DEP-07 | The flat-screen hotkey and the older stereo quad route
+> player | flat screen fullscreen stereo quad Blit cursor strength focus | DEP-01 DEP-02 DEP-08 HUD-07 XR-06 OXR-11 USER-16
+@a P src/Addon.cpp 2204-2229,2346-2364
+@b P src/VrMenu.cpp 865-873
+@c P src/Settings.h 31-48,130-131
+@d P src/Settings.cpp 52-58,168-175,193-198
+@e P src/Session.cpp 87-107,1044-1055,1757-1759,1848-1859
+@f P src/Session.cpp 1938-1967,1968-2015,2210-2228
+@g P src/Blit.cpp 34-60,63-84,132-159
+@h P tests/BlitTests.cpp 10-14,91-119,121-136
+
+## Flat does not uniquely identify an XR layer
+
+CODE.toggle[a,b,c] While active, the FullScreen action toggles immersive and configures the renderer. The stored mode stays intact. Choosing a mode while busy puts immersive back on. The Flat game screen group controls screen width, distance, height and cursor marking. Width, distance and height default to 2.8, 2.0 and minus 0.10 m in Settings.
+
+CODE.stage[e,f] With immersive off, geometrySelected is false. In the sheet-hand branch a known game window outside demo with worldCursor or panes requests theaterScreen unless stereo, positive strength and positive zFar all hold. renderStage can then use PanelSurface::flat and submit two projection views. A stationary flat picture can still report stereo this way.
+
+CODE.quad[e,f] Remaining eligible color frames without a projection or stage can use composition quads. Width and height of the swap image are scaled down together for runtime maxima. Quad pose uses anchor yaw, origin, distance and height. Physical width is the configured width and height follows source aspect. One quad is visible to both eyes unless the separate stereo test passes.
+
+CODE.pair[c,d,f] The quad stereo test requires nonimmersive operation, stereo enabled, positive strength, positive zFar and at least two runtime layers. The stereo flag defaults false. The scalar strength and focus settings clamp to zero through one and one through 20 respectively. These are distinct from the theater Stereo depth percentage.
+
+## Where disparity comes from on quads
+
+MATH.blit[g] For valid stereo resources, Blit uses signed horizontal offset equal to 0.0075 times clamped strength. Positive Z yields clamp(focus divided by Z minus one, minus one, one). Otherwise shift is zero. Sampling again at the displaced coordinate tests agreement below 0.08. The larger shift can win on disagreement and a consistent foreground candidate may override it.
+
+CODE.hud[g] Maximum encoded channel difference between world and final controls a smooth transition from displaced world to flat color across one through seven levels out of 255. The cursor ring radius is output height divided by 160 clamped to five through fourteen pixels. Output can convert to linear RGB before writing an sRGB target.
+
+CODE.reuse[f] A changed source sequence, stereo state, cursor toggle, strength or focus asks for new image work. Changing quad position alone can reuse its pixels while updating pose and size for submission. The layer count remains independent of that redraw decision.
+
+CHECK.discriminate[f,g,h] BlitTests supplies 800-wide synthetic planes at one, three and eighteen metres with focus three. Full strength gives up to six horizontal pixels per eye, equal convergence marks and opposite near and far disparities. Verify missing depth or world restores flat color and the HUD stripe stays fixed. This experiment exercises Blit only. It cannot validate immersive Project or stage rendering.
+
+# DEP-08 | What Depth saves and what it still has to render
+> player | cost workload performance copies projection adaptive history stereo | DEP-01 DEP-03 DEP-04 DEP-05 DEP-07 EYE-01 TIME-01 NAT-08
+@a P src/Bridge.cpp 45-84,156-184,424-444,539-562
+@b P src/HudHandoff.h 7-17
+@c P src/Session.cpp 712-759,981-1004,1228-1325,1340-1356
+@d P src/Session.cpp 1410-1447,1818-1838,1903-1917,2210-2228
+@e P src/HudProjection.h 13-34
+@f P src/Project.cpp 117-161,212-244,245-268,310-323
+@g P src/HeadView.h 219-237
+@h P src/Surround.cpp 15-19,163-199,235-247
+@i P tests/ProjectionTests.cpp 173-205
+@j P CMakeLists.txt 173-186,1041-1045
+
+## Count bytes and draws at the correct boundaries
+
+MATH.transfer[a,b] Assume equally sized single-sample 32-bit final color, world and depth with a changed game frame and no extracted HUD. Three full planes travel through publication and three through the local reader. Add two world-finished capture copies. At 1920 by 1080 this counts eight times 8,294,400 bytes or 66,355,200 bytes of logical copied image payload. It excludes allocation, cache behavior, source reads and rendering.
+
+CODE.additional[a,b] A changed split overlay adds a fourth plane. Its copy covers base HUD rows, optional lower-window area, eligible lettering and a bounded isolated-name region. Reusing a layout can skip that transfer. A camera-only native pair has a different bridge footprint with optional small depth tile and changed HUD. That comparison excludes the separate generation of the eye pair.
+
+MATH.geometry[c,d,e,f] A default flat theater draws six world vertices per eye. A meshed surface uses six times 96 times 64, or 36,864 vertices per eye. A normal theater world pixel has four depth seed samples, three depth updates and one final candidate sample in shader source. Actual texture transactions depend on compilation, coverage and caches. A failed HUD split can repeat projection.
+
+CODE.resolution[c,d] prepareProjection resolves renderScale and eyePixels against eye limits for both targets. Within renderViews the adaptive world buffer needs inspecting, selected geometry, adaptiveWorld and a resolvable material world. A seated Depth pair without selected geometry draws into the projection targets. The geometry-specific reduced world allocation cannot be assumed to reduce this pixel load.
+
+## Disentangle visually similar reprojection paths
+
+CODE.source[c,d,g] On the head-thread geometry path Session presents a world pair. HeadView selects the given eye's color, depth, nearest and optional solid data and can retry a failed warp using drawn position. The ordinary seated Depth path projects both eyes from the same game sample. Removing the separate eye-scene input trades away independent information around occluders.
+
+CODE.history[c,d,h] Seated rendering disables useHistory and resets heading. Surround can initialize for enabled immersive operation outside demo on feature level 11 or above. Its separate nonscreen path keeps at most eight views within a 32-million-pixel accounting budget, expiring entries at 12 s or camera displacement over 25 m. Those cached views cannot fill ordinary seated Depth holes.
+
+LIMIT.fixture[c,i,j] ProjectionTests contains a camera-turn experiment expecting remembered scenes and active heading. That target builds a separate Session with FakeXR. GW2VRCore adds GW2VR_LAB in its renderer function. Applying the nonscreen history expectation directly to a player theater with a valid fit would contradict the seated gate.
+
+CHECK.compare[a,c,d,f,g] For a performance comparison keep game dimensions, submitted eye sizes, headset cadence and scene fixed. Collect distinct source sequences, actual eye submissions, camera-only versus full packets, HUD retries and GPU durations separately. Vary curved mesh and coverage one at a time. A faster capture path can coexist with a more expensive projection pass. Source counts alone cannot rank wall time.

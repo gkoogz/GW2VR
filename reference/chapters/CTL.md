@@ -1,0 +1,464 @@
+# CTL-01 | Who can steer the game camera on this frame?
+> player | steering focus Mumble gameplay progress age permissions | CTL-02 CTL-03 HUD-01 LIFE-01 XR-04 IO-14 SRC-06
+@a P CMakeLists.txt 173-193
+@b P src/Addon.cpp 485-495,802-806,1324-1346,1353-1394
+@c P tests/LabControl.h 169-173,868-889
+@d P tests/LabEyes.h 187-198
+@e P src/CameraDrive.h 13-24
+@f P tests/LabHeadInput.h 82-117,279-313,458-518,1020-1027
+@g P src/MumbleUi.h 5-14
+@h P src/DragAxis.h 162-180,2801-2837
+
+## Follow the live branch
+
+CODE.build[a,b,f] GW2VRCore gets GW2VR_LAB through gw2vr_renderer as well as GW2VR_PLAYER_RELEASE. Its shared renderer includes the tests directory. Start in Addon capture, follow labControl.steer into HeadInputFor.tick, and take follow when automatic is set. The sticky and manually initiated calibration branches have different admission rules.
+
+CODE.request[b,c] The add-on sets lockHeading and desk together and enables automatic aim on a walking restart. Walking requires captures, continuous auto-refresh and show, excluding closed, merged and walkPacket states. The separate currentPair predicate checks that the view is open, showing and unpaused with shown strictly greater than mapThrough. These predicates answer different questions.
+
+CODE.route[b,h] In ordinary gameplay the candidate window requires immersive capture, walking with avatar follow, a recent world under 400 ms old, a swap chain and a reason to arm the mouse route. Text input can disqualify it. A sheet can separately claim the window for desktop interaction. Active checks foreground, unswapped buttons and a renewable deadline of 400 ms.
+
+CODE.feedback[b,c,d,e] Steering checks projected output, heading lock, desk mode, continuity, a current pair, avatar state, finite observer yaw, turn memory and live refresh. A blocking menu or paused map takes precedence in steer. For automatic control, progressAge rejects missing or future progress, progress older than 250 ms or scene age above 650 ms. The latest world callback must be younger than 150 ms.
+
+INFER.clocks[c,d,e] When available, displayedAgeMs replaces ageMs. The 250 ms clamp for automatic prediction happens after testing the original age. A 400 ms old scene with progress 100 ms ago can pass this test. A 200 ms old scene with no progress timestamp fails. Neither example guarantees recent world callbacks.
+
+## Recheck at the input consumer
+
+CODE.context[f,g] The game window must still own focus. Swapped buttons, text entry, Escape and captured mouse input can intervene. Mumble sampling requires gameplay, matching process, stable nonzero tick, map ID and usable avatar and camera directions. Each vector must have length within 0.025 of unity and horizontal magnitude above 0.1.
+
+CODE.flags[f,g] Map bit 1, missing focus bit 8 and text bit 32 block the reading in that order. Competitive bit 16, combat bit 64, map type and mount have extra restrictions on the manual calibration path. Applying those same restrictions to automatic tracking would misdiagnose a stopped turn.
+
+CHECK.split[b,c,e,f] Hold projection, Mumble and pose valid. Independently advance world age through 149 and 150 ms, progress through 250 and 251 ms, then scene age through 650 and 651 ms. Record the first reason plus focus. Background can supersede a world reason. A change in visual tracking alone cannot identify which input gate opened.
+
+# CTL-02 | Which head sample survives recenter or tracking loss?
+> player | head pose ticket epoch sequence velocity prediction stale tracking | CTL-01 CTL-04 XR-05 OXR-08
+@a P src/Session.cpp 762-779,905-929,1788-1805,1962-1967
+@b P src/HeadSample.h 10-58,61-99,100-121
+@c P tests/LabHeadInput.h 351-369,519-524,560-608
+@d P tests/HeadSampleTests.cpp 26-45,46-87
+
+## Separate time, identity and coordinate frame
+
+CODE.locate[a] The renderer asks for VIEW relative to LOCAL at the eye prediction time. Eye orientations can differ. The head query requires both tracked bits in view state, successful location, and position and orientation each valid and tracked on the returned space. A failed optional query invalidates input. This function returns without throwing away the eye images itself.
+
+CODE.clocks[a,b] GetTickCount64 supplies the acquisition stamp in milliseconds before the call. The prediction timestamp travels as displayTimeNs. The first clock bounds age on the game thread. Differences in the second supply velocity intervals. Subtracting the two as absolute values has no defined meaning in this code.
+
+CODE.ticket[a,b] A disabled feed returns ticket zero. Changes of enabled state and invalidation clear data and advance the ticket. Publication rechecks the nonzero token under a mutex after calculating the candidate. A locate already running when the session recenters can complete without its result being accepted.
+
+CODE.continuity[b] An enable transition advances the epoch. Clearing an already invalid sample without such a transition need not advance it. Every valid publication increments a separate sequence, even with the same millisecond stamp. Compare epoch for continuity and sequence for new data. A stale ticket and a stale pose are distinct failure cases.
+
+CODE.orientation[b] Squared quaternion norm must differ from one by less than 0.002. The code normalizes, removes anchor yaw and retains roll. It derives yaw and pitch in radians, positive left and up. Horizontal forward magnitude at most 0.0001 rejects a direction too near the pole for a stable heading.
+
+## Rate and age failures have different effects
+
+CODE.velocity[b] Computing a rate requires increasing positive prediction time, acquisition gap under 60 ms, prediction interval from 3 to 45 ms and both pitch magnitudes below 1.35 radians. Yaw wraps across a full turn. Rates over 10 rad/s yaw or 8 rad/s pitch fail the rate check while the orientation may remain valid.
+
+CODE.filter[b] Once a prior rate exists, each axis uses a weighted average of the old rate and new difference quotient. Old weight is 8 ms at a reversal or when speed falls below half, otherwise 22 ms. New weight equals the prediction interval.
+
+CODE.consumer[c] Automatic follow rejects a future stamp and poses older than 85 ms. For a forward game tick after a gap above 125 through 265 ms, fresh tracking can permit resetting the estimator inside the orbit. A longer stall or backward tick disengages. A stopped coupling guard can leave sampling enabled for the pointer.
+
+CHECK.race[a,b,d] Save a ticket, invalidate before publication and attempt to reuse it. Then publish two fresh orientations with the same uptime and advancing prediction times. Expect rejection, then two distinct sequences. Repeat the prediction timestamp on a third publication. A retained velocity across that repeat would contradict the feed tests and the rate predicate.
+
+# CTL-03 | How a clear pixel becomes a free-look drag
+> player | free-look pixel patch orbit acquisition click capture retry | CTL-01 CTL-04 CTL-05 HUD-01 IO-17 OS-08
+@a P tests/LabHeadInput.h 415-424,723-780,781-825,919-928
+@b P src/Addon.cpp 1845-1876,2120-2131
+@c P src/Bridge.cpp 70-84,211-239,240-263,264-296
+@d P src/OrbitSites.h 5-35
+@e P src/DragAxis.h 1510-1540,1828-1859,1860-1901
+@f P tests/LabHeadInput.h 375-394,449-457,458-472,880-883
+
+## Spend permission once
+
+CODE.error[a] At rest, both absolute errors below 0.026 rad yaw and 0.052 rad pitch permit staying aligned. A valid rate growing that error above 0.8 rad/s yaw or 0.65 rad/s pitch in magnitude reduces the corresponding threshold to 0.009 or 0.018 rad. Gripping or preparing a moving grip can bypass alignment.
+
+CODE.guard[a,b,f] A new ungripped start waits for game menus and protected skill taps. The controller requests clear pixels. Addon can obtain them from a same-frame Settings probe on the same window or inspect the back buffer directly. Patch consumes the request, waits 55 ms after a negative result and allows one immediate second steering pass on success. Follow consumes the result at entry.
+
+CODE.resources[c] The comparison requires pending world data, common device and two single-slice, single-mip, single-sample textures at least 480 by 320. Only recognized RGBA8 or BGRA8 variants qualify. Neither dimension may differ by more than a factor of two. Failure to create, stage or map the comparison data can look exactly like an occupied screen.
+
+CODE.pixels[c,d] With an offset destination the test examines 21 sites around center. It compares a 48 by 16 back-buffer tile to the corresponding world patch, reconstructing bilinear samples when scaled and accounting for swapped red and blue. More than three byte levels of difference in any RGB channel marks one pixel. At most four changed pixels qualify.
+
+LIMIT.readback[c,d] Copy regions are stacked before two blocking Map calls. This is a possible game-thread wait even during a failed start. Matching RGB does not prove the area is clickable. An invisible hit target can pass. A post-effect changing unrelated pixels can reject the entire grid.
+
+## Observe the queue and the response separately
+
+CODE.queue[a,e] The initial command requests a five-unit horizontal or vertical displacement. A wake-up carries an epoch. Queued data holds the displacement. Delivery rechecks active window, client bounds, site membership, deadline, buttons and cursor. It reserves a follow-up move before returning a left press displaced 14 client pixels horizontally from the selected center.
+
+CODE.retry[a,d,e] With an owned visible cursor, a missing capture can repeat the endpoint at 45 and 95 ms inside the original 135 ms budget. Neither repeat adds a press. A timed-out visible site can be marked missed. Selection prefers the first clear untried bit and recycles rejected sites when none of the clear ones remain untried.
+
+CODE.feedback[a,f] Once the cursor hides, feedback starts at measured game angles. Subsequent motion uses tagged relative input. Lack of response more than 210 ms after the first send triggers recovery. Misses can increase the retry interval to 2400 ms. Handoffs and recent grips get shorter early retries.
+
+CHECK.isolate[a,c,d,e] Simulate all sites blocked except one with four changed pixels, then change a fifth. Verify selection and absence of a queued press on the second case. Separately keep a qualifying site but leave the cursor visible. A repeat that increments press count or shifts the original deadline would isolate an acquisition defect.
+
+# CTL-04 | Camera prediction and gain learning during a hold
+> player | CameraDrive prediction calibration gain counts damping delay | CTL-02 CTL-03 CTL-07 CTL-08 TIME-01 IO-15
+@a P tests/LabHeadInput.h 256-261,395-401,803-825,849-857
+@b P src/CameraDrive.h 425-446,454-500,501-557,563-594
+@c P src/CameraDrive.h 155-198,230-257,258-318
+@d P src/CameraDrive.h 350-385,390-418
+@e P src/HeadCalibration.h 8-43
+@f P tests/LabHeadInput.h 448-457,880-928
+@g P src/CameraDrive.h 36-62,64-100
+
+## Track what the command is trying to match
+
+CODE.units[a,b] The automatic path starts from measured game yaw and pitch after capture. The fallback 0.15 degrees per count on each axis converts to signed radians per count, negative X and normally negative Y. Stored measured gains can override either axis. Start accepts absolute scales from 0.0001 through 0.009 radians per count and requires fresh tracking.
+
+CODE.duplicate[b] Update rejects a changed tracking epoch, stale pose, changed origin beyond the allowed tolerance, invalid age or broken camera clock. A repeated game tick yields no new move. A new game tick with an unchanged head sequence can still account for camera travel against outstanding commands with zero command limit.
+
+CODE.foreign[a,b] In the opening samples, up to three unexplained movements can be excluded while samples is at most four, provided yaw stays within 22 degrees and pitch within 18. The caller marks this travel as stray. Outside that allowance unexpected motion breaks the drive. Mere rotation after a drag starts is weak calibration evidence.
+
+CODE.horizon[b,g] The filtered path smooths capture delay capped at 160 ms and acquisition age capped at 35 ms. Initial trend lead has an 11 degree bound. With valid rates, interval and learned horizontal timing, the advanced horizon can reach 230 ms. Its yaw bound tops out at 38 degrees, tilt at 13. Desk-rate compensation adds a separate term bounded by 20 degrees.
+
+CODE.target[b] Framing offsets enter after prediction. The pitch target clamps to minus 60 through plus 55 degrees. Nominal step limits use 250 degrees/s yaw and 150 degrees/s pitch. Filtered, sufficiently large, supported yaw errors can use 460 or 570 degrees/s. Reported lastError excludes the lead and pan terms.
+
+## Distinguish feedback from calibration
+
+CODE.models[c] Per-axis estimation tries elapsed-time smoothing and fits response against prior motion and recent command history. The discrete response fit tests delays zero through two. A longer travel fit requires at least 32 contributing observations and sufficient energy. Candidate gains are range checked at 0.02 through 0.50 degrees per count.
+
+MATH.command[b,d] The residual equals error minus 0.9 times the sum of pending and coasting. The step uses 78 percent of that residual, limited by time and remaining angular budget. Below 0.25 degrees of residual the output is zero. A command cannot exceed 48 counts per axis. Seven unconfirmed steps can stop following.
+
+CODE.learn[a,e,f] Answered means over 0.18 degrees on either axis after stray removal. Durable estimates within this controller can come from ten or more clean responding samples or a quiet release. The release requires 200 ms settled, feedback within 125 ms and signed travel of at least 25 degrees yaw or 12 pitch on the corresponding axis. Restarting automatic aim clears settledGain.
+
+CHECK.test[b,d,e,f] Feed identical commands to a mock camera with one-frame delay, then two, then no motion. Inspect recent, pending, responded, delay and failure independently. Repeat one head sequence across two advancing game ticks. A second new move from the duplicate, a settled gain from the unresponsive axis, or indefinite unconfirmed accumulation would be distinct defects.
+
+# CTL-05 | A right press can still be a click after motion
+> player | button press drag tap right left raw cursor jitter menu | CTL-03 CTL-06 CTL-07 CTL-11 HUD-01 IO-11 IO-17
+@a P src/DragAxis.h 1090-1128,1153-1218,1260-1324,1328-1344
+@b P src/DragAxis.h 1545-1583,1603-1677,1681-1706
+@c P src/DragAxis.h 347-368,609-676,2498-2520,2540-2559
+@d P src/DragAxis.h 22-66,1707-1726,2621-2651,2717-2747
+@e P src/DragAxis.h 2412-2445,2456-2476,2780-2795
+@f P tests/RightClickTests.cpp 138-203,208-239,316-327,560-575
+
+## The press is provisional
+
+CODE.order[b,e] The message hook gives the desktop surface and Settings widget a chance before the world path. A sheet can exit early. On applicable right-down, splitMessage tries to reserve the original event. If reservation fails the usual branch leaves a native press. A hand to the side on a desktop surface has separate retention logic.
+
+CODE.lease[a] A renewed grip permit lasts 110 ms. Receiving can tolerate a further 150 ms, while holding requires a current permit and physical right-button state. The window must be isolated from conflicting buttons, modifiers and active Settings input. Shift alone is permitted. A pending pick, a physical left press or an unrelated hidden cursor can defeat acquisition.
+
+CODE.motion[a,d] The grip can collect relative travel for the same window and device up to 50 ms before the message. It accumulates signed X for steering and absolute X plus absolute Y for distance. The admitted branch strips raw right edges and zeros relative displacement before the game consumes the packet. A return stroke can cancel the requested angle while increasing measured travel.
+
+CODE.thresholds[a,b] World travel above three counts can set drag. With a valid hold, motion or 120 ms can confirm steering on world or near text. A true panel requires motion above its 48-count slack. The visible, untagged cursor fallback instead checks maximum displacement from the down point against half slack under its own conditions.
+
+## Classify release separately
+
+CODE.tap[a,b] For short holds within slack, tap returns true before comparing the turn counter. Slack is eight for the world and 48 for panels including nearby text. The initial interval is strictly below 220 ms, extended to 600 ms for a panel away from text. The release still requires isolation and an available delivery path.
+
+CODE.long[a,b] After that shortcut, an intervening turn rejects the tap. A panel away from text allows travel within slack regardless of duration. World holds require at most three counts and less than 1500 ms. Near text uses the same duration cap and panel slack. A reserved right plus left chord can instead return both presses to native handling.
+
+CODE.left[c] A qualifying left press can acquire a 180 ms anchor. Both client axes within three pixels count as close. Raw travel for a world left press uses accumulated signed deltas before declaring a drag. Drag clears the anchor. A close release still matching generation, epoch and mode can retain the click for 100 ms.
+
+CODE.level[d,e] Level turning separately zeroes vertical displacement in eligible relative raw records while a camera button remains down and the cursor is hidden. The message route can center Y on mouse moves. A stationary press inside the small click radius is exempt on that route. Absolute raw movement is excluded from the relative filter.
+
+CHECK.matrix[a,b,f] Compare five counts of wobble on the world at 80 and 300 ms with no intervening turn. Then use 20 counts for three seconds on a solid panel and beside thin text. Expect click, rejection, click, rejection. Inspect paired edges, coordinates, hover order and remaining reservations. A drag flag alone cannot decide these cases.
+
+# CTL-06 | WASD, head look and turning the character
+> player | WASD strafe arrowTurn grip SplitTurn sensitivity movement facing | CTL-04 CTL-05 CTL-07 CTL-08 IO-16 USER-09
+@a P src/Settings.h 56-61
+@b P src/VrMenu.cpp 720-731
+@c P tests/LabHeadInput.h 47-63,230-249,407-413,640-695
+@d P src/SplitTurn.h 13-50,52-131,136-175
+@e P src/DragAxis.h 1207-1259,1305-1323,2717-2727
+@f P tests/LabHeadInput.h 199-228,258-261,707-720,895-904
+@g P tests/StrafeTests.cpp 75-88,489-505,680-696
+@h P tests/LabControl.h 41-53
+
+## Three directions move independently
+
+CODE.binding[a,b,e] The default arrowTurn is false. Look around freely while strafing requires Turn Left and Turn Right on the respective arrow keys and A and D bound to strafe in GW2. The emitter sends arrow down and up messages. The option cannot establish that the game has the expected bindings.
+
+CODE.roles[c,d,f,h] A right grip supplies signed mouse travel for desk rotation. SplitTurn sees body heading and desk direction. Head yaw goes into source-camera control and separate trace measurements. Manual travel detection also observes W, A, S, D, right hold and drag. That observation is independent of which game actions those keys invoke.
+
+MATH.counts[b,c,d,f] The independent turn scale is 0.22 degrees per count times the percentage, clamped by the caller to 25 through 200 percent. Stroke angle reverses X sign. At 100 percent, plus 50 counts asks for minus 11 degrees. During a grip the source-camera sensitivity estimate cannot change that request.
+
+CODE.before[c,e] Motion is drained once and expires after 250 ms. While picking, the stroke expression skips the drain. Before the owned free camera is hidden, cumulative unobserved desk advance clamps to plus or minus 30 degrees. The hand can move the view before the game can accept a turn key.
+
+## Account for the body response
+
+CODE.permission[c,e] Issuing a turn during the grip requires confirmation, the current grip ID, hidden owned orbit, no pending release and neither physical arrow held. A separate finish path can run for less than 1.6 seconds after release if isolated with the free camera still held. Releasing an emitted direction avoids forcing up a physically held arrow.
+
+CODE.response[d] The model starts at 70 ms lag, 120 degrees/s and a 4.8 degree tap. It estimates lag from a clean response and speed after over 110 ms of continuing response. Wrapped desk-minus-body error is corrected for predicted travel already in flight. Beyond 150 degrees the preferred stroke direction can disambiguate the wrap.
+
+CODE.stop[d] Ordinary release requires about 40 ms down and sufficiently little remaining demand. More than 300 ms without response releases and blocks with a 500 ms retry timer. A fresh stroke can shorten this wait. A backward timestamp or gap above 265 ms halts the state. Following includes a post-release interval of lag plus 120 ms.
+
+LIMIT.trace[d,f] Split grip summarizes at least three samples. Free look during right hold requires at least twelve unsteered samples, at least ten degrees of head sweep and over half a metre of lateral or forward displacement. Lateral and forward integrate relative to the initial body heading, excluding individual jumps of two metres or more.
+
+CHECK.compare[b,d,e,g] In a simulated straight strafe with desk initially aligned, vary head yaw alone, then replay the identical right stroke under opposite head sweeps. Check for zero unwanted turn commands in the first case and equal body commands in the second. If arrows are emitted correctly yet movement differs in play, verify the actual game bindings separately.
+
+# CTL-07 | Detecting accidental body turns and sharing left drag
+> player | safety coupling body guard recovery free-look left drag | CTL-01 CTL-04 CTL-05 CTL-06 IO-15
+@a P src/HeadResponse.h 10-85,93-118
+@b P tests/LabHeadInput.h 148-166,318-350,505-562,635-640
+@c P tests/LabHeadInput.h 681-693,826-849,919-928
+@d P src/DragAxis.h 1353-1374,1380-1433,2737-2746,2780-2790
+@e P src/LeftTurn.h 9-27,45-104
+@f P src/Addon.cpp 531-540
+@g P tests/LabHeadInput.h 92-99,448-457
+
+## Decide whether the game is honoring free look
+
+CODE.watch[a,c] A sent yaw command arms observation. The check unwraps body rotation to degrees from consecutive Mumble headings. A gap above 250 ms since the last command ends the watch. Intentional body-following steps restart the baseline. The physical hand total supplied to this frame precedes its new stroke because the observed body sample already exists.
+
+MATH.link[a] For motion to count as linked, camera and body must have the same sign. Same-direction physical hand magnitude is subtracted from each. The remaining absolute camera motion must reach six degrees and body motion eight. A 12 degree camera turn and ten degree body turn qualify with two degrees of matching hand travel but fail with three.
+
+CODE.windows[a] The recent baseline rotates at 125 ms and the quick test permits up to 250 ms. A quick match differing by over four degrees is ambiguous. The slower test resets its baseline when camera and body diverge by over three degrees. A separate proof recognizes at least 15 degrees of camera motion with body and hand changes held within one degree.
+
+CODE.recheck[a,b,c] From Normal, prior independence, ambiguity or a short-window warning while mounted earns a 200 ms quiet period and a move to Verifying. A qualifying new proof can restore Normal. Another warning while verifying, or a first warning without those mitigating conditions, stops the controller. During quiet the controller discards accumulated mouse intent.
+
+## What can recover control
+
+CODE.proof[b,f,g] While stopped, a native physical left free look can provide evidence without a synthetic test. It requires at least three advancing ticks and at least 15 degrees of camera change. Gaps over 100 ms, changed map, backward tick or body drift over one degree reset that evidence. This moves to Verifying. Recenter separately reinitializes automatic aim when selected.
+
+CODE.left[b,d,g] Sharing a real left drag requires level mode, an armed controller, an eligible native hidden drag and the same map. The left gesture has its own ID. Horizontal counts expire after 88 ms and an approved correction has an 85 ms lease. The raw consumer verifies that the permission and current gesture still match.
+
+CODE.gain[e] With no learned X gain and an aligned head, LeftTurn can accumulate a baseline motion sample. A measured ratio requires at least 48 net counts, at least 75 percent of total travel and a sane negative gain. Otherwise it can use the supplied fallback. The correction adds real X to modeled pending travel to avoid attributing the whole response to the headset.
+
+LIMIT.pause[b,e] A motion estimate already established can continue updating desk intent while tracking is stale. Synthetic correction is interrupted. Coupling blocks sharing for that gesture. A readable pose or moving desk is therefore insufficient evidence of resumed automatic control.
+
+CHECK.provoke[a,b,c,e] Feed the guard first an independent sweep, then a linked burst, then another linked burst before new independent proof. Check state, suppression interval, motion drain and release. Repeat with identical body motion during intentional following. A false alarm confined to that repeat points to the hand or baseline accounting.
+
+# CTL-08 | Fixed and Orbit share heading but move different origins
+> player | Fixed Orbit desk yaw seat observer heading optics framing | CTL-04 CTL-06 CTL-09 CTL-10 CTL-14 EYE-02 NAT-06 USER-15
+@a P src/Addon.cpp 485-494,1882-1897,2204-2229
+@b P src/DeskTurn.h 8-53
+@c P src/Bridge.cpp 298-322
+@d P tests/LabEyes.h 735-751,1252-1306,1438-1446,1532-1542
+@e P tests/WalkAnchor.h 40-48,173-198,211-227,469-523
+@f P tests/WalkAnchor.h 267-301,331-345,375-394,445-460
+@g P src/StereoFraming.h 32-63,69-103,113-146
+@h P tests/LabHeadInput.h 425-432,723-735,843-852
+@i P tests/WalkAnchorTests.cpp 847-879,1178-1195,1531-1551
+@j P src/Session.cpp 1235-1245
+
+## Establish the seat before adding head motion
+
+CODE.select[a,d] Selecting Orbit writes cameraOrigin 2, Fixed writes 0. Entering Depth takes a separate branch. At pair preparation the renderer asks whether character follow is available, chooses a desk heading and samples the observer. A pending start or interrupted world affects heading independently of the selected origin.
+
+CODE.heading[a,b,h] DeskTurn.mode returns Disabled when the driving conditions fail. A captured grip, shared left drag or tracked hold without native turning selects FreeLook. Otherwise Relative follows changes in game yaw. A settling camera can continue holding heading after active head motion stops. Suspend forgets the previous sample, while reset also forgets desk yaw.
+
+MATH.turn[b,c] Horizontal game front becomes minus atan2 of X and Z, provided horizontal length exceeds 0.05 and is at most 1.025. Confirmed desk rotation is accumulated before sampling. Relative adds actual minus previous yaw modulo a turn. A FreeLook preview can offset the returned angle without committing it to stored yaw.
+
+CODE.order[c] Bridge.publish records tracking under poseLock before trying to take its shared packet lock. A skipped texture publish can coexist with a newer tracked desk direction. Missing world data removes the current front from present. A missing front returns an unset angle even if a suspended desk still remembers yaw.
+
+CODE.feet[d,e] WalkAvatar rejects absent Mumble or camera, a map picture and feet over 42 m from the game camera. WalkFollow can use newer feet for a captured scene in the same generation. The permitted displacement grows as 0.5 m plus 0.04 m per millisecond, capped at 8 m. A stale or unreasonable update can leave the captured avatar in use.
+
+## Explain translation and camera bias
+
+CODE.fixed[d,e,f] Fixed begins with a provisional seat 2.8 m back and 1.9 m high in the desk frame. SeatFit attempts to replace it using the zoom sample and optics. Its return value is ignored at this call. A separate obstruction check can shorten the result. The eye transform rotates into the source frame and applies local translation.
+
+CODE.orbit[d,e,f,j] Orbit starts from the game position or an accepted recent camera position. It uses a matching arm or reconstructs one from the captured camera. The two eye orientations determine a combined horizontal direction and pitch. Reach must exceed 0.05 m. Combined horizontal magnitude at most 0.10 rejects the pivot, and below 0.50 the result blends back toward the prior position.
+
+CODE.framing[d,f,g,h] The framing estimator uses the Fixed seat, game lens and stereo field. Available angular budget is half the game vertical field minus 25 degrees clamped to zero through ten. A sweep can reserve extra yaw up to eight degrees subject to a trailing-edge coverage test. This changes source aim. It does not redefine the requested head orientation.
+
+CHECK.different[d,f,i] With feet, zoom, obstruction and desk fixed, rotate only the headset. Compare the observer position before individual eye translation. Fixed should remain anchored. A valid long Orbit should trace an arc. Repeat near the pole and with a zero arm before treating a rejected pivot as a tracking failure.
+
+# CTL-09 | Wheel evidence, fitted range and wall clearance
+> player | Fixed zoom wheel collision reach boom seat smoothing | CTL-08 CTL-10 LIFE-01 IO-15 USER-15
+@a P src/DragAxis.h 2430-2437,2683-2691
+@b P src/Addon.cpp 1415-1441
+@c P tests/LabControl.h 175-210,755-762
+@d P src/WheelZoom.h 10-24,30-68,73-93
+@e P tests/WalkAnchor.h 352-417,418-460
+@f P tests/LabEyes.h 1258-1306
+@g P tests/BoomProbe.h 48-80,82-106
+@h P tests/BoomClearance.h 11-31,144-162,191-241,245-265
+@i P tests/WalkAnchorTests.cpp 254-298,311-349,695-742
+@j P src/Settings.h 49-61
+@k P src/VrMenu.cpp 540-552
+@l P src/Settings.cpp 35-37,56-60,201-204
+
+## Treat the wheel as evidence of intent
+
+CODE.event[a,b,c] Eligible vertical wheel messages and foreground raw wheel records set a timestamp. Addon exchanges the value once and calls updateZoom for origin zero. The controller consumes its orbit sample separately. There is no multiplication by wheel delta here. Multiple notches before the exchange can count as one scroll frame.
+
+MATH.arm[c,d] Let flat be the horizontal length of the unit game front. Project camera minus avatar onto the negative horizontal front and divide by flat squared to recover arm reach. Rise equals vertical separation plus reach times front Y. Reject flat at most 0.05, reach below minus 0.25 m or combined reach, rise and side length above 42 m.
+
+CODE.context[b,c] Eligibility requires projected nonsheet input without ImGui mouse or text capture, active window, walking, current pair, valid world and game input. A focus-pending wheel can survive up to 150 ms for reentry. A changed world resets zoom. A mount change pauses it. Losing geometry or disabling Fixed clears the published target.
+
+CODE.gesture[d] The first valid orbit seeds the target. Later changes require a wheel at most 200 ms old when admitted. The gesture expires after 700 ms overall, 225 ms before movement or 145 ms since movement. Gaps above 250 ms pause sampling. A pause cancels the gesture and retains the target.
+
+CODE.direction[d] The difference from target must reach the larger of 0.025 m and 0.3 percent of target reach. Before movement, the first qualifying direction is saved for confirmation. A second agreeing sample can change the target. A brief camera collision alone can leave it unchanged.
+
+## Follow the target all the way to the eyes
+
+MATH.smoothing[d,f] Per-pair smoothing uses a fraction of one minus exp of negative elapsed milliseconds divided by 42. Reach, rise and side converge separately. Duplicate times spend no further step. A backward timestamp or gap above 250 ms snaps to target.
+
+CODE.range[e,j,k,l] Match GW2 zoom controls the fullZoom blend. Legacy wheelZoom remains in the stored fields for rollback. Origin one normalizes to Fixed with wheel control. The compact fit reserves 0.20 m, limits requested setback to 18 m and floors base setback at 0.85 m. The full-range blend fades in between three and five metres of reach. Continuous option changes move the blend parameter over 400 ms.
+
+CODE.obstacle[f,g,h] The Fixed boom probe requests a 65 by 65 depth image for a changed path or eligible new scene after 72 ms, subject to an outstanding request. It polls without flushing, then attempts a nonwaiting read for matching data within 240 ms. The field rejects age above 340 ms. Five qualifying hits can set range using the fifth closest minus 0.70 m, floored at 1.8 m.
+
+CODE.release[g,h] Contact filtering precedes the final limit. A tighter accepted limit holds against expansion for 380 ms. With no sample for over 900 ms the limit can reopen. Extension advances at 0.0027 m per millisecond with elapsed step capped at 50 ms. Probe failure can return without shortening.
+
+CHECK.split[b,d,f,i] Compare the logged game reach, wheel target, fitted back and fitted height. Test an isolated clipped sample, sustained wheel movement, duplicate pair time and return from a map. Changed native reach with steady target, changed target with easing and a fitted seat shortened by contact are three different outcomes.
+
+# CTL-10 | From eye midpoint to a depth-corrected game pixel
+> player | PointerRig ray depth patch projection avatar registration | CTL-08 CTL-11 CTL-13 SRC-05 NAT-05
+@a P src/Addon.cpp 313-352,1792-1820,1829-1844,2447-2474
+@b P src/PointerRig.h 10-64,94-112
+@c P src/PointerProjection.h 8-47,108-149,157-194,200-215
+@d P src/PointerAim.h 105-144,149-189,205-243,270-315
+@e P src/PointerDepth.h 13-49,50-98,101-167,172-245
+@f P src/PointerPatch.h 30-52,68-88
+@g P src/PointerField.h 9-15
+@h P src/Session.cpp 951-976,1233-1275
+
+## Construct one common ray
+
+CODE.rig[b,h] PointerRig starts from a tracked pose, ordinary left and right eyes, desk heading, seat and feet. The arm is seat minus avatar. Origin adds the rotated eye midpoint with OpenXR Z reversed. Keeping arm and origin separate allows room-scale translation without interpreting that movement as a new zoom setting.
+
+CODE.identity[a,b] The game-side reader checks a valid current pose and a rig no older than 120 ms with matching bridge generation, tracking epoch and Orbit flag. It also needs an active registered window, pending depth, locked desk, current walking pair and no turn. A projected frame can therefore have no registered game pixel.
+
+CODE.lens[b,c,d] The common frustum takes the tighter angular bound of each eye on each side. Each magnitude must be strictly between 0.20 and 1.52 radians. It subtracts 0.025 radians before taking tangents. The desk lens caps horizontal tangent at 88 percent of the smaller common side. A fresh mapping starts at inverse range 1/20 per metre.
+
+CODE.direction[c,d,h] A valid UI placement supplies a curved surface point for direction even before deciding whether that pixel is interactive. Otherwise the ray uses the desk lens. Edge compression starts at a normalized side ratio of 0.97 with the panel and 0.75 without. The projection then seeks a usable desktop contact within the finite game frustum.
+
+## A patch belongs to the draw that produced it
+
+CODE.prefetch[a,e,f] At WORLD_FINISHED the add-on obtains feet, records world resources and can prefetch a patch for the previous hand. Three staging slots accept single-sample R32_FLOAT depth. Each can hold up to 512 by 800 values. Matching device, registration ticket and a new pixel still inside the copied box allow retargeting without another copy.
+
+CODE.collect[e] Collection sorts reads newest first, discards old serials and ages above 90 ms and maps without waiting. Unavailable draw registration can defer a young read under 60 ms with fewer than two serials elapsed. A later accepted result can use corrected draw-camera data or count a registration fallback.
+
+MATH.depth[d,e,f] A normalized value strictly between zero and 0.998 with physical depth above 0.08 m yields its reciprocal in inverse metres. Other in-range values can yield zero. Invalid or missing samples yield minus one. Measurement limits the inverse step to 0.024 per metre before a further projected shift limit of 0.03 in normalized screen space.
+
+CODE.continuity[a,d,e,g] Retention checks epoch, mode, lens change below two percent, feet within 2.5 m and additional pose and time tests. Using an observation tightens feet displacement to 0.6 m and checks hand proximity. The final contact must quantize to the chosen pixel. Hidden follow can retain estimates without renewing input authority.
+
+CHECK.boundary[b,d,e] Hold generation steady, move the hand outside the prefetched rectangle, then change only the tracking epoch. The first change should provoke a different copy or fallback. The second must invalidate the old rig. Distinguish both from a valid ray with no recent measured depth by logging serial, registration state and contact separately.
+
+# CTL-11 | Logical hand, submitted ring and game hover
+> player | pointer speed hand hover GetCursorPos PresentedPick click deadline | CTL-05 CTL-10 CTL-12 CTL-13 HUD-01 IO-13 IO-17
+@a P src/PointerHand.h 107-142,238-305
+@b P src/PointerPace.h 13-43
+@c P src/Addon.cpp 1340-1346,1787-1819
+@d P src/DragAxis.h 382-414,448-486,683-727,772-809
+@e P src/DragAxis.h 913-958,977-1078,1545-1583,1905-1966
+@f P src/PointerPresentation.h 9-57,79-95,100-135
+@g P src/Session.cpp 965-976,1255-1275,2073-2087
+@h P src/HeadView.h 259-280
+@i P tests/LabEyes.h 732-734,2136-2156
+@j P tests/PresentedPick.inl 75-105,110-151
+
+## Identify which position is being observed
+
+CODE.hand[a,d] The logical hand can survive a hidden camera cursor or a physical cursor restore. PointerHand.message writes screen coordinates for wheel messages and client-relative coordinates for ordinary mouse messages. Movement clamps to the client rectangle and records the excess as spill. A stale game restore can be acknowledged without repositioning the OS pointer.
+
+MATH.speed[a,b,c] Relative motion uses the selected percentage divided by 100 times a curve from one to 2.4. The curve spans 0.35 through 3.2 counts/ms, with different attack and decay times and fractional rounding carry. At 125 percent the nominal low and high multipliers are 1.25 and 3. A gap above 120 ms resets the estimate.
+
+CODE.live[a,d,g] The rendering side can replace the grid hand with a newer logical position of matching generation. When free movement is allowed, a recent OS displacement under 30 percent of client width can adjust the estimate. The output remains between the first and last pixel centers. This late update does not itself deliver a game message.
+
+## Prefer the point both eyes agreed on
+
+CODE.publish[f,g,h,i] PointerPresentation expects eye zero followed by eye one with identical nonempty pick data. Time, sequence, generation, tracking epoch, hand travel, mode, hand pixel, dimensions, source camera and local contact must agree. Panel contacts and nonpositive depth are ineligible. After xrEndFrame, the renderer publishes a pick only for the projected geometry path with two agreeing observations.
+
+CODE.route[d,f] submitPointer grants a 90 ms field. A free mouse move inside the active client first tests panel ownership. A matching panel click can pin the route. Missing current HUD data returns FromOverlay. In mapHover only Panel immediately preserves the hand pixel. Other routes attempt world resolution.
+
+CODE.reproject[f] The submitted ring remains eligible through 100 ms only with exact hand pixel, dimensions, motion and matching input identity. Its saved point transforms into the current input camera, requiring forward depth above 0.1 and on-screen projection. A changed hand can use the current ray instead. An expired rig disables both registered choices.
+
+CODE.poll[e] The GetCursorPos route starts from the real return value and limits intervention to the game executable. A matching action target takes precedence, then a sampled right click, then eligible free relative-hand logic. A free poll can reuse the last hover if travel still agrees. Game cursor polling need not equal raw OS position.
+
+CODE.delay[e] For a recent pick frame, eligible left clicks can wait for camera release plus 62 ms or the cast catch-up deadline. Reserved right taps have their own release-plus-62 ms check. A queued hover can be refined before delivery. Foreground loss changes whether the pending click is still owed.
+
+CHECK.replay[e,f,j] Use the sloped-ground fixture with unchanged pointer and a rotating source. Change travel by one, then restore travel and age the ring to 101 ms, keeping the rig fresh. Expect a ray in both cases. Next expire the rig. Returning the old projected pixel would confuse the three leases.
+
+# CTL-12 | Ground skills have several independent timing controls
+> player | targeting skill cast lead settle key ring ground drop | CTL-03 CTL-10 CTL-11 CTL-13 HUD-01 USER-09 IO-16
+@a P src/Addon.cpp 352-364,1342-1346,1394-1395,1415-1417
+@b P src/PointerAction.h 30-59,70-129
+@c P src/DragAxis.h 280-301,902-912,1971-2035,2040-2079
+@d P src/DragAxis.h 2081-2129,2335-2359,2430-2452
+@e P src/AimLead.h 10-30,78-160,183-187,232-250
+@f P src/AimLead.h 253-318
+@g P src/CastSettle.h 10-35,44-60
+@h P src/GroundDrop.h 17-81
+@i P src/PointerPresentation.h 60-94
+@j P src/Settings.h 109-115
+@k P src/VrMenu.cpp 731-739
+@l P src/LiveSwitch.h 25-35,110-120
+
+## Predict the source camera
+
+CODE.eligible[a,b,c] An action edge needs gameplay, world-pointer permission, active foreground, compatible mouse state and a current input field. Repeat keydowns are excluded. Eligibility covers digits, letters except WASD, specified numpad and OEM ranges and F1 through F12. These are key classes. The code has no skill identity from GW2 here.
+
+CODE.choice[a,e,j,k,l] Ground skill aim selects automatic, one frame, two frames or off. The player uses AimLead.share with the learned value. Automatic starts at half a frame with the switch enabled. The learned median keeps nine bounded shares from zero through two and adds two half-frame samples until five observations exist.
+
+CODE.motion[e] Frame duration uses a middle order statistic over up to eight intersample gaps. An identity change, nonincreasing time or gap above 250 ms resets the estimate. Prediction requires a camera interval at most 180 ms, turn at most 12 degrees, displacement at most 3 m and detectable motion. Applied advance caps rotation at six degrees and translation at 1.5 m.
+
+LIMIT.estimator[a,e,f] Repeated camera states can age the lead down to zero. Learning compares the cast camera to subsequent camera steps and estimates a fractional interval. The result is an estimate of camera drift. It cannot measure where the server placed a skill or whether a client action succeeded.
+
+CODE.drop[a,c,h,i,l] With the feet adjustment enabled, sampled depth can support lowering a world aim. GroundDrop searches downward in 0.03 m steps up to 6 m for a consistent surface. Lowering requires matching generation, lateral mismatch below 0.7 m and downward displacement above 0.12 through 7 m. Occlusion can instead yield a hidden estimate without applying a drop.
+
+## Separate delivery delay from the hold after it
+
+CODE.settle[c,d,g,j,l] Settle is off by default. Its wait branch requires owned orbit, a ground keydown, no existing reservation and a pick frame within 250 ms. The code returns camera-up, retains the key and requests a finish when cameraRests or 100 ms elapsed. The ten-message queue and 140 ms limit bound how additional events wait. Mouse input or crowding can hurry delivery.
+
+CODE.delivery[b,c,d,g] Finish can reproject the saved point and refresh the hover before queued events resume. The ordinary action target lasts 40 ms and a delivered target can retire sooner at a frame boundary. A separate CastPoint can hold a projected hover for up to one second. A panel can clear it after 450 ms.
+
+CODE.ring[b,c,d,j,k] The optional ring guard arms for three seconds, additionally excluding Q, E, F and V. Escape, another nonrepeat press of the same key or left placement shortens remaining time to at most 150 ms. The separate tap wait can delay a new camera press for 250 ms and learns repeated long holds per key.
+
+CHECK.distinguish[a,c,d,e,g] Compare the same mock stationary aim with settle disabled and enabled, then vary lead while turning. Record hover coordinates, elapsed time to forwarded key, camera-up order and ring release. A changing target pixel and a delayed key are independent effects. Repeat with W and F to distinguish eligibility from ring exclusion.
+
+# CTL-13 | What the gold beam and contact ring actually encode
+> player | pointer beam gold ray uncertainty shader contact depth | CTL-10 CTL-11 CTL-12 HUD-01 DEP-06 EYE-03 FX-08
+@a P src/HudDraw.h 47-80
+@b P src/Session.cpp 951-976,1233-1275
+@c P tests/LabEyes.h 2136-2156
+@d P src/HeadView.h 249-280
+@e P tests/LitStereo.h 6460-6510,6511-6532
+@f P src/GoldPointer.h 6-16
+@g P src/GoldRay.hlsli 5-65,66-101,102-146
+@h P src/GoldRay.hlsli 154-213
+@i P src/HudPlacement.h 108-140
+@j P src/PointerPress.h 38-95,105-169
+@k P src/PointerProjection.h 157-194
+
+## Select the surface before drawing
+
+CODE.surface[a,b] The overlay control test rejects display-only output, missing mapping or missing grid. An explicit Panel route uses the sheet when it has width. World bypasses the panel. FromOverlay consults current HUD coverage. An accepted control replaces cursor UV with the original hand grid. Otherwise the renderer attempts a fresh spatial contact.
+
+CODE.gate[c,d] Both drawing paths suppress a delayed pair's pointer. The ordinary path checks observer, mapped sample, lighting, mode and capture age within 150 ms against pairTime. HeadView checks the analogous pair state against now. A panel route without a control cannot silently fall through to the world beam.
+
+CODE.transform[a,e,i] World drawing validates a Texture2D R32_FLOAT depth view at mip zero, a positive far plane above 0.08 and the source-to-anchor transform. A control uses its own eye transform, a sentinel UV X of minus two, unit contact and disabled pulse. The emitter can move around the neutral coordinates 0, 0.34, 0.76 according to panel placement and hand position.
+
+## Resolve the visual contact
+
+CODE.layout[e,f,g] GoldPointerParams is 208 bytes. The draw binds the constants to vertex and pixel slot one and depth to the vertex stage. It submits 18 triangle-list vertices, or 42 when the edge pulse is active, without a depth-stencil target. Contact depth participates in projection. This draw does not depth-test the beam against the scene.
+
+CODE.depth[g,k] For the ordinary shader branch, a registered ray with nonzero held depth keeps its contact. An unregistered held contact can accept measured depth when at least three axial neighbors agree. Measurement requires positive depth below 0.998 and over 0.08 m. A negative contact can represent a direction with no finite surface. Zero indicates no contact.
+
+CODE.uncertain[g,h] UI or accepted depth has zero uncertainty. For measured depth versus a positive held estimate, uncertainty increases smoothly across relative disagreement of 0.018 to 0.065. Other unsupported cases can reach one. The shader feeds this into the shaded emitter. The contact ring has separate stroke and center shading. Neither supplies a numeric accuracy guarantee.
+
+MATH.size[e,g,h] Vertical focal length in pixels is target height divided by the vertical tangent span. The emitter radius clamps 0.053 times this length to 16 through 86 pixels. The ring radius separately clamps 0.0058 times it to 3.15 through 12. A change in resolution can affect one clamp before the other.
+
+CHECK.compare[c,d,g,j] Keep the hand stationary while changing head orientation at an interface boundary. Inspect paired route, hand travel, contact and reconstructed direction. PointerPress distinguishes displacement above 3.01 pixels, surface switches and direction changes above two degrees. Then vary held depth with an unchanged hand. A projected ring shift alone cannot establish a lost physical click.
+
+# CTL-14 | Updating a turn after the worker has drawn the world
+> player | PairTurn PanWindow lateOrbit presentPan CameraTrack mousePan turnArc | CTL-04 CTL-08 CTL-09 CTL-11 XR-11 BUS-10 EYE-11
+@a P src/Bridge.cpp 298-322
+@b P src/CameraTrack.h 16-58,85-114,207-244,245-268
+@c P tests/LabEyes.h 1385-1395,1406-1423,1453-1466
+@d P src/WorldThread.h 367-373,790-803,849-856,874-880
+@e P src/Session.cpp 892-925,929-940,951-964,986-994
+@f P src/HeadView.h 163-200
+@g P tests/WalkAnchor.h 230-262,308-343
+@h P tests/WalkAnchorTests.cpp 1002-1031,1036-1077,1078-1093,1094-1132
+
+## A newer turn can still belong to an older pair
+
+CODE.clock[a,b] Bridge records the latest desk and display.pan before the texture queue lock. CameraTrack joins a prior sample only for a matching generation, positive elapsed time up to 100 ms with mouse pan or 65 ms otherwise, finite headings differing by less than 0.55 rad modulo a turn and spatial continuity. The adjacent record retains the turn clock. A cut starts another clock.
+
+CODE.pivot[b] Ordinarily camera separation must stay below 6 m. With valid old and new arms and established feet, feet displacement must stay below 6 m and either the cameras remain close or the vector of reach, rise and side changes by less than 0.5 m. This admits a fast arc around a stable pivot while rejecting many teleports.
+
+CODE.prepare[c,d] The world worker sets displays false. A usable pan window needs active aligned seat following without delay, a positive safe arc, Fixed or valid Orbit, tracking with feet and an exact source-tick and desk match to the chosen seat. A boom contact can reduce that arc. The seat sent with the pair retains the window.
+
+MATH.advance[b,c,d] Before drawing, frameTurn can spend at most 32 ms of the forecast and never advance segment age beyond 100 ms. Clamp the angular increment to the smaller of 0.07853982 rad and half the safe arc. A restricted arc also needs each eye position within 0.40 of the origin in seat units. Accepted contact motion subtracts its magnitude from the remaining arc.
+
+## Refresh the pose without rewinding a correction
+
+CODE.meet[b] Pan windows need the same positive clock and ordered samples. Through 80 ms separation either endpoint can supply steering, defined by a positive drag timestamp at most 100 ms before its sample. Above 80 through 160 ms both must still be dragging, the first steering and the later drag newer than the first sample and at most 80 ms before the later sample.
+
+CODE.latch[b,e] PairTurn can hold the last admitted desk after the newest candidate ages out. Across a changed request the held value survives only with forward request time, advancing picture sample and a match to its reference. Mode or generation mismatch, delay, invalid tracking or regressing samples can clear the latch. The adjusted heading feeds the displayed pointing rig.
+
+MATH.room[f,g] Late orbit requires each eye displacement below 0.28 m in the scaled room frame. Pivot motion through 2 m is preserved and larger motion eases toward 2.7 m. A further desk adjustment uses remaining translation under 2.94 m for orbit or 1.44 m otherwise. Its limit in radians is min(0.06981317, remaining arc, min(1, room) / (max(0.01, radius) + 0.15)).
+
+CODE.commit[f,g] The first 70 percent of the allowed turn is linear. Larger turns approach the limit smoothly. Commit the rotated observer, desk and both eye transforms only if all steps succeed. Rotating around the avatar changes the seat as well as the forward vector. A stationary physical headset can still require a translated warp.
+
+CHECK.expiry[b,h] With picture time 3000 ms admit 0.04 rad at 3076. Offer 0.08 at 3087 and 3099 without renewed dragging. Expect the original correction. Then change clocks and require rejection. In the sustained-drag case, vary just the later drag timestamp to separate a genuine renewal from a replay.

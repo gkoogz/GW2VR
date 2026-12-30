@@ -1,0 +1,33 @@
+diagram|sequence|origin|target|edge|join|label|condition|proof|interface
+PATH|1|game|driver|issue|draw|Submit ordinary geometry|The game selects work before an add-on can observe it. Missing geometry is not an omitted eye draw yet.|NAT-02/parallel NAT-07/stages|IF-002
+PATH|2|driver|gpu|schedule|queue|Execute graphics commands|The diagram has no implied one-to-one mapping from an API call to a GPU submission or a scheduling unit.|OS-01/stack OS-01/queues|IF-016
+PATH|3|game|tap|observe|phase|Observe pass boundaries|Camera, opaque depth, color and final UI inputs may correspond to different points in a game frame.|SRC-01/scope SRC-03/separation|IF-004
+PATH|4|tap|tap|copy|generation|Freeze inputs for this packet|Constants and mutable resources require a defined copy point. Do not use a later binding as evidence of the original draw.|CAP-07/vertex CAP-07/order|IF-020
+PATH|5|tap|gpu|issue|ticket|Submit copies and completion marker|GPU access can continue while the game thread returns to other work.|BUS-02/query OS-05/issue|IF-017
+PATH|6|game|display|issue|present|Deliver ordinary desktop presentation|The desktop and the runtime have independent presentation semantics. A present can occur with no new headset work.|SRC-10/post OS-10/ignore|IF-001
+PATH|7|gpu|transfer|proof|ticket|Observe readiness before consumption|A CPU wake is a hint. Require the correct packet and completion proof before reading retained work.|BUS-02/signal BUS-02/poll OS-13/reuse|IF-017
+PATH|8|transfer|world|publish|scene|Offer a coherent scene|A new packet can replace a waiting one. A generation gap alone does not count displayed updates.|BUS-08/queue BUS-08/adopt|IF-019
+PATH|9|head|world|request|pose|Offer a view request separately|Pose and scene can advance at different rates. This is a dependency, not a blocking call from the game thread.|BUS-09/pose BUS-09/inbox|IF-032
+PATH|10|world|gpu|issue|pair|Render the two world views|Pair surfaces belong to the producer until the completion protocol allows use. Each eye carries view-specific state.|BUS-09/surfaces BUS-09/proof|IF-026
+PATH|11|gpu|head|proof|pair|Select a finished pair|Ready, chosen and first-used are distinct. The previous usable pair can survive another output interval.|BUS-10/take BUS-10/show|IF-026
+PATH|12|head|runtime|publish|layer|End frame with released eye regions|A submitted projection layer carries two views. Count selected scenes and successful layer submissions independently.|OXR-10/wait OXR-11/path|IF-035
+PATH|13|runtime|headset|external|delivery|Compositor, optional transport and panel|This last edge is external to the application's texture and call receipts. The simulator leaves it unmeasured.|OXR-11/proof TIME-01/display|IF-035
+CLOCK|1|runtime|head|wake|frame|Finish waiting for the next frame|Read prediction, reported period and render request together. Elapsed wait can include pacing.|OXR-06/wait OXR-07/epoch|IF-031
+CLOCK|2|head|runtime|issue|frame|Begin the waited frame|The worker does not own another XR frame loop. Running and visible have distinct semantics.|OXR-06/order OXR-05/states|IF-031
+CLOCK|3|world|head|publish|pair|Lease the newest usable views|Only completed work is eligible. A selected pair can have an older scene or pose than the next request.|BUS-10/states BUS-10/take|IF-026
+CLOCK|4|runtime|head|observe|space|Locate views at the requested time|Check both components, count, recenter state and asymmetry before interpreting the projection.|OXR-08/flags OXR-09/angles|IF-033
+CLOCK|5|head|world|request|pose|Update the independent world request|Do not delay the current display for a newly requested render. It may become useful later.|BUS-09/pose BUS-09/inbox|IF-032
+CLOCK|6|head|runtime|acquire|swap|Acquire and wait for a writable image|A nonnegative timeout is still a pending image. Bound failure must not submit a partially written eye.|OXR-10/wait OXR-10/timeout|IF-034
+CLOCK|7|head|gpu|issue|output|Use the selected pair to write current views|The dependent reader owns a lease. Late final processing does not manufacture a second source frame.|BUS-10/open BUS-10/sample|IF-026
+CLOCK|8|head|runtime|release|swap|Release submitted eye images|Runtime ownership of a swapchain image is different from producer ownership of the reusable world pair.|OXR-10/images OXR-10/take|IF-034
+CLOCK|9|head|runtime|publish|layer|Submit the requested layer description|An interval with shouldRender false can end with zero layers. No application-side counter proves physical scan-out.|OXR-06/skip OXR-11/layer|IF-035
+CLOCK|10|gpu|world|retire|pair|Permit reuse after last sampling|This dependency need not finish during the same interval. The runtime may still hold a different resource.|BUS-10/marker BUS-10/poll|IF-026
+CLOCK|11|runtime|headset|external|delivery|Compose according to runtime policy|Show a separate missing-data mark for transport or panel observations that were never obtained.|OXR-11/proof OXR-11/reuse|IF-035
+FEEDBACK|1|runtime|head|observe|pose|Locate the viewer in LOCAL|Head direction and fixation are distinct. The game camera can remain still even when views are valid.|OXR-08/head OXR-14/current|IF-032
+FEEDBACK|2|head|control|publish|ticket|Validate and offer a steering sample|Track sample age, continuity, eligibility and ownership independently of scene rate.|CTL-02/ticket CTL-02/consumer|IF-032
+FEEDBACK|3|control|game|request|gesture|Request a game-camera response|Physical click state and focus determine which actions are eligible. A request cannot affect an already emitted draw.|CTL-03/guard CTL-03/feedback|IF-013
+FEEDBACK|4|game|tap|observe|camera|Read back the effective camera|Compare new pose and registered view against the accepted request. Zoom and collision can alter the observer.|SRC-08/ticket NAT-07/gate|IF-006
+FEEDBACK|5|game|driver|issue|draw|Submit a changed visible set|If the object is absent before replay, changing a shader or lens mask cannot create its current animation.|NAT-07/stages NAT-07/history|IF-007
+FEEDBACK|6|tap|world|publish|generation|Associate data with the captured view|Beware a live camera combined with geometry frozen on an earlier frame. Record map, scene and pose independently.|SRC-08/worker BUS-08/adopt|IF-006
+FEEDBACK|7|world|head|publish|pair|Display a new pair or keep an older one|Track view direction at production separately from display. Gaps can be exposed by a correct late pose.|BUS-09/proof BUS-10/take|IF-026
+FEEDBACK|8|head|runtime|publish|layer|Return the view for composition|The local feedback loop ends at the runtime API. Correlate real user reports with delivered images separately.|OXR-11/layer OXR-11/proof|IF-035

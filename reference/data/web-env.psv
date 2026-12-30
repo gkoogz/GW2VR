@@ -1,0 +1,15 @@
+id|title|url|publisher|accessed|excerpt
+env.amd|Radeon metrics, units and polling interval|https://www.amd.com/en/resources/support-articles/faqs/DH3-038.html|AMD|2026-12-30|Sampling intervals (polling rate) can be adjusted from 0.25 to 5 seconds.
+env.nvidia|GPU clock event reasons and counters|https://docs.nvidia.com/deploy/nvidia-smi/index.html|NVIDIA|2026-12-30|SW Power Scaling algorithm is reducing the clocks below requested clocks
+env.local|Local and nonlocal GPU memory segments|https://learn.microsoft.com/en-us/windows/win32/api/dxgi1_4/ne-dxgi1_4-dxgi_memory_segment_group|Microsoft|2026-12-30|represents the fastest available memory to the GPU.
+env.cpu|CPU set core sharing and efficiency classes|https://learn.microsoft.com/en-us/windows/win32/api/winnt/ns-winnt-system_cpu_set_information|Microsoft|2026-12-30|different hardware threads on a single core that supports simultaneous multi-threading.
+env.ram|System commit and available physical pages|https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-performance_information|Microsoft|2026-12-30|The number of pages currently committed by the system.
+env.proc|Process working set and private commitment|https://learn.microsoft.com/en-us/windows/win32/api/psapi/ns-psapi-process_memory_counters_ex|Microsoft|2026-12-30|The current working set size, in bytes.
+env.thread|Windows thread priority and process priority class|https://learn.microsoft.com/en-us/windows/win32/api/processthreadsapi/nf-processthreadsapi-setthreadpriority|Microsoft|2026-12-30|Sets the priority value for the specified thread.
+env.wireless|Steam Frame Wireless Adapter and Multi-Link operation|https://help.steampowered.com/en/faqs/view/5409-A07D-2566-290C|Valve|2026-12-30|Multi-Link can use multiple connections at the same time and automatically balance traffic between them
+env.stream|Steam Remote Play host encoding and client decoding|https://help.steampowered.com/en/faqs/view/0689-74B8-92AC-10F2|Valve|2026-12-30|You can check to see what encoder and decoder is being used
+env.dpi|Window DPI and awareness modes|https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-getdpiforwindow|Microsoft|2026-12-30|The DPI of the monitor where the window is located.
+env.hdr|Advanced Color, SDR white and tone mapping|https://learn.microsoft.com/en-us/windows/win32/direct3darticles/high-dynamic-range|Microsoft|2026-12-30|Windows defines the nominal, or default, reference white level at 80 nits.
+env.wvw|Server reporting and client character models in World vs. World|https://www.guildwars2.com/en/news/world-vs-worldthe-end-of-culling/|ArenaNet|2026-12-30|how many of the reported characters render with a model
+env.levels|Direct3D feature levels and device capabilities|https://learn.microsoft.com/en-us/windows/win32/direct3d11/overviews-direct3d-11-devices-downlevel-intro|Microsoft|2026-12-30|A feature level is a well-defined set of GPU functionality.
+env.warp|Windows Advanced Rasterization Platform software device|https://learn.microsoft.com/en-us/windows/win32/direct3darticles/directx-warp|Microsoft|2026-12-30|WARP is a high speed, fully conformant software rasterizer.
