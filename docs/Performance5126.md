@@ -1,5 +1,9 @@
 # True VR performance experiment, 0.9.51.26
 
+For the final player choices and how to review a session, see the
+[0.9.51.26 playtest guide](Playtest5126.md). The comparisons below
+cover earlier stages of the work.
+
 The [independent review and regression checks](RendererAudit5126.md) cover input, stereo scheduling, restarts and release packaging.
 
 See [the 2× and 3× performance investigation](PerformanceCeiling.md) for the per-stage limits, independent review, stereo image comparison and next architecture to test.

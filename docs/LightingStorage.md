@@ -220,3 +220,25 @@ one run and retains it in another. Both runs on the Radeon match all
 three reference outputs through fallback and re-entry. The software
 test also covers the dropped view. The comparison uses a separate
 reference draw on each adapter.
+
+## Output binding check for the playtest
+
+The compute pass now unbinds output targets before writing through
+unordered access views. That leaves the same output state as the pixel
+pass. The fixture calls the compute pass with the pixel targets bound,
+checks the handoff and compares all three outputs after rendering. The
+extra check runs outside the timing loop. This guards a possible binding
+conflict. We did not observe a specific in-game artifact caused by it.
+
+The final code ran on ten saved views with both receiver sizes on a
+Radeon and the D3D11 software renderer. Each test compared with the
+general pixel shader **on the same adapter**. These are lighting cells,
+not complete eye images. The ten views are the same in both rows.
+
+| Receiver | Lighting grid | Half-float words per adapter | Changed |
+|---|---:|---:|---:|
+| 1,821 square | 228 × 228 | 6,238,080 | 0 |
+| 3,036 square | 380 × 380 | 17,328,000 | 0 |
+
+Both adapters together checked 47,132,160 words. This test includes the
+last binding change, which came after the in-game timing recordings.
