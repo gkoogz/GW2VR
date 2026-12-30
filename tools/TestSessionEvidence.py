@@ -1,13 +1,27 @@
 import hashlib
 import unittest
 
-from SessionEvidence import actor_check, coverage, isolate, schedule, source_sizes, starts
+from SessionEvidence import actor_check, coverage, intake_check, isolate, schedule, source_sizes, starts
+from IntakeTiming import keys
 
 WORLD = b"Game phase world, was loading. Tick age 0 ms, own link 1, world drawn 1, interface drawn 1, map 375, cursor 1.\n"
 TAKE = b"2026-12-30 00:43:00.100 [INFO] Timing worker. Take 1, map 375, target 375, current 1.\n"
 
 
 class SessionEvidenceTest(unittest.TestCase):
+    def test_marker_retries_do_not_infer_displayed_scenes(self):
+        base = dict({k: 0 for k in keys}, s=10, source=1, scene=1, inExtra=77)
+        last = dict(base, s=25.98, source=3, scene=3, inMarker=1, inPossible=1, inPosts=2)
+        retry = dict(last, inExtra=78)
+        self.assertEqual(intake_check([base, retry], ["second-02"], 2)["extraStarts"], 1)
+        self.assertEqual(intake_check([base, last], ["second-02"], 1)["extraStarts"], 0)
+        self.assertEqual(intake_check([{}], [], 1), {})
+        for bad in [retry, dict(last, inExtra=76), dict(last, inBusy=.5)]:
+            with self.assertRaises(ValueError):
+                intake_check([base, bad], [], 1)
+        with self.assertRaises(ValueError):
+            intake_check([{"s": 11}], ["second-01"], 1)
+
     def test_sampling_check_ignores_pretrial_and_eye_sizes(self):
         native = b"Starting third-person capture on map 375. Shaders 14, source 2560 x 1440.\n"
         sub = native.replace(b"2560 x 1440", b"1792 x 1008")

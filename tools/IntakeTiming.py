@@ -9,18 +9,15 @@ keys = ("inPosts inDue inPrimary inDual inSpaced inBusy inOther inRetired "
         "prepAborted prepUs prepHiddenUs").split()
 
 
-def intake(rows, start=10, end=26):
-    view = [r for r in rows if start <= r["s"] < end]
-    if (len(view) < 3 or view[-1]["s"] - view[0]["s"] < end - start - .1 or
-            any(r["failed"] or r["stage"] or not all(r[k] for k in ("thread", "geometry", "projected"))
-                for r in view)):
-        raise ValueError("Need an uninterrupted interval of True VR")
-    if any(k not in view[0] for k in keys):
+def admissions(view):
+    """Producer counter deltas do not require the display to see every scene."""
+    if len(view) < 2 or any(k not in view[0] for k in keys):
         raise ValueError("This host did not record scene starts")
+    if any(k not in r or r[k] < 0 or r[k] != int(r[k]) for r in view for k in keys):
+        raise ValueError("Invalid scene-start counters")
     pairs = list(zip(view, view[1:]))
     if any(a["s"] >= b["s"] or any(a[k] > b[k] for k in keys) for a, b in pairs):
         raise ValueError("Restarted or out-of-order counters")
-    span = view[-1]["s"] - view[0]["s"]
     n = {k: int(view[-1][k] - view[0][k]) for k in keys}
     # Atomic samples can straddle one producer action at either boundary.
     if (n["inPosts"] == 0 or n["inDue"] > n["inPosts"] + 1 or
@@ -29,6 +26,18 @@ def intake(rows, start=10, end=26):
             n["inPossible"] + n["inLate"] > n["inMarker"] + 2 or
             abs(n["prepStarted"] - n["prepCompleted"] - n["prepAborted"]) > 2):
         raise ValueError("Inconsistent scene starts or preparation completions")
+    return n
+
+
+def intake(rows, start=10, end=26):
+    view = [r for r in rows if start <= r["s"] < end]
+    if (len(view) < 3 or view[-1]["s"] - view[0]["s"] < end - start - .1 or
+            any(r["failed"] or r["stage"] or not all(r[k] for k in ("thread", "geometry", "projected"))
+                for r in view)):
+        raise ValueError("Need an uninterrupted interval of True VR")
+    n = admissions(view)
+    pairs = list(zip(view, view[1:]))
+    span = view[-1]["s"] - view[0]["s"]
     for key in ("scene", "source"):
         if any(b[key]-a[key] not in (0, 1) for a, b in pairs):
             raise ValueError("Skipped " + key + " ID")

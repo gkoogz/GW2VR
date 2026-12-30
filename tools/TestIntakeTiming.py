@@ -25,6 +25,11 @@ class TestIntake(TestCase):
         self.assertAlmostEqual(r["scenesHz"], 19.24, places=2)
 
     def test_invalid(self):
+        jumped = series()
+        for row in jumped[32:]:
+            row["scene"] += 2
+        with self.assertRaisesRegex(ValueError, "Skipped scene ID"):
+            intake(jumped, 0, 1)
         for change in [{"failed":1}, {"inPosts":999}, {"source":5}, {"inExtra":18}]:
             data = series()
             data[32].update(change)

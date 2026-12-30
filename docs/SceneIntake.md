@@ -93,6 +93,32 @@ an ordinary start and increase time in the queue. In this sample the
 additional attempts alone grew average queue time from 9.63 to 14.48 ms.
 There is no repeatable joint improvement yet. Keep the player policy.
 
+### Repeat with the new capture clock
+
+The newer scheduling policy closes many gaps on its own. We repeated the
+second opportunity test at Native sampling with the same 1,821-square,
+80 Hz setup in the private hall. The six runs used the order A B B A A B.
+All ran with `fixedpx actors copytime splitguard contactturn surplus phasecapture`.
+Only B added `second`. The moving interval is seconds 10 through 26.
+
+| Policy | Stereo pairs/s | Scenes/s | Median scene age | 95th percentile scene age |
+|---|---:|---:|---:|---:|
+| A, regular | 49.72 | 48.28 | 63.33 ms | 85.67 ms |
+| B, second opportunity | 49.94 | 49.46 | 69.67 ms | 95.00 ms |
+
+These are equal-weight means of three takes, including the individual
+percentiles. Across the three B intervals the marker started 1,197
+captures with no refusals. Most replaced ordinary starts. All 48 trial
+seconds also found controls at 10% draw and 10-point pose and adjacent
+capture tolerances. On those matches queue time rose from 8.63 to 15.53 ms
+and pairs went from 49.67 to 49.83 per second. Keep the second opportunity
+off. A higher start count alone would favor a slower response.
+
+`SessionEvidence.py` checks the producer's marker, retry and busy counts
+even when the display misses intermediate IDs. A retry in a control is
+an error. `IntakeTiming.py` still requires consecutive IDs for its
+first-display report. No image parity conclusion follows from these timings.
+
 ## Playout clocks
 
 The recorder's `actors` trial tracks two clocks for the same sequence of

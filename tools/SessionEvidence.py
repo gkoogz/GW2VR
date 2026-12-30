@@ -4,6 +4,7 @@ import hashlib
 import json
 from pathlib import Path
 import re
+from IntakeTiming import admissions
 from MotionTiming import read, report
 
 
@@ -89,6 +90,19 @@ def schedule(rows, markers, take):
                 earlyOffers=int(previous[1]), phaseDeadlines=int(previous[2]))
 
 
+def intake_check(rows, markers, take):
+    """Account for extra starts even when two game frames fit in one refresh."""
+    enabled = f"second-{take:02}" in markers
+    if not enabled and not any("inExtra" in r for r in rows):
+        return {}
+    n = admissions([r for r in rows if 10 <= r["s"] < 26])
+    if not enabled and n["inExtra"]:
+        raise ValueError("Unexpected retry during a control")
+    return dict(secondChance=enabled, markerCandidates=n["inPossible"],
+                extraStarts=n["inExtra"], refusedStarts=n["inRefused"],
+                busyStarts=n["inBusy"])
+
+
 def actor_check(rows):
     """Animation inputs seen in both eyes and missing combined-mesh timestamps.
 
@@ -171,7 +185,7 @@ def verify(directory, requested_sizes=None):
                             turnSamples=len(turns), moving=summary[-6], held=summary[-5],
                             panStep=float(summary[-4]), panP95=float(summary[-3]),
                             panError=float(summary[-2]), **coverage(rows), **schedule(rows, marks, i),
-                            **actor_check(rows)))
+                            **intake_check(rows, marks, i), **actor_check(rows)))
     return dict(revision=meta["revision"], binary=meta["simSha256"],
                 map=target, takes=results)
 
