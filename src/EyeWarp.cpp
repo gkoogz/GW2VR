@@ -2,6 +2,7 @@
 #include <d3dcompiler.h>
 #include <algorithm>
 #include <cmath>
+#include <utility>
 
 namespace vr {
 namespace {
@@ -368,23 +369,32 @@ bool EyeWarp::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     if(!ready_ || !c || !rt || !p.color || !p.depth || !p.nearest || !constants(fresh,w,h,p.eye,p.size,data,p.orbitMotion))return false;
     data.clear[0]=reached && p.solid;
     const auto n=tiles(p.size);
-    if(!reachView_ || reachSize_!=n) {
+    // Reuse one scratch target for equal tile grids, two for asymmetric
+    // eyes. Only the allocation survives. The spread pass repaints it.
+    const unsigned next=reach_[recent_].size==n ? recent_ : (recent_^1u);
+    auto& reach=reach_[next];
+    if(!reach.view || reach.size!=n) {
         D3D11_TEXTURE2D_DESC d{};
         d.Width=n.width;d.Height=n.height;d.Format=DXGI_FORMAT_R32_FLOAT;
         d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
         d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
         Ptr<ID3D11Texture2D> image;
-        reach_.Reset();reachView_.Reset();
+        Reach freshReach;
         if(FAILED(device_->CreateTexture2D(&d,nullptr,&image)) ||
-           FAILED(device_->CreateRenderTargetView(image.Get(),nullptr,&reach_)) ||
-           FAILED(device_->CreateShaderResourceView(image.Get(),nullptr,&reachView_)))return false;
-        reachSize_=n;
+           FAILED(device_->CreateRenderTargetView(image.Get(),nullptr,&freshReach.target)) ||
+           FAILED(device_->CreateShaderResourceView(image.Get(),nullptr,&freshReach.view)))return false;
+        freshReach.size=n;
+        reach=std::move(freshReach);
+#ifdef GW2VR_WARP_COVER_TRIAL
+        ++tileAllocations;
+#endif
     }
+    recent_=next;
     c->UpdateSubresource(params_.Get(),0,nullptr,&data,0,0);
     c->PSSetShaderResources(2,1,&p.nearest);
     c->PSSetSamplers(0,1,linear_.GetAddressOf());
-    pass(c,reach_.Get(),n.width,n.height,spread_.Get());
-    ID3D11ShaderResourceView* input[]{p.color,p.depth,reachView_.Get(),data.clear[0]?p.solid:nullptr};
+    pass(c,reach.target.Get(),n.width,n.height,spread_.Get());
+    ID3D11ShaderResourceView* input[]{p.color,p.depth,reach.view.Get(),data.clear[0]?p.solid:nullptr};
     c->PSSetShaderResources(0,4,input);
     c->PSSetSamplers(0,1,linear_.GetAddressOf());
     pass(c,rt,w,h,warp_.Get(),reached);

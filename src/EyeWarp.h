@@ -51,6 +51,7 @@ public:
               ID3D11RenderTargetView* reached=nullptr) noexcept;
 #ifdef GW2VR_WARP_COVER_TRIAL
     WarpCover::Draw displayTrial{};
+    unsigned tileAllocations{};
 #endif
 private:
     template<class T> using Ptr=Microsoft::WRL::ComPtr<T>;
@@ -62,9 +63,13 @@ private:
     Ptr<ID3D11Buffer> params_;
     Ptr<ID3D11SamplerState> linear_;
     Ptr<ID3D11RasterizerState> raster_;
-    Ptr<ID3D11RenderTargetView> reach_;
-    Ptr<ID3D11ShaderResourceView> reachView_;
-    EyeExtent reachSize_{};
+    struct Reach {
+        Ptr<ID3D11RenderTargetView> target;
+        Ptr<ID3D11ShaderResourceView> view;
+        EyeExtent size{};
+    };
+    Reach reach_[2];
+    unsigned recent_{};
     bool ready_{};
 };
 } // namespace vr

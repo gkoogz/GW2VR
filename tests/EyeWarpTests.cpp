@@ -225,6 +225,28 @@ int main(int argc,char** argv) try {
     }
     // The same pose gives the same picture, bit for bit.
     need(warp(from)==old,"unchanged pose");
+    {
+        // Two different, stable eye sizes at the same time. Every draw
+        // must overwrite the scratch pixels, including the partial tiles.
+        const vr::EyeExtent other{319,277};
+        const auto n=vr::EyeWarp::tiles(other);
+        auto rgb=b.image(other.width,other.height,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+        auto result=b.image(other.width,other.height,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB);
+        auto z=b.image(other.width,other.height,DXGI_FORMAT_R32_FLOAT);
+        auto grid=b.image(n.width,n.height,DXGI_FORMAT_R32_FLOAT);
+        const float shade[4]{.25f,.7f,.1f,1};
+        b.c->ClearRenderTargetView(rgb.target.Get(),shade);
+        b.c->ClearRenderTargetView(z.target.Get(),shade);
+        need(b.warp.summarize(b.c.Get(),z.view.Get(),other,grid.target.Get()),"other eye depth tiles");
+        const auto reference=b.read(rgb);
+        for(unsigned turn=0;turn<12;++turn) {
+            need(b.warp.draw(b.c.Get(),result.target.Get(),other.width,other.height,from,
+                             {rgb.view.Get(),z.view.Get(),grid.view.Get(),other,from}),"asymmetric eye");
+            need(b.read(result)==reference && warp(from)==old,"retained tiles changed an eye");
+        }
+        std::printf("Tile allocations for one initial eye and 12 asymmetric pairs: %u.\n",b.warp.tileAllocations);
+        need(b.warp.tileAllocations==2,"scratch allocated again on every eye change");
+    }
     struct Case {const char* name;vr::Eye to;unsigned border;double mean,bad;};
     const Case cases[]{
         {"turn 0.5 deg",eye(3.5f,-4,2,.02f,.01f,-.03f),16,.8,.55},
