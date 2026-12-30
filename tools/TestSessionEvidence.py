@@ -1,13 +1,37 @@
 import hashlib
 import unittest
 
-from SessionEvidence import coverage, isolate, starts
+from SessionEvidence import actor_check, coverage, isolate, schedule, starts
 
 WORLD = b"Game phase world, was loading. Tick age 0 ms, own link 1, world drawn 1, interface drawn 1, map 375, cursor 1.\n"
 TAKE = b"2026-12-30 00:43:00.100 [INFO] Timing worker. Take 1, map 375, target 375, current 1.\n"
 
 
 class SessionEvidenceTest(unittest.TestCase):
+    def test_count_draws_once_and_separate_unidentified_poses(self):
+        row = dict(s=11, projected=True, fresh=True, pose=2, scene=12,
+                   adTick=1, adRendered=3, adPlayerSplit=0)
+        self.assertEqual(actor_check([dict(row, adTick=0)]), {})
+        sample = actor_check([row, dict(row, fresh=False, pose=0), dict(row, pose=0, scene=14),
+                              dict(row, pose=0, adRendered=0, adPlayerSplit=1), dict(row, s=26)])
+        self.assertEqual(sample, dict(actorPairs=3, ungroupedPairs=2, ungroupedWithSubmissions=1,
+                                      minActorSubmissions=0, splitActorPairs=1, skippedSceneIds=1,
+                                      sceneRewinds=1))
+
+    def test_schedule_matches_selected_arm(self):
+        arm = ["surplus-02", "phasecapture-02"]
+        row = dict(srSurplus=1, srPhase=1, srOpen=4, srOffered=2, srStarts=1)
+        data = [row, dict(row, srStarts=2)]
+        self.assertEqual(schedule(data, arm, 2)["phaseDeadlines"], 2)
+        self.assertEqual(schedule([{}], arm, 1), {})
+        cold = dict(row, srStarts=0, srOpen=0, srOffered=0)
+        self.assertTrue(schedule([cold], arm, 2)["sourcePolicy"])
+        for rows, take in ((data, 1), ([{}], 2), (data[::-1], 2),
+                           ([dict(row, srSurplus=0, srPhase=0)], 1),
+                           ([dict(row, srOffered=-1)], 2)):
+            with self.assertRaises(ValueError):
+                schedule(rows, arm, take)
+
     def test_old_launch_cannot_supply_map(self):
         prefix = WORLD + TAKE
         meta = dict(previousLogBytes=len(prefix), previousLogSha256=hashlib.sha256(prefix).hexdigest().upper())

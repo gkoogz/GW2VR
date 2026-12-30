@@ -368,3 +368,76 @@ For a locally saved receipt, run `python -B tools/SessionEvidence.py
 map, run order, markers, settled duration and timing files. Hashes bind
 the evidence to the local build receipt. Keep the logs and receipts
 private.
+
+## Scheduling complete work in a quiet scene
+
+The single-pair path had two avoidable delays. It sampled GPU time for
+one pair in four, and a builder that had already finished could still
+wait for the ordinary deadline on the other three. The game also tested
+a 60 Hz capture limit only on whole game frames. For example, if a game
+frame arrived just before the deadline, the next chance could be almost
+a full game frame late. Starting each deadline from that late frame
+discarded the elapsed fraction every time.
+
+* `FreshPace` can use the measured cost for up to three intervening
+  scheduling decisions. It expires 180 ms after issue, even when the GPU
+  result comes back late. Early work still needs a completed packet, a
+  healthy display, spare source frames and the existing GPU allowance.
+  Only one stereo pair may be in flight.
+* `SourceRate` measures at least 12 pairs over at least 360 ms.
+  Opening needs 1.40 game posts per pair and 74% of refresh. Staying
+  open needs 1.16 and 66%. Cuts, a source stall or a change in refresh
+  or generation invalidate the history. Replaying the recorded supply
+  with `tools/SourceRateReplay.py` admitted zero of 5,387 observations
+  in six earlier busy-map traces. This is a retrospective check on the
+  decision rule. A live test can change source supply.
+* `CaptureDeadline` carries at most 45% of one late interval into the
+  next deadline. No backlog accumulates. The 60 Hz long-run limit
+  remains in force. A healthy two-second game window needs at least
+  58 posts/s to start and 54 to continue, with at least 38 pairs and
+  no 50 ms game gap. Both changes target 10–17 ms headset periods and
+  world eyes up to 2048 pixels per side.
+
+The motion host isolates the two controls with `surplus` and
+`phasecapture`. An initial three-way comparison found that early work
+alone increased pair rate but barely changed the rate of new displayed
+scenes. Use both counters to distinguish a new camera or pose on old
+geometry from a new scene.
+
+### Live comparison
+
+Six takes in one private home session used the same executable, Fixed
+Mode, 1821 × 1821 per eye, 80 Hz simulated head motion, stationary
+character and open floor. The control disabled both timing changes.
+The test enabled both. Order was ABBAAB. `SessionEvidence.py` checks
+the recorded settings against the requested ones. Values below are
+three-take means in seconds 10–26 during turns. Percentiles are computed
+per take before averaging.
+
+| Measurement | Control | Both changes |
+|---|---:|---:|
+| Fresh stereo pairs/s | 43.21 | 50.33 |
+| Distinct scenes displayed/s | 39.44 | 49.18 |
+| Game source serial advances/s | 71.72 | 66.64 |
+| Tagged player pose advances/s | 40.65 | 44.60 |
+| 95th percentile gap between new scenes, ms | 50.00 | 29.65 |
+| 95th percentile scene age, ms | 88.68 | 86.33 |
+| 95th percentile pair age, ms | 42.96 | 40.76 |
+| Idle after GPU completion, ms | 5.57 | 1.91 |
+
+Over the longer 4–30 s interval, fresh pairs rose from 42.70 to 48.75/s
+and distinct scenes from 32.67 to 39.72/s. No display interval exceeded
+1.5 refresh periods. The far-ray check found zero interior misses in
+both arms. It cannot judge shading, transparency or perceived smoothness.
+In 42 of 48 matched one-second turn windows, draw counts averaged 451.61
+and 450.77 and logical payloads averaged 39.43 and 39.41 MiB. The queue
+wait increased from 6.55 to 8.89 ms. Faster stereo consumes some of the
+game's headroom.
+
+Five of 4,489 turn pairs lacked the joined player-pose timestamp. All
+five still had actor inputs submitted in both eyes. The longest gap
+between tagged poses was 137.3 ms. There were no recorded split groups
+or backwards scene IDs. One intermediate ID was skipped in the control
+and eleven in the test. Check brief effects, player motion and held
+controls on a physical headset before extrapolating these results to
+combat. This experiment does not establish a rate on larger eye targets.

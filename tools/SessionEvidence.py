@@ -44,6 +44,52 @@ def coverage(rows):
                 edgeFrames=sum(r["outside"] > 0 for r in shown))
 
 
+def schedule(rows, markers, take):
+    """Reject a take timed with the wrong options, even if its marker exists."""
+    want = [f"{flag}-{take:02}" in markers for flag in ("surplus", "phasecapture")]
+    fields = ("srSurplus", "srPhase", "srOpen", "srOffered", "srStarts")
+    if not rows:
+        raise ValueError("No rows for scheduling check")
+    if not any(want) and not any(k in rows[0] for k in fields):
+        return {}  # An older recording without the counters.
+    previous = (0, 0, 0)
+    for row in rows:
+        if not all(k in row for k in fields):
+            raise ValueError("Missing schedule counters")
+        if [row[f] for f in fields[:2]] != want:
+            raise ValueError("Timing policy differs from the recorded trial")
+        counts = tuple(row[f] for f in fields[2:])
+        if any(x != int(x) or x < prev for x, prev in zip(counts, previous)):
+            raise ValueError("Invalid or reset schedule counters")
+        if not want[1] and counts[2]:
+            raise ValueError("Capture clock changed during a control")
+        previous = counts
+    # An armed option may spend the whole take below its safety threshold.
+    # The counters label offers and scheduled deadlines, never completed frames.
+    return dict(sourcePolicy=want[0], phasePolicy=want[1], sourceAllowed=int(previous[0]),
+                earlyOffers=int(previous[1]), phaseDeadlines=int(previous[2]))
+
+
+def actor_check(rows):
+    """Animation inputs seen in both eyes and missing combined-mesh timestamps.
+
+    A group needs streamed and non-streamed pieces to produce a timestamp.
+    Candidate input counts never certify which actor or pixels were visible.
+    """
+    draws = [r for r in rows if 10 <= r["s"] < 26 and r["projected"] and r["fresh"]]
+    if not draws or not all(k in draws[0] for k in ("adTick", "adRendered", "adPlayerSplit")):
+        return {}
+    if not any(r["adTick"] for r in draws):
+        return {}
+    missing = [r for r in draws if not r["pose"]]
+    return dict(actorPairs=len(draws), ungroupedPairs=len(missing),
+                ungroupedWithSubmissions=sum(r["adRendered"]>0 for r in missing),
+                minActorSubmissions=int(min(r["adRendered"] for r in draws)),
+                splitActorPairs=sum(r["adPlayerSplit"]>0 for r in draws),
+                sceneRewinds=sum(a["scene"]>b["scene"] for a, b in zip(draws,draws[1:])),
+                skippedSceneIds=int(sum(max(0,b["scene"]-a["scene"]-1) for a,b in zip(draws,draws[1:]))))
+
+
 def verify(directory):
     meta = json.loads((directory / "Run.json").read_text(encoding="utf-8-sig"))
     if (not re.fullmatch("[0-9a-fA-F]{40}", meta["revision"]) or
@@ -102,7 +148,8 @@ def verify(directory):
                             clearedSamples=sum(int(r["panGate"]) & 32768 != 0 for r in turns),
                             turnSamples=len(turns), moving=summary[-6], held=summary[-5],
                             panStep=float(summary[-4]), panP95=float(summary[-3]),
-                            panError=float(summary[-2]), **coverage(rows)))
+                            panError=float(summary[-2]), **coverage(rows), **schedule(rows, marks, i),
+                            **actor_check(rows)))
     return dict(revision=meta["revision"], binary=meta["simSha256"],
                 map=target, takes=results)
 

@@ -4,6 +4,8 @@ See [the 2× and 3× performance investigation](PerformanceCeiling.md) for the p
 
 ## What changed
 
+* **Use spare game frames in True VR.** Start ready stereo work sooner when the game and headset can keep up. Carry a small fraction of a late capture into the next deadline. In the [quiet hall comparison](PairOverlap.md#scheduling-complete-work-in-a-quiet-scene), new stereo pairs increased from 43.21 to 50.33 per second during turns. Game source frames fell from 71.72 to 66.64 per second. The test used simulated head motion at 60% resolution.
+
 * **Steer beside a wall in Fixed Mode.** A wall can still push the camera closer. When the existing depth samples show enough room on both sides, the camera can keep turning between stereo pairs. The [private-instance comparison](PairOverlap.md#separating-a-held-turn-from-a-slow-pair) measures the change in turn smoothness separately from rendering speed.
 
 * **Keep frequently used geometry.** Two pages of immutable meshes now expire after disuse or replacement pressure. Previously the main page was dropped on a timer even when it was still visible. The game must submit the matching draw again. Reusing vertices and verified indices leaves visibility, transforms, instances, uniforms and animation under the control of the current frame. A discontinuity drops the lookup tables. An eye that is still drawing keeps its own reference.
