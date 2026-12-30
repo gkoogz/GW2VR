@@ -13,6 +13,9 @@ public:
     static constexpr Rate rate(unsigned n) noexcept {return n<=2?Rate(n):Rate::Unrestricted;}
     static constexpr unsigned maxPosts=6; // leave a slot for a short-lived effect on every game frame
     static constexpr float maxSpeed=.24f; // rad/s
+    // The head passes through zero velocity when a turn reverses. Stay
+    // at full cadence long enough to distinguish that from a quiet view.
+    static constexpr unsigned quietMs=500;
     struct View {
         uint64_t now{},pose{},epoch{},world{};
         unsigned map{},events{};
@@ -50,7 +53,7 @@ public:
         if(settled_) ++counts_.interrupts;
         anchor_={};lastStart_=lastPost_=0;gap_=posts_=0;settled_=counted_=false;
     }
-    void observe(Rate mode,const View& v,unsigned settleMs=250) noexcept {
+    void observe(Rate mode,const View& v,unsigned settleMs=quietMs) noexcept {
         if(mode==Rate::Unrestricted) {clear();lastRate_=mode;return;}
         ++counts_.observed;
         const auto elapsed=v.now-lastPost_;

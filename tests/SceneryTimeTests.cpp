@@ -35,7 +35,7 @@ void cadence() {
     };
     auto warm=[&](Rate mode=Rate::Balanced) {
         Pace p;
-        for(unsigned t=1000;t<=1260;t+=20) {
+        for(unsigned t=760;t<=1260;t+=20) {
             sample(p,view,t,mode);p.started(t);
             if(t<1250)expect(!p.defer(t+10),"pacing before stable");
         }
@@ -118,7 +118,7 @@ void reversal() {
         for(unsigned tick=0;tick<=52;++tick) {
             v.now=v.world=v.pose=1000+20*tick;
             v.speed=(tick==0 || tick==20)?.55f:.01f;
-            p.observe(rate,v,500);
+            p.observe(rate,v);
             const bool settled=tick>=46;
             expect(p.settled()==settled,"wrong duration for a pause after turning");
             bool deferred=p.defer(v.now);
@@ -160,7 +160,7 @@ void cadenceRuns() {
                 ++skipped;
                 if(i>6*hz) ++after;
                 expect(rate!=Pace::Rate::Unrestricted && hz>15,"delayed a slow or disabled producer");
-                expect(!urgent && v.now-wake>=250,"capture delayed during input or recovery");
+                expect(!urgent && v.now-wake>=500,"capture delayed during input or recovery");
                 expect(previous && v.now-previous<(rate==Pace::Rate::Quiet?72u:54u),
                        "new scene withheld past the time limit");
                 expect(++consecutive<Pace::maxPosts,"exhausted short effect history");

@@ -55,7 +55,7 @@ For a comparison, leave the rest of the settings alone and close the menu before
 
 GW2 still draws its desktop view. The add-on can spend less work collecting the complete scene and relighting the same static surfaces. The eyes still get current transforms, geometry and depth on every render. The existing pose and short-lived effect paths can sample intervening game frames. New meshes and effects outside those paths can wait for the next full capture.
 
-1. [Scene scheduling](../src/SceneryCadence.h) needs 250 ms of stable, current observations. Only an automatic refresh can be deferred. A slow producer gets no extra wait. The scheduler makes a decision at the ordinary frame boundary and checks again at the late capture opportunity. Both use the same last capture time.
+1. [Scene scheduling](../src/SceneryCadence.h) needs 500 ms of stable, current observations. A brief pause as a head turn changes direction keeps full updates. Only an automatic refresh can be deferred. A slow producer gets no extra wait. The scheduler makes a decision at the ordinary frame boundary and checks again at the late capture opportunity. Both use the same last capture time.
 2. Movement, a physical drag, a wheel change, an input event, combat, a fast or accumulated head turn, a camera shift, a map transition and unreliable tracking all interrupt the quiet interval. A short effect waiting for its next observation or a shadow refresh also takes priority. At most six game intervals can pass before the time gate opens. The numbers above are scheduling targets. GW2 and the GPU can still take longer to deliver a scene.
 3. [Surface eligibility](../src/SceneryTime.h) excludes animated or carried draws, transient effects and skinned meshes from reuse. The opaque material target keeps a private mask regardless of the alpha in the original game shader. Each eye stores its own fully lit color, unlit material and allowed depth. Subsequent frames never become the reference for another reuse.
 4. [Reprojection](../src/SceneryLight.hlsli) starts with the current eye's visible surface and looks it up in the earlier eye. A stationary sample must match depth and material. A moving sample has to pass checks on all four neighboring depths, the material and lighting edges. The current fine texture is retained. Newly uncovered or doubtful pixels get ordinary lighting in the same frame. Transparent effects, actor repair, refraction, the interface and the pointer still have their own passes.
@@ -103,3 +103,23 @@ The [lighting tests](../tests/SceneryLightTests.cpp) use hardware and software D
 - Hold right drag while strafing, turn rapidly and then stop. Verify the quiet interval restarts only after settling. Repeat with left drag, wheel zoom, a skill and a map change.
 - Check crowded combat, newly spawned effects, underwater transitions and stop/start in one game. Compare first-pose age, long holds, stale poses, GPU cost and missed effects in addition to raw frame rates.
 - Keep the [measurement procedures](../tools/measure/README.md#scenery-timing) and source logs together locally. Do not upload game captures or private game logs.
+
+## Turning through a pause
+
+A simulated turn briefly reaches near-zero speed when it changes direction.
+Six 80 Hz trials showed the scenery scheduler deferring work at that point
+even though the turn was still under way. The same camera path in the
+Norn home instance (60% resolution, 1821 pixels per eye, 10–26 s scored)
+then gave 15 and 12 early deferrals in the two 250 ms controls. With the
+half-second threshold, ten runs across two launches had zero early or late
+deferrals during that turn. At rest, 5.5–8.5 s, all ten still deferred
+scenery. The maximum time between refresh requests and the six-post
+limit on effect history are unchanged.
+
+This change spends a little more work when coming to rest. It does not
+prevent every long hold. Using [SceneHolds.py](../tools/SceneHolds.py),
+the first comparison found twelve complete holds of four or more refreshes
+in each arm over 32 seconds. Three of the control holds coincided with a
+quiet interval. All twelve in the longer-settle arm involved a redraw
+during another build. The simulator can select the longer interval with
+`turnrest` and still records the previous 250 ms control without that flag.
