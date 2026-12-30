@@ -17,6 +17,7 @@ def parse(argv):
     for name, help_text in (
             ("plan","Preview the exact conditions without writing files"),
             ("check","Build and run the small offline C++ and Python suite"),
+            ("replay","Build the lighting replay, measure known local pictures and check their output"),
             ("arm","Check and stage one pinned player-to-simulator swap with GW2 closed"),
             ("run","Run the remaining takes in the current manual game launch"),
             ("status","Show progress without issuing any request"),
@@ -35,8 +36,14 @@ def parse(argv):
             cmd.add_argument("--repeat",action="store_true",help="Single view ABBA confirmation")
             cmd.add_argument("--reverse",action="store_true",help="Reverse each pair")
             cmd.add_argument("--orbit",action="store_true")
-        if name in ("check","arm"):
+        if name in ("check","arm","replay"):
             cmd.add_argument("--jobs",type=int,default=3)
+        if name=="replay":
+            cmd.add_argument("--record",help="Save these local measurements with a new ID")
+            cmd.add_argument("--baseline",help="Compare with the saved ID and reject output changes")
+            cmd.add_argument("--samples",type=int,default=8,help="4 to 30 traces per view after warmup")
+            cmd.add_argument("--fixture",action="append",help="Restrict to these local fixture names")
+            cmd.add_argument("--side",type=int,help="Resample plain lighting for cost only")
         if name=="check":
             cmd.add_argument("--host",action="store_true",help="Include simulator and seal a local build receipt")
         if name=="arm":
@@ -87,6 +94,10 @@ def main(argv):
 
 def command(lab, args, plan):
     cmd=args.command
+    if cmd=="replay":
+        from BenchReplay import replay
+        replay(lab, args)
+        return
     if cmd=="check":
         lab.check(host=args.host,jobs=args.jobs)
         return

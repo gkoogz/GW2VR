@@ -139,6 +139,17 @@ struct Cost {
         check(D3D11CreateDevice(nullptr,hardware?D3D_DRIVER_TYPE_HARDWARE:D3D_DRIVER_TYPE_WARP,nullptr,
             hardware?0u:UINT(D3D11_CREATE_DEVICE_PREVENT_INTERNAL_THREADING_OPTIMIZATIONS),nullptr,0,D3D11_SDK_VERSION,
             &device,nullptr,&ctx),"Lighting device");
+        if(std::getenv("GW2VR_COST_META")) {
+            ComPtr<IDXGIDevice> dx;
+            ComPtr<IDXGIAdapter> gpu;
+            DXGI_ADAPTER_DESC info{};
+            check(device.As(&dx),"DXGI device");
+            check(dx->GetAdapter(&gpu),"DXGI adapter");
+            check(gpu->GetDesc(&info),"DXGI adapter description");
+            std::fprintf(stderr,"adapter %04x:%04x memory %llu level %x\n",info.VendorId,
+                         info.DeviceId,static_cast<unsigned long long>(info.DedicatedVideoMemory),
+                         static_cast<unsigned>(device->GetFeatureLevel()));
+        }
         candidate.init(device.Get());
         D3D11_QUERY_DESC d{D3D11_QUERY_EVENT};
         check(device->CreateQuery(&d,&done),"completion query");
@@ -206,6 +217,11 @@ struct Cost {
             std::memcpy(data.data()+y*d.Width*words,static_cast<const uint8_t*>(m.pData)+size_t(y)*m.RowPitch,d.Width*4*words);
         ctx->Unmap(copy.Get(),0);
         return data;
+    }
+    static uint64_t pixelHash(const std::vector<uint32_t>& pixels) noexcept {
+        uint64_t result=1469598103934665603ull;
+        for(uint32_t v:pixels) {result^=v;result*=1099511628211ull;}
+        return result;
     }
     void run(unsigned id,unsigned count,unsigned world,unsigned display,bool spaced,bool compare,bool combined,bool allSky) {
         std::string prefix=(id<10?"0":"")+std::to_string(id)+"-0-";
@@ -320,6 +336,10 @@ struct Cost {
                     std::printf("%u,%u,%u,%u,%.4f,%.4f,%.4f\n",id,w,h,step-2,(t[1]-t[0])*k,(t[2]-t[1])*k,(t[3]-t[2])*k);
                 }
             }
+            // Like the lighting hash, this readback is outside every timed interval.
+            if(std::getenv("GW2VR_COST_HASH"))
+                std::fprintf(stderr,"hash pose %u color %016llx depth none\n",id,
+                             static_cast<unsigned long long>(pixelHash(image(output.Get()))));
             return;
         }
         color("clean.ppm",s.width,s.height,DXGI_FORMAT_R8G8B8A8_TYPELESS);
@@ -815,9 +835,7 @@ struct Cost {
         // compared exactly. GW2VR_COST_DUMP: its pixels, four bytes each.
         if(std::getenv("GW2VR_COST_HASH")) {
             const auto px=image(rt.Get());
-            uint64_t colour=1469598103934665603ull,depth=colour;
-            for(uint32_t v:px) {colour^=v;colour*=1099511628211ull;}
-            for(uint32_t v:image(z.Get())) {depth^=v;depth*=1099511628211ull;}
+            const auto colour=pixelHash(px),depth=pixelHash(image(z.Get()));
             std::fprintf(stderr,"hash pose %u color %016llx depth %016llx\n",id,
                          static_cast<unsigned long long>(colour),static_cast<unsigned long long>(depth));
             if(const char* out=std::getenv("GW2VR_COST_DUMP")) {
