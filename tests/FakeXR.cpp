@@ -1,5 +1,6 @@
-// Link with Session.cpp in diagnostic targets only. No runtime registration,
-// loader or headset is involved. Swapchain images are real D3D11 resources.
+// For test targets only. Directly linked by the diagnostics and exposed
+// to the real loader by OpenXrFixture in a private process. No registration
+// or headset is involved. Swapchain images are real D3D11 resources.
 #ifdef GW2VR_MOTION_AUDIT
 // Only this translation unit needs the display queue and simulated clock.
 // The game and renderer keep their normal, non-recording code paths.

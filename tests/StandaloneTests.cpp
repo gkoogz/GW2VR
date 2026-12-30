@@ -477,6 +477,61 @@ void twoThreads(bool drawing) {
     stop=true;
     render.join();
 }
+// The Windows loader ignores runtime overrides at high integrity. Never
+// start the physical headset from a test, even in an elevated build.
+bool canUsePrivateRuntime() {
+    HANDLE token{};
+    if(!OpenProcessToken(GetCurrentProcess(),TOKEN_QUERY,&token))return false;
+    DWORD n{};
+    alignas(TOKEN_MANDATORY_LABEL) BYTE data[sizeof(TOKEN_MANDATORY_LABEL)+SECURITY_MAX_SID_SIZE]{};
+    const bool read=GetTokenInformation(token,TokenIntegrityLevel,data,sizeof data,&n)!=FALSE;
+    CloseHandle(token);
+    if(!read)return false;
+    const auto sid=reinterpret_cast<TOKEN_MANDATORY_LABEL*>(data)->Label.Sid;
+    if(!IsValidSid(sid) || !*GetSidSubAuthorityCount(sid))return false;
+    return *GetSidSubAuthority(sid,*GetSidSubAuthorityCount(sid)-1)<SECURITY_MANDATORY_HIGH_RID;
+}
+void shippedRuntime() {
+    NEED(canUsePrivateRuntime());
+    const auto json=folder()+L"\\runtime.json";
+    NEED(SetEnvironmentVariableW(L"XR_RUNTIME_JSON",json.c_str()));
+    const auto fixture=LoadLibraryW((folder()+L"\\OpenXrFixture.dll").c_str());
+    NEED(fixture);
+    const auto prepare=reinterpret_cast<void(*)(LUID)>(GetProcAddress(fixture,"prepareRuntime"));
+    const auto frames=reinterpret_cast<int(*)()>(GetProcAddress(fixture,"submittedPairs"));
+    const auto released=reinterpret_cast<bool(*)()>(GetProcAddress(fixture,"runtimeReleased"));
+    NEED(prepare && frames && released);
+    Game g;
+    g.all();
+    ComPtr<IDXGIDevice> dx;
+    ComPtr<IDXGIAdapter> adapter;
+    DXGI_ADAPTER_DESC desc{};
+    NEED(SUCCEEDED(g.device.As(&dx)) && SUCCEEDED(dx->GetAdapter(&adapter)) &&
+         SUCCEEDED(adapter->GetDesc(&desc)));
+    prepare(desc.AdapterLuid);
+    g.frames(60);
+    const auto toggle=[&] {
+        const LPARAM code=1|(LPARAM(0x3b)<<16);
+        SendMessageW(g.window,WM_KEYDOWN,VK_F1,code);
+        SendMessageW(g.window,WM_KEYUP,VK_F1,code|(3LL<<30));
+    };
+    for(int run=0;run<2;++run) {
+        const int previous=frames();
+        toggle();
+        const auto end=GetTickCount64()+10000;
+        while(frames()>=0 && frames()<previous+4 && GetTickCount64()<end) {g.frame();Sleep(3);}
+        std::printf("Player session %d submitted %d projection pairs.\n",run+1,frames()-previous);
+        NEED(frames()>=previous+4);
+        toggle();
+        const auto closing=GetTickCount64()+4000;
+        while(!released() && GetTickCount64()<closing) {g.frame();Sleep(3);}
+        NEED(released());
+        g.frames(20);
+    }
+    g.close();
+    NEED(released() && frames()>=8 && logSays("Stopped."));
+    FreeLibrary(fixture);
+}
 // The shipped GW2VR.dll with the shipped Good Render, outside the game. Good
 // Render cannot find its way here, stays silent, and that must be noticed.
 void shipped(const char* says) {
@@ -594,6 +649,7 @@ int run(const std::string& name) {
     else if(name=="threads") twoThreads(true);
     else if(name=="threads-idle") twoThreads(false);
     else if(name=="shipped") shipped("does not support this version of the game");
+    else if(name=="runtime" || name=="runtime-head") shippedRuntime();
     else if(name=="shipped-changed" || name=="shipped-without") shipped("missing or was changed");
     else if(name=="shipped-crashed") shipped("stopped the game twice");
     else if(name=="exports") { exports(L"dxgi.dll"); exports(L"d3d11.dll"); }
@@ -638,7 +694,8 @@ int wmain(int argc,wchar_t** argv) {
         std::fflush(stdout);
         return code; // an ordinary exit, with every DLL still loaded
     }
-    NEED(argc==8);
+    NEED(argc==8 || argc==9);
+    if(!wcscmp(argv[1],L"runtime") && !game::canUsePrivateRuntime())return 77;
     Files f{fs::absolute(argv[2]),fs::absolute(argv[3]),fs::absolute(argv[4]),fs::absolute(argv[5]),fs::absolute(argv[6]),fs::absolute(argv[7])};
     wchar_t self[MAX_PATH];
     GetModuleFileNameW(nullptr,self,MAX_PATH);
@@ -676,6 +733,18 @@ int wmain(int argc,wchar_t** argv) {
         ok&=play(f,"let-go",as("dxgi.dll"));
         ok&=play(f,"threads",as("dxgi.dll"));
         ok&=play(f,"threads-idle",as("dxgi.dll"));
+    } else if(group==L"runtime") {
+        NEED(argc==9);
+        for(bool worker:{false,true})ok&=play(f,worker?"runtime-head":"runtime",[&](const fs::path& d){
+            real(d,false);
+            fs::copy_file(argv[8],d/"OpenXrFixture.dll");
+            std::ofstream(d/"runtime.json")<<R"({"file_format_version":"1.0.0","runtime":{"library_path":"./OpenXrFixture.dll"}})";
+            // No world or Good Render. Exercise loading, presentation
+            // and shutdown with the ordinary and the separate world paths.
+            std::ofstream(d/"addons/GW2VR/settings.ini")<<"gw2vr 4\nmode="<<(worker?2:0)<<"\nheadThread="<<worker<<
+                "\nimmersive=0\nrenderScale=0.6\n"
+                "panes=0\npaneAltTab=0\npaneUse=0\nautoStart=0\nkey.startStop=sc3b\n";
+        });
     } else if(group==L"shipped") {
         // Inspect the actual player DLL. Checking the global CMake flags
         // alone would miss a menu linked from the wrong static library.
