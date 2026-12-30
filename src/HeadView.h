@@ -3,12 +3,12 @@
 // pair from the present head pose. Everything here runs on the headset thread
 // and device, and nothing waits for the other thread or for the GPU.
 #include "HudDraw.h"
+#include "DisplayRetirement.h"
 #include "HeadPace.h"
 #include "WorldThread.h"
 #include <DirectXMath.h>
 #include <array>
 #include <future>
-#include <vector>
 
 namespace vr {
 class HeadView {
@@ -17,15 +17,12 @@ class HeadView {
         uint64_t images{};
         struct Side {Ptr<ID3D11ShaderResourceView> color,depth,nearest,solid;} eye[2];
     };
-    static constexpr unsigned marks=8;
+    using Retirement=DisplayRetirement<WorldThread::Pairs::count>;
     Ptr<ID3D11Device> device_;
     EyeWarp warp_;
     std::array<Opened,WorldThread::Pairs::count> opened_;
-    std::array<Ptr<ID3D11Query>,marks> done_;
-    uint64_t marked_{},finished_{}; // frames with a completion query
-    bool unmarked_{};               // the last frame got no query
-    struct Rest {int slot;uint64_t after;};
-    std::vector<Rest> rests_;
+    std::array<Ptr<ID3D11Query>,Retirement::capacity> done_;
+    Retirement uses_;
     int slot_=-1;
     bool drawn_{};
     std::future<std::unique_ptr<LitStereo>> preparing_;
@@ -85,26 +82,59 @@ public:
         });
         return true;
     }
+    // A future created with launch::async may join in its destructor.
+    // Collect a late result on the regular frame loop, never wait here.
+    void collectPointer(bool keep) noexcept {
+        if(preparing_.valid() && preparing_.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
+            try {
+                auto result=preparing_.get();
+                if(keep)pointer_=std::move(result);
+            } catch(...) {}
+        }
+    }
+    // Only after the worker has exited. No shared slot can be recycled
+    // by that device again, even on a failed event query.
+    void retire() noexcept {
+        opened_={};done_={};uses_={};slot_=-1;drawn_=false;
+        reached_[0]=reached_[1]={};shownDepth_=nullptr;reachedBy_=-1;
+        warp_={};pointer_.reset();device_.Reset();
+        collectPointer(false);
+#ifdef GW2VR_TEST_HEAD
+        testOpenViews=countOpenViews();
+#endif
+    }
     // Give back every pair whose last use the GPU has finished.
     void poll(ID3D11DeviceContext* ctx,WorldThread& world) {
-        while(finished_<marked_) {
-            BOOL yes{};
-            if(ctx->GetData(done_[(finished_+1)%marks].Get(),&yes,sizeof yes,D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK)break;
-            ++finished_;
+        using Result=Retirement::Result;
+        const auto result=uses_.poll(GetTickCount64(),[&](unsigned index) {
+#ifdef GW2VR_TEST_HEAD
+            if(testQueryFailure)return Result::Failed;
+#endif
+            const auto hr=ctx->GetData(done_[index].Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH);
+            return hr==S_OK?Result::Complete:hr==S_FALSE?Result::Pending:Result::Failed;
+        },[&](unsigned index) {
+            ctx->End(done_[index].Get());
+            ctx->Flush();
+        },[&](unsigned slot){world.pairs.rested(slot);});
+        if(result==Result::Failed || result==Result::Timeout) {
+            world.fail(result==Result::Failed?"The headset image completion query failed":
+                                              "The graphics card did not finish the headset images");
+            return;
         }
-        world.outstanding(marked_-finished_,unmarked_);
-        for(size_t i=0;i<rests_.size();)
-            if(finished_>=rests_[i].after) {
-                world.pairs.rested(unsigned(rests_[i].slot));
-                rests_.erase(rests_.begin()+i);
-            } else ++i;
-        if(preparing_.valid() && preparing_.wait_for(std::chrono::seconds(0))==std::future_status::ready) {
-            try {pointer_=preparing_.get();} catch(...) {}
-        }
+        world.outstanding(uses_.outstanding(),uses_.missing());
+        collectPointer(true);
     }
     // The newest finished pair, or the one shown before. Null if none.
 #ifdef GW2VR_TEST_HEAD
     inline static std::atomic<unsigned> testSelections{};
+    inline static std::atomic<bool> testQueryFailure{};
+    inline static std::atomic<unsigned> testOpenViews{};
+    unsigned countOpenViews() const noexcept {
+        unsigned count=0;
+        for(const auto& views:opened_)for(const auto& side:views.eye)
+            count+=bool(side.color)+bool(side.depth)+bool(side.nearest)+bool(side.solid);
+        return count;
+    }
 #endif
     const WorldPair* newest(WorldThread& world,bool& fresh) {
 #ifdef GW2VR_TEST_HEAD
@@ -118,12 +148,15 @@ public:
 #ifdef GW2VR_TEST_HANDOFF
         WorldThread::testSkipped=unsigned(world.pairs.counts().skipped);
 #endif
-        if(old>=0)rests_.push_back({old,unmarked_?marked_+1:marked_});
+        if(old>=0 && uses_.replaced(unsigned(old)))world.pairs.rested(unsigned(old));
         fresh=next!=slot_ || old>=0;
         slot_=next;
         if(slot_<0)return nullptr;
         auto& pair=world.pairs[unsigned(slot_)];
         if(!open(pair,opened_[unsigned(slot_)]))throw std::runtime_error("Could not open the world images");
+#ifdef GW2VR_TEST_HEAD
+        testOpenViews=countOpenViews();
+#endif
         return &pair;
     }
     // The pose of each eye in the game world, for new poses in the room.
@@ -242,8 +275,7 @@ public:
     // After the last draw of a frame, before it is flushed.
     void mark(ID3D11DeviceContext* ctx) noexcept {
         if(!std::exchange(drawn_,false))return;
-        unmarked_=marked_-finished_>=marks;
-        if(!unmarked_)ctx->End(done_[++marked_%marks].Get());
+        uses_.mark(unsigned(slot_),[&](unsigned index){ctx->End(done_[index].Get());});
     }
     void submitted(bool projected) noexcept {presentedPick.store(presentation_.take(projected));}
 };

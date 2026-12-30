@@ -477,6 +477,7 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     world.scene(session);
     step("Failure");
     // Failure. The old renderer takes over within the same session.
+    expect(HeadView::testOpenViews>=6,"No shared views before fallback");
     WorldThread::testFailAt=1;
     const auto end=GetTickCount64()+20000;
     while(!session.status().head.failed) {
@@ -484,6 +485,7 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         Sleep(2);
     }
     WorldThread::testFailAt=0;
+    expect(HeadView::testOpenViews==0,"Fallback held the previous renderer's shared views");
     expect(session.takeRendererChange() && !session.takeRendererChange() && !lab::failed &&
            session.status().head.reason && !session.status().head.active,
            "Renderer retirement was lost, repeated, or reported as a material failure");
@@ -495,6 +497,23 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
     const auto after=visit(session,false,60);
     for(size_t i=0;i<after.size();++i)expect(difference(after[i],truth[i])<1,"The old renderer is not itself after a failure");
     stop(session);
+    step("Failed headset completion");
+    {
+        fake::reset(id);
+        Session query;
+        start(query,id,settings,world,true);
+        expect(HeadView::testOpenViews>=6,"No live pair to retire");
+        HeadView::testQueryFailure=true;
+        waitFor(query,[&]{return query.status().head.failed;},"A failed display event stalled the renderer");
+        HeadView::testQueryFailure=false;
+        const auto reason=query.status().head.reason;
+        expect(reason && reason->find("completion query")!=std::string::npos &&
+               !HeadView::testOpenViews && query.takeRendererChange(),"Wrong query fallback or views still retained");
+        world.restart(query,true);
+        world.scene(query);
+        expect(query.status().projected && !query.status().head.active,"Direct presentation did not recover");
+        stop(query);
+    }
     step("Stops");
     // Stop in the middle of a slow pair, and before the first one.
     for(int i=0;i<3;++i) {

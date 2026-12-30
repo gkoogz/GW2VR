@@ -1554,6 +1554,7 @@ void Session::run(LUID adapter) {
         double headWindow=0,ageSum=0;
         unsigned headShown=0,headPairs=0;
         const auto headFailed=[&](const char* why) {
+            r.headView.retire();
             headState={};headState.failed=true;
             headState.reason=std::make_shared<const std::string>(why);
             r.pair=nullptr;r.worldState={};r.asked=false;
@@ -1686,6 +1687,7 @@ void Session::run(LUID adapter) {
                     if(!lab::discard) rendererChanged_=true;
                 }
             }
+            if(!r.world && headState.failed)r.headView.collectPointer(false);
             if(!r.world)
 #endif
 #ifdef GW2VR_LAB

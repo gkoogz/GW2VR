@@ -1,5 +1,7 @@
 // Deterministic pacing tests and optional replay of local motion-host timings.
 #include "HeadPace.h"
+#include "DisplayRetirement.h"
+#include "PairExchange.h"
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -36,7 +38,49 @@ struct Stream {
         require(p.ease()==level,"unexpected pacing state");
     }
 };
+void retire() {
+    using Queue=vr::DisplayRetirement<3>;
+    using Result=Queue::Result;
+    Queue frames;
+    vr::PairExchange<int> exchange;
+    int old=-1;
+    const auto draw=[&] {
+        const int n=exchange.begin();
+        require(n>=0 && exchange.sent(n) && exchange.ready(n) && exchange.take(old)==n,"could not take test pair");
+        if(old>=0 && frames.replaced(unsigned(old)))require(exchange.rested(old),"immediate return failed");
+        return unsigned(n);
+    };
+    unsigned ends{},released{},proof{};
+    const auto end=[&](unsigned i) {require(i==++ends%Queue::capacity,"overwrote a live event");};
+    const auto release=[&](unsigned i) {require(exchange.rested(i),"released an unowned slot");++released;};
+    const auto poll=[&](uint64_t time,Result result=Result::Pending) {
+        return frames.poll(time,[&](unsigned){if(!proof)return result;--proof;return Result::Complete;},end,release);
+    };
+    const auto a=draw();
+    for(unsigned i=0;i<Queue::capacity+1;++i)frames.mark(a,end);
+    const auto b=draw();
+    frames.mark(b,end);
+    draw(); // now hidden. No further draws and no way for the producer to start
+    require(exchange.begin()==-1 && frames.missing() && ends==8,"missing ninth draw");
+    require(poll(0)==Result::Pending && ends==8 && !released,"premature reuse");
+    proof=1;
+    require(poll(95)==Result::Pending && ends==9 && !frames.missing(),"no marker on a hidden display");
+    proof=7;
+    require(poll(96)==Result::Pending && !released && exchange.begin()==-1,"ninth event not proven");
+    proof=1;
+    require(poll(97)==Result::Complete && released==2 && !frames.outstanding(),"hidden slots stayed stuck");
+    const auto next=draw();
+    frames.mark(next,end);
+    proof=1;
+    require(poll(100)==Result::Complete && frames.replaced(next),"completed slot needed an extra refresh");
+    frames.mark(next,end);
+    require(!frames.replaced(next),"repeated draw ignored its own marker");
+    require(poll(105)==Result::Pending && poll(2104)==Result::Pending,"premature timeout");
+    require(poll(2105)==Result::Timeout && released==2,"stuck event released or waited forever");
+    require(poll(2106,Result::Failed)==Result::Failed && released==2,"query failure counted as a completion");
+}
 void tests() {
+    retire();
     for(unsigned hz:{60u,72u,80u,90u,120u,144u}) {
         Stream once(hz);
         once.window(0,0);
