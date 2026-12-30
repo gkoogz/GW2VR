@@ -42,12 +42,13 @@ inline bool positionRead(std::string_view text,VertexRead& read) noexcept {
     return true;
 }
 inline VertexUse classifyVertex(const void* code,SIZE_T length,VertexRead* read=nullptr,
-                                ProjectionRows* projection=nullptr) {
+                                ProjectionRows* projection=nullptr,JointAddress* joints=nullptr) {
     if(projection) *projection={};
+    if(joints) *joints={};
     if(read) *read={};
     if(!code || length<32 || length>256*1024 || std::memcmp(code,"DXBC",4)) return VertexUse::Unsupported;
     Microsoft::WRL::ComPtr<ID3DBlob> blob;
-    if(FAILED(D3DDisassemble(code,length,projection?D3D_DISASM_PRINT_HEX_LITERALS:0,nullptr,&blob))) return VertexUse::Unsupported;
+    if(FAILED(D3DDisassemble(code,length,(projection||joints)?D3D_DISASM_PRINT_HEX_LITERALS:0,nullptr,&blob))) return VertexUse::Unsupported;
     std::string text(static_cast<char*>(blob->GetBufferPointer()),blob->GetBufferSize());
     auto first=text.find("\nvs_");
     if(first==std::string::npos) return VertexUse::Unsupported;
@@ -64,6 +65,10 @@ inline VertexUse classifyVertex(const void* code,SIZE_T length,VertexRead* read=
     if(text.find("\nloop")!=std::string::npos) return VertexUse::ExactOnly;
     // Reuse the classification disassembly. No inspection at draw time.
     if(projection) *projection=ProjectionRows::parse(text);
+    if(joints && text.find("cb0[r")!=std::string::npos && text.find("ishl ")!=std::string::npos) {
+        JointAddress::Issue issue{};
+        *joints=JointAddress::inspect(code,length,text,issue);
+    }
     return VertexUse::Calibratable;
 }
 // One vertex input contract for material replay and source-depth replay.

@@ -1,5 +1,6 @@
 #pragma once
 #include "PoseMatch.h"
+#include "JointMotion.h"
 #include "DrawCamera.h"
 #include "PlayerGeometry.h"
 #include "PoseJournal.h"
@@ -269,7 +270,9 @@ struct AnimationFeed {
     std::array<uint16_t,AnimationFrame::maxSlots+1> cohort{};
 #ifdef GW2VR_MOTION_AUDIT
     std::unique_ptr<std::array<audit::SkinSurvey,AnimationFrame::maxSlots+1>> skinSurveyRows;
-    using Certificates=std::array<std::shared_ptr<audit::JointCertificate>,AnimationFrame::maxSlots+1>;
+    unsigned jointReads{},jointHits{},jointEligible{},jointRejected{};
+#endif
+    using Certificates=std::array<std::shared_ptr<JointCertificate>,AnimationFrame::maxSlots+1>;
     std::unique_ptr<Certificates> jointKeys;
     // Only the producer writes the slot table. Workers can fill a
     // pending certificate atomically even if the next capture has begun.
@@ -280,13 +283,11 @@ struct AnimationFeed {
         auto key=previous.jointKeys ? (*previous.jointKeys)[was] : nullptr;
         if(!key && !requested)return;
         try {
-            if(!key)key=std::make_shared<audit::JointCertificate>();
+            if(!key)key=std::make_shared<JointCertificate>();
             if(!jointKeys)jointKeys=std::make_unique<Certificates>();
             (*jointKeys)[i]=std::move(key);
         } catch(const std::bad_alloc&) {}
     }
-    unsigned jointReads{},jointHits{};
-#endif
     // What moves with the player. Written by PlayerParts before ready.
     std::array<uint8_t,AnimationFrame::maxSlots+1> member{};
     bool sorted{};
@@ -458,9 +459,7 @@ struct AnimationFeed {
     void unlink(unsigned slot) noexcept {
         if(slot && slot<=AnimationFrame::maxSlots) {
             fromPrevious[toPrevious[slot]]=0;toPrevious[slot]=0;
-#ifdef GW2VR_MOTION_AUDIT
             if(jointKeys)(*jointKeys)[slot].reset();
-#endif
         }
     }
     // Equal meshes are told apart by their place in the whole scene. If hair
@@ -1060,6 +1059,21 @@ struct AnimationFeed {
             if(!k || k>=jointKeys->size() || !selected[k] || !his(k) || !toPrevious[k])continue;
             const auto& key=(*jointKeys)[k];
             if(!key)continue;
+            ++jointEligible;
+            if(useJointDemand()) {
+                if(key->known()) {
+                    if(key->bones())++jointHits;
+                    else ++jointRejected;
+                } else {
+                    // Optional diagnostic coverage on sessions with no
+                    // natural rejections. Never force a pose decision.
+                    auto left=audit::jointSamples.load(std::memory_order_relaxed);
+                    if(left && !key->needed() && audit::jointSamples.compare_exchange_strong(
+                            left,left-1,std::memory_order_relaxed))key->request();
+                    jointReads+=key->needed();
+                }
+                continue;
+            }
             if(key->known()) {++jointHits;continue;}
             if(d.vb.empty() || d.reuseMesh || d.streamedVB)continue;
             ++jointReads;

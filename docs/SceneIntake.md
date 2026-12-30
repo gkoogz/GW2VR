@@ -624,3 +624,51 @@ beginning at row 27. Those sets do not intersect. Excluding only the
 tail of the inferred run cannot repair this case. The exact-address
 test still requires orthogonality of the interpolated transform, which
 linear interpolation of valid rotations does not guarantee.
+
+### An on-demand check of immutable player meshes
+
+Run 66 held the input constant within 1,598 control pairs and 3,207
+comparison pairs. Neither solver encountered a relevant immutable mesh
+rejection. Both stopped 40 times and had 62 timing jumps. This shows why
+a low stop count in a fresh launch cannot establish a fix. New arrivals
+and streamed clothing can also interrupt a transition.
+
+The player now handles one narrow cause. A shader qualifies only if its
+signature and all 12 indirect reads prove a three-row transform with a
+four-row stride. Classification reuses the disassembly at shader creation.
+A unique immutable mesh must retain its original vertex and index buffers,
+layout, draw range, material binding and program through adjacent scenes.
+An ambiguous occurrence unlinks the slot. Only a failed player joint test
+requests the exact set of indices. Until verified, the normal decision
+stands. This does not change which data enters the renderer.
+
+The producer copies at most one requested range per scene, with one
+outstanding read on that device and at most 2.25 MiB of lazy staging.
+It polls once without waiting, never flushing the context. The consumer
+receives a bit set covering **every** index of every referenced vertex,
+including zero-weight influences. Unknown layouts, out-of-bounds reads,
+indices over 31, missing buffers and device failures cannot enable the
+alternative comparison. Cancellation discards the outstanding read.
+
+Only after the placement, ownership, camera and turn checks succeed can
+a verified set be used. Both the displayed and prior transforms must be
+close to the arriving transform on every addressed joint. Nonfinite,
+degenerate, heavily skewed, flipped or large changes fail. Nothing here
+substitutes a held pose, forces a new pose, or changes the presentation
+clock. No pose from another character can supply the missing data.
+
+`JointReadback` compiles an original skinned shader and tests nonzero
+offsets, 16/32-bit indices, rejection, handoff and cancellation on WARP.
+`PoseTwin` varies only unused rows of a 16,656-byte buffer. The prior
+heuristic stalled on 95 of 95 changes. All 95 went through the new check.
+The projection and used joint rows matched the undisturbed history byte
+for byte at all 192 display samples. That is a deterministic reproduction,
+not a measurement of live frequency.
+
+For a local motion host, use `actors tailmask demandpose` with the twin
+markers above. The optional `samplejoint` requests up to four player
+draws even during a clean session, without changing solver decisions.
+In this mode `adJointEligible`, `adJointReads`, `adJointHits` and
+`adJointRejected` count linked, pending, valid and rejected **slots** in
+the scene when selected. They are not counts of GPU reads. The player
+build omits the probes, the forced samples and the second solver.

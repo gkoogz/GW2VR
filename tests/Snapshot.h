@@ -10,6 +10,7 @@
 #include "View.h"
 #include "Material.h"
 #include "VertexMap.h"
+#include "JointAddress.h"
 #include "ProjectionRows.h"
 #include "WorldLedger.h"
 #ifdef GW2VR_TEST_LAYOUT_SHARE
@@ -56,6 +57,7 @@ struct Program {
     std::vector<uint8_t> code;
     VertexRead vertex{};
     ProjectionRows projection{};
+    JointAddress joints{};
 };
 struct Calibration {
     UINT width{}, height{};

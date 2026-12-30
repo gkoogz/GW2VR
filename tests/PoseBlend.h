@@ -323,6 +323,8 @@ public:
         static_cast<audit::ActorSource&>(out)=sourceReport_;
         out.jointReads=feed.jointReads;
         out.jointHits=feed.jointHits;
+        out.jointEligible=feed.jointEligible;
+        out.jointRejected=feed.jointRejected;
         if(out.joint.slot && out.joint.slot<slots && feed.jointKeys) {
             const auto& key=(*feed.jointKeys)[out.joint.slot];
             out.jointRoute=!key?1:!key->known()?2:!key->bones()?3:4;
@@ -977,29 +979,43 @@ private:
                 const auto mine=same ? theirs.along(out,row.bytes) : PoseLandmarks{};
                 blend=matches(mine);
                 Why why=!read ? Place : !close ? Far : !upright ? Turned : Joints;
-#ifdef GW2VR_MOTION_AUDIT
-                // Keep identity, lens, placement, motion and turn checks.
-                // The only override is for the heuristic over UNREAD
-                // tail rows. Neither streamed nor held samples qualify.
+                // Never substitute a pose. A veto can be lifted only after
+                // the immutable draw proves exactly which transforms are
+                // reachable. The camera, ownership, placement, turn, and
+                // clothing checks still apply independently.
                 if(!blend && upright && !kept && !row.vertexBytes && !was.vertexBytes &&
                    playerLane && feed.his(i) && feed.selected[i] && !feed.streamed[i] &&
-                   allowProof_ && feed.toPrevious[i] && feed.jointKeys && audit::checkJoints.load(std::memory_order_relaxed)) {
+#ifdef GW2VR_MOTION_AUDIT
+                   allowProof_ && audit::checkJoints.load(std::memory_order_relaxed) &&
+#endif
+                   feed.toPrevious[i] && feed.jointKeys) {
                     const auto& evidence=(*feed.jointKeys)[i];
+                    if(evidence && !evidence->known() && useJointDemand())evidence->request();
                     if(evidence && evidence->row(row.bytes)) {
+#ifdef GW2VR_MOTION_AUDIT
                         ++sourceReport_.jointTested;
-                        blend=evidence->agrees(row.bytes,unsigned(p.row),goal,now,out,
-                                               audit::checkPalette.load(std::memory_order_relaxed));
-                        if(!blend && same && audit::checkTail.load(std::memory_order_relaxed))
-                            blend=evidence->samePrefix(row.bytes,unsigned(p.row),last,theirs,mine);
-                        if(!blend && audit::checkAffine.load(std::memory_order_relaxed)) {
-                            const auto failure=evidence->compare(row.bytes,unsigned(p.row),goal,now,out);
-                            sourceReport_.failure|=failure;
-                            blend=!failure;
-                            sourceReport_.affine+=blend;
+                        if(!useJointDemand()) {
+                            blend=evidence->agrees(row.bytes,unsigned(p.row),goal,now,out,
+                                                   audit::checkPalette.load(std::memory_order_relaxed));
+                            if(!blend && same && audit::checkTail.load(std::memory_order_relaxed))
+                                blend=evidence->samePrefix(row.bytes,unsigned(p.row),last,theirs,mine);
                         }
+                        if(!blend && (useJointDemand() || audit::checkAffine.load(std::memory_order_relaxed)))
+#endif
+                        {
+                            const auto failure=evidence->compare(row.bytes,unsigned(p.row),goal,now,out);
+                            blend=!failure;
+#ifdef GW2VR_MOTION_AUDIT
+                            sourceReport_.failure|=failure;
+                            sourceReport_.affine+=blend;
+#endif
+                        }
+#ifdef GW2VR_MOTION_AUDIT
                         sourceReport_.jointAccepted+=blend;
+#endif
                     }
                 }
+#ifdef GW2VR_MOTION_AUDIT
                 if(monitor) {
                     ++sourceReport_.streamsChecked;
                     sourceReport_.streamsMoved+=carried;

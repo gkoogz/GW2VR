@@ -1509,7 +1509,8 @@ public:
         // once per unseen program, and check for a concurrent insert below.
         VertexRead vertex;
         ProjectionRows projection;
-        const auto use=classifyVertex(code,len,&vertex,&projection);
+        JointAddress joints;
+        const auto use=classifyVertex(code,len,&vertex,&projection,&joints);
         if(use==VertexUse::Unsupported) {
 #ifdef GW2VR_EYE_AUDIT
             std::lock_guard guard(registry_);
@@ -1526,6 +1527,7 @@ public:
         auto item=std::make_shared<Program>();
         item->vertex=vertex;
         item->projection=projection;
+        item->joints=joints;
         item->code.assign(bytes,bytes+len);
         registry.add(vs,key,{item});used+=UINT(len);
     }
@@ -2465,7 +2467,7 @@ public:
 #ifdef GW2VR_MOTION_AUDIT
         // Observation must not change immutable draws into streamed
         // cloth. It only changes how a bounded vertex range is staged.
-        if(!interval && !surfaceOnly && !copies && !shape.direct && !shape.strip && !p.draw.vertexSample &&
+        if(!useJointDemand() && !interval && !surfaceOnly && !copies && !shape.direct && !shape.strip && !p.draw.vertexSample &&
            !p.draw.transientGeometry && b.ByteWidth>=16384 && v.Usage==D3D11_USAGE_IMMUTABLE &&
            i.Usage==D3D11_USAGE_IMMUTABLE && vbSize<=(4u<<20)-skinInspected_ &&
            overlay==OverlayBlend::None && (audit::skinSurvey.load(std::memory_order_relaxed) ||
@@ -2585,8 +2587,11 @@ public:
            p.material.data && p.material.data->program)
             animation_.remember(c,p.draw,vb.Get(),ib.Get(),vs,input.Get(),vo,io,n,first,base,fmt,b.ByteWidth,
                                 !inspectVertices,inspectVertices,time_,startMs_);
+        if(p.draw.animationSlot && useJointDemand() && !interval && !inspectVertices && !shape.shift && base>=0 &&
+           v.Usage==D3D11_USAGE_IMMUTABLE && i.Usage==D3D11_USAGE_IMMUTABLE)
+            animation_.verifySkin(c,p.draw,vb.Get(),UINT(startV),vbSize,ib.Get(),UINT(startI),ibSize,indexSize,b.ByteWidth);
 #ifdef GW2VR_MOTION_AUDIT
-        if(p.draw.animationSlot)animation_.trackJoints(p.draw,readSkin);
+        if(p.draw.animationSlot && !useJointDemand())animation_.trackJoints(p.draw,readSkin);
 #endif
 #endif
         if(!surfaceOnly && overlay!=OverlayBlend::None) {

@@ -1,5 +1,6 @@
 #pragma once
 #include "AnimationFrame.h"
+#include "JointReadback.h"
 #include "ConstantReadback.h"
 #include "CameraTrack.h"
 #include "StagePool.h"
@@ -163,6 +164,7 @@ class AnimationCapture {
     std::shared_ptr<AnimationFeed> previousFeed_;
     std::shared_ptr<AnimationFeed> olderFeed_; // only while captures overlap
     std::shared_ptr<AnimationFeed> source_;
+    JointReadback joints_;
 #ifdef GW2VR_TEST_POSE_STORAGE
     std::shared_ptr<pose::Storage> storage_;
 #endif
@@ -422,6 +424,7 @@ class AnimationCapture {
 public:
     void cancel() noexcept {
         writing_=nullptr;armed_=false;
+        joints_.reset();
         entries_.clear();previous_.clear();source_.reset();previousFeed_.reset();olderFeed_.reset();
 #ifdef GW2VR_TEST_POSE_STORAGE
         storage_.reset();
@@ -432,6 +435,7 @@ public:
     void scene(ID3D11Device* device,unsigned sequence,bool active,ClipSource reference,bool overlapped=false) noexcept {
         if(!device || !active) {cancel();return;}
         if(device_.Get()!=device) {cancel();device_=device;}
+        joints_.scene();
         if(writing_) {writing_->clear();writing_=nullptr;}
         armed_=false;
         previous_.clear();
@@ -505,6 +509,21 @@ public:
             source_->linkJoint(s.animationSlot,*previousFeed_,requested);
     }
 #endif
+    // The identity here is the direct, unique binding just established by
+    // remember(). A second draw with the same key calls unlink(). It can
+    // no longer inherit or apply a verification from that scene.
+    void verifySkin(ID3D11DeviceContext* c,const Snapshot& s,ID3D11Buffer* vb,UINT firstV,UINT bytesV,
+                    ID3D11Buffer* ib,UINT firstI,UINT bytesI,UINT width,UINT bytes) noexcept {
+        const auto k=s.animationSlot;
+        if(!source_ || !previousFeed_ || !k || k>AnimationFrame::maxSlots || !source_->toPrevious[k] ||
+           !s.vs || !s.vs->joints || s.vs->joints.rows>bytes/16 || s.transientGeometry ||
+           s.splitVertices || s.singlePlacement || !scenery::skinned(s))return;
+        source_->linkJoint(k,*previousFeed_,true);
+        if(!source_->jointKeys)return;
+        const auto& key=(*source_->jointKeys)[k];
+        if(!key || !key->needed())return;
+        joints_.offer(c,key,s,vb,firstV,bytesV,ib,firstI,bytesI,width,bytes);
+    }
     void remember(ID3D11DeviceContext* c,Snapshot& s,ID3D11Buffer* vb,ID3D11Buffer* ib,
                   ID3D11VertexShader* vs,ID3D11InputLayout* input,UINT vo,UINT io,
                   UINT count,UINT first,INT base,DXGI_FORMAT fmt,UINT bytes,bool immutable,bool streamed=false,uint64_t began=0,double clock=0) noexcept {
@@ -630,6 +649,7 @@ private:
     }
 public:
     void poll(ID3D11DeviceContext* ctx) noexcept {
+        joints_.poll(ctx);
 #ifdef GW2VR_TEST_DELAY
         const test::Producer timed;
 #endif

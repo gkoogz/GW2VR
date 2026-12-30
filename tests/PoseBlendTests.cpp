@@ -1574,14 +1574,109 @@ void pairedProof() {
         expect(other.rendered==actual.rendered && !other.playerSplit,"Paired histories disagreed on membership");
         trial->reset();
         expect(!trial->sameInput(*reference),"Discarded input accepted");
+        if(demandPose) {
+            const auto saved=key;
+            key=std::make_shared<JointCertificate>();
+            trial->step(feed,a,a->camera,same,1030,nullptr);
+            expect(!key->needed(),"Read requested before any failed transition");
+            trial->step(feed,b,b->camera,same,1070,nullptr);
+            ActorDelta waiting{};
+            trial->arrival(waiting,1070,feed,submitted,submitted,{},12.5);
+            expect(key->needed() && !waiting.sliding && waiting.stopped && !waiting.jointTested,
+                   "Pending request changed the decision");
+            key=saved;
+        }
     }
     actorProbe=checkJoints=checkPalette=checkTail=false;
+}
+// A short mesh uses only joints 0 and 1. Start with two identical
+// histories and change ONLY the unaddressed trailing bone positions.
+// Compare every potentially visible byte over the whole sequence.
+void ignoredJoints() {
+    using namespace vr::audit;
+    actorProbe=checkJoints=checkPalette=checkTail=checkAffine=true;
+    constexpr unsigned start=19,declared=1041;
+    AnimationFeed feed;
+    feed.scene=1;feed.reference=clip;feed.sorted=true;
+    feed.member[1]=2;feed.selected[1]=1;feed.toPrevious[1]=1;
+    feed.jointKeys=std::make_unique<AnimationFeed::Certificates>();
+    auto& key=(*feed.jointKeys)[1];
+    key=std::make_shared<JointCertificate>();
+    key->publish({start,declared},3);
+    const CameraDelta same{{1,0,0,0,1,0,0,0,1},{}};
+    using Motion=std::unique_ptr<PoseBlend>;
+    Motion stable=std::make_unique<PoseBlend>(AnimationFeed::Lane::Player);
+    Motion probe=std::make_unique<PoseBlend>(AnimationFeed::Lane::Player);
+    Motion legacy=std::make_unique<PoseBlend>(AnimationFeed::Lane::Player);
+    stable->allowProof(false);legacy->allowProof(false);
+    PoseBlend::ActorSlots submitted;
+    submitted.set(1);
+    const World w{1.};
+    const auto body=w.bodies().front();
+    const auto cb=constants(body,w.view());
+    unsigned changes=0,checks=0;
+    for(unsigned i=0;i<96;++i) {
+        auto makePose=[&](bool scramble) {
+            auto f=std::make_shared<AnimationFrame>();
+            f->time=1000+24*i;f->clock=double(f->time);f->scene=1;f->ordinal=i+1;
+            f->camera=w.view();w.feet().write(f->player.position);f->player.valid=true;
+            std::vector<float> data(declared*4);
+            std::memcpy(data.data(),cb.data(),7*16);
+            for(unsigned k=0;k<10;++k) {
+                auto* bone=data.data()+4*(start+4*k);
+                bone[0]=bone[5]=bone[10]=1;
+                if(k<2) {
+                    // Mild shear in real skinning data prevents the rigid
+                    // landmark scan from identifying this as a bone.
+                    bone[1]=.01f;
+                    bone[3]=float(k)+std::sin(.2f*float(i));
+                    bone[7]=1+std::cos(.4f*float(i+k));
+                } else {
+                    bone[3]=4.f*k+(scramble&&i%2?1200.f:0.f);
+                    bone[7]=float(k+3);bone[11]=2.f;
+                }
+            }
+            expect(f->place(1,data.data(),declared*16),"Ignored joint fixture");
+            return f;
+        };
+        const auto a=makePose(false),b=makePose(true);
+        const auto offset=b->rows[1].first;
+        const auto found=PoseLandmarks::read(b->data.data()+offset,declared*16);
+        expect(found.first==start+8 && found.count==8,"Inferred palette failed to move past the true joints");
+        for(unsigned t:{0u,12u}) {
+            const double clock=a->clock+30+t;
+            stable->step(feed,a,a->camera,same,clock,nullptr);
+            probe->step(feed,b,b->camera,same,clock,nullptr);
+            legacy->step(feed,b,b->camera,same,clock,nullptr);
+            auto normal=a->data,modified=b->data;
+            stable->write(normal.data(),nullptr,feed.scene);
+            probe->write(modified.data(),nullptr,feed.scene);
+            expect(!std::memcmp(normal.data()+offset,modified.data()+offset,(start+8)*16),
+                   "Unused data changed projected pose or visible bones");
+            if(!i || t)continue;
+            ActorDelta left{},right{},old{};
+            stable->arrival(left,clock,feed,submitted,submitted,{},12.5);
+            probe->arrival(right,clock,feed,submitted,submitted,{},12.5);
+            legacy->arrival(old,clock,feed,submitted,submitted,{},12.5);
+            expect(left.sliding && right.sliding && left.pose==right.pose && !right.playerSplit,
+                   "Unused data changed the player clock");
+            checks+=right.affine;
+            changes+=!old.sliding;
+        }
+    }
+    expect(changes>=90 && checks>=90,"Did not exercise both decisions on changed unused joints");
+    std::printf("Unreachable tail changes: %u legacy freezes, %u restored. All 192 displayed prefixes identical.\n",changes,checks);
+    actorProbe=checkJoints=checkPalette=checkTail=checkAffine=false;
 }
 #endif
 int main(int argc,char** argv) try {
 #ifdef GW2VR_MOTION_AUDIT
     if(argc==2 && !std::strcmp(argv[1],"--proof")) {
-        indexedJoints();pairedProof();return 0;
+        indexedJoints();pairedProof();ignoredJoints();
+        audit::demandPose=true;
+        pairedProof();ignoredJoints();
+        audit::demandPose=false;
+        return 0;
     }
 #endif
     if(argc==2 && !std::strcmp(argv[1],"--upload-cost")) {
