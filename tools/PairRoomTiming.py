@@ -29,11 +29,16 @@ def analyze(rows, start=4, end=30):
         value = count("pr" + k)
         if n:
             result[k + "Pct"] = 100 * value / n
-    if "piNewN" in shown[0]:
-        for prefix in ("piNew", "piAgain"):
+    for group, phases in (
+        ("pi", ("Prepare", "Images", "Left", "Right", "Retire", "Flush")),
+        ("pp", ("Entry", "Adopt", "Import", "Seat", "Animate", "Survey", "Finish")),
+    ):
+        if group + "NewN" not in shown[0]:
+            continue
+        for prefix in (group + "New", group + "Again"):
             pairs = count(prefix + "N")
             result[prefix + "N"] = pairs
-            for phase in ("Prepare", "Images", "Left", "Right", "Retire", "Flush"):
+            for phase in phases:
                 micros = count(prefix + phase + "Us")
                 if pairs:
                     result[prefix + phase + "Ms"] = micros / (1000 * pairs)

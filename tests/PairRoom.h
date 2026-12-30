@@ -13,31 +13,46 @@
 namespace vr::audit {
 // CPU issue times. Includes any driver stalls on this thread. A frame that
 // uses an old scene still draws both eyes, so keep its costs separate.
-class PairIssue {
-public:
-    enum Stage {Start,Prepared,Images,Left,Right,Finalized,Flushed,Length};
+template<size_t Boundaries>
+struct StageTotals {
     using Value=unsigned long long;
-    using Stamps=std::array<double,Length>;
-    std::array<std::array<std::atomic<Value>,Length>,2> times{};
-    static void header(FILE* f) noexcept {
-        for(auto prefix:{"piNew","piAgain"})
-            for(auto suffix:{"N","PrepareUs","ImagesUs","LeftUs","RightUs","RetireUs","FlushUs"})
-                std::fprintf(f," %s%s",prefix,suffix);
-    }
+    using Stamps=std::array<double,Boundaries>;
+    std::array<std::array<std::atomic<Value>,Boundaries>,2> times{};
     void record(FILE* f) const noexcept {
         for(const auto& group:times)
             for(const auto& n:group)std::fprintf(f," %llu",n.load(std::memory_order_relaxed));
     }
     void finish(const Stamps& at,bool fresh) noexcept {
-        if(!(at[Start]>0 && at[Flushed]-at[Start]<1000))return;
-        for(unsigned i=1;i<Length;++i)if(!(at[i]>=at[i-1]))return;
+        if(!(at.front()>0 && at.back()-at.front()<1000))return;
+        for(unsigned i=1;i<Boundaries;++i)if(!(at[i]>=at[i-1]))return;
         auto& group=times[fresh?0:1];
-        for(unsigned i=1;i<Length;++i)
+        for(unsigned i=1;i<Boundaries;++i)
             group[i].fetch_add(Value((at[i]-at[i-1])*1000+.5),std::memory_order_relaxed);
         group[0].fetch_add(1,std::memory_order_relaxed);
     }
 };
+struct PairIssue : StageTotals<7> {
+    enum Stage {Start,Prepared,Images,Left,Right,Finalized,Flushed,Length};
+    static_assert(Length==std::tuple_size_v<Stamps>);
+    static void header(FILE* f) noexcept {
+        for(auto prefix:{"piNew","piAgain"})
+            for(auto suffix:{"N","PrepareUs","ImagesUs","LeftUs","RightUs","RetireUs","FlushUs"})
+                std::fprintf(f," %s%s",prefix,suffix);
+    }
+};
 inline thread_local PairIssue::Stamps issuing;
+// Partition the existing PrepareUs interval without reading back any resources.
+// The renderer records only complete, live pairs with every boundary present.
+struct Preparation : StageTotals<8> {
+    enum Stage {Start,Entry,Adopt,Import,Seat,Animate,Survey,Finish,Length};
+    static_assert(Length==std::tuple_size_v<Stamps>);
+    static void header(FILE* f) noexcept {
+        for(auto prefix:{"ppNew","ppAgain"})
+            for(auto suffix:{"N","EntryUs","AdoptUs","ImportUs","SeatUs","AnimateUs","SurveyUs","FinishUs"})
+                std::fprintf(f," %s%s",prefix,suffix);
+    }
+};
+inline thread_local Preparation::Stamps preparing;
 struct PairRoomTotals {
     // Only the world worker publishes. The headset records differences.
     using Value=unsigned long long;
@@ -45,14 +60,17 @@ struct PairRoomTotals {
     std::array<std::atomic<Value>,Count> data{};
     std::atomic<bool> head{};
     PairIssue issue;
+    Preparation prep;
     static void header(FILE* f) noexcept {
         std::fputs(" prPeriods prTotalUs prSubmitUs prFlightUs prIdleUs prRoomUs prTailUs"
                    " prUseful prEarly prPacket prShift",f);
         PairIssue::header(f);
+        Preparation::header(f);
     }
     void record(FILE* f) const noexcept {
         for(const auto& n:data)std::fprintf(f," %llu",n.load(std::memory_order_relaxed));
         issue.record(f);
+        prep.record(f);
     }
 };
 inline PairRoomTotals pairTotals;

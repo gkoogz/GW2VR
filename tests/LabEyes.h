@@ -31,6 +31,7 @@
 #ifdef GW2VR_MOTION_AUDIT
 #include "MotionLayers.h"
 #include "PrepareAhead.h"
+#include "PairRoom.h"
 #endif
 #ifdef GW2VR_TEST_SCENE_JOB
 #include "ScenePromise.h"
@@ -905,6 +906,7 @@ public:
     bool prepare(ID3D11Device* device,ID3D11DeviceContext* ctx,FrameInfo& fresh,Bridge& bridge,bool lockHeading=true,
                  unsigned cameraOrigin=0,bool preferSubmission=false,bool fullZoom=true) {
 #ifdef GW2VR_MOTION_AUDIT
+        audit::preparing[audit::Preparation::Entry]=CameraTrack::now();
         for(auto& slots:actorSlots_) slots.reset();
         for(auto& slots:actorDrawn_) slots.reset();
         for(auto& slots:actorHeld_) slots.reset();
@@ -1165,6 +1167,9 @@ public:
         }
         stage(9);
         eyeMark(1);
+#ifdef GW2VR_MOTION_AUDIT
+        audit::preparing[audit::Preparation::Adopt]=CameraTrack::now();
+#endif
         // A newly arrived packet cannot change this pair. Its resource
         // copies and builder would compete with the pending eye draws.
         // Submit first whenever a live walking pair can already be drawn.
@@ -1180,6 +1185,9 @@ public:
         deferredToEnd_=defer;
         if(!defer) beginImport(device,ctx,false);
         stage(13);
+#ifdef GW2VR_MOTION_AUDIT
+        audit::preparing[audit::Preparation::Import]=CameraTrack::now();
+#endif
         // Latch per-pair settings together. Changes from the UI must
         // never affect only the second eye.
         const bool manual=manual_=panorama.load();
@@ -1274,6 +1282,9 @@ public:
         fittedHeight=observer_.valid ? observer_.pos[1]-observer_.avatar[1] : 0.f;
         sourceFov=observer_.valid ? anchor_.fov*57.2957795f : 0.f;
         pairTime_=now;
+#ifdef GW2VR_MOTION_AUDIT
+        audit::preparing[audit::Preparation::Seat]=CameraTrack::now();
+#endif
         if(live_ && !holding) {
             const auto pair=chase && !stale ? now : 0;
             live_->beginPair(pair);
@@ -1291,6 +1302,9 @@ public:
 #endif
         }
         // A held picture moves nothing. Its last report is not repeated.
+#ifdef GW2VR_MOTION_AUDIT
+        audit::preparing[audit::Preparation::Animate]=CameraTrack::now();
+#endif
         if(holding) {lastImport_.evidence.poses={};lastImport_.evidence.motion={};}
         else if(live_) {
             lastImport_.evidence.poses=live_->poseTravel();
@@ -1341,6 +1355,9 @@ public:
         // A blocked map, a late pose bridge or caster-only rendering can
         // reuse existing bounds without scheduling a new measurement.
         if(history_ && !blocked && !discard && !delayed_) live_->measureHistory(ctx);
+#ifdef GW2VR_MOTION_AUDIT
+        audit::preparing[audit::Preparation::Survey]=CameraTrack::now();
+#endif
         if(observer_.valid && !delayed_) {
             observerYaw=-std::atan2(observer_.forward[0],observer_.forward[2]);
             avatarActive=true;

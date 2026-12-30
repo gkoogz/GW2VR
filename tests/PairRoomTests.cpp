@@ -55,5 +55,13 @@ int main() {
     CHECK(counts.issue.times[0][PairIssue::Left]==2100);
     CHECK(counts.issue.times[0][PairIssue::Flushed]==10);
     CHECK(counts.issue.times[1][PairIssue::Images]==0);
+    counts.prep.finish({5,5,6,6,6.5,7,7,7.25},true);
+    counts.prep.finish({5,5,6,6,6.5,0,7,7.25},true);
+    counts.prep.finish({5,5,5,5,5,6,6,6},false);
+    CHECK(counts.prep.times[0][0]==1 && counts.prep.times[1][0]==1);
+    CHECK(counts.prep.times[0][Preparation::Adopt]==1000);
+    CHECK(counts.prep.times[0][Preparation::Import]==0);
+    CHECK(counts.prep.times[0][Preparation::Animate]==500);
+    CHECK(counts.prep.times[1][Preparation::Animate]==1000);
     return 0;
 }

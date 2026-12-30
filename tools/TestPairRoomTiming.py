@@ -40,6 +40,23 @@ class PairRoomTimingTest(unittest.TestCase):
         self.assertEqual(stats["piNewLeftMs"], 1)
         self.assertAlmostEqual(stats["piAgainLeftMs"], 2.0, delta=.03)
 
+    def test_prepare_breakdown_keeps_new_and_repeated_draws_separate(self):
+        rows = list(data())
+        self.assertNotIn("ppNewN", analyze(rows, 0, 3))
+        for i, r in enumerate(rows):
+            for prefix, samples in (("ppNew", i), ("ppAgain", 0)):
+                r[prefix + "N"] = samples
+                for phase in ("Entry", "Adopt", "Import", "Seat", "Animate", "Survey", "Finish"):
+                    r[prefix + phase + "Us"] = (400 if phase == "Animate" else 10) * samples
+        result = analyze(rows, 0, 3)
+        self.assertEqual(result["ppNewAnimateMs"], .4)
+        self.assertEqual(result["ppNewAdoptMs"], .01)
+        self.assertEqual(result["ppAgainN"], 0)
+        self.assertNotIn("ppAgainAnimateMs", result)
+        rows[19]["ppNewAdoptUs"] = 1
+        with self.assertRaisesRegex(ValueError, "Counter reset"):
+            analyze(rows, 0, 3)
+
     def test_no_early_admissions_keep_independent_metrics(self):
         periods = ("Periods", "TotalUs", "SubmitUs", "FlightUs", "IdleUs", "RoomUs", "TailUs",
                    "Useful", "Early", "Packet", "Shift")

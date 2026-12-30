@@ -547,6 +547,7 @@ private:
                     if(audit::motion::captureAlone && drawn>=60)audit::motion::emptyEyes+=2;
                     const auto previous=eyes.pictureSequence();
                     audit::issuing={now};
+                    audit::preparing={now};
 #endif
 #ifdef GW2VR_TEST_PAIR_TIMELINE
                     leftTicket_=0;
@@ -606,8 +607,10 @@ private:
 #ifdef GW2VR_MOTION_AUDIT
                         audit::issuing[audit::PairIssue::Flushed]=submitted;
                         pairs[unsigned(index)].actorDelta.issued=submitted;
-                        if(live && !lab::failed)
+                        if(live && !lab::failed) {
                             audit::pairTotals.issue.finish(audit::issuing,eyes.pictureSequence()!=previous);
+                            audit::pairTotals.prep.finish(audit::preparing,eyes.pictureSequence()!=previous);
+                        }
 #endif
 #ifdef GW2VR_TEST_PAIR_TIMELINE
                         if(fenced) {
@@ -757,6 +760,7 @@ private:
         } else if(!q.hold || !eyes.hold(q.stereo.eyes[0],q.stereo.eyes[1]))return false;
 #ifdef GW2VR_MOTION_AUDIT
         audit::issuing[audit::PairIssue::Prepared]=CameraTrack::now();
+        audit::preparing[audit::Preparation::Finish]=audit::issuing[audit::PairIssue::Prepared];
 #endif
         const auto tick=GetTickCount64();
         bool adaptive=s.adaptiveWorld && eyes.canResolveWorld();
