@@ -587,7 +587,160 @@ static void twoDevices(bool warp) {
     expect(1000*r.seconds<real+5 && r.game+r.eyes<=1001,"The common clock runs wrong");
 }
 
+// Opt-in isolated meter cost. Keep the command stream and explicit flush
+// locations fixed. No game, OpenXR, loader, files or adaptive feedback.
+// N no ordinary meter, A CardStamps only, B actual every-fourth stage meter.
+// One block includes four submissions and (in B) one previous sample read.
+static int sampleCost(int argc,char** argv) {
+    const bool warp=test::software(argc-1,argv+1); // --sample-cost [--warp]
+    ComPtr<ID3D11Device> dev;
+    ComPtr<ID3D11DeviceContext> ctx;
+    if(!test::create(warp,nullptr,D3D11_CREATE_DEVICE_SINGLETHREADED,&dev,&ctx) ||
+       (!warp && !test::hardware(dev.Get())))return 77;
+    const UINT side=warp?96u:512u;
+    D3D11_TEXTURE2D_DESC d{side,side,1,1,DXGI_FORMAT_R8G8B8A8_UNORM,{1,0},
+                          D3D11_USAGE_DEFAULT,D3D11_BIND_RENDER_TARGET,0,0};
+    ComPtr<ID3D11Texture2D> src,dst;
+    ComPtr<ID3D11RenderTargetView> rt;
+    ComPtr<ID3D11Query> done;
+    D3D11_QUERY_DESC q{D3D11_QUERY_EVENT,0};
+    expect(SUCCEEDED(dev->CreateTexture2D(&d,nullptr,&src)) && SUCCEEDED(dev->CreateTexture2D(&d,nullptr,&dst)) &&
+           SUCCEEDED(dev->CreateRenderTargetView(src.Get(),nullptr,&rt)) &&
+           SUCCEEDED(dev->CreateQuery(&q,&done)),"Meter cost resources");
+    expect(switches::cardTime.on(),"Production card ledger disabled");
+    // A single concrete 35-close path. This is a count-matched synthetic
+    // stream. A prior count by itself cannot identify the actual path.
+    constexpr unsigned parts[]{1,2,3,4,5,6,7,8,9,10,11,12,13,16,17,18,19,20,23,21,
+                               1,7,8,9,10,11,12,13,16,17,18,19,20,23,21};
+    static_assert(sizeof parts/sizeof parts[0]==35);
+    enum {Issue,Wall,FirstIssue,FourthIssue,OuterGpu,Metrics};
+    using Values=std::array<double,Metrics>;
+    constexpr unsigned rounds=12,arms=3;
+    constexpr char tags[]="NAB";
+    constexpr const char* names[]{"issue","wall","firstIssue","fourthIssue","outerGPU"};
+    const auto clockStart=CardStamps::now();
+    std::printf("SampleCost-v1 %s side=%u rounds=%u work=clear-copy-35 period=4\n",
+                warp?"WARP-CHECK":"hardware",side,rounds);
+    for(bool grouped:{false,true}) {
+        StereoGpuTime meter;
+        CardStamps outer(true);
+        cardLedger.clear();
+        StereoGpuTime::split(nullptr); // handoffs follow the frozen schedule below
+        auto block=[&](unsigned arm,bool warm) {
+            Values v{};
+            const auto before=meter.counts();
+            for(unsigned k=0;k<4;++k) {
+                expect(CardStamps::now()-clockStart<20000.,"Meter fixture exceeded twenty seconds");
+                const double t=CardStamps::now();
+                if(arm==2)meter.start(ctx.Get(),1,1,0);
+                if(arm==1)outer.begin(ctx.Get());
+                unsigned handoffs=0;
+                for(auto part:parts) {
+                    const float rgba[]{.125f,.25f,float(32*k+part)/128.f,1.f};
+                    ctx->ClearRenderTargetView(rt.Get(),rgba);
+                    ctx->CopyResource(dst.Get(),src.Get());
+                    StereoGpuTime::mark(part);
+                    if(!grouped || WorldHandoff::boundary(part)) {
+                        ctx->Flush();
+                        CardStamps::handed();
+                        ++handoffs;
+                    }
+                }
+                if(arm==1)outer.end();
+                if(arm==2)meter.finish(ctx.Get());
+                const double issue=CardStamps::now()-t;
+                ctx->End(done.Get());
+                ctx->Flush();
+                for(;;) {
+                    BOOL ready=FALSE;
+                    const auto hr=ctx->GetData(done.Get(),&ready,sizeof ready,D3D11_ASYNC_GETDATA_DONOTFLUSH);
+                    if(hr==S_OK && ready)break;
+                    expect(SUCCEEDED(hr) && CardStamps::now()-t<500.,"Meter completion failed or expired");
+                    SwitchToThread();
+                }
+                const double wall=CardStamps::now()-t;
+                expect(handoffs==(grouped?7u:35u) && wall>=issue && issue>=0,"Meter fixture schedule");
+                v[Issue]+=issue/4.;
+                v[Wall]+=wall/4.;
+                if(k==0)v[FirstIssue]=issue;
+                if(k==3)v[FourthIssue]=issue;
+                if(arm==2) {
+                    const auto& counts=meter.counts();
+                    expect(counts.submitted==before.submitted+unsigned(k==3),"Changed fourth-worker cadence");
+                    const auto received=meter.take();
+                    expect((received>0)==(k==0 && before.submitted>0),"Delayed or missing collection");
+                }
+            }
+            // Both production paths collect a prior span on begin. A measured
+            // block therefore contains the previous same-arm fourth span and
+            // its own first three. Warm rounds provide the leading span.
+            const auto spans=cardLedger.take();
+            if(!warm) {
+                expect(!spans.missedPairs && spans.pairs==(arm?4u:0u),"Lost outer timestamps");
+                if(arm) {
+                    expect(spans.seconds>0 && spans.eyes>0,"Empty outer clock");
+                    v[OuterGpu]=double(spans.seconds)*spans.eyes/4.;
+                }
+            }
+            if(arm==2) {
+                const auto trace=meter.takeParts();
+                const auto& counts=meter.counts();
+                expect(!counts.disjoint && !counts.invalid && !counts.failed && !counts.old &&
+                       !counts.waitingClock && !counts.waitingStamp && counts.submitted==counts.delivered+1 &&
+                       trace.pairs==unsigned(before.submitted>0),"Incomplete inner sample");
+                if(trace.pairs) {
+                    std::array<unsigned,GpuParts::limit> runs{};
+                    for(auto part:parts)++runs[part];
+                    // GpuParts counts timed pairs containing the stage, not occurrences.
+                    for(unsigned i=0;i<GpuParts::limit;++i)
+                        expect(trace.runs[i]==unsigned(runs[i]!=0),"Missing stage class");
+                }
+            }
+            return v;
+        };
+        using Round=std::array<std::array<Values,2>,arms>;
+        std::array<Round,rounds> data{};
+        for(unsigned r=0;r<rounds+2;++r) {
+            for(unsigned j=0;j<6;++j) {
+                const unsigned arm=(r+(j<3?j:5-j))%arms;
+                const auto result=block(arm,r<2);
+                if(r>=2)data[r-2][arm][unsigned(j>=3)]=result;
+                Sleep(1); // outside measurement
+            }
+        }
+        std::printf("flushes=%u groups=%u measuredWorkers=%u measuredStageSets=%u\n",
+                    grouped?7u:35u,rounds,rounds*24,rounds*2);
+        if(warp)continue; // software checks mechanics only
+        for(unsigned a=0;a<arms;++a)for(unsigned b=a+1;b<arms;++b) {
+            for(unsigned m=0;m<Metrics;++m) {
+                if(!a && m==OuterGpu)continue; // N has no GPU clock
+                double x=0,y=0,peak=0,repeat=0;
+                std::array<double,rounds> delta{};
+                unsigned positive=0;
+                for(unsigned r=0;r<rounds;++r) {
+                    const auto& t=data[r];
+                    const double left=.5*(t[a][0][m]+t[a][1][m]);
+                    const double right=.5*(t[b][0][m]+t[b][1][m]);
+                    x+=left/rounds;y+=right/rounds;
+                    delta[r]=right-left;
+                    positive+=unsigned(delta[r]>0);
+                    peak=std::max(peak,delta[r]);
+                    repeat=std::max({repeat,std::abs(t[a][0][m]-t[a][1][m]),
+                                     std::abs(t[b][0][m]-t[b][1][m])});
+                }
+                std::sort(delta.begin(),delta.end());
+                std::printf("  %c-%c %s ms control=%.6f observed=%.6f diff=%.6f median=%.6f "
+                            "maxPositive=%.6f maxRepeat=%.6f positive=%u/%u\n",
+                            tags[b],tags[a],names[m],x,y,y-x,.5*(delta[5]+delta[6]),peak,repeat,positive,rounds);
+            }
+        }
+    }
+    std::printf("SampleCost-v1 complete, diagnostic only.\n");
+    return 0;
+}
+
 int main(int argc,char** argv) try {
+    if(argc>=2 && !std::strcmp(argv[1],"--sample-cost"))return sampleCost(argc,argv);
     std::setvbuf(stdout,nullptr,_IONBF,0);
     // On the real card, but without the paced ten seconds of work.
     const bool clocks=argc==2 && !std::strcmp(argv[1],"--clocks"),held=argc==2 && !std::strcmp(argv[1],"--held");
