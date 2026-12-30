@@ -4360,8 +4360,9 @@ public:
         ComPtr<ID3D11ShaderResourceView> left;
         ComPtr<ID3D11RenderTargetView> leftTarget;
         UINT width{},height{},refused{};
-        // The scene of this pair, how many pairs it has had, and the scene before.
-        unsigned scene{},before{},pairs{};
+        // The scene of this pair, the previous scene and whether this is a repeat.
+        decltype(FrameInfo::sequence) scene{},before{};
+        bool repeated{};
     } memory_;
     bool prepareMemory(UINT w,UINT h) noexcept {
         auto& m=memory_;
@@ -4486,13 +4487,13 @@ public:
     bool leaves(const FrameInfo& f,unsigned index) noexcept {
         auto& m=memory_;
         if(!index) {
-            if(m.scene!=f.sequence) {m.before=m.scene;m.scene=f.sequence;m.pairs=0;}
-            else ++m.pairs;
+            m.repeated=m.scene==f.sequence;
+            if(!m.repeated) {m.before=m.scene;m.scene=f.sequence;}
         }
         const auto& s=m.side[index];
         if(!s.known) return true;
         if(s.info.sequence==f.sequence && s.info.capturedMs==f.capturedMs && s.info.generation==f.generation) return false;
-        return !index || m.pairs || s.info.sequence!=m.before;
+        return !index || m.repeated || s.info.sequence!=m.before;
     }
     bool prepareGain(UINT w,UINT h,DXGI_FORMAT fmt) {
         if(!gainPS_) return false;
