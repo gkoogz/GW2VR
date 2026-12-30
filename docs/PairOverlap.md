@@ -195,3 +195,56 @@ and the mean of the scene gap p95s grew from 52.65 to 57.07 ms. The
 number of stereo draws rose without the same gain in new world data.
 Preparation alone had a 6% lighter draw workload after matching. Keep
 this experiment in the simulator. Retest large groups by themselves.
+
+## Repeating the large groups against the same turn
+
+Run 49 used six new 60%, 80 Hz takes. In order the trial was first,
+second, second, first, first and second. In each consecutive pair
+of takes the same part of the scripted turn is in opposite arms. Use
+`python tools/ReversalTiming.py <take01> <take02> ...` on the pace files
+in order. Each matched block keeps **both** comparisons within a
+four-second stretch or neither. The thresholds from AlternatingTiming
+apply to each direction separately. This retains six of twelve blocks.
+Each age and gap p95 is the mean of the window p95s.
+
+| Subset | Pairs/s | Scenes/s | Game/s | Age p50 ms | Age p95 ms | Pair gap p95 ms | Scene gap p95 ms |
+|---|---|---|---|---|---|---|---|
+| All | 35.71 / 36.28 | 28.72 / 29.75 | 35.12 / 35.51 | 102.94 / 99.48 | 148.09 / 130.58 | 39.26 / 38.54 | 57.47 / 55.50 |
+| Close | 35.43 / 36.17 | 28.68 / 29.98 | 36.29 / 35.69 | 103.71 / 100.25 | 140.92 / 128.67 | 40.56 / 37.89 | 55.10 / 52.88 |
+
+The three successive two-take differences were +0.49, +0.78 and +0.44
+pairs/s. Only 12 of the 24 individual short comparisons won. Handoffs
+dropped from 34.04 to 6.82 per pair, time in those calls from 5.19 to
+3.75 ms and full worker period from 28.11 to 27.64 ms. There were three
+swap waits on control and five on trial. Take 02 included a 24.12 ms
+display interval, during trial, soon after a smaller wait. One ordinary
+21.23 ms gap fell outside the scored turn. There were no missing display
+projections or transfer failures.
+
+## Require consistent display timing
+
+Run 50 added the display warmup to the large groups. This version
+requires 32 consecutive on-time intervals in the same generation,
+complete GPU timestamps and no display pressure. Both eyes must fit
+2048 per side and the period must be 10–17 ms. It tests both the host
+submission intervals and the predicted display clock. No work crosses
+a shot or a device, and it never changes requested resolution. The
+original handoffs resume during an interrupted pair.
+
+In six further takes at the same spot and settings (reversed starting
+order) the differences in successive pairs of takes were +0.53, +0.72
+and +1.44 pairs/s. Across all scored windows pairs/s went from 37.01 to
+37.91, scenes/s from 30.17 to 30.69, game frames/s from 36.79 to 37.21.
+First-display median source age fell from 84.73 to 83.02 ms. Pair age
+p95 went from 56.14 to 54.08 ms and scene gap p95 from 54.10 to 54.94
+ms. Five balanced matched blocks gave 36.97 to 37.81 pairs/s, 30.75 to
+31.32 scenes/s. Sixty pairs returned to the original schedule. There
+were six interior samples per arm and no stuck turns.
+
+Swap waits rose from one to five. The 20.18 ms display gap in take 03
+was on trial. One display submission started on the GPU 30.57 ms after
+it was issued and ran for 0.68 ms. Its successor waited 19.86 ms to
+start. A fresh world pair and several desktop frames were issued in
+the meantime. Driver timestamps cannot attribute the delay to a single
+draw. Detecting a missed deadline after the fact leaves a chance to
+reduce this backlog sooner.

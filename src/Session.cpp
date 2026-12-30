@@ -2123,7 +2123,8 @@ void Session::run(LUID adapter) {
 #endif
                     if(!r.headPace.shown(submitted,work.prediction,r.periodMs,r.freshPair,judge))
                         r.world->fail("The headset did not get more pictures than before");
-                    r.world->ease(r.headPace.ease());
+                    r.world->display(r.pair->generation,submitted,work.prediction,r.periodMs,
+                                     judge && !r.pair->held && r.current(),r.headPace.ease());
                     ++headShown;headPairs+=r.freshPair;
                     ageSum+=submitted-r.pair->started;
                     if(!headWindow)headWindow=submitted;

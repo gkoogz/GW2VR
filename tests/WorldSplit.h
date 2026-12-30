@@ -7,6 +7,7 @@
 #include <chrono>
 #include <cmath>
 #include <cstdio>
+#include "../src/WorldHandoff.h"
 
 namespace vr::audit {
 // Test the actual phase of head-view submissions. All history belongs
@@ -40,18 +41,18 @@ struct DisplayBeat {
 class WorldSplit {
 public:
     using Value=unsigned long long;
-    enum Level : unsigned { Ordinary, Stages, Eyes, Phased, PhasedStages, Large };
+    enum Level : unsigned { Ordinary, Stages, Eyes, Phased, PhasedStages, Large, Guarded };
     enum Field : unsigned { Pairs, Guard, Marks, Calls, Ns, Detail };
     static constexpr unsigned parts=24;
     static constexpr unsigned fields=Detail+2*parts;
     static constexpr bool known(unsigned part) noexcept {
-        return (part>=1 && part<=21) || part==23;
+        return WorldHandoff::known(part);
     }
     static constexpr bool keep(unsigned level,unsigned part) noexcept {
         // Unknown, desktop and headset markers always get a handoff.
         if(!known(part) || part==21)return true;
         if(level==Eyes)return false;
-        if(level==Large)return part==2 || part==9 || part==13;
+        if(level==Large || level==Guarded)return WorldHandoff::boundary(part);
         if(level!=Stages && level!=PhasedStages)return true;
         // Acquire, neutral replay, light tiles, solid, recovery, light,
         // glass and effects. Marker 21 also ends each eye in this mode.
@@ -107,7 +108,7 @@ public:
     void arm(unsigned level,unsigned swap=0) noexcept {
         for(auto& n:totals)n.store(0,std::memory_order_relaxed);
         beat.reset();
-        choice=level<=Large?level:Ordinary;
+        choice=level<=Guarded?level:Ordinary;
         cross=choice && swap<=2?swap:0;
         mode=cross?Ordinary:choice;
     }

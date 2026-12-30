@@ -223,7 +223,7 @@ inline bool begin() noexcept {
     layoutShare.arm(marker("layoutshare"));
 #endif
 #ifdef GW2VR_TEST_WORLD_SPLIT
-    worldSplit.arm(marker("splitlarge") ? 5u : marker("slotstage") ? 4u : marker("slotpair") ? 3u :
+    worldSplit.arm(marker("splitguard") ? 6u : marker("splitlarge") ? 5u : marker("slotstage") ? 4u : marker("slotpair") ? 3u :
                    marker("spliteye") ? 2u : marker("splitstage") ? 1u : 0u,
                    marker("crossa") ? 1u : marker("crossb") ? 2u : 0u);
 #endif

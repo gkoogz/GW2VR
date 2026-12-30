@@ -173,7 +173,10 @@ public:
         return first;
     }
     // Leave more of the GPU to the headset thread, in refreshes per pair.
-    void ease(unsigned refreshes) noexcept {ease_=refreshes;}
+    void display(uint64_t generation,double now,double predicted,float period,bool live,unsigned pressure) noexcept {
+        ease_=pressure;
+        handoffs_.observe(generation,now,predicted,period,live && !pressure);
+    }
     // Stop early after a problem. ended() tells when nothing is held any more.
     void fail(const char* why) {
         {
@@ -255,6 +258,7 @@ private:
     uint64_t serial_{},revision_{};
     std::atomic<float> measured_{};
     std::atomic<unsigned> ease_{};
+    WorldHandoff handoffs_;
     std::atomic<bool> stop_{},ended_{};
 #ifdef GW2VR_TEST_PAIR_TIMELINE
     audit::PairTimeline timeline_;
@@ -746,10 +750,10 @@ private:
 #endif
         if(live)gpu.start(ctx,q.info.generation,budget.revision(),adaptive?tick:0);
         StereoGpuTime::split(ctx);
-#ifdef GW2VR_TEST_WORLD_SPLIT
-        gpu.beginSplitSample(q.info.generation,live && q.prepare && q.geometry &&
-            lab::ownLoad && !lab::failed && !lab::discard && q.periodMs>=4 && q.periodMs<=25,ease_);
-#endif
+        gpu.beginHandoffs(q.info.generation,live && q.prepare && q.geometry &&
+            lab::ownLoad && !lab::failed && !lab::discard && q.periodMs>=4 && q.periodMs<=25,ease_,handoffs_,
+            WorldHandoff::fits(size.eye[0].width,size.eye[0].height) &&
+            WorldHandoff::fits(size.eye[1].width,size.eye[1].height));
 #ifdef GW2VR_MOTION_AUDIT
         audit::issuing[audit::PairIssue::Images]=CameraTrack::now();
 #endif

@@ -114,5 +114,44 @@ int main() {
     }
     totals.arm(Trial::Stages);
     totals.update(9.75);CHECK(totals.mode==Trial::Stages && !totals.cross);
+    using Gate=vr::WorldHandoff;
+    Gate display;
+    Gate::Pair commands;
+    CHECK(!display.allowed(0) && !display.allowed(71));
+    CHECK(Gate::fits(1821,1821) && Gate::fits(2048,2048));
+    CHECK(!Gate::fits(0,1821) && !Gate::fits(1821,2049) && !Gate::fits(2049,12));
+    for(auto part:stages)CHECK(commands.handoff(part));
+    double sent=10,deadline=1910;
+    auto push=[&](double dt=12.5,double step=12.5,bool live=true,uint64_t epoch=71,float hzMs=12.5f) {
+        sent+=dt;deadline+=step;
+        display.observe(epoch,sent,deadline,hzMs,live);
+    };
+    auto stable=[&] {
+        for(unsigned i=0;i<=Gate::warmup;++i)push();
+        return display.allowed(71);
+    };
+    for(unsigned i=0;i<Gate::warmup;++i)push();
+    CHECK(!display.allowed(71));
+    push();CHECK(display.allowed(71) && !display.allowed(70));
+    commands.begin(display,ease,71,false);
+    CHECK(commands.handoff(8));
+    commands.begin(display,ease,71,true);
+    for(auto part:stages)CHECK(commands.handoff(part)==Trial::keep(Trial::Guarded,part));
+    CHECK(!commands.handoff(8) && commands.handoff(9) && commands.handoff(22));
+    push(17);CHECK(commands.handoff(10) && !display.allowed(71));
+    CHECK(stable() && commands.handoff(10)); // no recovery in a partially drawn pair
+    commands.begin(display,ease,71,true);
+    CHECK(!commands.handoff(4));ease=1;
+    CHECK(commands.handoff(4));ease=0;
+    CHECK(commands.handoff(4));
+    push(12.5,25);CHECK(!display.allowed(71) && stable());
+    push(12.5,12.5,false);CHECK(!display.allowed(71) && stable());
+    push(12.5,12.5,true,72);CHECK(!display.allowed(71) && !display.allowed(72) && stable());
+    push(0);CHECK(!display.allowed(71) && stable());
+    push(12.5,0);CHECK(!display.allowed(71) && stable());
+    push(11,11,true,71,11);CHECK(!display.allowed(71) && stable());
+    for(unsigned i=0;i<100;++i)push(8,8,true,71,8);
+    CHECK(!display.allowed(71));
+    push(NAN);CHECK(!display.allowed(71));
     return 0;
 }

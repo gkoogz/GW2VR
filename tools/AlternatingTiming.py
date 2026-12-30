@@ -23,7 +23,7 @@ def windows(data):
         cross = rows[0]["sfCross"]
         trial = rows[0]["sfExperiment"]
         on = first == cross
-        if (cross not in (1,2) or trial not in (1,2,3,4,5) or
+        if (cross not in (1,2) or trial not in (1,2,3,4,5,6) or
             any(r["sfMode"] != (trial if on else 0) or r["sfCross"]!=cross or
                 r["sfExperiment"]!=trial or r["failed"] or r["stage"] or not r["projected"]
                 or not r["geometry"] or not r["thread"] for r in rows)):
