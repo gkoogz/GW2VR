@@ -1,13 +1,29 @@
 import hashlib
 import unittest
 
-from SessionEvidence import actor_check, coverage, isolate, schedule, starts
+from SessionEvidence import actor_check, coverage, isolate, schedule, source_sizes, starts
 
 WORLD = b"Game phase world, was loading. Tick age 0 ms, own link 1, world drawn 1, interface drawn 1, map 375, cursor 1.\n"
 TAKE = b"2026-12-30 00:43:00.100 [INFO] Timing worker. Take 1, map 375, target 375, current 1.\n"
 
 
 class SessionEvidenceTest(unittest.TestCase):
+    def test_sampling_check_ignores_pretrial_and_eye_sizes(self):
+        native = b"Starting third-person capture on map 375. Shaders 14, source 2560 x 1440.\n"
+        sub = native.replace(b"2560 x 1440", b"1792 x 1008")
+        xr = b"OpenXR stereo active at 1821 x 1821 per eye. Scale 60%.\n"
+        second = TAKE.replace(b"Take 1", b"Take 2")
+        self.assertEqual(source_sizes(sub + TAKE + native + xr + second + sub + xr, 375, 2),
+                         ["2560x1440", "1792x1008"])
+        self.assertEqual(source_sizes(native + TAKE + xr, 375, 1), [None])
+        for bad in (native + sub, native + second, native.replace(b"375", b"1509"),
+                    sub.replace(b"1792", b"0"), sub.replace(b"1008", b"32768"),
+                    native + second + sub):
+            with self.assertRaises(ValueError):
+                source_sizes(TAKE + bad, 375, 1)
+        with self.assertRaises(ValueError):
+            source_sizes(TAKE + second + native, 375, 2)
+
     def test_count_draws_once_and_separate_unidentified_poses(self):
         row = dict(s=11, projected=True, fresh=True, pose=2, scene=12,
                    adTick=1, adRendered=3, adPlayerSplit=0)

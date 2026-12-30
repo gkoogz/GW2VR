@@ -9,6 +9,57 @@ GW2VR targets the x64 game on Windows 10 and 11. The player build, the optional 
 - **1:1** uses the height of the monitor with a small allowance of one extra column on each side. At 1080p the game has less room for open panels. At 4K, use GW2's own **Interface Size** to adjust game text. The GW2VR menu adapts separately.
 - The monitor controls the source layout. The OpenXR eye size is a separate setting. A 4K monitor does not require two 4K eyes. The tested 4K path uses 3840 × 2160 at native render sampling and a standard 8-bit game surface. A source depth image wider or taller than 4096 pixels exceeds the current calibration limit. This can matter if you increase render sampling beyond native at 4K. HDR swap chains remain unverified.
 
+## Render Sampling in GW2
+
+Leave **Render Sampling** at **Native** for the clearest input. The setting
+controls how many pixels GW2 draws before it fills the monitor.
+[GW2 graphics options](https://wiki.guildwars2.com/wiki/Options#Graphics_Options)
+describe the available choices. Changing this setting leaves the display
+aspect ratio and the requested OpenXR eye size alone.
+
+Depth Mode builds on the game image and depth. A softer source carries
+through to the headset. True VR draws geometry separately for each eye.
+It still uses the game's depth, lighting and effects. On a lower resolution
+source a thin branch or a shadow can span fewer samples. The pointer maps
+the same normalized client position to the HUD and to the actual depth
+grid separately. Near a sharp edge a coarser depth grid can sample a
+different surface.
+
+### True VR measurement
+
+Six runs of the 0.9.51.26 candidate in one private home instance used an
+80 Hz simulated headset in Fixed Mode at 1821 × 1821 per eye (60%).
+The character stood still. Only GW2's Render Sampling changed. The order
+was Native, Subsample, Subsample, Native, Native, Subsample. Each column
+averages the three runs during head turns from 10 to 26 seconds. The
+percentiles are averages of the individual runs' percentiles.
+
+| Measurement | Native | Subsample |
+|---|---:|---:|
+| GW2 world image at capture start | 2560 × 1440 | 1792 × 1008 |
+| New stereo pairs/s | 49.93 | 52.08 |
+| Distinct scenes displayed/s | 47.93 | 51.39 |
+| 95th percentile pair age, ms | 40.72 | 38.22 |
+| Elapsed time from submission to observed completion, ms | 11.43 | 9.58 |
+| Wait from observed completion to next start, ms | 2.17 | 3.35 |
+
+Subsample used 49% of the world pixels and delivered 4.3% more new pairs.
+The submission interval includes competing work and completion detection.
+Over 46 of 48 seconds matched by draw count and pose coverage, the result
+was similar at 49.89 and 52.11 pairs/s. These are timing measurements.
+They cannot establish equal image quality, targeting precision, or the
+gain in combat or on a physical headset. The mod leaves this setting under
+the player's control.
+
+To verify a matching six-run experiment, point `$trial` at the private
+session folder. The check compares each reported world size at capture
+start with the plan independently of the eye sizes.
+
+```powershell
+python -B tools/SessionEvidence.py $trial --sources 2560x1440 1792x1008 1792x1008 2560x1440 2560x1440 1792x1008
+python -B tools/PairRoomTiming.py --start 10 --end 26 $trial
+```
+
 ## Coverage
 
 On Windows 10, the Release build passed all 238 CTest cases with no skips. The portable kit below repeats a shorter selection. Those counts are separate from live gameplay. The live simulator used development builds with local measurement enabled. The player installer omits the recorder.

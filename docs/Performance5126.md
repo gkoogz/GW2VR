@@ -101,6 +101,14 @@ python -B tools/CompareSceneTiming.py --tolerance .10 `
     --pair "$trial/pace-06.tsv" "$first/pace-04.tsv" "$last/pace-04.tsv"
 ```
 
+## Game resolution
+
+The [Native and Subsample comparison](DisplayCompatibility.md#true-vr-measurement)
+uses the same scheduling changes for every take. Cutting GW2's world image
+to 49% of the pixels improved new stereo delivery by 4.3% during turns in
+the hall. It also reduces detail available for lighting and effects. The
+player build leaves Render Sampling unchanged.
+
 ## Next checks
 
 1. Repeat Fixed 80 Hz with the physical headset while moving and steering. Measure delivery gaps, player pose coverage, rapid reversals and the age of new scenes separately. Use a longer route and alternate the build order.

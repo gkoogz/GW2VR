@@ -34,6 +34,25 @@ def starts(data, target):
     return result
 
 
+def source_sizes(data, target, expected):
+    """Associate the world size reported at capture start with its own take."""
+    blocks = re.split(r" Timing (?:worker|direct|Depth)\.", data.decode("utf-8", "replace"))[1:]
+    if len(blocks) != expected:
+        raise ValueError("Source and timing counts differ")
+    if not any("Starting third-person capture" in block for block in blocks):
+        return [None] * expected  # Earlier hosts and Depth have no such report.
+    result = []
+    for block in blocks:
+        sizes = re.findall(r"Starting third-person capture on map (\d+)\.[^\n]*?source (\d+) x (\d+)\.", block)
+        if len(sizes) != 1 or block.count("Starting third-person capture") != 1:
+            raise ValueError("Missing or ambiguous source at capture start")
+        map_id, w, h = map(int, sizes[0])
+        if map_id != target or not (0 < w <= 16384 and 0 < h <= 16384):
+            raise ValueError("Invalid world source")
+        result.append(f"{w}x{h}")
+    return result
+
+
 def coverage(rows):
     shown = [r for r in rows if r["projected"]]
     if not shown or any(not 0 <= r["interior"] <= r["outside"] <= 2048 for r in shown):
@@ -90,7 +109,7 @@ def actor_check(rows):
                 skippedSceneIds=int(sum(max(0,b["scene"]-a["scene"]-1) for a,b in zip(draws,draws[1:]))))
 
 
-def verify(directory):
+def verify(directory, requested_sizes=None):
     meta = json.loads((directory / "Run.json").read_text(encoding="utf-8-sig"))
     if (not re.fullmatch("[0-9a-fA-F]{40}", meta["revision"]) or
         any(not re.fullmatch("[0-9a-fA-F]{64}", meta[key]) for key in
@@ -103,6 +122,9 @@ def verify(directory):
     if tail != (directory / "ThisSession.log").read_bytes():
         raise ValueError("Session log differs from the recorded suffix")
     times = starts(tail, target)
+    sources = source_sizes(tail, target, len(times))
+    if requested_sizes is not None and sources != requested_sizes:
+        raise ValueError("Recorded world dimensions differ from the sampling plan")
     marks = meta["markers"]
     for name in marks:
         item = "at-position" if name == "wait-position" else name
@@ -139,7 +161,7 @@ def verify(directory):
         seconds = (rows[-1]["submit"] - rows[0]["submit"]) * .001
         if any(step < 0 for step in steps):
             raise ValueError("Source sequence moved backward")
-        results.append(dict(file=path.name, started=at, sha256=digest,
+        results.append(dict(file=path.name, started=at, sha256=digest, sourceAtStart=sources[i-1],
                             displayHz=float(summary[5]), long=summary[7],
                             missed=summary[4], observedSourceHz=float(summary[8]),
                             advancedSourceHz=round(sum(steps)/seconds, 2),
@@ -157,5 +179,7 @@ def verify(directory):
 if __name__ == "__main__":
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory", type=Path)
+    parser.add_argument("--sources", nargs="+", metavar="WxH",
+                        help="Require these actual world dimensions, one per take, in order")
     args = parser.parse_args()
-    print(json.dumps(verify(args.directory), indent=2))
+    print(json.dumps(verify(args.directory, args.sources), indent=2))
