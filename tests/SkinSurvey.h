@@ -20,6 +20,7 @@ inline std::atomic<bool> skinSurvey{};
 inline std::atomic<bool> checkJoints{};
 inline std::atomic<bool> checkPalette{};
 inline std::atomic<bool> checkTail{};
+inline std::atomic<bool> checkAffine{};
 
 struct SkinAccess {
     JointAddress address{};
@@ -222,6 +223,57 @@ struct JointCertificate {
             if(!nearEnough(before) || !nearEnough(shown))return false;
         }
         return true;
+    }
+    // With a verified address set, orthogonality is no longer needed to
+    // find the joints. Even the midpoint between two valid rotations
+    // may have non-orthogonal axes. Bound deformation of all three rows
+    // and the position for EVERY index in both time intervals.
+    enum Failure : unsigned {
+        Bounds=1, Nonfinite=2, Scale=4, Skew=8, Flip=16, Basis=32, Travel=64,
+        FromSample=128, FromDisplay=256
+    };
+    unsigned compare(unsigned bytes,unsigned projection,const uint8_t* before,
+                     const uint8_t* current,const uint8_t* shown) const noexcept {
+        const auto w=stamp.load(std::memory_order_relaxed);
+        const unsigned r=unsigned(w&65535);
+        unsigned mask=unsigned(w>>32);
+        if(!mask || w==rejected || bytes%16 || ((w>>16)&65535)>bytes/16 ||
+           !before || !current || !shown || r<4 || projection>r-4)return Bounds;
+        const auto load=[](const uint8_t* ptr,scenery::RigidBlock& out,float& determinant) -> unsigned {
+            std::memcpy(out.data.data(),ptr,sizeof out.data);
+            for(float v:out.data)if(!(std::abs(v)<1.e8f))return Nonfinite;
+            const auto x=out.row(0),y=out.row(1),z=out.row(2);
+            const float a=x.norm2(),b=y.norm2(),c=z.norm2();
+            if(!(std::min({a,b,c})>1.e-8f && std::max({a,b,c})<1.e7f))return Scale;
+            determinant=x.cross(y).dot(z);
+            // At least 90% of the volume of orthogonal axes of these lengths.
+            if(!(determinant*determinant>.81f*a*b*c))return Skew;
+            return 0;
+        };
+        unsigned why=0;
+        for(unsigned j=0;mask;mask>>=1,++j) {
+            if(!(mask&1u))continue;
+            const unsigned at=16*(r+4*j);
+            scenery::RigidBlock b;
+            float det{};
+            if(const auto reason=load(current+at,b,det)) {why|=reason;continue;}
+            const auto check=[&](const uint8_t* p) -> unsigned {
+                scenery::RigidBlock a;
+                float d{};
+                if(const auto reason=load(p+at,a,d))return reason;
+                if((det<0)!=(d<0))return Flip;
+                unsigned failed=0;
+                for(unsigned i=0;i<3;++i) {
+                    const auto x=a.row(i),y=b.row(i);
+                    if(!((x-y).norm2()<.09f*std::min(x.norm2(),y.norm2())))failed|=Basis;
+                }
+                if(!((a.translation()-b.translation()).norm2()<16.f))failed|=Travel;
+                return failed;
+            };
+            if(const auto reason=check(before))why|=reason|FromSample;
+            if(const auto reason=check(shown))why|=reason|FromDisplay;
+        }
+        return why;
     }
     bool agrees(unsigned bytes,unsigned projection,const uint8_t* before,
                 const uint8_t* current,const uint8_t* shown,bool full=false) const noexcept {

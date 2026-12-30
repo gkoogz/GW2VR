@@ -21,13 +21,16 @@ inline std::atomic<Twin> twinMode{};
 struct TwinResult {
     unsigned mode{},valid{},members{},rendered{},joined{},sliding{},stopped{},halt{},mixed{},split{},tested{},accepted{};
     double pose{},sample{};
+    unsigned affine{},failure{};
     static void header(FILE* f) noexcept {
         std::fputs(" adTwinMode adTwinValid adTwinMembers adTwinRendered adTwinJoined adTwinSliding"
-                   " adTwinStopped adTwinHalt adTwinMixed adTwinSplit adTwinTested adTwinAccepted adTwinPose adTwinSample",f);
+                   " adTwinStopped adTwinHalt adTwinMixed adTwinSplit adTwinTested adTwinAccepted adTwinPose adTwinSample"
+                   " adTwinAffine adTwinFailure",f);
     }
     void record(FILE* f) const noexcept {
         std::fprintf(f," %u %u %u %u %u %u %u %u %u %u %u %u %.3f %.3f",mode,valid,members,rendered,joined,sliding,
                      stopped,halt,mixed,split,tested,accepted,pose,sample);
+        std::fprintf(f," %u %u",affine,failure);
     }
 };
 struct ActorSource {
@@ -38,6 +41,7 @@ struct ActorSource {
     unsigned raw{},held{},live{},split{},mixed{},playerSplit{};
     unsigned jointReads{},jointHits{},jointTested{},jointAccepted{};
     unsigned jointRoute{},jointFirst{},jointMask{};
+    unsigned affine{},failure{};
 };
 // Immutable with the world pair. A slot is a draw input, not a distinct
 // character. Submission in both eyes does not imply any visible pixels.
@@ -77,6 +81,7 @@ struct ActorDelta : ActorSource {
         std::fputs(" adGapSlot adSourceBase adBaseRows adSourceRows adJOldFirst adJOldN",f);
         SkinSurvey::header(f);
         std::fputs(" adJointReads adJointHits adJointTested adJointAccepted adJointRoute adJointFirst adJointMask",f);
+        std::fputs(" adAffine adFailure",f);
         TwinResult::header(f);
     }
     void record(FILE* f) const noexcept {
@@ -104,6 +109,7 @@ struct ActorDelta : ActorSource {
         skin.record(f);
         std::fprintf(f," %u %u %u %u",jointReads,jointHits,jointTested,jointAccepted);
         std::fprintf(f," %u %u %u",jointRoute,jointFirst,jointMask);
+        std::fprintf(f," %u %u",affine,failure);
         twin.record(f);
     }
 };

@@ -991,6 +991,12 @@ private:
                                                audit::checkPalette.load(std::memory_order_relaxed));
                         if(!blend && same && audit::checkTail.load(std::memory_order_relaxed))
                             blend=evidence->samePrefix(row.bytes,unsigned(p.row),last,theirs,mine);
+                        if(!blend && audit::checkAffine.load(std::memory_order_relaxed)) {
+                            const auto failure=evidence->compare(row.bytes,unsigned(p.row),goal,now,out);
+                            sourceReport_.failure|=failure;
+                            blend=!failure;
+                            sourceReport_.affine+=blend;
+                        }
                         sourceReport_.jointAccepted+=blend;
                     }
                 }

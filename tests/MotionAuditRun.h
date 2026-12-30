@@ -99,6 +99,7 @@ inline void close() noexcept {
     checkJoints=false;
     checkPalette=false;
     checkTail=false;
+    checkAffine=false;
     twinMode=Twin::Off;
     intake.arm(false,false);
 #ifdef GW2VR_TEST_LOCAL_BASE
@@ -196,6 +197,7 @@ inline bool begin() noexcept {
     actorProbe=marker("actors");
     skinSurvey=actorProbe.load() && marker("skinaudit");
     checkTail=actorProbe.load() && !skinSurvey.load() && marker("tailmask");
+    checkAffine=checkTail.load() && marker("affinepose");
     twinMode=!checkTail.load()?Twin::Off:marker("sametwin")?Twin::Control:
              marker("prooftwin")?Twin::Compare:marker("reversetwin")?Twin::Reverse:Twin::Off;
     checkPalette=checkTail.load() || (actorProbe.load() && !skinSurvey.load() && marker("palette"));

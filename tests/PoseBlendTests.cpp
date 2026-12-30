@@ -1467,6 +1467,38 @@ static void indexedJoints() {
     constexpr unsigned last=(21+7*4)*16;
     for(auto* buffer:{&d.cb,&next,&shown})std::memcpy(buffer->data()+last,one,sizeof one);
     expect(matches(),"Unread gap blocked sparse palette");
+    {
+        using J=JointCertificate;
+        const auto check=[&]() {return several.compare(bytes,6,d.cb.data(),next.data(),shown.data());};
+        expect(!check() && several.compare(bytes,18,d.cb.data(),next.data(),shown.data())==J::Bounds,
+               "Addressed view overlaps projection");
+        expect(several.compare(bytes-16,6,d.cb.data(),next.data(),shown.data())==J::Bounds &&
+               several.compare(bytes,6,d.cb.data(),nullptr,shown.data())==J::Bounds,
+               "Accepted short or invalid palette");
+        const auto set=[&](auto& data,unsigned i,float x) {std::memcpy(data.data()+last+4*i,&x,4);};
+        // Midpoint of identity and a 0.2 rad turn about (1,1,0).
+        constexpr float q=.5f*.707106781f*.198669331f,v=.25f*(1-.980066578f);
+        const float turn[12]={1-v,v,q,6,v,1-v,-q,-4,-q,q,1-2*v,80};
+        std::memcpy(shown.data()+last,turn,48);
+        expect(!matches() && !check(),"Valid interpolated rotation required rigid axes");
+        set(shown,3,10);
+        expect(check()==(J::FromDisplay|J::Travel),"Large motion of last referenced joint");
+        set(shown,3,6);
+        set(d.cb,0,-1);
+        expect(check()==(J::FromSample|J::Flip),"Mirrored prior sample passed");
+        set(d.cb,0,1);
+        set(next,0,2);
+        expect(check()&J::Basis,"Large relative scale change passed");
+        set(next,0,0);
+        expect(check()&J::Scale,"Singular bone passed");
+        set(next,0,1);set(next,4,1);
+        expect(check()&J::Skew,"Large shear passed");
+        set(next,4,0);set(next,0,std::numeric_limits<float>::quiet_NaN());
+        expect(check()&J::Nonfinite,"Nonfinite bone passed");
+        set(next,0,1);
+        std::memcpy(shown.data()+last,one,sizeof one);
+        expect(!check() && matches(),"Restored matrix missed");
+    }
     expect(!several.agrees(bytes,6,d.cb.data(),next.data(),shown.data()),"Multiple joints treated as a single");
     const float over=10;
     std::memcpy(shown.data()+last+12,&over,4);

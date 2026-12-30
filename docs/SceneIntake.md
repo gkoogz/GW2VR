@@ -604,3 +604,23 @@ Missing samples interrupt adjacency. A jump means the content timestamp
 advanced by over 20 ms more or less than the display deadline advanced.
 This detects clock discontinuities. It cannot judge garment shape, and
 the extra work makes these runs unsuitable as throughput benchmarks.
+
+### Same input in the hall
+
+Run 65 used the stationary character and turning simulated headset at
+60%, 80 Hz and native desktop sampling. Both identical-policy controls
+agreed on all 1,594 displayed pairs. The four comparisons alternated
+which solver was drawn and matched 3,208 pairs without missing inputs.
+The verified set allowed smoothing on 57 additional pairs and removed
+it on none. Transitions out of interpolation fell from 195 to 156.
+Steps in error by over 20 ms fell from 283 to 216. Mean absolute clock
+step error fell from 8.878 to 8.372 ms. Neither history reported a
+split, mixed garment or backward step. Real headset inspection and
+movement through a crowded scene remain separate checks.
+
+Some vetoes remain even with the mask. A common case has a proven
+two-joint set starting at row 19 and an inferred eight-position run
+beginning at row 27. Those sets do not intersect. Excluding only the
+tail of the inferred run cannot repair this case. The exact-address
+test still requires orthogonality of the interpolated transform, which
+linear interpolation of valid rotations does not guarantee.

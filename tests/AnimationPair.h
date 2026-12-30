@@ -215,7 +215,7 @@ public:
                 player_.twin->arrival(other,glideClock_,*feed_,submitted,drawn,held,period);
                 out.twin={unsigned(player_.mode),1,other.members,other.rendered,other.joined,other.sliding,
                           other.stopped,other.halt,other.mixed,other.playerSplit,other.jointTested,other.jointAccepted,
-                          other.pose,other.sample};
+                          other.pose,other.sample,other.affine,other.failure};
             }
         }
         for(unsigned i=1;i<PoseBlend::slots;++i) if(submitted[i]) {

@@ -18,8 +18,12 @@ def sample(r, twin):
         return r[("adTwin" if twin else "ad") + name]
     value = {name: field(name) for name in
              "Members Rendered Joined Sliding Stopped Halt Mixed Split Tested Accepted Pose Sample".split()}
+    for name in ("Affine", "Failure"):
+        value[name] = r.get(("adTwin" if twin else "ad") + name, 0)
     if (not 0 <= value["Joined"] <= value["Rendered"] <= value["Members"] or
-            not 0 <= value["Accepted"] <= value["Tested"] or
+            not 0 <= value["Affine"] <= value["Accepted"] <= value["Tested"] or
+            not 0 <= value["Failure"] <= 511 or int(value["Failure"]) != value["Failure"] or
+            (value["Failure"] and value["Accepted"] == value["Tested"]) or
             value["Pose"] <= 0 or value["Sample"] <= 0):
         raise ValueError("Invalid animation report")
     return value
@@ -65,6 +69,11 @@ def analyze(rows, start=10., end=26.):
         counts["lost"] += int(bool(a["Sliding"]) and not b["Sliding"])
         counts["tested"] += int(b["Tested"])
         counts["accepted"] += int(b["Accepted"])
+        counts["affine"] += int(b["Affine"])
+        if b["Failure"]:
+            counts["failures"] += 1
+            for bit, reason in enumerate("bounds nonfinite scale skew flip basis travel prior display".split()):
+                counts[reason] += int(bool(int(b["Failure"]) & (1 << bit)))
         for side, this in enumerate((a, b)):
             name = ("standard", "proof")[side]
             counts[name+"Off"] += int(not this["Sliding"])
@@ -90,6 +99,9 @@ def analyze(rows, start=10., end=26.):
 def report(label, mode, values):
     print(label, mode, *(f"{k}={values[k]}" for k in
                          "pairs absent matched steps tested accepted rescued lost".split()))
+    if values["affine"] or values["failures"]:
+        print("  Check", *(f"{k}={values[k]}" for k in
+                           "affine failures bounds nonfinite scale skew flip basis travel prior display".split()))
     for name in ("standard", "proof"):
         print(" ", name, *(f"{k}={values[name+k]}" for k in "Off Stops Back Jump Split Mixed".split()),
               f"meanAbsStepMs={values[name+'StepUs']/values['steps']/1000:.3f}")

@@ -51,6 +51,20 @@ class PoseTwinTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "consecutive"):
             analyze(rows)
 
+    def test_affine_checks_follow_order(self):
+        for mode in (2, 3):
+            rows = entries(mode)
+            if mode == 2:
+                rows[1].update(adTwinTested=2, adTwinAccepted=1, adTwinAffine=1, adTwinFailure=32+64+256)
+            else:
+                rows[1].update(adJointTested=2, adJointAccepted=1, adAffine=1, adFailure=32+64+256)
+            _, c = analyze(rows)
+            self.assertEqual([c[k] for k in "affine failures basis travel prior display".split()],
+                             [1, 1, 1, 1, 0, 1])
+            rows[0]["adTwinFailure"] = 512
+            with self.assertRaises(ValueError):
+                analyze(rows)
+
 
 if __name__ == "__main__":
     unittest.main()
