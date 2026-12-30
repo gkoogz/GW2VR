@@ -1504,7 +1504,54 @@ static void indexedJoints() {
     ++priorSample.count;expect(tail(),"Recovered landmarks");
     expect(!JointAddress{~0u,1040} && !JointAddress{4,4097},"Out of range address");
 }
+#ifdef GW2VR_MOTION_AUDIT
+void pairedProof() {
+    using namespace vr::audit;
+    actorProbe=checkJoints=checkPalette=checkTail=true;
+    AnimationFeed feed;
+    feed.scene=1;feed.reference=clip;feed.sorted=true;
+    feed.member[1]=2;feed.selected[1]=1;feed.toPrevious[1]=1;
+    feed.jointKeys=std::make_unique<AnimationFeed::Certificates>();
+    auto& key=(*feed.jointKeys)[1];
+    key=std::make_shared<JointCertificate>();
+    key->publish({7,rows},3);
+    const CameraDelta same{{1,0,0,0,1,0,0,0,1},{}};
+    const auto a=packet({1.},1,1,0);
+    PoseBlend::ActorSlots submitted;
+    submitted.set(1);
+    for(unsigned changed:{4u,1u}) {
+        auto b=packet({1.},1,2,0);
+        b->clock=b->time=1040;
+        const float displaced=1200;
+        std::memcpy(b->data.data()+b->rows[1].first+16*(7+changed*4)+12,&displaced,4);
+        const auto frozen=b->data;
+        auto reference=std::make_unique<PoseBlend>(AnimationFeed::Lane::Player);
+        auto trial=std::make_unique<PoseBlend>(AnimationFeed::Lane::Player);
+        reference->allowProof(false);
+        for(auto* p:{reference.get(),trial.get()}) {
+            p->step(feed,a,a->camera,same,1030,nullptr);
+            p->step(feed,b,b->camera,same,1070,nullptr);
+        }
+        expect(trial->sameInput(*reference) && frozen==b->data,"Pose history modified its shared source");
+        ActorDelta actual{},other{};
+        reference->arrival(actual,1070,feed,submitted,submitted,{},12.5);
+        trial->arrival(other,1070,feed,submitted,submitted,{},12.5);
+        expect(!actual.sliding && actual.stopped && !actual.jointTested,"Reference used a draw proof");
+        expect(other.jointTested && other.sliding==(changed==4) && other.jointAccepted==other.sliding,
+               "Only a draw's unreachable joint may be ignored");
+        expect(other.rendered==actual.rendered && !other.playerSplit,"Paired histories disagreed on membership");
+        trial->reset();
+        expect(!trial->sameInput(*reference),"Discarded input accepted");
+    }
+    actorProbe=checkJoints=checkPalette=checkTail=false;
+}
+#endif
 int main(int argc,char** argv) try {
+#ifdef GW2VR_MOTION_AUDIT
+    if(argc==2 && !std::strcmp(argv[1],"--proof")) {
+        indexedJoints();pairedProof();return 0;
+    }
+#endif
     if(argc==2 && !std::strcmp(argv[1],"--upload-cost")) {
         for(unsigned n:{24u,128u})for(unsigned bytes:{432u,16656u})uploadCost(n,bytes);
         return 0;

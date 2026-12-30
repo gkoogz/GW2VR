@@ -14,6 +14,22 @@ inline std::atomic<bool> legacyGroups{};
 inline std::atomic<bool> legacyView{};
 inline std::atomic<bool> legacyMix{};
 inline std::atomic<bool> legacyUpload{};
+// Two independent histories consume the same immutable frame, seat and
+// clock. Only one ever writes GPU buffers. The control runs identical rules.
+enum class Twin : unsigned { Off, Control, Compare, Reverse };
+inline std::atomic<Twin> twinMode{};
+struct TwinResult {
+    unsigned mode{},valid{},members{},rendered{},joined{},sliding{},stopped{},halt{},mixed{},split{},tested{},accepted{};
+    double pose{},sample{};
+    static void header(FILE* f) noexcept {
+        std::fputs(" adTwinMode adTwinValid adTwinMembers adTwinRendered adTwinJoined adTwinSliding"
+                   " adTwinStopped adTwinHalt adTwinMixed adTwinSplit adTwinTested adTwinAccepted adTwinPose adTwinSample",f);
+    }
+    void record(FILE* f) const noexcept {
+        std::fprintf(f," %u %u %u %u %u %u %u %u %u %u %u %u %.3f %.3f",mode,valid,members,rendered,joined,sliding,
+                     stopped,halt,mixed,split,tested,accepted,pose,sample);
+    }
+};
 struct ActorSource {
     JointSurvey joint{};
     unsigned streamsChecked{},streamsMoved{},streamsRescued{},streamsLost{},streamsUsed{},legacyViewRows{};
@@ -29,6 +45,7 @@ struct ActorSource {
 // used for this pair to one display interval later, then that to two later.
 // NonClip and XYZ are overlapping subsets of Player + Other.
 struct ActorDelta : ActorSource {
+    TwinResult twin{};
     SkinSurvey skin{};
     uint64_t tick{};
     unsigned bound{},gliding{};
@@ -60,6 +77,7 @@ struct ActorDelta : ActorSource {
         std::fputs(" adGapSlot adSourceBase adBaseRows adSourceRows adJOldFirst adJOldN",f);
         SkinSurvey::header(f);
         std::fputs(" adJointReads adJointHits adJointTested adJointAccepted adJointRoute adJointFirst adJointMask",f);
+        TwinResult::header(f);
     }
     void record(FILE* f) const noexcept {
         std::fprintf(f," %llu %u %u %u %u %u %u %u %u %u %u",
@@ -86,6 +104,7 @@ struct ActorDelta : ActorSource {
         skin.record(f);
         std::fprintf(f," %u %u %u %u",jointReads,jointHits,jointTested,jointAccepted);
         std::fprintf(f," %u %u %u",jointRoute,jointFirst,jointMask);
+        twin.record(f);
     }
 };
 } // namespace vr::audit

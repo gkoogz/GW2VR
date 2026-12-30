@@ -32,6 +32,17 @@ class AnimationPair {
         std::shared_ptr<const PoseContinuity> kept,incoming;
         // Follows the display from one complete scene to the next.
         std::shared_ptr<PoseBlend> blend;
+#ifdef GW2VR_MOTION_AUDIT
+        std::shared_ptr<PoseBlend> twin;
+        audit::Twin mode{};
+#endif
+        void clearHistory() noexcept {
+            blend.reset();
+#ifdef GW2VR_MOTION_AUDIT
+            twin.reset();
+            mode=audit::Twin::Off;
+#endif
+        }
         std::vector<Held> held;
         uint64_t observed{};
         bool enabled{};
@@ -196,8 +207,17 @@ public:
         audit::ActorDelta out{};
         out.bound=unsigned(submitted.count());
         if(!feed_ || !active() || !(glideClock_>0 && period>0 && std::isfinite(period))) return out;
-        if(player_.enabled && !player_.pending && player_.blending())
+        if(player_.enabled && !player_.pending && player_.blending()) {
             player_.blend->arrival(out,glideClock_,*feed_,submitted,drawn,held,period);
+            out.twin.mode=unsigned(player_.mode);
+            if(player_.twin && player_.blend->sameInput(*player_.twin)) {
+                audit::ActorDelta other{};
+                player_.twin->arrival(other,glideClock_,*feed_,submitted,drawn,held,period);
+                out.twin={unsigned(player_.mode),1,other.members,other.rendered,other.joined,other.sliding,
+                          other.stopped,other.halt,other.mixed,other.playerSplit,other.jointTested,other.jointAccepted,
+                          other.pose,other.sample};
+            }
+        }
         for(unsigned i=1;i<PoseBlend::slots;++i) if(submitted[i]) {
             const auto& s=side(i);
             if(s.enabled && s.mixed && !s.pending && s.blend && s.frame)
@@ -212,12 +232,12 @@ private:
         const auto began=std::chrono::steady_clock::now();
         for(auto* s:{&others_,&player_}) {
             s->held.clear();
-            if(!(clock>0)) s->blend.reset();
+            if(!(clock>0)) s->clearHistory();
             s->moved=clock>0 && pose(*s,base,clock,seat,smooth);
         }
         if(!upload(ctx)) {
             // Nothing was written. All of the player shows the scene.
-            for(auto* s:{&others_,&player_}) {s->enabled=false;s->held.clear();s->blend.reset();}
+            for(auto* s:{&others_,&player_}) {s->enabled=false;s->held.clear();s->clearHistory();}
         }
         ms_=std::chrono::duration<float,std::milli>(std::chrono::steady_clock::now()-began).count();
         if(!(clock>0)) return;
@@ -238,6 +258,10 @@ private:
     void inherit(Side& s,const Side& old) noexcept {
         s.blend=old.blend;
         if(s.blend) s.blend->rebase(*feed_);
+#ifdef GW2VR_MOTION_AUDIT
+        s.twin=old.twin;
+        if(s.twin) s.twin->rebase(*feed_);
+#endif
         s.observed=old.observed;
         if(old.enabled && old.frame && old.frame->scene==feed_->scene && feed_->confirmed(*old.frame)) {
             s.carried=old.frame;
@@ -259,7 +283,21 @@ private:
         if(!s.enabled || !s.frame) return false;
         try {
             if(!s.blend) s.blend=std::make_shared<PoseBlend>(s.lane);
+#ifdef GW2VR_MOTION_AUDIT
+            s.mode=s.lane==Lane::Player ? audit::twinMode.load(std::memory_order_relaxed) : audit::Twin::Off;
+            s.blend->allowProof(s.mode==audit::Twin::Off || s.mode==audit::Twin::Reverse);
+#endif
             const bool write=s.blend->step(*feed_,s.frame,base,s.delta,clock,seat,&origin_,smooth);
+#ifdef GW2VR_MOTION_AUDIT
+            if(s.mode!=audit::Twin::Off)try {
+                if(!s.twin)s.twin=std::make_shared<PoseBlend>(s.lane);
+                s.twin->allowProof(s.mode==audit::Twin::Compare);
+                s.twin->step(*feed_,s.frame,base,s.delta,clock,seat,&origin_,smooth);
+            } catch(const std::bad_alloc&) {
+                // Diagnostics must not drop a working pose on allocation failure.
+                s.twin.reset();
+            } else s.twin.reset();
+#endif
             if(s.kept && s.blend->active()) {
                 s.held.resize(PoseBlend::slots);
                 s.kept->each([&](unsigned slot,const CameraDelta& camera,WalkAvatar actor,unsigned game) {
@@ -272,7 +310,7 @@ private:
             }
             return write;
         } catch(const std::bad_alloc&) {
-            s.blend.reset();s.held.clear();
+            s.clearHistory();s.held.clear();
             return false;
         }
     }

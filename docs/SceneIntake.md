@@ -556,3 +556,51 @@ matched within the usual tolerances. In these seconds pairs/s went from
 131.47 to 144.03 ms. This is promising for character continuity in the
 worst intervals, with no evidence of faster stereo rendering. Keep the
 proof in the test host pending an identical-input evaluation.
+
+## Cost on identical settings in a private instance
+
+Six live 30-second takes in Hunter's Hearth used one build at 60%,
+1,821-square eyes and an 80 Hz simulated display. The character stood
+still. The desktop used Native 2560 × 1440 throughout. Controls 1, 4 and
+5 enabled both `oldmix` and `oldupload`. All six shared the specialized
+[effect search](EffectScatter.md) and the player scheduling rules.
+
+Seconds 10–26 yielded these three-take means. The new timers cover the
+worker's CPU time for animation and scene preparation on a new scene.
+
+| Measurement | Two copies and scalar mix | One upload and vector mix |
+|---|---:|---:|
+| Animation ms | 1.285 | 0.747 |
+| Entire preparation ms | 2.289 | 1.754 |
+| Idle between completion and next stereo job ms | 2.036 | 2.416 |
+| Start-to-start stereo cycle ms | 19.769 | 19.690 |
+| Pairs/s | 50.29 | 50.50 |
+| New scenes/s | 48.67 | 49.09 |
+| Tagged pose advances/s | 44.94 | 44.75 |
+
+The 42% saving in the animation stage held in each adjacent comparison.
+It left more time before the next job. All 48 one-second windows matched
+on draw count, pose coverage and adjacent capture within 10% or ten
+percentage points. Their pairs/s were 50.30 vs 50.57. Display gaps over
+1.5 periods, interior ray misses and reported split player groups were
+zero. This supports keeping the lower CPU cost. It does not demonstrate a
+perceptible improvement or fix animation interruptions.
+
+## Comparing two player histories on one clock
+
+In the timing host use `actors tailmask` plus one of these markers.
+Both solvers receive the same real frame object, camera, seat and clock.
+Only one writes the buffer used for drawing. The other keeps its own
+history, including scene changes. It never renders.
+
+* `sametwin` runs the original rule twice as a control.
+* `prooftwin` draws the original and checks the proven bone set in parallel.
+* `reversetwin` draws the proven set and checks the original.
+
+`python tools/PoseTwin.py <take-directory>` counts the first display of
+each stereo pair. It rejects mismatched source samples, changed group
+membership, mixed policies or disagreement in the identical control.
+Missing samples interrupt adjacency. A jump means the content timestamp
+advanced by over 20 ms more or less than the display deadline advanced.
+This detects clock discontinuities. It cannot judge garment shape, and
+the extra work makes these runs unsuitable as throughput benchmarks.

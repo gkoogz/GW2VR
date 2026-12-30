@@ -68,6 +68,7 @@ private:
     double fromClock_{},goalClock_{},begun_{},span_{};
 #ifdef GW2VR_MOTION_AUDIT
     PoseArrival arrival_;
+    bool allowProof_{true};
     // Only the timing host records why confirmed parts had to stop. Count
     // their first cause before group() unsets the remaining blend bits.
     unsigned decision_{},blocker_{},interrupted_{};
@@ -311,6 +312,11 @@ public:
     bool refused() const noexcept {return refused_;}
 #ifdef GW2VR_MOTION_AUDIT
     using ActorSlots=std::bitset<slots>;
+    void allowProof(bool enabled) noexcept {allowProof_=enabled;}
+    bool sameInput(const PoseBlend& peer) const noexcept {
+        return goal_ && goal_==peer.goal_ && scene_==peer.scene_ && lane_==peer.lane_ &&
+               decision_==peer.decision_ && goalClock_==peer.goalClock_;
+    }
     void arrival(audit::ActorDelta& out,double now,const AnimationFeed& feed,const ActorSlots& submitted,
                  const ActorSlots& drawn,const ActorSlots& held,double period) const noexcept {
         if(!goal_)return;
@@ -977,7 +983,7 @@ private:
                 // tail rows. Neither streamed nor held samples qualify.
                 if(!blend && upright && !kept && !row.vertexBytes && !was.vertexBytes &&
                    playerLane && feed.his(i) && feed.selected[i] && !feed.streamed[i] &&
-                   feed.toPrevious[i] && feed.jointKeys && audit::checkJoints.load(std::memory_order_relaxed)) {
+                   allowProof_ && feed.toPrevious[i] && feed.jointKeys && audit::checkJoints.load(std::memory_order_relaxed)) {
                     const auto& evidence=(*feed.jointKeys)[i];
                     if(evidence && evidence->row(row.bytes)) {
                         ++sourceReport_.jointTested;
