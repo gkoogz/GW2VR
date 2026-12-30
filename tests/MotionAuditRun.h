@@ -66,6 +66,7 @@
 #include "RecipeAudit.h"
 #include "PairRoom.h"
 #include "ActorDelta.h"
+#include "SurfaceLight.h"
 #ifdef GW2VR_TEST_LOCAL_BASE
 #include "AnimationFrame.h"
 #endif
@@ -103,6 +104,7 @@ inline void close() noexcept {
     demandPose=false;
     jointSamples=0;
     residentJoints=false;restoredJoints=0;
+    surface_light::arm(false);
     twinMode=Twin::Off;
     intake.arm(false,false);
 #ifdef GW2VR_TEST_LOCAL_BASE
@@ -231,6 +233,7 @@ inline bool begin() noexcept {
     legacyView=marker("oldview");
     legacyMix=marker("oldmix");
     legacyUpload=marker("oldupload");
+    surface_light::arm(marker("surfacelight"));
 #ifdef GW2VR_TEST_LOCAL_BASE
     const bool local=marker("localbase"),source=marker("sourcebase");
     if(local && source) {close();return false;}
@@ -421,6 +424,7 @@ inline bool begin() noexcept {
 #ifdef GW2VR_TEST_PIXEL_DELTA
     std::fputs(" psOffered psRepeated psSaved psSkipped psPacked",stream);
 #endif
+    std::fputs(" dlGeneral dlOpaque dlStockGeneral dlStockOpaque",stream);
     std::fputs(" srSurplus srPhase srOpen srOffered srStarts srHigh\n",stream);
     return true;
 }
@@ -562,6 +566,8 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     std::fprintf(stream," %llu %llu %llu %llu %llu",pixelDelta.offered.load(),pixelDelta.repeated.load(),
                  pixelDelta.savedBytes.load(),pixelDelta.skipped.load(),pixelDelta.packedHits.load());
 #endif
+    std::fprintf(stream," %u %u %u %u",surface_light::hits[0].load(),surface_light::hits[1].load(),
+                 surface_light::ordinary[0].load(),surface_light::ordinary[1].load());
     std::fprintf(stream," %u %u %u %u %u %u\n",unsigned(surplus.load()),unsigned(phaseCapture.load()),
                  supplyOpen.load(),supplyEarly.load(),phaseStarts.load(),unsigned(highSupply.load()));
 }

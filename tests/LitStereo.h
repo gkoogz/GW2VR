@@ -26,6 +26,7 @@
 #include "EstimateUse.h"
 #include "CornerLight.h"
 #include "TwoPassLight.h"
+#include "SurfaceLight.h"
 #include "SceneryLight.h"
 #include "HiddenJoin.h"
 #include "SkyEdge.h"
@@ -223,6 +224,10 @@ private:
     // The light of an eye in two passes (src/TwoPassLight.h).
     // One leading program for each of the two programs that light an eye.
     ComPtr<ID3D11PixelShader> opaqueFirstPS_,firstPS_;
+    struct SurfacePass {
+        ComPtr<ID3D11PixelShader> first,rest;
+        explicit operator bool() const noexcept {return first && rest;}
+    } surfaces_[2];
     ComPtr<ID3D11DepthStencilView> restDepth_;
 #if defined(GW2VR_MOTION_AUDIT) && defined(GW2VR_TEST_LIGHT_CARRY)
     audit::motion::LightCarry lightCarry_;
@@ -473,6 +478,9 @@ cbuffer Params:register(b0) {
 #ifdef EFFECT_ONLY
     uint effectOptions, mode;
 #define flags (32u | (effectOptions & 256u))
+#elif defined(DENSE_LIGHT)
+    uint drawFlags,mode;
+#define flags ((drawFlags | 10005u) & ~138u)
 #else
     uint flags, mode;
 #endif
@@ -3632,7 +3640,19 @@ R"hlsl(float4 lightEye(float4 p) {
     float d=nativeDepth.Load(int3(int2(p.xy),0));
 )hlsl"
 GW2VR_LIGHT_SECTION(eyeOrigin_)
-R"hlsl(    if(!(d>=0 && d<=1)) discard;
+R"hlsl(
+#if defined(DENSE_LIGHT) && !defined(LIGHT_FIRST)
+    // This is the second draw only. In the holes-only route every
+    // positive depth already skipped resolveScene. A zero depth cannot
+    // request relight and an earlier discarded clear stays discarded.
+    if(!(d>0 && d<=1)) {discard;return 0;}
+    float2 uv=0;
+    float z=0;
+    const bool reconstructed=false;
+    bool behindCamera=false;
+    {
+#else
+    if(!(d>=0 && d<=1)) discard;
     // Finished RGB includes particles and other effects which never wrote
     // the opaque depth underneath them. Even an exact depth match cannot
     // assign that color to a surface. Preserve every real eye fragment.
@@ -3711,6 +3731,7 @@ R"hlsl(    if(!(d>=0 && d<=1)) discard;
         }
         // The private eye DSV uses an 8 cm infinite reverse projection.
         // Keep ray.z at -1 before rotation. Its multiplier is axial distance.
+#endif
         float3 surfacePos=origin+(.08/d)*ray;
         z=-surfacePos.z;
         if((flags&8u)!=0) {
@@ -4099,12 +4120,14 @@ R"hlsl(
             }
             else alpha=edgeBlend;
         }
+#if !defined(DENSE_LIGHT) || defined(LIGHT_FIRST)
         else if(d==0 && z==0 && distanceToEdge<.035) {
             float4 observed=0;
             if((flags&320u)==320u && uv.y<.5) observed=paintedSky(ray);
             rgb=skyTransition(skyShown(rgb),ray,map,observed);
             skyPixel=true;
         }
+#endif
         if((flags&256u)!=0 && d>0 && !reconstructed) {
             // A backward look can put the game camera 25 m behind the
             // eye. Keep the native texture when a single source sample
@@ -4251,6 +4274,19 @@ public:
         const bool before=first || std::strcmp(name,"opaquePS")==0;
         const D3D_SHADER_MACRO effect[]={{"EFFECT_ONLY","1"},{nullptr,nullptr}};
         const bool scatterFx=std::strcmp(name,"effectScatter")==0,resolveFx=std::strcmp(name,"effectResolve")==0;
+        const bool surfaceFirst=!std::strcmp(name,"surfaceFirst") || !std::strcmp(name,"surfaceOpaqueFirst");
+        const bool surfaceOpaque=!std::strcmp(name,"surfaceOpaqueFirst") || !std::strcmp(name,"surfaceOpaqueRest");
+        const bool surface=surfaceFirst || surfaceOpaque || !std::strcmp(name,"surfaceRest");
+        if(surface) {
+            D3D_SHADER_MACRO defines[4]{{"DENSE_LIGHT","1"}};
+            unsigned n=1;
+            if(surfaceOpaque)defines[n++]={"BEFORE_REFRACTION","1"};
+            if(surfaceFirst)defines[n++]={"LIGHT_FIRST","1"};
+            const HRESULT built=D3DCompile(ordinarySource(),std::strlen(ordinarySource()),"LitStereo",defines,nullptr,
+                                           "ps",target,D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&err);
+            if(FAILED(built))throw std::runtime_error(err?static_cast<const char*>(err->GetBufferPointer()):"Surface lighting");
+            return code;
+        }
         const HRESULT hr=D3DCompile(ordinarySource(),std::strlen(ordinarySource()),"LitStereo",scatterFx || resolveFx?effect:perRow?rows:neutral?batched:half?halves:generalHalf?generalHalves:first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
                                    scatterFx?"scatter":resolveFx?"resolveCoverage":neutral?"measureGain":before || generalFirst || half || generalHalf?"ps":name,target,
                                    D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&err);
@@ -5391,6 +5427,17 @@ public:
             check(device->CreatePixelShader(first->GetBufferPointer(),first->GetBufferSize(),nullptr,&firstPS_),
                   "First general light pass");
         } catch(...) {firstPS_.Reset();}
+#if defined(GW2VR_FIXED_SHADERS) && (defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_SPARSE_LIGHT) || defined(GW2VR_TEST_DENSE_LIGHT))
+        // Never compile on a live frame and never select half a family.
+        for(unsigned opaque=0;opaque<2;++opaque)try {
+            SurfacePass next;
+            auto first=compile(opaque?"surfaceOpaqueFirst":"surfaceFirst","ps_5_0");
+            auto rest=compile(opaque?"surfaceOpaqueRest":"surfaceRest","ps_5_0");
+            check(device->CreatePixelShader(first->GetBufferPointer(),first->GetBufferSize(),nullptr,&next.first),"Surface leading");
+            check(device->CreatePixelShader(rest->GetBufferPointer(),rest->GetBufferSize(),nullptr,&next.rest),"Surface residual");
+            surfaces_[opaque]=std::move(next);
+        } catch(...) {surfaces_[opaque]={};}
+#endif
         try {
             auto a=compile("opaqueHalfPS","ps_5_0"),b=compile("halfPS","ps_5_0");
             check(device->CreatePixelShader(a->GetBufferPointer(),a->GetBufferSize(),nullptr,&halves_.opaque),"Half estimates");
@@ -6878,14 +6925,18 @@ public:
                                          before?opaquePS_.Get():ps_.Get(),w,h,eyeIndex,before);
             if(!carried) {
 #endif
+            const auto& family=surfaces_[before];
+            const bool surface=surface_light::available() && family && surface_light::fits(data.flags,before) &&
+                !memory && !leave && !sceneryWork.plan.read() && !sceneryWork.record() && activeCover_>=2;
+            surface_light::count(before,surface);
             if(sceneryWork.plan.read()) {
                 sceneryLight_.read(ctx,sceneryWork,[&]{shadeEye(ctx);});
             } else {
-                ctx->PSSetShader(leading,nullptr,0);
+                ctx->PSSetShader(surface?family.first.Get():leading,nullptr,0);
                 shadeEye(ctx);
             }
             ctx->OMSetDepthStencilState(restOnly_.Get(),0);
-            ctx->PSSetShader(before?opaquePS_.Get():ps_.Get(),nullptr,0);
+            ctx->PSSetShader(surface?family.rest.Get():(before?opaquePS_.Get():ps_.Get()),nullptr,0);
             shadeEye(ctx);
 #if defined(GW2VR_MOTION_AUDIT) && defined(GW2VR_TEST_LIGHT_CARRY)
             }

@@ -4616,6 +4616,82 @@ void twoPassLight(Fixture& f) {
     }
     f.frame=saved;
 }
+#ifdef GW2VR_TEST_DENSE_LIGHT
+// A moving thin foreground against both a wall and a clear sky. Require
+// that changing the shader does not change either the colour or recovery.
+void surfaceLight(Fixture& f) {
+    using namespace vr::surface_light;
+    for(bool before:{false,true}) {
+        const unsigned flags=vr::surface_light::set|(before?4096u:0u);
+        expect(fits(flags,before),"Surface flags rejected");
+        for(unsigned bit=1;bit;bit<<=1)
+            expect(fits(flags^bit,before)==!(bit&(10005u|138u|4096u)),"Surface flags admitted or rejected the wrong bit");
+    }
+    SwitchFor direct("light-memory",false),two("light-two-pass",true);
+    auto& info=f.frame.info;
+    info.camera={};info.camera.front[2]=info.camera.up[1]=1;
+    info.camera.position[1]=2.5f;
+    info.sequence=31;info.capturedMs=101000;info.generation=15;
+    f.frame.separated=true;
+    std::vector<float> ref(W*H),eyeZ(W*H),za,zb;
+    std::vector<uint32_t> base(W*H),eyeColor(W*H);
+    for(UINT y=0;y<H;++y)for(UINT x=0;x<W;++x) {
+        const UINT i=y*W+x;
+        const bool post=x>W/2 && x<W/2+7 && y>12;
+        const bool air=y<H/3 && !post;
+        f.rgb[i]=air?blue:post?red:((x/9+y/7)&1)?0xff916542:0xff423631;
+        f.depth[i]=air?1.f:post?.035f:.11f;
+        ref[i]=air?0.f:.08f/(f.depth[i]*info.zFar);
+        base[i]=post?red:0xff797977;
+    }
+    f.upload();
+    auto tex=f.texture(W,H,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,D3D11_BIND_RENDER_TARGET);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(tex.Get(),nullptr,&target),"Surface input");
+    auto reference=f.input(DXGI_FORMAT_R32_FLOAT,ref.data());
+    expect(f.lit.measureReference(f.ctx.Get(),target.Get(),W,H,f.frame,[&](auto* rt,const Eye&) {
+        ComPtr<ID3D11Resource> out;rt->GetResource(&out);
+        f.ctx->UpdateSubresource(out.Get(),0,nullptr,base.data(),W*4,0);
+        return reference.Get();
+    }),"Missing surface measurement");
+    unsigned pixels=0;
+    for(bool before:{false,true}) for(int shift:{-27,0,3,37}) {
+        auto view=pose(shift*.007f);
+        view.left=-1.29f;view.right=1.04f;view.down=-.99f;view.up=1.03f;
+        const auto layer=before?LitStereo::Layer::OpaqueBeforeRefraction:LitStereo::Layer::Combined;
+        for(UINT y=0;y<H;++y)for(UINT x=0;x<W;++x) {
+            const UINT i=y*W+x;
+            const int dx=int(x)-int(W/2)-shift;
+            const bool post=dx>0 && dx<7 && y>12;
+            eyeZ[i]=post?.08f/3.5f:y<H/3?0.f:.08f/11.f;
+            eyeColor[i]=post?red:((x+y)&1)?0xff907070:0xff686868;
+        }
+        auto draw=[&](bool trial,bool dense=true) {
+            enabled=trial;
+            f.inspectDepth=trial?&zb:&za;
+            auto image=f.render(view,eyeZ,true,true,W,H,false,true,nullptr,false,nullptr,
+                                false,true,true,dense,unsigned(shift>0),false,eyeColor.data(),{},layer);
+            f.inspectDepth=nullptr;
+            enabled=false;
+            return image;
+        };
+        // Prime the half estimate exactly once before the two timed paths.
+        draw(false);
+        const auto count=hits[before];
+        const auto a=draw(false);
+        expect(hits[before]==count,"Ordinary draw routed to trial");
+        const auto b=draw(true);
+        expect(hits[before]==count+1,"Surface trial used fallback");
+        expect(a.rgb==b.rgb && za==zb,"Surface colours or recovery changed");
+        pixels+=UINT(a.rgb.size());
+        if(!shift) {
+            const auto x=draw(false,false),y=draw(true,false);
+            expect(hits[before]==count+1 && x.rgb==y.rgb && za==zb,"Sparse recovery used dense lighting");
+        }
+    }
+    std::printf("Surface path: %u pixels with cleared regions and depth edges matched.\n",pixels);
+}
+#endif
 void waterOcclusion(Fixture& f) {
     const auto saved=f.frame;
     auto& cam=f.frame.info.camera;
@@ -6567,6 +6643,9 @@ int main(int argc,char** argv) try {
     }
     const bool gpu=command.rfind("--gpu-",0)==0;
     if(gpu) command.erase(2,4);
+#ifdef GW2VR_TEST_DENSE_LIGHT
+    if(command=="--surface-light") {Fixture f(gpu);surfaceLight(f);return 0;}
+#endif
 #ifdef GW2VR_TEST_EFFECT_ROUTE
     if(command=="--effect-route") {effectRoute(gpu);return 0;}
     if(command=="--effect-recording" || command=="--effect-cost") {

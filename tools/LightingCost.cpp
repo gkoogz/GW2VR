@@ -889,7 +889,8 @@ int main(int argc,char** argv) try {
     const bool omitAll=argc>start && std::string(argv[start])=="--omit-all";
     const bool fine=argc>start && std::string(argv[start])=="--fine-gain";
     const std::string arm=argc>start?argv[start]:"";
-    const bool detail=arm=="--detail-off" || arm=="--detail-unroll" || arm=="--detail-zero";
+    const bool detail=arm=="--detail-off" || arm=="--detail-unroll" || arm=="--detail-zero" ||
+        arm=="--surface";
     const bool partition=fine || omitMatched || omitAll || detail || arm=="--partition";
 #ifndef GW2VR_COST_HAS_PARTITION
     require(!partition,"Build with the LightPartition harness");
@@ -898,6 +899,7 @@ int main(int argc,char** argv) try {
         require(!std::getenv("GW2VR_SPARSE_STRESS"),"No stress with the detail experiment");
         using light_partition::Detail;
         light_partition::detail=arm=="--detail-off"?Detail::None:arm=="--detail-unroll"?Detail::Unroll:Detail::SkipZero;
+        if(arm=="--surface")light_partition::detail=Detail::Surface;
     }
     if(omitMatched || omitAll || fine) {
         require(!std::getenv("GW2VR_SPARSE_STRESS"),"No stress with this first pass trial");

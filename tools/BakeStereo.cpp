@@ -121,7 +121,8 @@ int main(int argc,char** argv) try {
     });
     pass("lighting",vr::LitStereo::compile,{
         {"vs_5_0",{"vs","recoverVS","pointerVS","poseVS","lensVS"}},
-        {"ps_5_0",{"ps","opaquePS","opaqueFirstPS","firstPS","opaqueHalfPS","halfPS","keepLight","gatherSky","skySolidity","measureGain","measureNeutralGain","measureRowGain","recoverPS","resolveCoverage","finishEye","pointerPS","posePS"}},
+        {"ps_5_0",{"ps","opaquePS","opaqueFirstPS","firstPS","opaqueHalfPS","halfPS","keepLight","gatherSky","skySolidity","measureGain","measureNeutralGain","measureRowGain","recoverPS","resolveCoverage","finishEye","pointerPS","posePS",
+                   "surfaceFirst","surfaceRest","surfaceOpaqueFirst","surfaceOpaqueRest"}},
         {"cs_5_0",{"paintSky","reduceSky","scatter","effectScatter","separateSurface","linearEyeDepth",
                    "mirrorEye","projectMirror","closeMirror","fitDisplay","measureResponse","measureHalo","reducePlanes","refinePlanes","settleLight","adjustShine","steadyPicture","markMixed","clearCount","clearResolve"}}
     });

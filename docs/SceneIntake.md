@@ -708,3 +708,19 @@ independently for its own new shader and binding. The mask cannot make
 a draw visible or restore animation after a camera reset. The host
 switch `residentjoints` isolates this behavior. `adJointRestored` counts
 new bindings that reused a mask since the start of that take.
+
+The next six takes (run 68) removed forced samples. All six compared
+the old and on-demand solvers at the same live time. The resident
+lookup ran in takes 2, 3 and 6. In 4,845 paired observations there
+were 533 exact checks. All passed. Across all takes, 182 pairs kept
+smoothing that the old solver had dropped. Three lost it for a single
+pair following changes to the player parts. Unchanged content times
+fell from 274 to 139 and large step errors fell from 389 to 212.
+Mean delay changed from 26.387 to 27.986 ms. There were no backwards
+clocks, mixed poses, split groups or missed simulated display steps.
+
+The mesh store supplied 85 masks without another read. Reuse did
+occur. The three reuse takes had more than twice as many joint checks
+as the others. These comparisons isolate the on-demand rule within
+each take but cannot attribute a change in smoothing or FPS to
+retaining the two mask words alone.

@@ -149,13 +149,14 @@ inline ComPtr<ID3D11PixelShader> firstProgram(ID3D11Device* device,bool before) 
 
 // Restrict the full and residual programs to the same detail experiment.
 // The no-detail arm measures a cost bound only, never a fallback for play.
-enum class Detail { Native, None, Unroll, SkipZero };
+enum class Detail { Native, None, Unroll, SkipZero, Surface };
 inline Detail detail=Detail::Native;
 inline const char* detailName() {
     switch(detail) {
         case Detail::None:return "omit";
         case Detail::Unroll:return "unroll";
         case Detail::SkipZero:return "zero";
+        case Detail::Surface:return "surface";
         default:return "native";
     }
 }
@@ -200,6 +201,7 @@ struct Probe final : LitStereo::SparseProbe {
     UINT path{},calls{};
     void prepare(ID3D11Device* device) {
         require(ready,"Missing stock lighting path");
+        if(detail==Detail::Surface)return; // Exercise the renderer's actual dispatch and baked programs.
         if(detail!=Detail::Native) {
             solid=detailProgram(device,(path&1u)!=0,true);
             residual=detailProgram(device,(path&1u)!=0,false);
@@ -225,7 +227,8 @@ struct Probe final : LitStereo::SparseProbe {
         std::memcpy(&flags,static_cast<const uint8_t*>(data)+72,sizeof flags);
         constexpr UINT needed=16u|256u|512u|1024u|8192u;
         require((flags&needed)==needed && !(flags&(8u|128u)),"Unexpected partition lighting flags");
-        if(detail!=Detail::Native)require((flags&4u) && (flags&67108864u),"Need softened eight-tap material");
+        if(detail!=Detail::Native && detail!=Detail::Surface)
+            require((flags&4u) && (flags&67108864u),"Need softened eight-tap material");
         if(!ready)std::memcpy(constants.data(),data,bytes);
         else require(!std::memcmp(constants.data(),data,bytes),"Lighting parameters changed during comparison");
         if(capture)winners->GetResource(owners.ReleaseAndGetAddressOf());
@@ -235,7 +238,7 @@ struct Probe final : LitStereo::SparseProbe {
         if(!armed || calls>=2)return false;
         if(++calls==1) {
             if(start)ctx->End(start);
-            if(split) {
+            if(split && detail!=Detail::Surface) {
                 if(sky) {
                     ctx->PSSetShader(sky.Get(),nullptr,0);
                     ctx->Draw(3,0);
@@ -325,10 +328,19 @@ bool run(Harness& cost,unsigned id,unsigned count,UINT w,UINT h,const Sample& sc
     const auto draw=[&](Target& to,const Upload& input,Probe* hooks) {
         light.selectCover(0,nullptr);
         light.sparseProbe=hooks;
-        struct Reset {LitStereo& light;~Reset(){light.sparseProbe=nullptr;}} reset{light};
+        using namespace vr::surface_light;
+        const bool before=layer==LitStereo::Layer::OpaqueBeforeRefraction;
+        const bool trial=hooks && hooks->split && detail==Detail::Surface;
+        const auto used=hits[before];
+        struct Reset {
+            LitStereo& light;bool saved;
+            ~Reset(){light.sparseProbe=nullptr;vr::surface_light::enabled=saved;}
+        } reset{light,enabled};
+        enabled=trial;
         require(light.draw(ctx,to.rt.Get(),w,h,eye,scene,to.readZ.Get(),true,false,true,false,true,
                 to.depth.Get(),true,0,layer,{},{},input.direction.Get()) &&
                 light.denseActive() && (!hooks || hooks->complete),"Partition draw failed");
+        require(hits[before]-used==unsigned(trial),"Unexpected surface route or fallback");
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
     };
     source.reset(ctx,a);draw(a,source,nullptr); // generate the real half estimates once
