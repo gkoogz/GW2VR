@@ -116,3 +116,38 @@ but stereo pairs dropped from 36.42 to 35.44/s and scenes from 28.46 to
 11.95 against 10.77 ms. These comparisons show a real CPU saving and no
 demonstrated improvement to stereo delivery. The worker stays experimental.
 Do not equate an 80 Hz submission rate with 80 new pairs per second.
+
+## Retest with the faster lighting and pair scheduling
+
+Six 30-second runs in the Norn home instance used one stationary
+character and the same simulation. The desktop was 2,560 × 1,440 at
+native sampling, with 1,821 square pixels per eye, an 80 Hz display and
+fixed worker resolution. Timing host 6864ee4 used parallel neutral
+lighting and the sustained source test throughout. The order was
+control, fast scan, scan plus worker, worker plus scan, fast scan,
+control. No change to the character pose storage policy.
+
+| Timing in seconds 10 to 26 | Control | Fast scan | Scan and worker |
+|---|---:|---:|---:|
+| HUD on the game thread, ms per post | 1.917 | 0.614 | 0.237 |
+| Label layout on the game thread, ms per post | 1.872 | 0.569 | 0.031 |
+| New scenes shown per second, full turns | 53.16 | 49.63 | 49.01 |
+| Game updates per second, matched | 62.95 | 69.08 | 69.03 |
+| New scenes shown per second, matched | 53.30 | 51.15 | 50.41 |
+| Median scene age, ms, matched | 55.61 | 60.48 | 60.07 |
+| 95th percentile scene age, ms, matched | 74.40 | 80.57 | 80.67 |
+
+The first two rows average per-take PostTiming costs. The worker was
+ready for 94.0–94.9% of usable requests. Each comparison paired a
+trial with the nearest control, matching 28 of 32 seconds with
+`CompareSceneTiming.py --start 10 --end 26 --tolerance .10
+--pose-points 10 --adjacent-points 10`. Matched ages average the
+one-second window statistics. All six takes had zero missed refreshes,
+long display gaps, interior ray misses and split actor groups.
+
+The faster layouts reduced CPU cost and increased game activity, but
+fresh VR scenes came later. Extra competition for per-frame resources
+is plausible. These runs cannot separate GPU contention from a change
+in how often the game and stereo worker overlap. Keep the current player
+path. Retest with a controlled source rate before assigning the savings
+to either mode.
