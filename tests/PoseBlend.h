@@ -212,7 +212,7 @@ private:
     float progress(double clock) const noexcept {
         return span_>0 && clock<begun_+span_ ? std::clamp(float((clock-begun_)/span_),0.f,1.f) : 1.f;
     }
-    template<class Place> void write(uint8_t* data,uint8_t* stream,unsigned base,Place&& place) const noexcept {
+    template<class Place> void overlay(uint8_t* data,uint8_t* stream,unsigned base,Place&& place) const noexcept {
         const auto& f=*goal_;
         for(unsigned i=1;i<slots;++i) {
             const auto& p=parts_[i];
@@ -585,12 +585,37 @@ public:
                std::memcmp(from_.data()+p.first,latest,bytes)!=0;
     }
     bool blending() const noexcept {return span_>0 && !from_.empty();}
+    // Fill one entire verified row directly in a WRITE_DISCARD allocation.
+    // A carried row belongs to an older packet and must take the ordinary
+    // copy path. Never consult the (potentially write-combined) destination.
+    bool writePlaced(unsigned i,const AnimationFrame& frame,unsigned base,const Slice& row,
+                     uint8_t* data,uint8_t* stream) const noexcept {
+        if(!i || i>=slots || !between() || goal_.get()!=&frame || scene_!=base ||
+           &source(frame,base,i)!=&row || !data || (row.vertexBytes && !stream))return false;
+        const auto& p=parts_[i];
+        if(!p.blend || !row.valid(frame.data.size(),p.bytes) || !row.verticesFit(frame.vertices.size()) ||
+           size_t(p.first)+p.bytes>from_.size())return false;
+        const auto* now=frame.data.data()+row.first;
+        mix(data,from_.data()+p.first,now,p.bytes,shown_);
+        // VSSetConstantBuffers1 exposes whole 256-byte units. Preserve the
+        // original tail, including any future use of those padding words.
+        const size_t padding=AnimationFrame::rounded(p.bytes)-p.bytes;
+        if(padding)std::memcpy(data+p.bytes,now+p.bytes,padding);
+        if(row.vertexBytes) {
+            const auto* vertices=frame.vertices.data()+row.vertexOffset;
+            if(pieceOf_[i] && pieceOf_[i]<=layouts_.size() && row.vertexBytes==p.vertexBytes &&
+               size_t(p.vertexFirst)+p.vertexBytes<=vertices_.size())
+                mixVertices(stream,vertices_.data()+p.vertexFirst,vertices,p.vertexBytes,layouts_[pieceOf_[i]-1],shown_);
+            else std::memcpy(stream,vertices,row.vertexBytes);
+        }
+        return true;
+    }
     // Over a copy of the newest packet, or over the rows a pair has placed.
     void write(void* data,void* stream,unsigned base) const noexcept {
-        write(static_cast<uint8_t*>(data),static_cast<uint8_t*>(stream),base,[](unsigned,const Slice& row)->const Slice& {return row;});
+        overlay(static_cast<uint8_t*>(data),static_cast<uint8_t*>(stream),base,[](unsigned,const Slice& row)->const Slice& {return row;});
     }
     void write(void* data,void* stream,unsigned base,const std::array<Slice,slots>& placed) const noexcept {
-        write(static_cast<uint8_t*>(data),static_cast<uint8_t*>(stream),base,[&](unsigned i,const Slice&)->const Slice& {return placed[i];});
+        overlay(static_cast<uint8_t*>(data),static_cast<uint8_t*>(stream),base,[&](unsigned i,const Slice&)->const Slice& {return placed[i];});
     }
     const CameraDelta* camera(unsigned slot) const noexcept {
         if(!moves_ || !follows(slot)) return nullptr;

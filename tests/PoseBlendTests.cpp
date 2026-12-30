@@ -95,6 +95,94 @@ std::shared_ptr<AnimationFrame> packet(const World& w,unsigned scene,unsigned or
     }
     return f;
 }
+// Compare one direct upload to the original copy-and-patch path, including
+// the entire constant buffer binding and all non-position vertex attributes.
+void checkPlaced(const PoseBlend& blend,const AnimationFrame& f,unsigned scene,unsigned expected) {
+    auto ref=f.data,vref=f.vertices;
+    blend.write(ref.data(),vref.data(),scene);
+    unsigned written=0;
+    for(unsigned i=1;i<f.rows.size();++i) {
+        const auto& row=f.rows[i];
+        if(!row.bytes)continue;
+        const size_t n=AnimationFrame::rounded(row.bytes);
+        std::vector<uint8_t> data(n+32,0x5b),vb(row.vertexBytes+32,0xaf);
+        const auto wrong=row;
+        expect(!blend.writePlaced(i,f,scene,wrong,data.data()+16,vb.data()+16) &&
+               !blend.writePlaced(i,f,scene+1,row,data.data()+16,vb.data()+16),
+               "Used a retained or unrelated pose row");
+        if(row.vertexBytes)expect(!blend.writePlaced(i,f,scene,row,data.data()+16,nullptr),
+                                  "Began an incomplete clothing upload");
+        const auto intact=[](const auto& bytes,size_t a,size_t b,uint8_t sentinel) {
+            return std::all_of(bytes.begin()+a,bytes.begin()+b,[=](uint8_t v){return v==sentinel;});
+        };
+        expect(intact(data,0,data.size(),0x5b) && intact(vb,0,vb.size(),0xaf),"A rejected write damaged a buffer");
+        if(blend.writePlaced(i,f,scene,row,data.data()+16,row.vertexBytes?vb.data()+16:nullptr)) {
+            ++written;
+            expect(!std::memcmp(data.data()+16,ref.data()+row.first,n),"Direct pose constants differ");
+            if(row.vertexBytes)expect(!std::memcmp(vb.data()+16,vref.data()+row.vertexOffset,row.vertexBytes),
+                                      "Direct pose vertices differ");
+        } else expect(intact(data,0,data.size(),0x5b) && intact(vb,0,vb.size(),0xaf),"Partial write on rejection");
+        expect(intact(data,0,16,0x5b) && intact(data,n+16,n+32,0x5b) &&
+               intact(vb,0,16,0xaf) && intact(vb,row.vertexBytes+16,row.vertexBytes+32,0xaf),
+               "A pose update reached the neighboring row");
+    }
+    expect(written==expected,"Unexpected number of direct pose writes");
+}
+// Isolate transfer work in ordinary CPU memory. The two variants use the
+// same placed rows and the same interpolation routine. No driver waits.
+void uploadCost(unsigned parts,unsigned bytes) {
+    AnimationFeed feed;
+    feed.scene=1;feed.reference=clip;
+    const auto view=camera({.7f,1.3f,-4},.25f,-.25f);
+    CameraDelta d{};
+    expect(relativeCamera(view,view,d),"Upload camera");
+    auto make=[&](unsigned id) {
+        auto f=std::make_shared<AnimationFrame>();
+        f->ordinal=id;f->scene=1;f->camera=view;f->time=1000+id*33;f->clock=double(f->time);
+        f->player.valid=true;
+        for(unsigned i=1;i<=parts;++i) {
+            feed.selected[i]=1;
+            auto cb=constants({at({5+.08f*id,0,7}),.1f*id,i,true},view);
+            cb.resize(bytes);
+            for(unsigned k=1536;k+16<=bytes;k+=640) {
+                const float x=1.5f+float(id);
+                std::memcpy(cb.data()+k,&x,sizeof x);
+            }
+            expect(f->place(i,cb.data(),bytes),"Upload fixture");
+        }
+        return f;
+    };
+    PoseBlend blend;
+    auto a=make(1),b=make(2);
+    blend.step(feed,a,view,d,1040,nullptr);
+    blend.step(feed,b,view,d,1073,nullptr);
+    blend.step(feed,b,view,d,1073+.5*blend.report().span,nullptr);
+    checkPlaced(blend,*b,1,parts);
+    auto output=b->data;
+    auto reference=output;
+    blend.write(reference.data(),nullptr,1);
+    std::array<std::vector<double>,2> samples;
+    for(unsigned n=0;n<26;++n) {
+        const auto direct=((n+1)/2)%2;
+        const auto start=std::chrono::steady_clock::now();
+        for(unsigned repeat=0;repeat<12;++repeat) {
+            for(unsigned i=1;i<b->rows.size();++i) {
+                const auto& row=b->rows[i];
+                if(!row.bytes)continue;
+                auto* p=output.data()+row.first;
+                if(!direct || !blend.writePlaced(i,*b,1,row,p,nullptr))
+                    std::memcpy(p,b->data.data()+row.first,AnimationFrame::rounded(row.bytes));
+            }
+            if(!direct)blend.write(output.data(),nullptr,1,b->rows);
+        }
+        const auto duration=std::chrono::steady_clock::now()-start;
+        expect(output==reference,"Different upload result during timing");
+        if(n>1)samples[direct].push_back(std::chrono::duration<double,std::micro>(duration).count()/12);
+    }
+    for(auto& s:samples)std::sort(s.begin(),s.end());
+    std::printf("%u x %u, median us per group: copy and patch %.3f, direct %.3f\n",
+                parts,bytes,samples[0][6],samples[1][6]);
+}
 // The other lane contains both real motion and rigid scenery when GW2
 // does not turn enough to classify every ordinary draw. A measured clip
 // plane can differ from the game's by one bit. Fitting it on identity
@@ -125,6 +213,7 @@ void mixedStill() {
         blend.step(feed,f,view,d,f->clock+13,nullptr);
         if(j==1) continue;
         expect(blend.between() && blend.report().blended==2,"Expected two interpolated rows");
+        checkPlaced(blend,*f,1,2);
         auto gpu=f->data;
         blend.write(gpu.data(),nullptr,1);
         for(unsigned i=1;i<=2;++i) {
@@ -291,6 +380,7 @@ void streamedCamera() {
         }
         auto data=b->data,vb=b->vertices;
         blend.write(data.data(),vb.data(),1);
+        checkPlaced(blend,*b,1,2);
         float x;std::memcpy(&x,vb.data(),4);
         expect(std::abs(x-2.f)<.001f,"The garment failed to move with the body");
         float current[13],mixed[13];
@@ -307,6 +397,7 @@ void streamedCamera() {
         blend.step(feed,again,again->camera,same,1050+.5*blend.report().span,nullptr);
         data=again->data;vb=again->vertices;
         blend.write(data.data(),vb.data(),1);
+        checkPlaced(blend,*again,1,2);
         std::memcpy(current,again->data.data()+slice.first+16*(start+8),sizeof current);
         std::memcpy(mixed,data.data()+slice.first+16*(start+8),sizeof mixed);
         std::memcpy(&x,vb.data(),4);
@@ -335,15 +426,19 @@ void pieces() {
     feed.pieces.push_back(part);feed.streamed[2]=1;feed.cohort[1]=feed.cohort[2]=1;
     PoseBlend blend;
     auto a=make(0,1,1),b=make(.2f,2,1.05);
+    for(const auto& row:b->rows)if(row.bytes)
+        std::fill_n(b->data.data()+row.first+row.bytes,AnimationFrame::rounded(row.bytes)-row.bytes,uint8_t(0xde));
     CameraDelta same{{1,0,0,0,1,0,0,0,1},{}};
     blend.step(feed,a,a->camera,same,1010,nullptr);
     expect(blend.step(feed,b,b->camera,same,1060,nullptr),"No blend for the coat");
     expect(blend.step(feed,b,b->camera,same,1060+blend.report().span*.5,nullptr),"Blend stopped early");
+    checkPlaced(blend,*b,1,2);
     auto data=b->data,vb=b->vertices;
     blend.write(data.data(),vb.data(),1);
     float x;unsigned colour;std::memcpy(&x,vb.data()+20,4);std::memcpy(&colour,vb.data()+12,4);
     expect(std::abs(x-(10+.1f*inches))<.02f && colour==0x80ff0101u,"Coat vertices are wrong halfway");
     blend.step(feed,b,b->camera,same,2000,nullptr);
+    checkPlaced(blend,*b,1,0);
     data=b->data;vb=b->vertices;blend.write(data.data(),vb.data(),1);
     expect(data==b->data && vb==b->vertices,"The end is not the captured pose");
     expect(!blend.step(feed,b,b->camera,same,2010,nullptr),"A finished blend keeps uploading");
@@ -1409,7 +1504,11 @@ static void indexedJoints() {
     ++priorSample.count;expect(tail(),"Recovered landmarks");
     expect(!JointAddress{~0u,1040} && !JointAddress{4,4097},"Out of range address");
 }
-int main() try {
+int main(int argc,char** argv) try {
+    if(argc==2 && !std::strcmp(argv[1],"--upload-cost")) {
+        for(unsigned n:{24u,128u})for(unsigned bytes:{432u,16656u})uploadCost(n,bytes);
+        return 0;
+    }
     indexedJoints();
 #ifdef GW2VR_TEST_LOCAL_BASE
     localCohort();

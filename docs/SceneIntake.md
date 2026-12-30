@@ -439,6 +439,31 @@ mix of characters, the rate of new pictures or the size of a frame saving.
 | 16,656 | 50% | 209.23 | 44.82 |
 | 16,656 | 100% | 239.91 | 47.81 |
 
+### Write the final pose once
+
+The old upload copied all the newest rows to a discarded buffer, then
+visited the interpolated ones again and overwrote them. Each lane now
+supplies its final constants in the first pass. A direct write requires
+the exact current packet, scene and bound row. All padding in the
+256-byte binding comes from the newest sample. A retained attachment
+still takes the normal copy path. Streamed pieces avoid the first
+duplicate vertex copy and keep their newest non-position attributes.
+The map and unmap order and the two vertex allocations are unchanged.
+
+The test compares the two paths byte for byte, including nonzero padding,
+guard bytes, an inactive pose, the streamed coat before and after slot
+renumbering and a rejected upload with no vertex destination. The
+software device test also runs both animation lanes together.
+
+`PoseBlendTests --upload-cost` uses synthetic poses in ordinary CPU
+memory. Both arms use SSE2. For 24 rows of 432 and 16,656 bytes the
+median of five run medians changed from 2.92 to 2.12 and from 62.53 to
+49.64 microseconds per group. For 128 rows, the corresponding times
+were 9.68 to 8.54 and 278.02 to 189.90. The test excludes driver cost
+and timing changes in the game. Use `oldupload` in the motion host to
+exercise the copy and patch control. Combine it with `oldmix` for the
+original scalar implementation.
+
 ## Checking the bones that actually drive the mesh
 
 The optional `skinaudit` pass in the motion host follows one blocking

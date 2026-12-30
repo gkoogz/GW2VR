@@ -317,16 +317,26 @@ private:
             mapped=SUCCEEDED(ctx->Map(buffer_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&target));
             if(mapped) {
                 auto* out=static_cast<uint8_t*>(target.pData);
+#ifdef GW2VR_MOTION_AUDIT
+                const bool twoPass=audit::legacyUpload.load(std::memory_order_relaxed);
+#else
+                constexpr bool twoPass=false;
+#endif
                 for(unsigned i=1;i<rows.size();++i) if(rows[i]) {
                     const auto& s=side(i);
                     const auto& to=placedRows_[i];
+                    // Re-apply the current interpolation even when only
+                    // the other lane moved. Each slot has exactly one owner.
+                    if(!twoPass && !rows[i].retained && s.blend &&
+                       s.blend->writePlaced(i,*s.frame,feed_->scene,*rows[i].slice,out+to.first,
+                                            to.vertexBytes ? vertices+to.vertexOffset : nullptr)) continue;
                     std::memcpy(out+to.first,PoseContinuity::bytes(*s.frame,s.kept.get(),rows[i],i),AnimationFrame::rounded(to.bytes));
                     if(to.vertexBytes) std::memcpy(vertices+to.vertexOffset,PoseContinuity::vertices(*s.frame,s.kept.get(),rows[i]),to.vertexBytes);
                 }
-                // What stands between two samples has to be written again
-                // even if only the other side moved on this pair.
-                for(auto* s:{&others_,&player_}) if(s->enabled && s->blending() && s->blend->between())
+#ifdef GW2VR_MOTION_AUDIT
+                if(twoPass)for(auto* s:{&others_,&player_}) if(s->enabled && s->blending() && s->blend->between())
                     s->blend->write(target.pData,vertices,feed_->scene,placedRows_);
+#endif
                 ctx->Unmap(buffer_.Get(),0);
             }
             if(vertexBytes) {
