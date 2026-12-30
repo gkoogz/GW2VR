@@ -116,6 +116,12 @@ class SessionEvidenceTest(unittest.TestCase):
         self.assertTrue(schedule([row], arm, 2)["highSupply"])
         single = arm + ["singlelead-02"]
         self.assertTrue(schedule([dict(row, srSingleLead=1)], single, 2)["singleLead"])
+        clocks = single + ["fenceclock-02", "slotbudget-02"]
+        test = dict(row, srSingleLead=1, srSlotBudget=1, srFenceClock=1, srDeferred=3)
+        self.assertEqual(schedule([test], clocks, 2)["deferredRefreshes"], 3)
+        for wrong in (dict(test, srDeferred=2), dict(test, srSlotBudget=0), dict(test, srFenceClock=0)):
+            with self.assertRaises(ValueError):
+                schedule([test, wrong], clocks, 2)
         with self.assertRaises(ValueError):
             schedule([row], single, 2)
         with self.assertRaises(ValueError):

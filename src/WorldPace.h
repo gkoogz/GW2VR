@@ -65,6 +65,15 @@ public:
         const float own=own_+(1-own_)*float(std::min(ease,2u))*.5f;
         return std::max(float(2+ease)*refreshMs-1.5f,std::min(spanMs*own/share,100.f));
     }
+    // A comparison policy. The world still pays for the calibrated
+    // work and each missed-deadline level buys the display another
+    // refresh. Avoid counting the game's work twice when both queues
+    // ran during the GPU measurement. Never *increase* the normal wait.
+    float slotInterval(float spanMs,float refreshMs,unsigned ease) const noexcept {
+        const auto level=std::min(ease,2u);
+        return std::min(interval(spanMs,refreshMs,level),
+                        interval(spanMs,refreshMs,0)+float(level)*refreshMs);
+    }
 };
 
 // Only spend an unsampled interval when the game has been supplying

@@ -91,6 +91,8 @@ inline double first{},seconds{};
 inline unsigned take{},hertz=90;
 inline unsigned testStalls{};
 inline bool referenceRecovery{};
+inline bool fenceClock{};
+inline unsigned deferredRefreshes{};
 inline bool depthTest{};
 inline FILE* stream{};
 inline bool timedOut() noexcept {
@@ -194,6 +196,9 @@ inline bool begin() noexcept {
     contactTurn=marker("contactturn");
     spaced=marker("spaced");
     singleLead=marker("singlelead");
+    slotBudget=marker("slotbudget");
+    fenceClock=marker("fenceclock");
+    deferredRefreshes=0;
     pollPairs=marker("poll");
     testStalls=marker("stall")?2:0;
     referenceRecovery=testStalls && marker("slow");
@@ -454,7 +459,8 @@ inline bool begin() noexcept {
 #endif
     std::fputs(" dlGeneral dlOpaque dlStockGeneral dlStockOpaque",stream);
     std::fputs(" colEnabled colRequested colIssued",stream);
-    std::fputs(" srSurplus srPhase srOpen srOffered srStarts srHigh srSustained srDisplay srSingleLead\n",stream);
+    std::fputs(" srSurplus srPhase srOpen srOffered srStarts srHigh srSustained srDisplay srSingleLead"
+               " srSlotBudget srFenceClock srDeferred\n",stream);
     return true;
 }
 template<class W>
@@ -603,8 +609,9 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     // a display sample, but a completed job always had an offer.
     const auto sentColumns=columns::issued.load();
     std::fprintf(stream," %u %u %u",unsigned(columns::selected()),columns::requested.load(),sentColumns);
-    std::fprintf(stream," %u %u %u %u %u %u %u %u %u\n",unsigned(surplus.load()),unsigned(phaseCapture.load()),
+    std::fprintf(stream," %u %u %u %u %u %u %u %u %u %u %u %u\n",unsigned(surplus.load()),unsigned(phaseCapture.load()),
                  supplyOpen.load(),supplyEarly.load(),phaseStarts.load(),unsigned(highSupply.load()),
-                 unsigned(sustainedSupply.load()),unsigned(displaySupply.load()),unsigned(singleLead.load()));
+                 unsigned(sustainedSupply.load()),unsigned(displaySupply.load()),unsigned(singleLead.load()),
+                 unsigned(slotBudget.load()),unsigned(fenceClock),deferredRefreshes);
 }
 } // namespace vr::audit::motion

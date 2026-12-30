@@ -60,6 +60,24 @@ bool worldPace() {
     // 11.28 of 24.90 ms were its own: a pair every 22.9 ms, not every 50.4.
     if(std::abs(pace.own()-.46f)>.02f)return false;
     const float after=pace.interval(25.2f,refresh,0);
+    // Do not assume a particular adapter, eye size or refresh period.
+    // Missed slots never reduce the base budget, and a fresh controller
+    // must never borrow from an unseen GPU interval.
+    for(unsigned hz:{50u,60u,72u,75u,80u,90u,100u,120u,144u,165u,240u}) {
+        const float ms=1000.f/hz;
+        for(float span:{0.f,.5f,4.f,8.f,14.f,25.2f,37.f,43.f,50.f,68.f,126.f}) {
+            const vr::WorldPace cold;
+            float last=pace.interval(span,ms,0);
+            for(unsigned level=0;level<=2;++level) {
+                const auto target=pace.slotInterval(span,ms,level);
+                if(target+.001f<last || target>pace.interval(span,ms,level) ||
+                   target+.001f<(2+level)*ms-1.5f ||
+                   std::abs(cold.slotInterval(span,ms,level)-cold.interval(span,ms,level))>.001f)return false;
+                last=target;
+            }
+        }
+    }
+    if(pace.slotInterval(43.f,refresh,2)>65.f)return false;
     if(after<22.f || after>24.f)return false;
     if(pace.readyInterval(25.2f,refresh,0)!=after ||
        pace.readyInterval(10,refresh,0)>=pace.interval(10,refresh,0) ||

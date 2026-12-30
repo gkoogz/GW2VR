@@ -833,6 +833,13 @@ XrResult XRAPI_CALL xrWaitFrame(XrSession session, const XrFrameWaitInfo* info, 
         }
     }
     waitDisplay(period);
+    // A stricter display model for comparing GPU queue delays. At each
+    // refresh give an unfinished stereo submission one more slot. This
+    // is not a model of a particular vendor's compositor or video link.
+    if(vr::audit::motion::fenceClock && displayQueue.pending()) {
+        ++vr::audit::motion::deferredRefreshes;
+        waitDisplay(period);
+    }
     REQUIRE(displayQueue.available());
 #elif defined(GW2VR_SIM)
     waitDisplay(period);

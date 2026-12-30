@@ -72,6 +72,9 @@ public:
         return true;
     }
     UINT64 retired() const noexcept {return fence_?fence_->GetCompletedValue():0;}
+    // The optional one-slot deadline test looks only at the signal already
+    // emitted for the previous submission. Do not flush or read an image.
+    bool pending() const noexcept {return serial_ && retired()<serial_;}
     unsigned peak() const noexcept {return high_;}
     void report(FILE* stream) const noexcept {
         if(stream) std::fprintf(stream,"submitted retired peak waits totalMs maxMs\n%llu %llu %u %u %.4f %.4f\n",

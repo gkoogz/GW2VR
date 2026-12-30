@@ -679,6 +679,11 @@ private:
                         const auto ease=ease_.load();
                         due=started+pace.interval(cost,refresh,ease);
                         first=measured>0 ? started+pace.readyInterval(cost,refresh,ease) : due;
+#ifdef GW2VR_MOTION_AUDIT
+                        if(ease && audit::motion::slotBudget && live && lab::ownLoad && !lab::discard &&
+                           !lab::failed && (!gpu.tag() || gpu.tag()==budget.revision()))
+                            first=due=started+pace.slotInterval(cost,refresh,ease);
+#endif
                         // In the three unsampled gaps, keep the measured budget
                         // only with both spare source frames and a healthy display.
                         // WorldPace still requires a completed packet before due.

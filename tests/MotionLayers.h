@@ -17,6 +17,7 @@ namespace vr::audit::motion {
 inline std::atomic<int> reference{-1};
 inline std::atomic<bool> wide{},swivel{},spaced{},overlap{};
 inline std::atomic<bool> singleLead{};
+inline std::atomic<bool> slotBudget{};
 inline std::atomic<bool> pollPairs{},freshPace{};
 inline std::atomic<bool> surplus{},phaseCapture{},highSupply{},sustainedSupply{},displaySupply{};
 inline std::atomic<unsigned> supplyOpen{},supplyEarly{},phaseStarts{};
