@@ -258,7 +258,9 @@ struct WalkObserver {
         const float direct=limit*.7f,tail=limit-direct;
         const float extra=std::max(0.f,std::abs(delta)-direct);
         const float amount=extra>0?std::copysign(direct+tail*(extra/(extra+tail)),delta):delta;
-        return pan(source,amount,yaw);
+        // A larger room budget can never enlarge a retired correction.
+        const float bound=latest.shownLimit;
+        return pan(source,bound>0?std::clamp(amount,-bound,bound):amount,yaw);
     }
 
     // Rebuild the orbit at the same time as the eyes. Use the binocular

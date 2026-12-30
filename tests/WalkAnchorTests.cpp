@@ -882,6 +882,132 @@ void orbitLimits() {
         }
     }
 }
+// The tracker can be continuous while the same live picture rewinds.
+// Model only the algebra of Session::present with an open arm, no physical
+// head motion or contact and the same request on successive 80 Hz frames.
+void retiredPicture() {
+    constexpr float deg=.01745329252f;
+    const WalkAvatar actor{{0,0,0},true};
+    const OrbitSample arm{14,1.9f,0,true};
+    Eye eyes[2]{};
+    for(int i=0;i<2;++i) {
+        eyes[i].position[0]=i?.032f:-.032f;
+        eyes[i].orientation[3]=1;
+    }
+    enum class End { Release,World,Changed,Cut };
+    unsigned rewinds=0;
+    for(unsigned mode:{0u,2u})for(int sign:{-1,1})for(double gap:{64.99,65.01})
+    for(auto reason:{End::Release,End::World,End::Changed,End::Cut}) {
+        if(reason!=End::Release && gap<65)continue;
+        CameraTrack track;
+        float desk=0;
+        const auto post=[&](double time,float angle,bool held,uint64_t world) {
+            desk+=angle;
+            const auto c=camera(actor,0,-desk,14);
+            track.record(world,time,c.position,desk,.5f,.5f,actor.position,uint64_t(time),c.front,held);
+        };
+        post(1000,0,false,1);
+        for(int i=1;i<=7;++i)post(1000+25*i,sign*18*.22f*deg,true,1);
+        const auto source=camera(actor,0,-desk,14);
+        const auto sample=track.at(1,1175);
+        float drawn=sample.desk;
+        WalkAnchor anchor;
+        auto scene=anchor.measure(source,actor,14,1.9f,drawn,mode);
+        SeatFit fit;
+        require(scene.valid && (mode || fit.apply(source,scene,arm)) &&
+                scene.pan(source,sample.turn.advance(32),drawn),"missing worker lead");
+        PairTurn latch;
+        struct Pose {float yaw,x,z;};
+        const auto show=[&](const TrackedView& latest) {
+            auto pose=scene;
+            if(mode)require(pose.lateOrbit(source,arm,eyes,eyes),"missing orbit");
+            const auto turn=latch.forDisplay(1,sample.turn,latest,true);
+            float yaw=drawn;
+            pose.presentPan(source,sample.turn,turn,yaw,mode?2.94f:1.44f);
+            for(auto eye:eyes)require(pose.apply(source,eye),"invalid eye after retirement");
+            latch.submitted(std::remainder(yaw-drawn,XM_2PI));
+            return Pose{yaw,pose.pos[0],pose.pos[2]};
+        };
+        const auto prior=track.at(1,1227.52);
+        const auto before=show(prior);
+        const auto approved=latch;
+        require(sign*(before.yaw-drawn)>3*deg,"missing prior visible correction");
+        const uint64_t world=reason==End::World?2:1;
+        const float delta=reason==End::Changed?.22f*deg:reason==End::Cut?.60f:0;
+        post(1175+gap,sign*delta,false,world);
+        const auto latest=track.at(world,1240.02);
+        const auto next=show(latest);
+        const float step=sign*(next.yaw-before.yaw)/deg;
+        const float move=std::hypot(next.x-before.x,next.z-before.z);
+        if(reason==End::Release) {
+            // The estimate still moved forward. The previous correction
+            // may hold. It may not rewind to the worker in a single frame.
+            std::printf("retire mode %u sign %d gap %.2f drawn %.3f prior %.3f target %.3f shown %.3f step %.4f deg %.4f m\n",
+                        mode,sign,gap,drawn/deg,before.yaw/deg,latest.desk/deg,next.yaw/deg,step,move);
+            require(sign*(latest.desk-before.yaw)>0,"tracker snapped before presentation");
+            rewinds+=step<-.05f;
+            if(gap<=65)continue;
+            require(!latest.turn.steering() && !sample.turn.meets(latest.turn) &&
+                    latest.turn.advance(20)==0,"late release restored input authority");
+            require(std::abs(step)<.001f && move<.0001f,"different target on the same picture");
+
+            // Never borrow an unshown turn or accept a stale observation.
+            const auto deny=[](PairTurn copy,double request,PanWindow picture,TrackedView view,bool active=true) {
+                require(!copy.forDisplay(request,picture,view,active).valid,"retired correction escaped its picture");
+            };
+            auto hidden=approved;
+            hidden.submitted(0);
+            deny(hidden,1,sample.turn,latest);
+            deny(approved,1,sample.turn,latest,false);
+            deny(approved,2,sample.turn,latest);
+            deny(approved,.5,sample.turn,latest);
+            auto other=sample.turn;
+            other.sample+=1;
+            deny(approved,1,other,latest);
+            auto stale=latest;
+            stale.retiredDrag-=.01;
+            deny(approved,1,sample.turn,stale);
+            stale=latest;stale.turn.clock=prior.turn.sample;
+            deny(approved,1,sample.turn,stale);
+            deny(latch,1,sample.turn,latest); // duplicate eye deadline
+            deny(latch,1,sample.turn,prior);  // late old packet
+            deny(latch,1,sample.turn,track.at(1,1340.02)); // no live pose
+
+            // The source frame can still be the same at the next eye
+            // deadline. A smaller room allowance must win and stay spent.
+            auto limited=latch;
+            auto pose=scene;
+            if(mode)require(pose.lateOrbit(source,arm,eyes,eyes),"missing limited orbit");
+            auto turn=limited.forDisplay(1,sample.turn,track.at(1,1252.52),true);
+            float tight=drawn;
+            require(turn.valid && turn.desk==prior.desk && turn.turn.sample==prior.turn.sample &&
+                    pose.presentPan(source,sample.turn,turn,tight,.10f) &&
+                    std::abs(tight-drawn)<std::abs(before.yaw-drawn),"retirement bypassed room limit");
+            limited.submitted(tight-drawn);
+            const auto fixed=pose;
+            pose=scene;
+            if(mode)require(pose.lateOrbit(source,arm,eyes,eyes),"missing restored orbit");
+            turn=limited.forDisplay(1,sample.turn,track.at(1,1265.02),true);
+            float wide=drawn;
+            require(pose.presentPan(source,sample.turn,turn,wide,1.44f) && std::abs(wide-tight)<1.e-6f &&
+                    std::hypot(pose.pos[0]-fixed.pos[0],pose.pos[2]-fixed.pos[2])<.0001f,
+                    "old correction grew after room returned");
+            deny(limited,1,sample.turn,track.at(1,1277.52)); // no submission this time
+
+            post(1266,0,false,1);
+            const auto stillView=track.at(1,1277.52);
+            require(std::abs(show(stillView).yaw-before.yaw)<1.e-6f,"still packet shook an old picture");
+            const auto paused=track;
+            post(1291,0,true,1);
+            deny(latch,1,sample.turn,track.at(1,1292));
+            track=paused;
+            post(1291,sign*.22f*deg,false,1);
+            deny(latch,1,sample.turn,track.at(1,1292));
+        } else require(next.yaw==drawn,"accepted a new identity on the old picture");
+    }
+    require(!rewinds,"same picture lost its last approved turn at release");
+}
+
 // The native renderer draws on an irregular clock. Read the same mouse
 // segment on each display refresh while the game advances independently.
 void turnBetweenPairs() {
@@ -1641,7 +1767,7 @@ void orbit() {
 }
 }
 int main() {
-    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();nativeRange();cameraModes();orbitLimits();lateOrbitLimits();turnBetweenPairs();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
+    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();nativeRange();cameraModes();orbitLimits();lateOrbitLimits();turnBetweenPairs();retiredPicture();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
     catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
     std::puts("WalkAnchor passed 360 headings, paired orbit projections, camera cone overlap and avatar travel bounds");
 }

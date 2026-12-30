@@ -327,6 +327,7 @@ struct Runtime {
     HeadPace headPace;
     WorldLead worldLead;
     PairTurn pairTurn;
+    float pendingTurn{};
     std::unique_ptr<WorldThread> world;
     const WorldPair* pair{};       // shown in this frame or the one before
     WorldThread::Status worldState{}; // as of this frame
@@ -938,6 +939,8 @@ struct Runtime {
                                                    sameSeat && !pair->seat.delayed);
         const bool orbitMotion=HeadView::place(*pair,currentEyes.eyes,placed,observer,visibleTurn,
                                               sameSeat?&displayedDesk:nullptr);
+        pendingTurn=visibleTurn.valid && observer.valid && std::isfinite(pair->seat.desk) ?
+            std::remainder(displayedDesk-pair->seat.desk,6.28318530718f):0.f;
 #ifdef GW2VR_MOTION_AUDIT
         using Gate=audit::motion::PanGate;
         audit::motion::deskTrial.record(tracked.desk,pair->seat.desk,displayedDesk,pair->seat.panGate |
@@ -990,6 +993,7 @@ struct Runtime {
             coverage+=.5f*rotationCoverage(placed[i],frame.info.lens);
             target.draw([&](ID3D11RenderTargetView* rt) {
                 if(warpEye(rt,w,h,i,placed[i],orbitMotion))shadeCone(rt,w,h,placed[i],pair->seat.source,headView.depth(i));
+                else pendingTurn=0;
                 const auto side=currentEyes.offset(i);
 #ifdef GW2VR_PANES
                 const bool late=paneRoom.drawn();
@@ -1792,6 +1796,10 @@ void Session::run(LUID adapter) {
             }
             if (time.shouldRender && !closing) {
                 const bool recenter=center_.exchange(false);
+#ifdef GW2VR_HEAD_THREAD
+                if(r.world && (recenter || r.freshPair || !presenting || focus.lost || focus.minimised))
+                    r.pairTurn.submitted(0);
+#endif
                 if (recenter) {
                     headSample.invalidate();
                     ticket=0;
@@ -2079,6 +2087,8 @@ void Session::run(LUID adapter) {
 #ifdef GW2VR_HEAD_THREAD
             threaded=bool(r.world);
             if(threaded) {
+                r.pairTurn.submitted(projected && geometrySelected && presenting && !focus.lost && !focus.minimised ?
+                                     r.pendingTurn:0.f);
                 r.headView.submitted(projected && geometrySelected);
                 r.world->show(projected && geometrySelected?r.pair:nullptr);
             } else

@@ -74,6 +74,10 @@ struct TrackedView {
     // chord between two out-of-date world positions.
     OrbitSample arm{};
     PanWindow turn{};
+    // A source may name the last held packet it is retiring. Only the
+    // display may cap a repeat of its own already submitted correction.
+    double retiredDrag{};
+    float shownLimit{};
 };
 
 // The display can see the same pair many times. When it becomes too
@@ -85,19 +89,40 @@ struct TrackedView {
 class PairTurn {
     PanWindow reference_{};
     float desk_=DeskTurn::unset;
-    double request_{},source_{};
+    double request_{},source_{},sampled_{},retiring_{};
+    float shown_{};
 public:
+    // Called after submission. An unshown target (including a rejected eye)
+    // cannot grant permission on the following refresh.
+    void submitted(float radians) noexcept {
+        shown_=std::isfinite(radians)?std::abs(radians):0.f;
+    }
     TrackedView forDisplay(double request,const PanWindow& picture,
                            const TrackedView& latest,bool active) noexcept {
-        if(request!=request_ && !(request>request_ && picture.sample>source_ &&
-                                  picture.meets(reference_))) *this={};
+        if(request!=request_ && (retiring_ || !(request>request_ && picture.sample>source_ &&
+                                                picture.meets(reference_)))) *this={};
         if(!active || !(request>0 && std::isfinite(request)) || !latest.valid || !std::isfinite(latest.desk) || !std::isfinite(latest.turn.sample) ||
-           !(picture.clock>0) || picture.clock!=latest.turn.clock || latest.turn.sample<picture.sample ||
+           !(picture.clock>0) || latest.turn.sample<picture.sample ||
            latest.turn.sample<reference_.sample) {
             *this={};
             return {};
         }
-        if(picture.meets(latest.turn)) {
+        float limit=0;
+        if(picture.clock!=latest.turn.clock || retiring_) {
+            // No new turn crosses a cut. Only this very picture may hold
+            // the target it already used, for the exact released packet.
+            // Do not advance the reference or borrow the newer desk.
+            if(!(shown_>0 && request==request_ && picture.sample==source_ &&
+                 latest.turn.sample>sampled_ && latest.turn.sample>=latest.turn.clock &&
+                 (retiring_ ? latest.turn.clock==retiring_ : latest.turn.clock>sampled_) &&
+                 !latest.turn.dragging && !latest.turn.drag && reference_.dragging &&
+                 reference_.drag>0 && latest.retiredDrag==reference_.drag && picture.meets(reference_))) {
+                *this={};
+                return {};
+            }
+            retiring_=latest.turn.clock;
+            limit=shown_;
+        } else if(picture.meets(latest.turn)) {
             desk_=latest.desk;
             reference_=latest.turn;
         } else if(!(latest.turn.sample-picture.sample>PanWindow::maxAge && picture.meets(reference_))) {
@@ -106,7 +131,10 @@ public:
         }
         request_=request;
         source_=picture.sample;
+        sampled_=latest.turn.sample;
+        shown_=0;
         TrackedView turn{};
+        turn.shownLimit=limit;
         turn.valid=true;
         turn.desk=desk_;
         turn.turn=reference_;
@@ -253,7 +281,10 @@ public:
         feet_.record(ms,p,feet,generation_==generation && dt>0 && dt<=100);
         const double clock=adjacent?old.turn.clock:ms;
         const double drag=mousePan?ms:(adjacent?old.turn.drag:0.);
+        const double retired=settle?old.turn.drag:
+            (adjacent && !mousePan && turn==0 ? old.retiredDrag:0.);
         current_={ms,{{p[0],p[1],p[2]},desk,x,y,true}};
+        current_.view.retiredDrag=retired;
         current_.view.turn={clock,ms,drag};
         current_.view.turn.dragging=mousePan;
         current_.view.sourceTick=tick;
