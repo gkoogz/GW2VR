@@ -392,6 +392,27 @@ public:
 #ifdef GW2VR_TEST_COPY_TIME
     unsigned channel{1}; // 0 game, 1 display, 2 new stereo pair
     void workerKind(unsigned kind) noexcept {if(open_)open_->issue.kind=kind;}
+    // The dispatch and the game timestamp must be on the same thread,
+    // in the same open command interval and on the same immediate context.
+    static void hudDispatch(ID3D11DeviceContext* ctx,unsigned program,unsigned w,unsigned h,
+                            unsigned sw,unsigned sh,unsigned flags,bool history,
+                            unsigned& run,unsigned& serial) noexcept {
+        run=serial=0;
+        auto* t=current_;
+        if(!t || t->eyes_ || t->ctx_!=ctx || !t->open_ || !t->open_->run)return;
+        auto& s=*t->open_;
+        auto& r=s.issue;
+        if(++r.hudN!=1)return;
+        r.hudProgram=program;r.hudW=w;r.hudH=h;r.hudSceneW=sw;r.hudSceneH=sh;
+        r.hudFlags=flags;r.hudHistory=unsigned(history);
+        run=s.run;serial=s.number;
+    }
+    void workerSample() noexcept {
+        if(open_ && channel==2)open_->issue.stageSample=1;
+    }
+    void workerMarks(unsigned n) noexcept {
+        if(open_ && channel==2 && open_->issue.stageSample)open_->issue.stageMarks=n;
+    }
 #endif
     ~CardStamps() {if(current_==this) current_=nullptr;}
     void reset() noexcept {if(current_==this) current_=nullptr;sets_={};open_=nullptr;ctx_=nullptr;device_=nullptr;broken_=false;}

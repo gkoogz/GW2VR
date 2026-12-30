@@ -17,17 +17,19 @@ int wmain(int argc,wchar_t** argv) try {
     std::ofstream out(std::filesystem::path(argv[4]),std::ios::binary|std::ios::trunc);
     out.exceptions(std::ios::badbit|std::ios::failbit);
     out<<"#pragma once\nnamespace vr::hudProgram {\n";
-    auto bake=[&](const wchar_t* path,const char* entry,const char* target,const std::string* source=nullptr) {
+    auto bake=[&](const wchar_t* path,const char* entry,const char* target,const std::string* source=nullptr,bool witness=false) {
         ComPtr<ID3DBlob> shader,error;
         constexpr UINT flags=D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3;
         constexpr D3D_SHADER_MACRO trial[]={{"GW2VR_TEST_HUD_BLANK","1"},{nullptr,nullptr}};
+        constexpr D3D_SHADER_MACRO marked[]={{"GW2VR_TEST_HUD_BLANK","1"},{"GW2VR_VERIFY_HUD_BRANCH","1"},{nullptr,nullptr}};
         const HRESULT result=source ?
             D3DCompile(source->data(),source->size(),"Theater pointer",nullptr,nullptr,entry,target,flags,0,&shader,&error) :
-            D3DCompileFromFile(path,blankOnly?trial:nullptr,nullptr,entry,target,flags,0,&shader,&error);
+            D3DCompileFromFile(path,witness?marked:blankOnly?trial:nullptr,nullptr,entry,target,flags,0,&shader,&error);
         if(error)std::fwrite(error->GetBufferPointer(),1,error->GetBufferSize(),stderr);
         if(FAILED(result))throw std::runtime_error("Cannot compile HUD shader");
         auto data=static_cast<const unsigned char*>(shader->GetBufferPointer());
-        out<<"inline constexpr unsigned char "<<(blankOnly?"csBlank":entry)<<"[]={\n";
+        const char* name=witness?"csWitness":blankOnly && std::string(entry)=="cs" ? "csBlank" : entry;
+        out<<"inline constexpr unsigned char "<<name<<"[]={\n";
         for(size_t i=0;i<shader->GetBufferSize();++i){
             out<<unsigned(data[i])<<',';
             if(i%32==31)out<<'\n';
@@ -35,7 +37,13 @@ int wmain(int argc,wchar_t** argv) try {
         out<<"};\n";
     };
     bake(argv[1],"cs","cs_5_0");
-    if(blankOnly) {out<<"}\n";out.close();return 0;}
+    if(blankOnly) {
+        if(std::wstring(argv[2])!=L"-") {
+            bake(argv[2],"csHudProof","cs_5_0");
+            bake(argv[1],"cs","cs_5_0",nullptr,true);
+        }
+        out<<"}\n";out.close();return 0;
+    }
     bake(argv[2],"vs","vs_5_0");
     bake(argv[2],"ps","ps_5_0");
     bake(argv[2],"theaterVs","vs_4_0");

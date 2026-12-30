@@ -7,6 +7,9 @@
 #ifdef GW2VR_TEST_HUD_SCAN
 #include "../tests/HudAhead.h"
 #endif
+#ifdef GW2VR_TEST_HUD_BLANK
+#include "../tests/HudProof.h"
+#endif
 
 namespace vr {
 // Game-thread only. The current world, interface and linear depth must
@@ -46,12 +49,16 @@ private:
         HudQuadBatch quads;
         DrawCamera::Ticket view;
         bool pending{};
+#if defined(GW2VR_TEST_COPY_TIME) && defined(GW2VR_TEST_HUD_BLANK)
+        unsigned jobRun{},jobId{};
+#endif
     };
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext1> ctx_;
     ComPtr<ID3D11ComputeShader> extract_;
 #ifdef GW2VR_TEST_HUD_BLANK
-    ComPtr<ID3D11ComputeShader> blank_;
+    ComPtr<ID3D11ComputeShader> blank_,witness_;
+    audit::HudProof hudProof_;
 #endif
     ComPtr<ID3D11SamplerState> linear_;
     ComPtr<ID3D11Buffer> constants_;

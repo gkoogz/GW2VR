@@ -158,6 +158,9 @@ inline void close() noexcept {
 #ifdef GW2VR_TEST_HUD_SCAN
     hudScan.arm(false);
     hud::aheadTrial.arm();
+#ifdef GW2VR_TEST_HUD_BLANK
+    hudBlank.stop();
+#endif
 #endif
 #ifdef GW2VR_TEST_CB_FACTS
     cbFacts.arm(false);
@@ -309,7 +312,15 @@ inline bool begin() noexcept {
     hudScan.arm(marker("hudscan"),marker("hudsplit"),marker("hudverify"));
     hud::aheadTrial.arm(marker("hudahead"),marker("hudpair"));
 #ifdef GW2VR_TEST_HUD_BLANK
-    hudBlank.arm(marker("hudblank"));
+    const bool hudProof=marker("hudproof");
+    if(hudProof && (!marker("pan") || !marker("fixedpx") ||
+       GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES ||
+       marker("hudscan") || marker("hudpair") || marker("hudsplit") || marker("hudverify") ||
+       marker("hudahead") || marker("depth") || marker("camera") || marker("sight") ||
+       marker("reference") || marker("sibling") || marker("captureonly") || marker("halfpx"))) {
+        close();return false;
+    }
+    if(!hudBlank.arm(marker("hudblank"),hudProof)) {close();return false;}
 #endif
 #endif
 #ifdef GW2VR_TEST_CB_FACTS
@@ -579,7 +590,7 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     hudScan.record(stream);
     hud::aheadTrial.record(stream);
 #ifdef GW2VR_TEST_HUD_BLANK
-    hudBlank.record(stream);
+    hudBlank.record(stream,first?seconds:-1.,projected && geometry && threaded && ownLoad && !failed);
 #endif
 #endif
 #ifdef GW2VR_TEST_CB_FACTS

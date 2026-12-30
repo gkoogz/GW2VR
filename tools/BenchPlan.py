@@ -18,6 +18,7 @@ DESKTOP_TESTS = {"flush": ("paceflush",1), "desktop60": ("pace60hz",17), "deskto
 VARIANTS = {"same": (), "one": ("singlelead",), "slots": ("slotbudget",),
             "demand": ("ondemand",), "demandSlots": ("ondemand","slotbudget"),
             "blank": ("hudblank",), "demandBlank": ("ondemand","hudblank"),
+            "hudproof": ("hudproof",),
             "both": ("singlelead", "slotbudget"),
             **{name:(marker,) for name,(marker,_) in DESKTOP_TESTS.items()}}
 SUITES = {
@@ -67,12 +68,15 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
     specs = [View.parse(x) for x in (views if views is not None else SUITES[suite])]
     if len(set(specs)) != len(specs) or (repeat and len(specs) != 1):
         raise ValueError("Use a single view with --repeat for a reversed confirmation")
+    proof = variant == "hudproof"
+    if proof and (len(specs)!=1 or repeat or reverse):
+        raise ValueError("HUD output comparison uses one view and one untimed take")
     # Never mix clocks or eye scales *within* an A/B pair. Alternate which
     # arm comes first. A second launch with --reverse balances a sweep.
     pairs = specs * (2 if repeat else 1)
     takes, markers = [], ["worker"] + (["orbit"] if orbit else [])
     for index, view in enumerate(pairs):
-        for arm in ("BA" if bool(index % 2) != reverse else "AB"):
+        for arm in ("V" if proof else "BA" if bool(index % 2) != reverse else "AB"):
             flags = ([] if player else list(BASE)) + [RATE_TAG[view.hz], f"scale{view.scale}"]
             if view.rig != "frame":
                 flags.append(view.rig)
@@ -82,7 +86,7 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
                 flags.append("fenceclock")
             if glance:
                 flags.append("glance")
-            if arm == "B":
+            if arm in ("B","V"):
                 flags.extend(VARIANTS[variant])
             number = len(takes)+1
             markers.extend(f"{tag}-{number:02}" for tag in flags)
@@ -109,6 +113,8 @@ def validate(plan):
 def describe(plan):
     validate(plan)
     arms="same player revision, no experimental switches" if plan.get("player") else f"A stock / B {plan['variant']}"
+    if plan['variant']=='hudproof':
+        arms="verify HUD output on the same game frames, no timing verdict"
     print(f"{MODEL}  map {plan['requestedMap']}  {'Orbit' if plan['orbit'] else 'Fixed'}  "
           f"{'one-slot' if plan['strict'] else 'ordinary'}  {arms}")
     print("60/120/200 deg/s glances" if plan.get("glance") else "circle and continuous turn")

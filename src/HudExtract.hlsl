@@ -422,7 +422,7 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
         uint z=depth<.998?f32tof16(min(65504.,depth*farPlane)):0;
         if((flags&128)!=0)cells[tid.xy+uint2(0,(size.y+3)/4)]=0;
 #ifdef GW2VR_VERIFY_HUD_BRANCH
-        // Independent coverage witness in HudBlankTests only. A valid cell
+        // Independent coverage witness in verification only. A valid cell
         // can never have this half depth, even in a labelled tile.
         cells[tid.xy]=0xffffffff;
 #else

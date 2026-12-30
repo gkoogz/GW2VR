@@ -78,6 +78,13 @@ def main(argv):
             return
     if cmd=="report":
         from BenchLab import load_json
+        if load_json(args.directory[0]/"Run.json").get("trial",{}).get("variant")=="hudproof":
+            if len(args.directory)!=1:
+                raise ValueError("HUD verification covers one closed run")
+            from BenchHudProof import score
+            import json
+            print(json.dumps(score(args.directory[0]),indent=2,allow_nan=False))
+            return
         if load_json(args.directory[0]/"Run.json").get("playerProbe"):
             from BenchPlayerScore import show, score
             if args.json:
@@ -135,6 +142,13 @@ def command(lab, args, plan):
         directory = trial.finish(partial=cmd=="finish" and args.partial)
         if directory:
             from BenchLab import load_json
+            if load_json(directory/"Run.json").get("trial",{}).get("variant")=="hudproof":
+                import json
+                from BenchHudProof import score
+                result = score(directory)
+                write_json(directory/"hud-proof.json",result)
+                print(json.dumps(result,indent=2,allow_nan=False))
+                return
             if load_json(directory/"Run.json").get("playerProbe"):
                 from BenchPlayerScore import show
                 show([directory])

@@ -9,6 +9,9 @@
 #ifdef GW2VR_TEST_HUD_BLANK
 #include "HudBlankProgram.h"
 #include "../tests/HudBlankTrial.h"
+#ifdef GW2VR_TEST_COPY_TIME
+#include "CardTime.h"
+#endif
 #endif
 #ifdef GW2VR_TEST_POST_COST
 #include "../tests/PostCost.h"
@@ -74,6 +77,7 @@ bool HudExtract::initialize(ID3D11DeviceContext* c) {
         SUCCEEDED(d->CreateBuffer(&cb,nullptr,&constants_)) && SUCCEEDED(d->CreateSamplerState(&s,&linear_));
 #ifdef GW2VR_TEST_HUD_BLANK
     if(valid_)d->CreateComputeShader(hudProgram::csBlank,sizeof(hudProgram::csBlank),nullptr,&blank_);
+    if(valid_)d->CreateComputeShader(hudProgram::csWitness,sizeof(hudProgram::csWitness),nullptr,&witness_);
 #endif
     return valid_;
 }
@@ -272,6 +276,13 @@ void HudExtract::collect(uint64_t now) {
 #ifdef GW2VR_TEST_POST_COST
             labelCost.finish();
 #endif
+#if defined(GW2VR_TEST_COPY_TIME) && defined(GW2VR_TEST_HUD_BLANK)
+            // This layout belongs to a previous dispatch, never to whatever
+            // game picture happens to be open while we decode it.
+            audit::copyTimeline.layout(s.jobRun,s.jobId,(s.layout->modal?2u:1u)|
+                (s.layout->lowerWindow?4u:0u)|(s.layout->compassTiles?8u:0u)|
+                (!s.layout->labels.empty()?16u:0u));
+#endif
             counts_.matchedViews+=view!=DrawCamera::Result::Unavailable;
             counts_.correctedViews+=view==DrawCamera::Result::Corrected;
             counts_.registeredViews+=s.layout->registered;
@@ -348,6 +359,9 @@ void HudExtract::collect(uint64_t now) {
         } else {
 #ifdef GW2VR_TEST_POST_COST
             labelCost.finish();
+#endif
+#if defined(GW2VR_TEST_COPY_TIME) && defined(GW2VR_TEST_HUD_BLANK)
+            audit::copyTimeline.layout(s.jobRun,s.jobId,3);
 #endif
             ++counts_.rejected;
             // A full-frame difference can be a map, a fade, or a change
@@ -464,6 +478,14 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
         UINT(scene.Width==width_ && scene.Height==height_)|(mask?2u:0u)|(windows?4u:0u)|
         (f.namePass?8u:0u)|(resumed?16u:0u)|(native_.compass()?32u:0u)|
         (f.extraRows==height_?64u:0u)|(f.tileStats?128u:0u)|(f.letterWidth<<8)};
+#ifdef GW2VR_TEST_HUD_BLANK
+    auto& trial=audit::hudBlank;
+    auto* twin=hudProof_.prepare(trial.current(),device_.Get(),c,generation_,width_,height_,
+        slot->color.Get(),grid_.Get(),proven_[provenAt_^1].texture.Get(),witness_?blank_.Get():nullptr,
+        hudProgram::csHudProof,sizeof(hudProgram::csHudProof));
+    const bool firstTwin=twin && !twin->run->issued.load();
+    if(firstTwin)provenValid_=false;
+#endif
     ID3D11ShaderResourceView* sources[]{world_.view.Get(),final_.view.Get(),depth_.view.Get(),mask,
         windows?panels_.view.Get():nullptr,f.namePass?startInk_.view.Get():nullptr,
         f.namePass?endInk_.view.Get():nullptr,resumed?resumedStart_.view.Get():nullptr,
@@ -481,8 +503,11 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
         static_assert(inputCount==std::size(saved.inputs) && std::size(destinations)==std::size(saved.outputs));
         auto* program=extract_.Get();
 #ifdef GW2VR_TEST_HUD_BLANK
-        auto& trial=audit::hudBlank;
-        if(trial.enabled.load(std::memory_order_relaxed)) {
+        if(firstTwin) {
+            for(auto& m:proven_)c->ClearUnorderedAccessViewFloat(m.out.Get(),nothing);
+            for(auto& m:twin->proof)c->ClearUnorderedAccessViewFloat(m.out.Get(),nothing);
+        }
+        if(!twin && trial.enabled.load(std::memory_order_relaxed)) {
             if(blank_) {program=blank_.Get();++trial.applied;}
             else ++trial.fallback;
         }
@@ -493,10 +518,29 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
         ID3D11Buffer* buffers[]{constants_.Get(),native_.compass()};
         c->CSSetConstantBuffers(0,2,buffers);
         c->CSSetSamplers(0,1,linear_.GetAddressOf());
+        {
 #ifdef GW2VR_TEST_POST_COST
-        PostCost::Scope dispatchCost(PostCost::HudDispatch);
+            PostCost::Scope dispatchCost(PostCost::HudDispatch);
 #endif
-        c->Dispatch((width_+63)/64,(height_+63)/64,1); // 16 blocks of 4 pixels
+            c->Dispatch((width_+63)/64,(height_+63)/64,1); // 16 blocks of 4 pixels
+        }
+#ifdef GW2VR_TEST_HUD_BLANK
+#ifdef GW2VR_TEST_COPY_TIME
+        CardStamps::hudDispatch(c,twin?3u:(program==blank_.Get()?2u:1u),width_,height_,
+                                scene.Width,scene.Height,k.flags,sources[10]!=nullptr,
+                                slot->jobRun,slot->jobId);
+#endif
+        // Stock is always delivered. The shadow dispatch sees the same
+        // t0..9, CBs and sampler before ComputeBindings restores GW2.
+        if(twin) {
+            const UINT write=twin->run->issued.load()&1u;
+            const bool history=sources[10]!=nullptr;
+            twin->trial(c,blank_.Get(),write,history,
+                        twin->run->issued.load()%32==0?witness_.Get():nullptr);
+            twin->issue(c,slot->color.Get(),grid_.Get(),proven_[provenAt_^1].texture.Get(),
+                        write,k.flags,history);
+        }
+#endif
     }
     provenAt_^=1;provenValid_=true;provenTime_=now;
     c->CopyResource(slot->read.Get(),grid_.Get());

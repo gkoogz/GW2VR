@@ -1175,11 +1175,23 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_sources(GW2VRMotionHost PRIVATE src/HudExtract.cpp "${hud_dir}/HudPrograms.h")
     add_custom_command(OUTPUT "${hud_dir}/HudBlankProgram.h"
         COMMAND ${CMAKE_COMMAND} -E make_directory "${hud_dir}"
-        COMMAND BakeHud "${CMAKE_CURRENT_SOURCE_DIR}/src/HudExtract.hlsl" - -
+        COMMAND BakeHud "${CMAKE_CURRENT_SOURCE_DIR}/src/HudExtract.hlsl"
+            "${CMAKE_CURRENT_SOURCE_DIR}/tests/HudProof.hlsl" -
             "${hud_dir}/HudBlankProgram.tmp" --test-blank
         COMMAND ${CMAKE_COMMAND} -E rename "${hud_dir}/HudBlankProgram.tmp" "${hud_dir}/HudBlankProgram.h"
-        DEPENDS BakeHud src/HudExtract.hlsl VERBATIM)
-    target_sources(GW2VRMotionHost PRIVATE "${hud_dir}/HudBlankProgram.h")
+        DEPENDS BakeHud src/HudExtract.hlsl tests/HudProof.hlsl VERBATIM)
+    add_custom_target(HudProofPrograms DEPENDS "${hud_dir}/HudBlankProgram.h")
+    add_dependencies(GW2VRMotionHost HudProofPrograms)
+    add_executable(HudProofTests tests/HudProofTests.cpp)
+    target_compile_definitions(HudProofTests PRIVATE NOMINMAX GW2VR_TEST_HUD_BLANK)
+    target_compile_options(HudProofTests PRIVATE /W4)
+    target_include_directories(HudProofTests PRIVATE "${hud_dir}")
+    target_link_libraries(HudProofTests PRIVATE d3d11)
+    add_dependencies(HudProofTests HudProofPrograms)
+    add_test(NAME HudProofSoftware COMMAND HudProofTests --warp)
+    add_test(NAME HudProofHardware COMMAND HudProofTests)
+    set_tests_properties(HudProofSoftware HudProofHardware PROPERTIES TIMEOUT 45 RUN_SERIAL TRUE)
+    set_tests_properties(HudProofHardware PROPERTIES LABELS "hardware;verification")
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_HUD_BLANK)
     target_include_directories(GW2VRMotionHost PRIVATE "${hud_dir}")
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_POST_COST GW2VR_TEST_MAT_CACHE)

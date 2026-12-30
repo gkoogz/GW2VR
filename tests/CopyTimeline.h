@@ -7,6 +7,7 @@
 #include <atomic>
 #include <cmath>
 #include <cstdio>
+#include <cstdint>
 #include <mutex>
 #include "PictureTimer.h"
 
@@ -119,6 +120,29 @@ struct PictureDelay {
 struct CopyIssue {
     double finished{},handed{},shift{};
     unsigned kind{},limit{}; // 0 other, 1 repeat, 2 fresh, 3 empty
+    // Primary HUD dispatch inside this game stamp (0 absent, 1 stock,
+    // 2 blank, 3 shadow proof). More than one is ambiguous. These are
+    // the actual bound dimensions and shader flags, not a launch preset.
+    unsigned hudN{},hudProgram{},hudW{},hudH{},hudSceneW{},hudSceneH{},hudFlags{},hudHistory{};
+    // The worker really began the separate sample and issued this many
+    // stage marks. No claim that a future read of those queries succeeded.
+    unsigned stageSample{},stageMarks{};
+};
+
+// The existing nonblocking grid read may finish before OR after the
+// card trace row. Match it only to the original run + game stamp number
+// saved in its own staging slot. A busy, expired or replaced layout, a
+// ring collision or a late result stays unknown. Never poll for one.
+struct HudResult {
+    std::atomic<uint64_t> value{};
+    void put(unsigned run,unsigned serial,unsigned code) noexcept {
+        if(run && run<=65535 && serial && code && code<=65535)
+            value.store((uint64_t(serial)<<32)|(uint64_t(run)<<16)|code,std::memory_order_relaxed);
+    }
+    unsigned get(unsigned run,unsigned serial) const noexcept {
+        const auto v=value.load(std::memory_order_relaxed);
+        return (v>>32)==serial && ((v>>16)&65535)==run ? unsigned(v&65535) : 0;
+    }
 };
 
 // Join the game's pictures and VR pairs on the same GPU timeline, after
@@ -132,7 +156,9 @@ class CopyTimeline {
     };
     // Game, display and worker entries share this bounded trace. Leave
     // space for a 144 Hz display plus a fast source for thirty seconds.
-    std::array<Row,12288> data_{};
+    static constexpr unsigned rows=12288;
+    std::array<Row,rows> data_{};
+    std::array<HudResult,rows> layouts_{};
     std::mutex lock_;
     unsigned count_{},dropped_{};
     FILE* file_{};
@@ -144,6 +170,11 @@ class CopyTimeline {
     bool phase_{},permitted_{};
 public:
     DisplayRelease release;
+    // Low two bits 1 accepted nonmodal, 2 accepted modal, 3 rejected.
+    // Bits 2/3/4 indicate a lower window, compass tiles and labels.
+    void layout(unsigned run,unsigned serial,unsigned code) noexcept {
+        if(run && active()==run)layouts_[serial%rows].put(run,serial,code);
+    }
     void submitted(double when) noexcept {if(permitted_)release.signal(when);}
     static constexpr unsigned budget=4u<<20;
     unsigned active() const noexcept {return active_.load(std::memory_order_acquire);}
@@ -163,6 +194,7 @@ public:
         if(service && delay!=28 && delay!=30)return false;
         if(!run || file_ || !name || fopen_s(&file_,name,"wx") || !file_)return false;
         count_=dropped_=0;
+        for(auto& slot:layouts_)slot.value.store(0,std::memory_order_relaxed);
         twice_=duplicate;
         phase_=phase;
         limit_=delay;
@@ -182,24 +214,34 @@ public:
     void close() noexcept {
         phase_=false;
         pace(false);
-        active_=0;
+        const unsigned run=active_.exchange(0);
         service_=false;
         const std::lock_guard guard(lock_);
         limit_=0;
         if(!file_)return;
         std::fputs("eye id issued start end seen copies bytes vertices poses fallback duplicates pages twice "
                    "known immutable immutableBytes aliases aliasBytes finished handed shift kind limit "
-                   "offers released lateUs flushUs\n",file_);
+                   "offers released lateUs flushUs hudN hudProgram hudW hudH hudSceneW hudSceneH "
+                   "hudFlags hudHistory hudLayout stageSample stageMarks\n",file_);
+        unsigned remaining=budget-1024; // header, trailer and CRLF headroom
         for(unsigned i=0;i<count_;++i) {
             const auto& r=data_[i];
             const auto& f=r.frame;
-            std::fprintf(file_,"%u %u %.6f %.6f %.6f %.6f %u %u %u %u %u %u %u %u %u %u %u %u %u "
-                "%.6f %.6f %.6f %u %u %u %u %u %u\n",
+            const auto& t=r.issue;
+            const unsigned result=!r.stream && t.hudN==1 ? layouts_[r.serial%rows].get(run,r.serial) : 0;
+            char line[512];
+            const int n=std::snprintf(line,sizeof line,
+                "%u %u %.6f %.6f %.6f %.6f %u %u %u %u %u %u %u %u %u %u %u %u %u "
+                "%.6f %.6f %.6f %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u\n",
                 r.stream,r.serial,r.issued,r.start,r.end,r.seen,f.copies,f.bytes,f.vertices,
                 f.poses,f.fallback,f.duplicates,f.pages,unsigned(f.twice),
                 f.known,f.immutable,f.immutableBytes,f.aliases,f.aliasBytes,
                 r.issue.finished,r.issue.handed,r.issue.shift,r.issue.kind,r.issue.limit,
-                f.offers,f.released,f.lateUs,f.flushUs);
+                f.offers,f.released,f.lateUs,f.flushUs,t.hudN,t.hudProgram,t.hudW,t.hudH,t.hudSceneW,
+                t.hudSceneH,t.hudFlags,t.hudHistory,result,t.stageSample,t.stageMarks);
+            if(n<=0 || unsigned(n)>=sizeof line || unsigned(n)+1>remaining ||
+               std::fputs(line,file_)==EOF) {dropped_+=count_-i;break;}
+            remaining-=unsigned(n)+1;
         }
         std::fprintf(file_,"# dropped %u\n",dropped_);
         std::fclose(file_);file_=nullptr;

@@ -110,6 +110,8 @@ def desktop_limit(rows, jobs):
 
 
 def measure(path, data, info):
+    if any(r.get("hpEnable",0)!=0 or r.get("hpIssued",0)!=0 for r in data):
+        raise ValueError("A correctness probe cannot be used for timing")
     jobs_path = path.with_name(path.name.replace("pace-", "copytime-"))
     jobs = read_jobs(jobs_path)
     rows = [r for r in data if START <= r["s"] < END]

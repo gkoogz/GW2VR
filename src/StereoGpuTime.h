@@ -196,6 +196,9 @@ public:
         ++counts_.submitted;
         ctx->Begin(clock_.Get());
         ctx->End(start_.Get());
+#ifdef GW2VR_TEST_COPY_TIME
+        spans_.workerSample();
+#endif
         used_=0;lightTrial_=0;recording_=ctx;current_=this;
     }
     static scenery::LightTiming takeLightTiming() noexcept {
@@ -268,6 +271,9 @@ public:
     void finish(ID3D11DeviceContext* ctx) noexcept {
         if(current_==this) current_=nullptr;
         recording_=nullptr;
+#ifdef GW2VR_TEST_COPY_TIME
+        if(active_)spans_.workerMarks(used_);
+#endif
         spans_.end();
         if(!active_) return;
         ctx->End(end_.Get());

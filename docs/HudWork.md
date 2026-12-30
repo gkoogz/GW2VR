@@ -209,3 +209,35 @@ the next deadline back. The additional wait averaged 1.88 and 2.85 ms
 per post. These runs measured submission times, not the delay between a
 real mouse movement and the response on a headset. Neither the timing
 change nor the new HUD path is enabled in the player build.
+
+## Same-frame verification · December 30
+
+The simulator-only `hudproof` plan runs the normal HUD shader and the
+blank-cell shortcut on identical inputs with separate histories. Only
+normal output is presented. An integer view compares the stored ink,
+cell metadata, and every defined history lane on the card. Four frames
+also record the cells taking the shortcut. Ignoring a lane is permitted
+only where its zero summary makes it undefined to the consumer.
+Disagreements, lost samples, clock reversal, missing history, altered
+source extents or a fault bit invalidate the trial. Comparing two
+programs and reading back counters makes this trial unsuitable for
+performance inference. Never include these frames in a timing cohort.
+
+In a live stationary map 1043 session, at 2560 × 1440 input and
+1821 × 1821 per simulated eye, 128 pairs completed by 12.62 s.
+The comparator visited 1,499,463,680 ink texels, 58,982,400 cell values
+and 35,760,408 defined history values. All agreed. The shortcut fired
+on 785,357 of the 921,600 separately witnessed cells. The counters
+recorded 60,657 veil cells. Forty-five frames enabled name handling,
+yet neither actual name cells nor separate window cells appeared.
+These remain open coverage requirements, as do scaled and resume
+paths on this live configuration. Synthetic cases include these
+classes of input and deliberately unequal data.
+
+Use `Bench.py plan --map 1043 --view frame:90:60 --strict --glance --variant hudproof`
+to preview the layout. For a closed trial use
+`Bench.py report <closed-run>`. The report validates the recorded host and source identifiers against
+the closed receipt, plan, restoration, session suffix, dimensions,
+exposures and totals. These checks detect mixing records. A local receipt
+cannot attest to a binary that is no longer available for comparison. Preserve the
+whole run privately. The aggregate counts are safe to compare publicly.

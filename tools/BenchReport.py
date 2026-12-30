@@ -162,6 +162,8 @@ def summarize(folder):
     unchanged = True
     if plan is not None:
         validate(plan)
+        if plan["variant"]=="hudproof":
+            raise ValueError("HUD proof has no timing score")
         restored = json.loads((folder/"restored.json").read_text(encoding="utf-8-sig"))
         if restored.get("player") != meta["installedSha256"]:
             raise ValueError("Unverified player restore")

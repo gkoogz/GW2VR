@@ -13,6 +13,80 @@ from BenchRun import Trial, checked_id, progress, request
 from BenchScore import desktop_limit, display_jobs, motion_windows, trace_quality
 
 
+class HudParity(unittest.TestCase):
+    def test_original_host(self):
+        from BenchEvidence import identities
+        p=design(1043,"hudproof",views=["frame:90:60"],strict=True,glance=True)
+        m=dict(trial=p,id="test",requestedMap=1043,scalePercent=[60],markers=p["markers"],
+               revision="1"*40,worktreeHash="2"*64,simSha256="3"*64,installedSha256="4"*64,
+               buildConfigSha256="5"*64,previousLogSha256="0"*64,
+               files={"GW2VR.dll":"4"*64,"settings.ini":"6"*64},
+               environment=dict(settingsSha256="6"*64,graphicsSha256="7"*64,
+                                proxySha256="8"*64,gameBuild=1,adapters=["card"]))
+        r=dict(player="4"*64,preferences=[],graphicsUnchanged=True,desktopUnchanged=True,
+               adaptersAfter=["card"])
+        identities(m,deepcopy(m),r,"test")
+        for name,change in [("installed",dict(simSha256=m["installedSha256"])),
+                            ("no_hash",dict(buildConfigSha256="")),("scale",dict(scalePercent=[100])),
+                            ("worktree",dict(worktreeHash="a")),("map",dict(requestedMap=1)),
+                            ("player",dict(playerProbe=True)),("host",dict(revision="0"*39))]:
+            with self.subTest(name=name),self.assertRaises(ValueError):
+                bad=dict(m,**change)
+                identities(bad,deepcopy(bad),r,"test")
+        for change in (dict(adaptersAfter=["other"]),dict(preferences=["settings.ini"]),
+                       dict(graphicsUnchanged=1),dict(player="9"*64)):
+            with self.assertRaises(ValueError):
+                identities(m,deepcopy(m),dict(r,**change),"test")
+        with self.assertRaises(ValueError):
+            identities(m,dict(m,simSha256="9"*64),r,"test")
+
+    def test_untimed_plan(self):
+        plan=design(1043,"hudproof",views=["frame:90:60"],strict=True,glance=True)
+        validate(plan)
+        self.assertEqual(["V"],[t["arm"] for t in plan["takes"]])
+        self.assertEqual(["hudproof-01"],[m for m in plan["markers"] if m.startswith("hud")])
+        self.assertEqual(88*1024*1024,plan["maxBytes"])
+        for args in (dict(repeat=True),dict(reverse=True),dict(suite="scale"),dict(player=True)):
+            with self.assertRaises(ValueError):
+                design(1043,"hudproof",**args)
+        plan["markers"].append("hudblank-01")
+        with self.assertRaises(ValueError):
+            validate(plan)
+
+    def test_live_hud_proof(self):
+        from BenchHudProof import totals, shape, COUNTERS
+        import BenchScore
+        plan=design(1043,"hudproof",strict=True,glance=True)
+        raw=dict(w=1821,h=1821,hpEnable=1,hbEnable=0,hbUsed=0,hbFallback=0,
+                 srFenceClock=1,srGlance=1,srRig=0,srOwnLoad=1,scene=1,requestedHz=90,
+                 thread=1,geometry=1,projected=1,failed=0,stage=0)
+        raw.update({"hp"+k:0 for k in COUNTERS})
+        rows=[]
+        ink,cells,blocks=shape(2560,1440)
+        self.assertEqual((ink,cells,blocks),(11714560,460800,230400))
+        for i in range(301):
+            n=min(128,max(0,(i-100)*5))
+            rows.append(dict(raw,s=i/10,hpIssued=n,hpDone=n,hpWidth=2560 if n else 0,
+                             hpHeight=1440 if n else 0,hpHistory=max(0,n-1),hpActive=2*n,
+                             hpCellsSeen=n*cells,hpInkSeen=ink*n,hpProofSeen=n*(blocks+4),
+                             hpWitness=(n+31)//32,hpSkipped=blocks//2*((n+31)//32),
+                             hpInkNonzero=14*n,hpWindows=n))
+        result=totals(rows,plan)
+        self.assertEqual(result["compared"],128)
+        self.assertNotIn("Windows",result["unobservedFlags"])
+        self.assertIn("WindowCells",result["unobservedContent"])
+        with self.assertRaisesRegex(ValueError,"correctness"):
+            BenchScore.measure(None,rows,None)
+        for key,value in dict(hpIssued=129,hpFailed=2,hpWidth=2559,hpHistory=121,
+                              hpInkBad=1,hpCellBad=1,hpProofBad=1,hbEnable=1,hpEnable=0,
+                              hpWitness=3,hpSkipped=0,hpActive=0,hpInkNonzero=0,
+                              hpContradictions=1,srOwnLoad=0,projected=0,hpInkSeen=1).items():
+            with self.subTest(key=key),self.assertRaises(ValueError):
+                bad=list(rows)
+                bad[187]=dict(rows[187],**{key:value})
+                totals(bad,plan)
+
+
 def sample(**extra):
     return dict(dict(scenesHz=24., pairsHz=26., gameHz=60., displayHz=89., first50=110.,
                      first95=130., hold99=70., calibrated=True, missedPct=1., gpuLatePct=3.,

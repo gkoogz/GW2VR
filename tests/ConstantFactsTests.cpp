@@ -31,6 +31,17 @@ void fixture(bool duplicate) {
     char tooLong[270];std::memset(tooLong,'x',269);tooLong[269]=0;
     expect(!audit::AuditName::table(tooLong,"pace",3) && !audit::AuditName::control("","pace",2) &&
            !audit::AuditName::table("root/","pace",0),"unscoped or truncated audit path");
+    {
+        audit::HudResult result;
+        expect(!result.get(1,55),"invented HUD result");
+        result.put(1,55,1|8|16);
+        expect(result.get(1,55)==25 && !result.get(2,55) && !result.get(1,54),
+               "HUD result escaped its original run or picture");
+        result.put(2,55,2);
+        expect(!result.get(1,55) && result.get(2,55)==2,"late layout crossed take boundary");
+        result.put(2,55+12288,3);
+        expect(!result.get(2,55) && result.get(2,55+12288)==3,"HUD ring alias");
+    }
     audit::PictureDelay delay;
     {
         audit::DisplayRelease slot;
