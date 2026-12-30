@@ -115,7 +115,7 @@ public:
     }
 };
 
-// Motion-host trial. StereoSampleInterval times one pair in four. Keep
+// StereoSampleInterval times one pair in four. Keep
 // the measured GPU budget for the intervening three, only while the
 // display is healthy. Age the sample from the start of the timed draw,
 // not the later draw that collected it. A late, lost or disjoint query

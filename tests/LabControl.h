@@ -122,21 +122,30 @@ struct Control {
     static constexpr int walkingHz=60;
     int refreshHz=6;
     ULONGLONG earliest{};
-#ifdef GW2VR_MOTION_AUDIT
-    double nextSceneMs{};
     CaptureDeadline sceneClock;
     bool phasePermission{};
+    void allowPhase(bool ok) noexcept {
+        if(!ok)sceneClock.clear();
+        phasePermission=ok;
+    }
+#ifdef GW2VR_MOTION_AUDIT
+    double nextSceneMs{};
 #endif
     void nextScene(ULONGLONG now) noexcept {
+        if(!earliest)sceneClock.clear();
         earliest=now+1000/std::max(1,refreshHz);
 #ifdef GW2VR_MOTION_AUDIT
         const double at=monotonicMs();
         nextSceneMs=at+1000./std::max(1,refreshHz);
-        if(phasePermission && refreshHz==walkingHz && walking() && audit::motion::phaseCapture) {
+#endif
+        if(phasePermission && refreshHz==walkingHz && walking()) {
+#ifdef GW2VR_MOTION_AUDIT
             sceneClock.started(at);
             ++audit::motion::phaseStarts;
-        } else sceneClock.clear();
+#else
+            sceneClock.started(monotonicMs());
 #endif
+        } else sceneClock.clear();
     }
     bool sceneDue(ULONGLONG now) const noexcept {
         const bool due=now>=earliest;
@@ -148,11 +157,13 @@ struct Control {
             const bool precise=at>=nextSceneMs;
             if(precise && !due)++audit::motion::timeGain;
             if(!precise && due)++audit::motion::timeHold;
-            if(phasePermission && sceneClock.active(at) && audit::motion::phaseCapture)
-                return sceneClock.due(at);
-            if(audit::motion::fineClock)return precise;
+            if(!phasePermission && audit::motion::fineClock)return precise;
         }
 #endif
+        if(earliest && phasePermission && refreshHz==walkingHz && walking()) {
+            const double at=monotonicMs();
+            if(sceneClock.active(at))return sceneClock.due(at);
+        }
         return due;
     }
     ULONGLONG deadline{}, lastWorld{};

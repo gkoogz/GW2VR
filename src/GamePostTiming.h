@@ -53,7 +53,11 @@ class SceneOpportunity {
     double last_{};
     unsigned serial_{};
     bool open_{};
+    bool phase_{};
 public:
+    // Recover lost fractions of the capture period only in a steady, fast
+    // session. Slow producers still benefit from two lanes at ordinary pace.
+    bool canRecover() const noexcept {return open_ && phase_;}
     template<class Head>
     bool observe(double now,bool live,float period,const Head& head,bool wider=false,bool demand=false) noexcept {
         // With deliberate redraw suppression the pair rate reflects the
@@ -66,13 +70,15 @@ public:
             return false;
         }
         if(now<last_ || now-last_>=100 || (head.serial!=serial_ && head.serial!=serial_+1)) *this={};
+        const bool healthy=period>=10 && period<=17 && head.world>=38;
+        if(!healthy || now-last_>=50)phase_=false;
         last_=now;
         serial_=head.serial;
         const auto game=posts_.observe(serial_,now);
         if(game.elapsed>0 && (game.elapsed<1500 || game.elapsed>2500)) {
             // A stall can leave only a fraction of the two-second report.
             // Wait for a complete interval before spending more time here.
-            open_=false;
+            open_=phase_=false;
         } else if(game.elapsed>0) {
             const double hz=1000*game.intervals/game.elapsed;
             // Begin after a clean window with enough headroom for the
@@ -81,6 +87,7 @@ public:
             const double minimum=wider?(open_?24.:28.):(open_?30.:36.);
             const double ratio=demand?(open_?2.65:2.4):(open_?2.:1.8);
             open_=hz>=minimum && hz<ratio*head.world && !game.gaps100;
+            phase_=open_ && healthy && game.longest<50 && hz>=(phase_?54.:58.);
         }
         return open_;
     }

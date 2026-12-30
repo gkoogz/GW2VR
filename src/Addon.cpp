@@ -32,6 +32,7 @@
 #include "SessionResources.h"
 #include "TransferBudget.h"
 #include "GamePostTiming.h"
+#include "WorldHandoff.h"
 #ifdef GW2VR_TEST_POST_COST
 #include "PostCost.h"
 #endif
@@ -807,9 +808,14 @@ struct Addon {
 #ifdef GW2VR_MOTION_AUDIT
             allowed=allowed && !audit::motion::spaced.load();
             audit::motion::overlap=allowed;
-            labControl.phasePermission=allowed && display.head.world>=38;
-            if(!labControl.phasePermission)labControl.sceneClock.clear();
+            const bool recover=audit::motion::phaseCapture;
+#else
+            constexpr bool recover=true;
 #endif
+            const auto& eyes=display.worldSize.eye;
+            labControl.allowPhase(recover && allowed && sceneOpportunity.canRecover() &&
+                WorldHandoff::fits(eyes[0].width,eyes[0].height) &&
+                WorldHandoff::fits(eyes[1].width,eyes[1].height));
             graphics->batch.allowAdjacent(allowed);
         }
 #if !defined(GW2VR_RIG) && !defined(GW2VR_PLAYER_RELEASE)

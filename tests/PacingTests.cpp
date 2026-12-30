@@ -306,6 +306,32 @@ bool sceneOpportunity() {
     h.active=false;
     return !post();
 }
+bool sceneRecovery() {
+    vr::SceneOpportunity flow;
+    struct Head {bool active=true,failed=false;unsigned ease{},serial=1;float shown=80,world=46;} h;
+    double t=1100;
+    float period=12.5f;
+    const auto post=[&] {return flow.observe(t,true,period,h);};
+    const auto window=[&](unsigned frames) {
+        for(unsigned i=0;i<frames;++i) {post();t+=2000./frames;}
+        ++h.serial;
+        return post();
+    };
+    if(post() || !window(102) || flow.canRecover() ||
+       !window(128) || !flow.canRecover() || !window(112) || !flow.canRecover() ||
+       !window(100) || flow.canRecover() || !window(112) || flow.canRecover() ||
+       !window(124) || !flow.canRecover())return false;
+    t+=55;
+    if(!post() || flow.canRecover() || !window(126) || flow.canRecover() ||
+       !window(126) || !flow.canRecover())return false;
+    h.world=37;
+    if(!post() || flow.canRecover())return false;
+    h.world=42;period=8.3333f;h.shown=120;
+    if(!window(128) || flow.canRecover())return false;
+    period=12.5f;h.shown=80;
+    if(!window(128) || !flow.canRecover())return false;
+    return !flow.observe(t,false,period,h) && !flow.canRecover() && !post();
+}
 bool importTiming() {
     vr::ImportWindow q;
     double ms=1;
@@ -834,7 +860,27 @@ static bool motionCosts() {
     one.sampled=1;one.ms=.25f;one.noteEye({7});
     return one.cpuPerPair()==.25f && one.perEye(one.spread.parts)==7.f;
 }
-int main() {
+int main(int argc,char** argv) {
+    // Offline replay of admitted requests, including captured serial jumps.
+    // This reports only the source guard. GPU, image and display limits
+    // can deny more starts. One trace per invocation, no game dependency.
+    if(argc==2 && !std::strcmp(argv[1],"--supply-trace")) {
+        vr::SourceRate rate;
+        uint64_t source=0,generation=0;
+        unsigned total=0,active=0;
+        double time;
+        float period;
+        while(std::cin>>time) {
+            if(!(std::cin>>generation>>period>>source))return 84;
+            ++total;
+            if(rate.observe(time,generation,period,source,true))++active;
+        }
+        if(!std::cin.eof() || !total)return 85;
+        std::cout<<active<<' '<<total<<'\n';
+        return 0;
+    }
+    if(argc!=1)return 86;
+    if(!sceneRecovery())return 83;
     if(!motionCosts())return 53;
     if(!worldPace())return 37;
     if(!worldWakes())return 79;

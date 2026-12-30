@@ -382,11 +382,11 @@ private:
         gpu.worldSamples();
 #endif
         WorldPace pace;
-#ifdef GW2VR_MOTION_AUDIT
         FreshPace fresh;
         SourceRate supply;
-        audit::PairRoom timing;
         bool extended=false;
+#ifdef GW2VR_MOTION_AUDIT
+        audit::PairRoom timing;
         bool waitScene=false;
         audit::RedrawWindow lastDraw;
 #endif
@@ -476,18 +476,21 @@ private:
             }
             const bool early=q.prepare && q.geometry && !ease_.load() && lab::ownLoad && !lab::discard;
 #ifdef GW2VR_MOTION_AUDIT
+            const bool guardSupply=audit::motion::surplus;
+            bool shifted=false;
+#else
+            constexpr bool guardSupply=true;
+#endif
             // Recheck on every wake, including pressure or a zone change
             // between scheduling a pair and the builder finishing it.
             if(!early || lab::failed || commands.recenter || commands.missing) {
                 fresh.reset();supply.reset();
             }
             if(extended && (!fresh.valid(now,q.info.generation,q.periodMs) ||
-               (audit::motion::surplus && (!handoffs_.allowed(q.info.generation) ||
+               (guardSupply && (!handoffs_.allowed(q.info.generation) ||
                 !supply.ready(now,q.info.generation,q.periodMs))))) {
                 extended=false;first=due;
             }
-            bool shifted=false;
-#endif
             auto turn=WorldPace::turn(now,first,due,wanted && q.tick!=used && flying<0,early,
                 [&] {
                     if(eyes.packetReady())return true;
@@ -570,6 +573,10 @@ private:
                         } else
 #endif
                         ctx->End(done.Get());
+                        const bool live=!pairs[unsigned(index)].held;
+                        const auto& size=pairs[unsigned(index)].size.eye;
+                        const bool withinLimit=WorldHandoff::fits(size[0].width,size[0].height) &&
+                            WorldHandoff::fits(size[1].width,size[1].height);
 #ifdef GW2VR_MOTION_AUDIT
                         auto& notify=
 #ifdef GW2VR_TEST_PAIR_TIMELINE
@@ -578,7 +585,6 @@ private:
                             wake;
                         if(notify.flush(ctx.Get(),!audit::motion::pollPairs))
                             ++audit::motion::eventPairs;
-                        const bool live=!pairs[unsigned(index)].held;
                         timing.finish(now,q.info.generation,q.periodMs,q.stereo.eyes[0],
                             early && live && !lab::failed,eyes.pictureSequence()!=previous,shifted);
                         if(extended && now<due && live && eyes.pictureSequence()!=previous)
@@ -632,9 +638,9 @@ private:
                         const auto ease=ease_.load();
                         due=started+pace.interval(cost,refresh,ease);
                         first=measured>0 ? started+pace.readyInterval(cost,refresh,ease) : due;
-#ifdef GW2VR_MOTION_AUDIT
-                        // Compute the same possible gain for every arm. Only
-                        // advance the deadline under an explicit marker.
+                        // In the three unsampled gaps, keep the measured budget
+                        // only with both spare source frames and a healthy display.
+                        // WorldPace still requires a completed packet before due.
                         const bool valid=early && live && !ease && lab::ownLoad && !lab::discard &&
                             !lab::failed && (!gpu.tag() || gpu.tag()==budget.revision());
                         const bool carry=fresh.carry(started,q.info.generation,q.periodMs,
@@ -643,19 +649,18 @@ private:
 #ifdef GW2VR_TEST_PAIR_TIMELINE
                         earnest=potential;
 #endif
-                        const auto& size=pairs[unsigned(index)].size.eye;
                         const bool plenty=supply.observe(started,q.info.generation,q.periodMs,q.info.sequence,
-                            valid && !commands.missing && !commands.recenter &&
-                            WorldHandoff::fits(size[0].width,size[0].height) &&
-                            WorldHandoff::fits(size[1].width,size[1].height));
-                        if(plenty)++audit::motion::supplyOpen;
+                            valid && !commands.missing && !commands.recenter && withinLimit);
                         const bool spare=plenty && handoffs_.allowed(q.info.generation);
-                        extended=carry && (audit::motion::surplus ? spare : bool(audit::motion::freshPace));
+                        extended=carry && spare;
+#ifdef GW2VR_MOTION_AUDIT
+                        if(plenty)++audit::motion::supplyOpen;
+                        if(!guardSupply)extended=carry && bool(audit::motion::freshPace);
                         if(extended && potential<due)++audit::motion::supplyEarly;
-                        if(extended)first=potential;
                         timing.begin(started,submitted,potential,due,q.info.generation,q.periodMs,
                             q.stereo.eyes[0],valid);
 #endif
+                        if(extended)first=potential;
                         std::lock_guard guard(lock_);
                         status_.pairs=drawn;status_.gpuMs=cost;status_.latencyMs=latency;status_.intervalMs=interval;
                         status_.queries=gpu.counts();status_.priority=priority;
@@ -665,8 +670,9 @@ private:
                     } else {
                         pairs.drop(unsigned(index));
                         first=due=now+4;
+                        extended=false;fresh.reset();supply.reset();
 #ifdef GW2VR_MOTION_AUDIT
-                        extended=false;fresh.reset();timing.reset();supply.reset();
+                        timing.reset();
 #endif
                     }
                 }
