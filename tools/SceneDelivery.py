@@ -64,12 +64,19 @@ def explain(rows, jobs, start=10, end=26):
         gate = min(begin, max(ready, first))
         scene = min(begin, max(gate, min(due, b["sdBuilt"]) if advanced else due))
         data = dict(fresh=advanced, short=bool(b["sdShort"]), idle=begin-ready,
+                    ordinary=first == due,
                     floor=gate-ready, pending=scene-gate, remainder=begin-scene,
                     spacing=begin-a["adBegan"], offer=first-a["adBegan"],
                     prior=begin-b["sdRequest"], age=b["submit"]-b["sdBegan"])
         if advanced:
             stamp = [b[k] for k in SOURCE]
             data.update(zip(STEPS, (y-x for x, y in zip(stamp, stamp[1:]))))
+            # Overlap with the start gate after the previous pair completed,
+            # the actual request arrived and this scene finished building.
+            # Subset of floor, not another delay to add. A builder stamp
+            # precedes its future becoming ready. This is an upper bound
+            # for this specific request, never a forecast of faster pairs.
+            data["gated"] = max(0., gate-max(ready, b["sdRequest"], b["sdBuilt"]))
             # Relative to the preceding pair, even if the new scene was
             # already available. These signed offsets can overlap.
             data.update(received=b["sdPicked"]-a["adIssued"],
@@ -82,9 +89,10 @@ def explain(rows, jobs, start=10, end=26):
 
 def summarize(records):
     result = dict(n=len(records), fresh=sum(r["fresh"] for r in records),
-                  shorter=sum(r["short"] for r in records))
+                  shorter=sum(r["short"] for r in records),
+                  ordinary=sum(r["ordinary"] for r in records))
     for k in dict.fromkeys(k for r in records for k in r):
-        if k in ("fresh", "short"):
+        if k in ("fresh", "short", "ordinary"):
             continue
         samples = [r[k] for r in records if k in r]
         result[k] = fmean(samples)

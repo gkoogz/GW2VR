@@ -29,6 +29,19 @@ class TestSceneDelivery(unittest.TestCase):
         for item in data:
             self.assertEqual(item["idle"], sum(item[k] for k in ("floor", "pending", "remainder")))
 
+    def test_completed_work_waiting_at_gate(self):
+        rows, stamps = delivery()
+        rows[-1].update(sdFirst=1039.5, sdDue=1039.5)
+        result = explain(rows, stamps)[0]
+        self.assertNotIn("gated", result[0])
+        self.assertEqual(result[1]["floor"], 1.5)
+        self.assertEqual(result[1]["gated"], .5)
+        self.assertEqual(summarize(result)["ordinary"], 1)
+        self.assertEqual(summarize(result)["gated"], .5)
+        for request, expected in ((1039.25, .25), (1040., 0)):
+            rows[-1]["sdRequest"] = request
+            self.assertEqual(explain(rows, stamps)[0][-1]["gated"], expected)
+
     def test_held_or_reused_scene_cannot_change_receipt(self):
         rows, stamps = delivery()
         with self.assertRaisesRegex(ValueError, "Held"):

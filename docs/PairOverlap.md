@@ -528,3 +528,52 @@ refreshes, backwards scenes, split player groups or missing interior
 rays were recorded. Keep the regular floor. A gain of 0.15 pairs/s
 with fewer tagged pose advances does not justify changing the pacing
 policy. These stationary tests do not establish performance in combat.
+
+## When the worker catches up to the game
+
+An earlier start was normally offered only with 1.40 game posts per
+pair at entry and 1.16 to stay enabled. A faster pair can trip that
+guard even if GW2 is still providing an update for every pair.
+The `sustained` comparison also accepts a supply of at least 58 posts/s
+to enter and 54 to stay active, with **at least one post per pair**.
+Both paths require the same share of the refresh rate (74% to enter,
+66% to stay), the same GPU timing proof, a healthy display, a finished
+packet and a free worker. They keep the 1.25-refresh minimum for early
+starts. Source changes, missed refreshes and stale timing invalidate
+the early opportunity.
+
+Six new 30-second ABBAAB takes repeated the turn in Hunter's Hearth at
+80 Hz and 1,821 pixels per eye dimension. Both sides used [parallel
+lighting](LightingStorage.md). Only B used the additional supply check.
+All 48 scored one-second windows matched in seconds 10–26.
+
+| Metric | Earlier guard | Also accept sustained supply |
+|---|---:|---:|
+| Fresh stereo pairs/s | 48.67 | 52.77 |
+| Distinct scenes/s | 47.89 | 51.27 |
+| Mean of median scene ages, ms | 61.29 | 54.11 |
+| Mean of 95th percentile scene ages, ms | 81.86 | 75.30 |
+| Mean of 95th percentile new scene gaps, ms | 32.10 | 29.95 |
+| Tagged pose advances/s | 43.70 | 46.77 |
+| Mean game posts/s | 60.87 | 59.54 |
+| Mean time from completion to next start, ms | 5.09 | 3.86 |
+| Early opportunities offered, total | 716 | 1,472 |
+| Skipped scene IDs, total | 5 | 13 |
+
+The first five rows use matched seconds. Rates and waits below them
+use three whole turns per side. The offer counts use differences of
+the first and last observed counters. A separate check of adjacent
+displayed pairs found 1,038 of 2,329 control starts and 429 of 2,512
+trial starts had only the ordinary deadline. On new scenes the part
+of the gate after GPU completion, builder completion and arrival of
+the request fell from 2.45 to 1.40 ms. This overlap is an upper bound.
+The builder stamp can precede publication of the result to the worker.
+
+Every gap of two in scene IDs corresponded to two distinct fresh GPU
+jobs. In the 13 trial cases their last GPU stamps fell 9.09–12.78 ms
+apart. The next display used the newer result. The game and renderer
+had supplied both. Forcing an older ready result to appear first
+would add latency. The 80 Hz simulator recorded no missed refreshes,
+long display gaps, interior ray misses, reversed scenes or split actor
+groups. This test did not inspect one-frame effects. Check the two
+changes together against the ordinary player path before adoption.

@@ -176,3 +176,6 @@ little change in throughput. Display checks saw no missed refreshes,
 long gaps, interior ray misses, backwards scenes or split actor pairs.
 They cannot show whether a skipped scene carried a brief effect.
 The regular display and game settings were restored after the run.
+
+The [follow-up pacing comparison](PairOverlap.md#when-the-worker-catches-up-to-the-game)
+tests how much of the recovered GPU time can become fresh scenes.
