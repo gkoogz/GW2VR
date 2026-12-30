@@ -1070,7 +1070,7 @@ static void shortGripAudit() {
 static void publicationAudit() {
     using namespace vr;
     (void)&pick_test::run; // Only the shared fixture is needed here.
-    for(bool orbit:{false,true})for(int change:{0,1,2}) {
+    for(bool orbit:{false,true})for(int change:{0,1,2})for(bool moving:{false,true}) {
         Rig r({"publish"});
         ax::clearField();ax::actions.gameplay=true;ax::castPoint.clear();
         constexpr int x=1241,y=924,w=pick_test::w,h=pick_test::h;
@@ -1105,10 +1105,40 @@ static void publicationAudit() {
         const bool first=target.pixel.x==p.x && target.pixel.y==p.y;
         const bool sent=hover.x==p.x && hover.y==p.y;
         const auto mismatches=ax::actions.mismatch.load()-bad;
+        const auto deadline=ax::castPoint.until;
+        const auto tDown=g.time;
+        auto aUp=p,bUp=q;
+        if(moving) {
+            // Wait beyond both the input poll and presentation freshness.
+            // The retained world contact must move in screen space.
+            g.time+=245;
+            ax::actions.frame(g.time);
+            input.source.position[0]+=.40f;
+            now.rig.time=g.time;
+            pointerRig.store(now.rig);
+            ax::submitPointer(input);
+            check(old.project(input,w,h,aUp) && next.project(input,w,h,bUp) &&
+                  (aUp.x!=bUp.x || aUp.y!=bUp.y) && (aUp.x!=p.x || aUp.y!=p.y),
+                  "release needs a new camera and distinct targets");
+        }
+        const auto arrived=ax::actions.arrived.load(),badBeforeUp=ax::actions.mismatch.load();
         event(WM_KEYUP,'E');drain();
+        // No new input. Check the existing release before the held-move test.
+        const auto up=ax::actions.target.load();
+        const auto hoverUp=ax::lastHover.load();
+        const auto mismatchUp=ax::actions.mismatch.load()-badBeforeUp;
+        const bool registered=ax::actions.arrived.load()==arrived+1 && up.delivered;
+        const bool targetA=up.pixel.x==aUp.x && up.pixel.y==aUp.y;
+        const bool targetB=up.pixel.x==bUp.x && up.pixel.y==bUp.y;
+        const bool hoverA=hoverUp.x==aUp.x && hoverUp.y==aUp.y;
+        const bool sameUp=hoverUp.x==up.pixel.x && hoverUp.y==up.pixel.y;
+        std::printf("up orbit %d swap %d moving %d registered %d targetA %d targetB %d hoverA %d agree %d mismatch %u\n",
+            int(orbit),change,int(moving),int(registered),int(targetA),int(targetB),int(hoverA),int(sameUp),mismatchUp);
+        expect(registered && sameUp && hoverA && !mismatchUp && ax::castPoint.until==deadline,
+               "release lost the held point or extended the deadline");
         // Simulate a later unpressed hover with fresh producer data.
         // The key's 40 ms target has aged out. CastPoint can still apply.
-        g.time+=310;
+        g.time=tDown+310;
         ax::actions.frame(g.time);
         input.source.position[0]+=.50f;
         now.rig.time=g.time;
@@ -1124,6 +1154,20 @@ static void publicationAudit() {
         std::printf("orbit %d swap %d targetA %d heldA %d hoverA %d lateA %d mismatches %u\n",
             int(orbit),change,int(first),int(held),int(sent),int(kept),mismatches);
         expect(first && held && sent && kept && !mismatches,"split cast identity");
+        // A new key takes the latest ring. The old point can never win here.
+        const auto fresh=ring(b.f,g.time);
+        presentedPick.store(fresh);
+        event(WM_KEYDOWN,'R');drain();
+        const auto renewed=ax::actions.target.load();
+        expect(renewed.delivered && ax::castPoint.point.same(fresh) &&
+               renewed.pixel.x==other.x && renewed.pixel.y==other.y,
+               "old cast stole the next key");
+        // An epoch change cannot carry the point through to its release.
+        now.rig.epoch=++input.epoch;
+        pointerRig.store(now.rig);
+        ax::submitPointer(input);
+        event(WM_KEYUP,'R');drain();
+        expect(!ax::castPoint.until && ax::actions.mismatch==bad,"stale cast survived a new epoch");
         r.finish();
         ax::castPoint.clear();ax::clearField();ax::actions.gameplay=false;
         pointerRig.store({});publication={};

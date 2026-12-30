@@ -458,7 +458,8 @@ struct ActionPick {
     int width{},height{};
 };
 inline bool mapHover(HWND window,MSG& msg,PickSpace* world=nullptr,
-                     const PointerInput* sampled=nullptr,ActionPick* pick=nullptr) noexcept {
+                     const PointerInput* sampled=nullptr,ActionPick* pick=nullptr,
+                     CastPoint* releaseAim=nullptr) noexcept {
     if(world)*world={};
     if(pick)*pick={};
     if(msg.message!=WM_MOUSEMOVE || msg.wParam&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2) ||
@@ -471,18 +472,28 @@ inline bool mapHover(HWND window,MSG& msg,PickSpace* world=nullptr,
     const auto now=GetTickCount64();
     const auto motion=hand.travel.load();
     if(pick) {pick->motion=motion;pick->width=r.right;pick->height=r.bottom;}
+    // An actual change of the hand before key-up is a new aim. Do not
+    // switch back to the old point after the short input poll retires.
+    if(releaseAim && releaseAim->point.travel!=motion)releaseAim->clear();
     // A visible desktop control owns its original pixel. Compensating
     // for the game camera here would shift the click during a head turn.
     if(pointerRoute(input,(p.x+.5f)/r.right,(p.y+.5f)/r.bottom,r.right,r.bottom,
                     now,clickAnchor.load())==PointerRoute::Panel) {
-        castPoint.panel(now);
+        if(releaseAim)releaseAim->clear();
+        else castPoint.panel(now);
         return true;
     }
     PointerMap::Pixel pixel{};
     const auto rig=pointerRig.load();
-    const auto shown=presentedPick.load();
-    const auto source=resolveWorld(input,rig,shown,GetTickCount64(),motion,
-                                   p.x,p.y,r.right,r.bottom,pixel,pick?&pick->point:nullptr);
+    AimSource source{};
+    if(releaseAim && releaseAim->resolve(input,rig,GetTickCount64(),r.right,r.bottom,pixel)) {
+        if(pick)pick->point=releaseAim->point;
+        source=AimSource::Retained;
+    } else {
+        const auto shown=presentedPick.load();
+        source=resolveWorld(input,rig,shown,GetTickCount64(),motion,
+                            p.x,p.y,r.right,r.bottom,pixel,pick?&pick->point:nullptr);
+    }
     if(source==AimSource::None)return false;
     if(world && input.generation) {
         const auto& field=input.original.field;
@@ -2020,9 +2031,11 @@ inline bool actionEdge(HWND w,MSG& event) noexcept {
     hover.pt=screen;
     PickSpace world{};
     ActionPick pick{};
-    if(!mapHover(w,hover,&world,&input,&pick))return actions.miss(actions.noProjection);
+    if(!mapHover(w,hover,&world,&input,&pick,event.message==WM_KEYUP?&castPoint:nullptr))
+        return actions.miss(actions.noProjection);
     auto& shown=pick.point;
-    if(world.generation) {
+    // A retained ground point was already lowered on key down.
+    if(world.generation && world.source!=AimSource::Retained) {
         auto adjusted=shown;
         PointerMap::Pixel feet{};
         if(adjusted.lower(input.drop) && adjusted.project(input,pick.width,pick.height,feet)) {
@@ -2378,12 +2391,11 @@ inline void keepCastPoint(HWND w,MSG& m) noexcept {
     PointerMap::Pixel p{};
     const auto input=pointerField.load();
     const auto rig=pointerRig.load();
-    if(!worldPointer || now>fieldThrough || !rig.current(GetTickCount64(),input.orbit,input.generation,input.epoch) ||
-       !GetClientRect(w,&rc) || !castPoint.point.project(input,rc.right,rc.bottom,p)) {
+    if(!worldPointer || now>fieldThrough || !GetClientRect(w,&rc) ||
+       !castPoint.resolve(input,rig,GetTickCount64(),rc.right,rc.bottom,p)) {
         castPoint.clear();
         return;
     }
-    castPoint.pixel=MAKELPARAM(p.x,p.y);
     if(m.lParam!=castPoint.pixel) {m.lParam=castPoint.pixel;++actions.kept;}
 }
 

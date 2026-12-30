@@ -198,6 +198,7 @@ int main(){
         key('E',true);
         drain();
         REQUIRE(gameCursor(&q) && same(q,place({desired.x,desired.y})));
+        REQUIRE(same(lastHover.load(),{desired.x,desired.y}) && !castPoint.until);
         REQUIRE(restorePosition(place(other).x,place(other).y));
         cursorPos=place(other);
         CURSORINFO ci{sizeof(ci),CURSOR_SHOWING,nullptr,cursorPos};

@@ -120,7 +120,7 @@ public:
 };
 inline std::atomic<PresentedPick> presentedPick{};
 
-enum class AimSource { None, Presented, Ray, Native };
+enum class AimSource { None, Presented, Ray, Native, Retained };
 // Single world resolver for free hover, a click and instant key casts.
 // The caller has already given the HUD priority. Keep the producer's rig
 // available for new movement even before it has made it through both eyes.

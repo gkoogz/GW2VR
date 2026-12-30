@@ -57,5 +57,18 @@ struct CastPoint {
     void clear() noexcept {until=0;}
     void panel(ULONGLONG now) noexcept {if(until && now-since>=sure)until=0;}
     bool live(ULONGLONG now) const noexcept {return until && now<=until;}
+    // The ground was selected at the press, not at the latest presentation.
+    // Both a free hover and a key release must see its projection through
+    // the current camera. Never extend a hold or reuse a stale screen pixel.
+    bool resolve(const PointerInput& input,const PointerRig& rig,ULONGLONG now,
+                 int w,int h,PointerMap::Pixel& p) noexcept {
+        if(!live(now) || !rig.current(now,input.orbit,input.generation,input.epoch) ||
+           !point.project(input,w,h,p)) {
+            clear();
+            return false;
+        }
+        pixel=MAKELPARAM(p.x,p.y);
+        return true;
+    }
 };
 } // namespace vr::axis
