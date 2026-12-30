@@ -78,6 +78,37 @@ def verified():
 
 
 class StageChecks(unittest.TestCase):
+    def test_window_study_is_bounded_and_unscorable(self):
+        from tempfile import TemporaryDirectory
+        from BenchReport import summarize
+        import json
+        args=dict(views=["frame:90:60"],strict=True)
+        for repeat, count in ((False,2),(True,4)):
+            p=plan.design(1043,"windowstudy",**args,repeat=repeat)
+            plan.validate(p)
+            self.assertEqual((64+count*36)*plan.MIB,p["maxBytes"])
+            for i in range(1,count+1):
+                m={s[:-3] for s in p["markers"] if s.endswith(f"-{i:02}")}
+                self.assertTrue({"windowstudy","scale60","copytime","actors","fixedpx"}<=m)
+                self.assertFalse({"lightmarks","stagetime","admittrace","hudproof"}&m)
+            with TemporaryDirectory() as tmp:
+                root=Path(tmp)
+                meta=root/"Run.json"
+                meta.write_text(json.dumps(dict(trial=p)),encoding="ascii")
+                with self.assertRaisesRegex(ValueError,"cannot be scored"):
+                    summarize(root)
+                meta.write_text("{}",encoding="ascii")
+                (root/"shapes-01.tsv").touch()
+                with self.assertRaisesRegex(ValueError,"cannot be scored"):
+                    summarize(root,stages=True)
+            p["markers"].remove("windowstudy-01")
+            with self.assertRaises(ValueError):
+                plan.validate(p)
+        for override in (dict(views=["frame:90:100"]),dict(strict=False),dict(glance=True),
+                         dict(orbit=True),dict(reverse=True),dict(player=True)):
+            with self.assertRaises(ValueError):
+                plan.design(1043,"windowstudy",**{**args,**override})
+
     def test_stagetime_tables_and_zero_byte_markers_share_prefix(self):
         from tempfile import TemporaryDirectory
         p=plan.design(1043,"lightmarks",views=["frame:90:100"],strict=True,glance=True,repeat=True)

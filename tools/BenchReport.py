@@ -161,6 +161,8 @@ def summarize(folder, *, stages=False):
     folder = Path(folder)
     meta = json.loads((folder/"Run.json").read_text(encoding="utf-8-sig"))
     plan = meta.get("trial")
+    if (plan or {}).get("variant")=="windowstudy" or any(folder.glob("shapes-*.tsv")):
+        raise ValueError("A window shape study cannot be scored for performance")
     if ((plan or {}).get("variant") in STAGE_TESTS) != stages:
         raise ValueError("Stage observations require their own reader")
     if not stages and any(folder.glob("stagetime-*.tsv")):

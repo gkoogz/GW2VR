@@ -2426,6 +2426,10 @@ void world(const good_render::Moment* moment) {
 #ifdef GW2VR_FRAME_AUDIT
     audit::PanelAudit::moment(unsigned(moment->moment),moment->map!=nullptr);
 #endif
+#ifdef GW2VR_TEST_WINDOW_SHAPES
+    if(!drawsurvey::inDraw)
+        audit::windowShapes.boundary(moment->context,unsigned(moment->moment),moment->map!=nullptr);
+#endif
     // Seen before any check of the world, for the game phase only.
     if(moment->moment==good_render::MOMENT_WORLD_FINISHED) a.sawWorld=true;
     else if(moment->moment==good_render::MOMENT_UI_FINISHED) a.sawUi=true;

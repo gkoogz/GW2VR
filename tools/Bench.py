@@ -78,6 +78,12 @@ def main(argv):
             return
     if cmd=="report":
         from BenchLab import load_json
+        if load_json(args.directory[0]/"Run.json").get("trial",{}).get("variant")=="windowstudy":
+            if len(args.directory)!=1:
+                raise ValueError("Inspect one window study at a time")
+            from BenchEvidence import diagnostic
+            print("Shape observation only",diagnostic(args.directory[0])[2])
+            return
         if load_json(args.directory[0]/"Run.json").get("trial",{}).get("variant") in STAGE_TESTS:
             if len(args.directory)!=1:
                 raise ValueError("Review each diagnostic exposure separately")
@@ -149,6 +155,10 @@ def command(lab, args, plan):
         directory = trial.finish(partial=cmd=="finish" and args.partial)
         if directory:
             from BenchLab import load_json
+            if load_json(directory/"Run.json").get("trial",{}).get("variant")=="windowstudy":
+                from BenchEvidence import diagnostic
+                print("Shape observation only",diagnostic(directory)[2])
+                return
             if load_json(directory/"Run.json").get("trial",{}).get("variant") in STAGE_TESTS:
                 import json
                 from BenchStages import score

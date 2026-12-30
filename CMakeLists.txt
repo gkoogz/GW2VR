@@ -1206,7 +1206,7 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_POST_COST GW2VR_TEST_MAT_CACHE)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_CB_FACTS GW2VR_TEST_COPY_TIME)
     target_sources(GW2VRMotionHost PRIVATE src/HudLabels.cpp)
-    target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_HUD_SCAN)
+    target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_HUD_SCAN GW2VR_TEST_WINDOW_SHAPES)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_POSE_STORAGE)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_CONSTANT_STORAGE)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_MATERIAL_TIMING GW2VR_TEST_INPUT_BATCH GW2VR_TEST_WORLD_SPLIT)

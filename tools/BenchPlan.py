@@ -22,6 +22,7 @@ VARIANTS = {**{name:("lightmarks",) for name in STAGE_TESTS}, "same": (), "one":
             "demand": ("ondemand",), "demandSlots": ("ondemand","slotbudget"),
             "blank": ("hudblank",), "demandBlank": ("ondemand","hudblank"),
             "hudproof": ("hudproof",),
+            "windowstudy": ("windowstudy",),
             "both": ("singlelead", "slotbudget"),
             **{name:(marker,) for name,(marker,_) in DESKTOP_TESTS.items()}}
 SUITES = {
@@ -75,6 +76,9 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
     if staged and (len(specs)!=1 or specs[0].rig!="frame" or specs[0].hz!=90 or
                    not (repeat and strict and glance) or orbit or player):
         raise ValueError("Stage observations need one frame:90 view, --repeat --strict --glance")
+    windows = variant == "windowstudy"
+    if windows and (list(map(str,specs))!=["frame:90:60"] or glance or orbit or reverse or not strict):
+        raise ValueError("Window study uses frame:90:60 with --strict and optional --repeat")
     proof = variant == "hudproof"
     if proof and (len(specs)!=1 or repeat or reverse):
         raise ValueError("HUD output comparison uses one view and one untimed take")
@@ -93,7 +97,9 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
                 flags.append("fenceclock")
             if glance:
                 flags.append("glance")
-            if staged:
+            if windows:
+                flags.append("windowstudy")
+            elif staged:
                 if STAGE_TESTS[variant]:
                     flags.append("pace30")
                 if variant=="lightmarksAdmission":
@@ -109,7 +115,7 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
                 **({"glance":True} if glance else {}),
                 repeat=repeat, reverse=reverse, strict=strict, orbit=orbit,
                 **({"stageSchema":STAGE_MODEL} if staged else {}),
-                maxBytes=(64+len(takes)*(25 if staged else 24))*MIB, markers=markers, takes=takes,
+                maxBytes=(64+len(takes)*(36 if windows else 25 if staged else 24))*MIB, markers=markers, takes=takes,
                 scalePercent=[t["scale"] for t in takes])
 
 
@@ -132,6 +138,8 @@ def describe(plan):
                 f"both limit code {STAGE_TESTS[plan['variant']]}, diagnostic only")
     if plan['variant']=='hudproof':
         arms="verify HUD output on the same game frames, no timing verdict"
+    if plan['variant']=='windowstudy':
+        arms="inspect late interface geometry only, no timing verdict"
     print(f"{MODEL}  map {plan['requestedMap']}  {'Orbit' if plan['orbit'] else 'Fixed'}  "
           f"{'one-slot' if plan['strict'] else 'ordinary'}  {arms}")
     print("60/120/200 deg/s glances" if plan.get("glance") else "circle and continuous turn")

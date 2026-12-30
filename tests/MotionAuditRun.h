@@ -4,6 +4,9 @@
 #endif
 #include "MotionPose.h"
 #include "AuditName.h"
+#ifdef GW2VR_TEST_WINDOW_SHAPES
+#include "WindowShapes.h"
+#endif
 #ifdef GW2VR_TEST_CONSTANT_STORAGE
 #include "ConstantStorageTrial.h"
 #endif
@@ -128,6 +131,9 @@ inline void close() noexcept {
 #ifdef GW2VR_TEST_COPY_TIME
     copyTimeline.close();
     stageTimeline.close();
+#ifdef GW2VR_TEST_WINDOW_SHAPES
+    windowShapes.close();
+#endif
 #endif
     pageTraffic.arm(false);
 #ifdef GW2VR_TEST_MAT_CACHE
@@ -250,6 +256,15 @@ inline bool begin() noexcept {
     checkJoints=checkPalette.load() || (actorProbe.load() && !skinSurvey.load() && marker("checkjoints"));
 #ifdef GW2VR_TEST_COPY_TIME
     const bool admission=marker("admittrace");
+#ifdef GW2VR_TEST_WINDOW_SHAPES
+    if(marker("windowstudy")){
+        const auto out=AuditName::table(GW2VR_AUDIT_DIR,"shapes",take);
+        if(!out || !marker("copytime") || admission || marker("lightmarks") || marker("stagetime") ||
+           !marker("scale60") || !marker("fixedpx") || !marker("actors") || marker("hudproof") ||
+           !storage::reserve(WindowShapes::budget) ||
+           !windowShapes.begin(out.path())) {close();return false;}
+    }
+#endif
     if(admission && (!marker("copytime") || marker("doublecb") || !marker("fixedpx") ||
        !actorProbe.load() || marker("captureonly") || marker("halfpx") || marker("newonly") ||
        marker("ondemand") || marker("slotbudget") || marker("singlelead") ||
