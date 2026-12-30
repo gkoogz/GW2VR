@@ -79,7 +79,7 @@ class SourceRate {
     unsigned pairs_{},posts_{};
     bool plenty_{};
 public:
-    enum class Window { Standard, HighSupply };
+    enum class Window { Standard, HighSupply, Sustained };
     void reset() noexcept {*this={};}
     bool ready(double now,uint64_t gen,float period) const noexcept {
         return plenty_ && gen==generation_ && std::abs(period-period_)<=.05f &&
@@ -115,7 +115,13 @@ public:
             const bool high=policy==Window::HighSupply && posts_*period>=.75*elapsed;
             const double minRatio=high?(plenty_ ? 1.05 : 1.30):(plenty_ ? 1.16 : 1.40);
             const double minDuty=plenty_ ? .66 : .74;
-            plenty_=pairs_>=12 && posts_>=minRatio*pairs_ && posts_*period>=minDuty*elapsed;
+            // A producer running at the capture clock can have a smaller
+            // posts/pair ratio precisely because a faster shader worked.
+            // Test that clock directly. Still demand a post for each pair,
+            // the refresh share and the ordinary ready-packet test.
+            const bool sustained=policy==Window::Sustained && posts_>=pairs_ &&
+                1000.*posts_>=(plenty_ ? 54. : 58.)*elapsed;
+            plenty_=pairs_>=12 && (sustained || posts_>=minRatio*pairs_) && posts_*period>=minDuty*elapsed;
             posts_=pairs_=0;first_=now;
         }
         return plenty_;

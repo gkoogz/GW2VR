@@ -478,7 +478,8 @@ private:
             const bool early=q.prepare && q.geometry && !ease_.load() && lab::ownLoad && !lab::discard;
 #ifdef GW2VR_MOTION_AUDIT
             const bool guardSupply=audit::motion::surplus;
-            const auto window=guardSupply && audit::motion::highSupply ?
+            const auto window=guardSupply && audit::motion::sustainedSupply ?
+                SourceRate::Window::Sustained : guardSupply && audit::motion::highSupply ?
                 SourceRate::Window::HighSupply : SourceRate::Window::Standard;
             bool shifted=false;
 #else

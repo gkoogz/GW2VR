@@ -91,6 +91,16 @@ class SessionEvidenceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 schedule(data, markers, 2)
 
+    def test_sustained_supply_is_distinct_from_low_ratio(self):
+        arm = ["surplus-02", "sustained-02"]
+        row = dict(srSurplus=1, srPhase=0, srHigh=0, srSustained=1, srOpen=3, srOffered=1, srStarts=0)
+        self.assertTrue(schedule([row], arm, 2)["sustained"])
+        for markers in (arm[1:], arm[:1], arm+["highsupply-02"]):
+            with self.assertRaises(ValueError):
+                schedule([row], markers, 2)
+        with self.assertRaises(ValueError):
+            schedule([row, dict(row, srSustained=0)], arm, 2)
+
     def test_old_launch_cannot_supply_map(self):
         prefix = WORLD + TAKE
         meta = dict(previousLogBytes=len(prefix), previousLogSha256=hashlib.sha256(prefix).hexdigest().upper())

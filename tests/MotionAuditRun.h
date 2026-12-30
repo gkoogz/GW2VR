@@ -200,6 +200,7 @@ inline bool begin() noexcept {
     freshPace=marker("ready") || pairTotals.head;
     surplus=marker("surplus");
     highSupply=surplus && marker("highsupply");
+    sustainedSupply=surplus && !highSupply && marker("sustained");
     shorterFloor=surplus && marker("shortfloor");
     phaseCapture=marker("phasecapture");
     supplyOpen=0;supplyEarly=0;phaseStarts=0;
@@ -431,7 +432,7 @@ inline bool begin() noexcept {
 #endif
     std::fputs(" dlGeneral dlOpaque dlStockGeneral dlStockOpaque",stream);
     std::fputs(" colEnabled colRequested colIssued",stream);
-    std::fputs(" srSurplus srPhase srOpen srOffered srStarts srHigh\n",stream);
+    std::fputs(" srSurplus srPhase srOpen srOffered srStarts srHigh srSustained\n",stream);
     return true;
 }
 template<class W>
@@ -578,7 +579,8 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     // a display sample, but a completed job always had an offer.
     const auto sentColumns=columns::issued.load();
     std::fprintf(stream," %u %u %u",unsigned(columns::selected()),columns::requested.load(),sentColumns);
-    std::fprintf(stream," %u %u %u %u %u %u\n",unsigned(surplus.load()),unsigned(phaseCapture.load()),
-                 supplyOpen.load(),supplyEarly.load(),phaseStarts.load(),unsigned(highSupply.load()));
+    std::fprintf(stream," %u %u %u %u %u %u %u\n",unsigned(surplus.load()),unsigned(phaseCapture.load()),
+                 supplyOpen.load(),supplyEarly.load(),phaseStarts.load(),unsigned(highSupply.load()),
+                 unsigned(sustainedSupply.load()));
 }
 } // namespace vr::audit::motion

@@ -248,6 +248,30 @@ bool highSupply() {
     post(51,1);
     return !trial.ready(time,1,12.5f) && window(18,20.,0,false,false);
 }
+bool sustainedSupply() {
+    using Rate=vr::SourceRate;
+    Rate rate;
+    double time=1000.;
+    uint64_t serial=1;
+    auto post=[&](unsigned step,double ms,float period=12.5f,uint64_t gen=1) {
+        time+=ms;serial+=step;
+        return rate.observe(time,gen,period,serial,true,Rate::Window::Sustained);
+    };
+    auto window=[&](unsigned count,unsigned posts,double ms,float period=12.5f) {
+        for(unsigned i=0;i<count;++i)post((i+1)*posts/count-i*posts/count,ms,period);
+        return rate.ready(time,1,period);
+    };
+    if(post(1,0.) || window(18,21,20.) || !window(18,22,20.) ||
+       !window(18,20,20.) || window(18,19,20.))return false;
+    // Active at one steady post per fast pair, closed on falling below
+    // that supply even though the game is still producing 60 posts/s.
+    if(!window(23,23,16.) || window(23,22,16.) || !window(18,22,20.) ||
+       post(1,51.) || !window(18,22,20.) || post(1,20.,12.5f,2))return false;
+    // A long display period must not turn 55 posts/s into an opening.
+    if(post(1,20.,16.f) || window(18,20,20.,16.f) || !window(18,21,20.,16.f) ||
+       post(0,66.,16.f))return false;
+    return !window(18,18,20.,16.f);
+}
 bool phaseClock() {
     vr::CaptureDeadline clock;
     if(clock.active(1000.) || clock.due(1000.))return false;
@@ -894,9 +918,11 @@ int main(int argc,char** argv) {
     // Offline replay of admitted requests, including captured serial jumps.
     // This reports only the source guard. GPU, image and display limits
     // can deny more starts. One trace per invocation, no game dependency.
-    if(argc==2 && (!std::strcmp(argv[1],"--supply-trace") || !std::strcmp(argv[1],"--supply-high"))) {
+    if(argc==2 && (!std::strcmp(argv[1],"--supply-trace") || !std::strcmp(argv[1],"--supply-high") ||
+                    !std::strcmp(argv[1],"--supply-sustained"))) {
         vr::SourceRate rate;
-        const auto window=!std::strcmp(argv[1],"--supply-high") ?
+        const auto window=!std::strcmp(argv[1],"--supply-sustained") ? vr::SourceRate::Window::Sustained :
+            !std::strcmp(argv[1],"--supply-high") ?
             vr::SourceRate::Window::HighSupply : vr::SourceRate::Window::Standard;
         uint64_t source=0,generation=0;
         unsigned total=0,active=0;
@@ -919,6 +945,7 @@ int main(int argc,char** argv) {
     if(!freshPace())return 80;
     if(!enoughSources())return 81;
     if(!highSupply())return 87;
+    if(!sustainedSupply())return 88;
     if(!phaseClock())return 82;
     if(!viewPrediction())return 78;
     if(!importTiming())return 31;

@@ -109,3 +109,70 @@ The `layout` trial checks the first one or two letters of a vertex attribute bef
 Six 30-second Fixed Mode simulated headset runs in the Wizard’s Tower used 1,821 × 1,821 per eye at 80 Hz. The tests used the ordinary texture transport. Runs 1 and 6 measured the control with allocation timing enabled. Runs 2 and 5 added `gain4`, `layout`, `witnessplain` and `shade`. Runs 3 and 4 added the [constant traffic probe](ConstantTraffic.md) and are excluded from this comparison.
 
 During seconds 10–26, 19 of 32 trial seconds met the matching criteria in [CommandReuse](CommandReuse.md). Fresh stereo pairs rose from 38.78 to 39.39 per second and distinct scenes from 24.29 to 24.39. Game posts changed from 32.11 to 33.06 per second. The mean of one-second 95th-percentile scene ages increased from 133.28 to 138.21 ms. These differences do not establish a general speedup. Keep measuring full-scene throughput and tail latency independently of the isolated benchmark.
+
+## Parallel measurement of neutral lighting
+
+The `columns` comparison assigns eight lanes to one 8 × 8 lighting cell.
+Each lane samples one column. A repeated source row can reuse the previous
+hit in the same column, with the same depth, surface and source inputs.
+One lane then accumulates the eight results in their original order.
+Preserving the order of the 64 contributions and computing the dot products
+during accumulation matter for half-float rounding. The three shared arrays
+occupy 10 KiB per 256-thread group. Even empty and partial cells reach both
+barriers on every row before leaving the group.
+
+This changes only the neutral measurement. The off-axis 16-sample fallback
+and the independent two eye projections are unchanged. No lighting comes
+from an earlier scene. If a writable view or shader is unavailable the
+existing pixel shader can still draw to the same three attachments.
+
+Run `GainCost --gpu --columns --focus 48 0 7` in a saved series, selecting
+available pose numbers and adding `--plain` if it lacks incident lighting.
+On one driver, timestamps around an isolated compute dispatch gave fractions
+of a microsecond while the following pixel draw slowed down. For this
+comparison each variant runs five jobs, copies a texel from each output
+and waits on an event query before switching. The reported wall time per
+job includes amortized submission and completion. These waits are confined
+to the offline harness. Do not compare the absolute numbers to the earlier
+timestamp tables.
+
+| RX 7900 XT, 48 rounds | Existing median µs | Parallel median µs | Median paired saving µs |
+|---|---:|---:|---:|
+| 1,821 square, eight incident-lit views, general pixel shader | 472.1 | 221.2 | 250.1 |
+| 3,036 square, two views without incident lighting, row reuse | 552.3 | 276.6 | 275.6 |
+
+These are medians across views for a single stage. All 8,456,064 half-float
+words matched each backend's own reference on the Radeon and on WARP.
+A further 26 resampled views across 13 sizes from 256 to 4,095 matched
+all 22,488,120 words on the Radeon. Tiny 256 and 257 grids were slower.
+The original captures and the resampled checks answer different questions.
+Resampling tests dispatch bounds and arithmetic at additional sizes.
+It cannot show how much time a complete new scene will take.
+
+### Live lighting comparison
+
+Six 30-second Fixed Mode takes in Hunter's Hearth used 1,821-square
+eyes, an 80 Hz simulated turn, a native 2,560 × 1,440 game source and
+the order ABBAAB. Only B added `columns`. During seconds 10–26, all 48
+trial seconds found controls under the usual draw and coverage checks.
+The three trial takes recorded 2,305 dispatches on 2,305 requests.
+
+| Scored turn metric | Pixel shader | Parallel |
+|---|---:|---:|
+| Fresh pairs/s in matched seconds | 48.75 | 49.19 |
+| Distinct scenes/s in matched seconds | 47.43 | 47.77 |
+| Mean of matched one-second median scene ages, ms | 64.81 | 62.25 |
+| Mean of matched one-second 95th percentile scene ages, ms | 86.38 | 86.52 |
+| Time between first and last GPU stamps, ms | 10.96 | 9.30 |
+| Completion to next start, ms | 3.16 | 4.75 |
+| Full cycle, ms | 20.43 | 20.21 |
+| Tagged pose advances/s | 44.06 | 45.01 |
+| Skipped scene IDs across the three takes | 7 | 13 |
+
+The final five rows use whole turns with equal weight for each take
+or totals for skipped IDs. GPU intervals include other work scheduled
+between the stamps. The first result supports a lower GPU cost but
+little change in throughput. Display checks saw no missed refreshes,
+long gaps, interior ray misses, backwards scenes or split actor pairs.
+They cannot show whether a skipped scene carried a brief effect.
+The regular display and game settings were restored after the run.
