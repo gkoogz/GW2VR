@@ -66,6 +66,15 @@ private:
     double fromClock_{},goalClock_{},begun_{},span_{};
 #ifdef GW2VR_MOTION_AUDIT
     PoseArrival arrival_;
+    // Only the timing host records why confirmed parts had to stop. Count
+    // their first cause before group() unsets the remaining blend bits.
+    unsigned decision_{},blocker_{},interrupted_{};
+    unsigned otherCoat_{},jointShape_{},jointFar_{};
+    void block(unsigned i) noexcept {
+        if(blocker_ || lane_==AnimationFeed::Lane::Others || !audit::actorProbe.load(std::memory_order_relaxed))return;
+        blocker_=i;
+        for(const auto& part:parts_)interrupted_+=part.follow>0 && part.blend;
+    }
 #endif
     float gap_{40},spread_{8};
     bool wide_{true}; // switches::longGlide, read once per pair
@@ -241,6 +250,7 @@ public:
         parts_.fill({});from_.clear();vertices_.clear();gap_=40;spread_=8;
 #ifdef GW2VR_MOTION_AUDIT
         arrival_={};
+        decision_=blocker_=interrupted_=otherCoat_=jointShape_=jointFar_=0;
 #endif
         report_={};
     }
@@ -255,7 +265,8 @@ public:
     }
     bool refused() const noexcept {return refused_;}
 #ifdef GW2VR_MOTION_AUDIT
-    void arrival(audit::ActorDelta& out,double now) const noexcept {
+    using ActorSlots=std::bitset<slots>;
+    void arrival(audit::ActorDelta& out,double now,const AnimationFeed& feed,const ActorSlots& submitted) const noexcept {
         if(!goal_)return;
         out.time=now;
         out.pose=content();
@@ -263,7 +274,41 @@ public:
         out.offered=goal_->offeredMs;
         out.shadow=arrival_.value(now);
         out.credit=arrival_.credit();
-        if(blending()) for(const auto& p:parts_) if(p.follow>0 && p.blend) {out.sliding=1;break;}
+        out.action=decision_;
+        out.capture=unsigned(goal_->capture);
+        out.stopped=report_.stopped;
+        out.alone=report_.alone;
+        out.blocker=blocker_;
+        out.wasGliding=interrupted_;
+        out.groupOther=otherCoat_!=0;
+        out.otherSeen=otherCoat_ && submitted[otherCoat_];
+        out.shapeChanged=jointShape_;
+        out.jointFar=jointFar_;
+        for(unsigned i=0;i<whys;++i)if(report_.halt[i])out.halt=i+1;
+        for(unsigned i=1;i<slots;++i) {
+            const auto& p=parts_[i];
+            if(i==blocker_) {
+                const auto& row=source(*goal_,feed.scene,i);
+                out.reason=p.lately+1;
+                out.failures=p.failed;
+                out.cohort=feed.cohort[i]!=0;
+                out.owner=feed.member[i];
+                out.present=submitted[i];
+                out.size=row.bytes;
+                out.streamed=row.vertexBytes!=0;
+                out.hasLink=feed.toPrevious[i]!=0;
+            }
+            if(p.follow<=0)continue;
+            ++out.members;
+            out.linked+=feed.toPrevious[i]!=0;
+            out.rendered+=submitted[i];
+            if(blending() && p.blend) {
+                ++out.glides;
+                out.joined+=submitted[i];
+                out.sliding=1;
+            }
+        }
+        out.groupSaved=out.groupOther && out.joined>0;
     }
 #endif
     // The moment the shown body belongs to, on the clock of the draws.
@@ -301,6 +346,9 @@ public:
             if(const unsigned was=feed.toPrevious[i];was && was<slots && feed.owns(lane_,i)) parts_[i]=old[was];
         scene_=feed.scene;
         // A piece without a link shows the pose itself. So must the rest.
+#ifdef GW2VR_MOTION_AUDIT
+        decision_=3;blocker_=interrupted_=otherCoat_=jointShape_=jointFar_=0;
+#endif
         if(goal_->scene==scene_) group(feed,*goal_);
         rebased_=true;
     }
@@ -319,9 +367,26 @@ public:
         const bool use=feed.sorted && lane_!=AnimationFeed::Lane::Others && seat && seat->valid && seatStride.on();
         if(strideEnabled_!=use) {reset();strideEnabled_=use;}
         const bool fresh=goal_!=frame;
+#ifdef GW2VR_MOTION_AUDIT
+        if(fresh || !rebased_) {decision_=fresh?2u:0u;blocker_=interrupted_=otherCoat_=jointShape_=jointFar_=0;}
+#endif
         if(!smooth) settle();
         wide_=switches::longGlide.on();
         if(fresh && !renumber(feed,frame)) adopt(feed,frame,clock,smooth);
+        // A hard stop already put every part on the new pose. Its clock
+        // and feet must land there too, including a stop during rebase or
+        // renumber. Keep held rows so the next complete pose can rejoin
+        // a missing weapon at the body's actual time. Never advance an
+        // independently gliding bystander in a shared lane.
+        if(lane_==AnimationFeed::Lane::Player && (fresh || rebased_) && span_>0 &&
+           std::none_of(parts_.begin(),parts_.end(),[](const Part& p){return p.blend;})) {
+            fromClock_=goalClock_;
+            fromPlayer_=player_;
+            span_=0;
+#ifdef GW2VR_MOTION_AUDIT
+            arrival_.snap(goalClock_);
+#endif
+        }
 #ifdef GW2VR_MOTION_AUDIT
         if(!smooth)arrival_.snap(goalClock_);
         arrival_.pair(clock);
@@ -372,7 +437,6 @@ public:
     }
     bool between() const noexcept {return blending() && shown_<1;}
 #ifdef GW2VR_MOTION_AUDIT
-    using ActorSlots=std::bitset<slots>;
     // Advance the existing endpoints on paper. Do not step the real blend,
     // acquire a new sample, touch the seat, or duplicate the pose buffers.
     void actorDelta(audit::ActorDelta& out,unsigned slot,const AnimationFrame& frame,unsigned base,
@@ -469,7 +533,7 @@ private:
         return feed.member[slot] && feed.owns(lane_,slot) ? 4 : 0;
     }
     void settle() noexcept {
-        if(!blending()) return;
+        if(from_.empty()) return;
         for(auto& p:parts_) p.blend=p.held=false;
         from_.clear();vertices_.clear();
         fromPlayer_=player_;fromClock_=goalClock_;span_=0;
@@ -518,7 +582,12 @@ private:
                 if(p.blend && off>1.e-6f) turnRow(from_.data()+p.first,p,d);
                 if(p.blend && joins) level(p,from_.data()+p.first,f.data.data()+row.first,fromClock_,goalClock_,
                                             strideEnabled_ ? player_ : Point::read(f.player.position));
-            } else if(moving && row.bytes && travels(feed,i) && newcomer(feed,f,i) && !shownRow(*goal_,feed,i).bytes) whole&=arrive(p);
+            } else if(moving && row.bytes && travels(feed,i) && newcomer(feed,f,i) && !shownRow(*goal_,feed,i).bytes) {
+                whole&=arrive(p);
+#ifdef GW2VR_MOTION_AUDIT
+                if(!whole)block(i);
+#endif
+            }
         }
         if(!whole) for(unsigned i=1;i<slots;++i) if(travels(feed,i)) parts_[i].blend=false;
         group(feed,f);
@@ -597,14 +666,40 @@ private:
     bool travels(const AnimationFeed& feed,unsigned slot) const noexcept {
         return feed.sorted ? follows(feed,slot)>0 : parts_[slot].follow>0;
     }
-    // Clothing, the body under it and whatever follows him, such as a weapon,
-    // must share one time.
+    // Cohorts pair cloth to the skin beneath it, even when neither
+    // belongs to the player. Only a cohort that travels with the player
+    // can stop his other parts. Until ownership is known keep the whole
+    // group together. Never infer separation from just the failing row.
     void group(const AnimationFeed& feed,const AnimationFrame& f) noexcept {
-        for(unsigned i=1;i<slots;++i) if(feed.cohort[i] && !parts_[i].blend && source(f,feed.scene,i).bytes) {
-            for(unsigned j=1;j<slots;++j) if(feed.cohort[j]==feed.cohort[i] || parts_[j].follow>0) parts_[j].blend=false;
+        std::bitset<slots> broken;
+        unsigned first=0;
+        for(unsigned i=1;i<slots;++i) {
+            const auto id=feed.cohort[i];
+            if(!id || parts_[i].blend || !source(f,feed.scene,i).bytes) continue;
+            if(!first) first=i;
+            if(id>=slots) {broken.set();break;}
+            broken[id]=true;
+        }
+        if(!first) return;
+        bool stops=!feed.sorted;
+        for(unsigned j=1;j<slots && !stops;++j) {
+            const auto id=feed.cohort[j];
+            stops=id && (id>=slots || (broken[id] && feed.member[j]));
+        }
+#ifdef GW2VR_MOTION_AUDIT
+        if(!stops) otherCoat_=first;
+        if(audit::legacyGroups.load(std::memory_order_relaxed)) stops=true;
+        if(stops) block(first);
+#endif
+        for(unsigned j=1;j<slots;++j) {
+            const auto id=feed.cohort[j];
+            if(id>=slots || broken[id] || (stops && travels(feed,j))) parts_[j].blend=false;
         }
     }
     void adopt(const AnimationFeed& feed,const std::shared_ptr<const AnimationFrame>& frame,double clock,bool smooth) {
+#ifdef GW2VR_MOTION_AUDIT
+        decision_=1;
+#endif
         const auto& f=*frame;
         const auto before=goal_;
         const float t=progress(clock);
@@ -713,6 +808,12 @@ private:
                 blend=upright && same && mine.count==theirs.count && (mine.count<3 || mine.distance2(theirs)<68.f*68.f ||
                         (rides && sameJoints(mine,theirs,constantsWay(view,f.camera,way))));
                 Why why=!read ? Place : !close ? Far : !upright ? Turned : Joints;
+#ifdef GW2VR_MOTION_AUDIT
+                if(!blend && why==Joints && rides) {
+                    if(!same || mine.count!=theirs.count) ++jointShape_;
+                    else ++jointFar_;
+                }
+#endif
                 const auto vat=nextVertices_.size();
                 if(blend && row.vertexBytes) {
                     const auto id=pieceOf_[i];
@@ -755,6 +856,9 @@ private:
         std::bitset<slots> refused;
         for(unsigned i=1;i<slots;++i) {
             refused[i]=member(i) && parts_[i].failed && !parts_[i].alone && !parts_[i].blend;
+#ifdef GW2VR_MOTION_AUDIT
+            if(refused[i])block(i);
+#endif
             whole&=!refused[i];
         }
         if(!whole) for(unsigned i=1;i<slots;++i) if(member(i)) parts_[i].blend=false;

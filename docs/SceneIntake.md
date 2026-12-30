@@ -108,3 +108,44 @@ changes in the content clock between consecutive displayed pairs with
 blending active. The estimate omits missed pairs, non-gliding poses and
 intervals over 66 ms. Report excluded counts and check for reversals and
 speed spikes. These clocks cannot prove visible joint movement.
+
+### What happens when interpolation stops
+
+Use `python tools/PoseBreakTiming.py <files>` on the motion host's
+`actors` recordings. A change of `adTick` identifies a distinct stereo
+pair. The game post number can change while the worker presents the same
+pair again. Using the post number as the denominator gives incorrect rates.
+`adJoined` counts interpolated player slots submitted to both eyes. A slot
+is a draw input. It is neither a whole character nor proof of visible pixels.
+
+For the four Wizard's Tower runs in delta26, seconds 10–26 included 2,305
+distinct pairs. On 808 the player was outside interpolation. We counted
+295 interruptions and 250 backwards changes in the animation clock.
+Of the interruptions, 163 were a missing previous sample for a 400-byte
+row in an update with a cloth group and a link to the previous scene.
+The body had advanced to the new pose, while the clock still represented
+an unfinished blend. This is a clock error, not evidence that the body
+literally animated backwards.
+
+The isolated regression uses a body and two weapons. One weapon turns
+too far to match, and the other misses that packet. The next interpolation
+must start at the confirmed time and position already shown. Retaining the
+missing weapon's old pose lets it rejoin the hand at the same phase. The
+second regression makes one coat jump outside the admissible distance.
+When the coat is on the player, the entire body must still move together.
+When it is on a separate character, that skin must remain attached to its
+coat without stopping the player's motion. The test inspects the output
+constants and cloth vertices.
+
+Delta27 held the clock correction constant and compared the old grouping
+rule (takes 1 and 4, timing-host marker `oldgroups`) with the scoped one
+(2 and 3). All four used the 80 Hz simulator, 1821 square per eye,
+Fixed Mode and a stationary character during a camera pan. No backwards
+content steps were recorded on 2,301 distinct pairs in seconds 10–26.
+The previous group rule stopped the player on all 89 unrelated cohort
+failures. The new rule let at least one submitted player part continue
+on 69 of 77 such pairs. Counts are across changing crowds, so the overall
+interpolation shares of 598/1,142 and 778/1,159 cannot be attributed to
+the grouping change alone. The 80 Hz presentation rate includes reusing
+older pairs. Actual pair rates across seconds 4–30 were 36.17, 37.48,
+35.44 and 35.13/s. This test does not demonstrate faster rendering.

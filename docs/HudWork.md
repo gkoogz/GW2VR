@@ -33,3 +33,13 @@ balanced hardware measurements. The two variants consume the same inputs
 and independent histories. In the first software run, all 39,932,672
 bytes of ink, metadata and history matched across 26 synthetic frames,
 including a scaled world and partial cells.
+
+The hardware sweep also matched 705,003,520 bytes. The blank check reduced
+the GPU pass from 1.48 to 0.94 ms on an empty HUD, 1.49 to 1.01 ms with
+names and 1.50 to 1.02 ms with glyphs and the minimap. A dense fade had
+little to gain. In delta25 the path ran 4,098 times without a fallback.
+Only 6 of 32 seconds matched the control workload for the blank check alone.
+In the repeat (delta26) the check matched 21 of 32 seconds, averaging
+33.87 fresh pairs/s against 34.46 for the reference. New scenes averaged
+29.28 against 29.20/s. These measurements justify the isolated saving
+but do not establish a gain in play. Keep it in the timing host.

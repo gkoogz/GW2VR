@@ -254,6 +254,29 @@ void pieces() {
     blend.step(feed,c,c->camera,same,2060,nullptr);
     expect(!blend.report().blended,"Body and coat were split");
     expect(blend.report().why[PoseBlend::Flown]==1 && blend.report().snapped==1,"The coat that flew off is not named");
+    // A nearby skin and its coat share the fast packet, but neither
+    // travels with the player. A missing cloth sample must keep that
+    // skin in step without making the player's hand and weapon snap.
+    const auto add=[&](AnimationFrame& f,float x) {
+        const auto cb=constants({at({x,0,0}),0,3,false},f.camera);
+        expect(f.place(3,cb.data(),UINT(cb.size())) && f.place(4,cb.data(),UINT(cb.size())),"Second body fixture");
+    };
+    add(*b,.2f);add(*c,.3f);
+    for(bool attached:{false,true}) {
+        feed.sorted=true;
+        for(unsigned i=1;i<=4;++i) {feed.member[i]=i>=3 || attached ? 2 : 0;feed.selected[i]=1;}
+        PoseBlend separate(AnimationFeed::Lane::Player);
+        separate.step(feed,b,b->camera,same,1060,nullptr);
+        separate.step(feed,c,c->camera,same,1110,nullptr);
+        expect(separate.report().blended==(attached?0u:2u),"An unrelated coat stopped the player or a player cohort split");
+        data=c->data;vb=c->vertices;
+        if(separate.blending()) separate.write(data.data(),vb.data(),1);
+        expect(vb==c->vertices && !std::memcmp(data.data()+c->rows[1].first,c->data.data()+c->rows[1].first,c->rows[1].bytes),
+               "A rejected coat separated from the skin under it");
+        expect((0!=std::memcmp(data.data()+c->rows[3].first,c->data.data()+c->rows[3].first,c->rows[3].bytes))==!attached,
+               "Wrong owner's constants updated after a cohort snap");
+    }
+    feed.sorted=false;feed.member.fill(0);feed.selected.fill(0);
     // A jump to another place is never drawn as a slide.
     auto d=make(.4f,4,1.15);d->player.position[0]=80;
     blend.step(feed,d,d->camera,same,2110,nullptr);
@@ -285,6 +308,31 @@ void group() {
         const auto* c=b.camera(slot);
         return shown(data.data()+f.rows[slot].first,false,c?*c:same,view).x-1/inches;
     };
+    // A bad weapon forces the body to the newest pose. A second one
+    // misses that packet. When it comes back the next blend must start at
+    // the time that was actually shown, including its feet and both hands.
+    {
+        AnimationFeed group;group.scene=1;group.reference=clip;group.sorted=true;
+        for(unsigned i=1;i<=3;++i) {group.member[i]=2;group.selected[i]=1;}
+        PoseBlend player(AnimationFeed::Lane::Player);
+        const auto first=make(0,1,1000,{{0,true},{0,true},{0,true}});
+        const auto next=make(.4f,2,1040,{{0,true},{0,true},{0,true}});
+        const auto snap=make(.6f,3,1060,{{0,true},{3.1f,true},{0,false}});
+        const auto resume=make(.8f,4,1080,{{0,true},{3.1f,true},{0,true}});
+        player.step(group,first,view,same,1010,nullptr);
+        player.step(group,next,view,same,1050,nullptr);
+        player.step(group,snap,view,same,1070,nullptr);
+        expect(player.report().stopped && player.content()==1060,"A confirmed hard stop was not exercised");
+        player.step(group,resume,view,same,1090,nullptr);
+        expect(player.report().blended==3,"A held weapon could not rejoin the body");
+        expect(std::abs(player.content()-1060)<.001,"The player clock rewound after a snap");
+        for(double dt:{0.,8.,20.,90.}) {
+            player.step(group,resume,view,same,1090+dt,nullptr);
+            const float x=.01f*float(player.content()-1000);
+            expect(std::abs(player.target().x-x)<.002 && std::abs(body(player,*resume,1)-x)<.002 &&
+                   std::abs(body(player,*resume,3)-x)<.002,"The hands and body resumed from different poses");
+        }
+    }
     // 14 m/s with 66 ms between poses is almost a metre. The sword turns
     // over between two poses and can't be blended.
     PoseBlend blend;

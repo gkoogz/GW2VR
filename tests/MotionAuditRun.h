@@ -149,6 +149,7 @@ inline bool begin() noexcept {
     pairTotals.head=marker("eager");
     freshPace=marker("ready") || pairTotals.head;
     actorProbe=marker("actors");
+    legacyGroups=marker("oldgroups");
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.arm(marker("matcache"),marker("matsplit"),marker("matverify"));
 #endif
