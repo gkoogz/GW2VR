@@ -3719,11 +3719,14 @@ R"hlsl(float4 lightEye(float4 p) {
 )hlsl"
 GW2VR_LIGHT_SECTION(eyeOrigin_)
 R"hlsl(
-#if defined(DENSE_LIGHT) && !defined(LIGHT_FIRST)
-    // This is the second draw only. In the holes-only route every
-    // positive depth already skipped resolveScene. A zero depth cannot
-    // request relight and an earlier discarded clear stays discarded.
+#if defined(LIGHT_HALF) || (defined(DENSE_LIGHT) && !defined(LIGHT_FIRST))
+    // The estimate grid and the dense completion pass both require a
+    // separated holes-only input. Positive depth bypasses resolveScene.
+    // Clear sky and reconstructed pixels cannot supply a light estimate.
     if(!(d>0 && d<=1)) {discard;return 0;}
+#ifdef LIGHT_HALF
+    if((flags&1024u)!=0 && winners.Load(int3(int2(p.xy),0))!=0) {discard;return 0;}
+#endif
     float2 uv=0;
     float z=0;
     const bool reconstructed=false;
@@ -3812,6 +3815,7 @@ R"hlsl(
 #endif
         float3 surfacePos=origin+(.08/d)*ray;
         z=-surfacePos.z;
+#ifndef LIGHT_HALF
         if((flags&8u)!=0) {
             // Use the actual surface in capture space, not a head-relative
             // vignette. Never touch a clear ray, an in-lens depth mismatch,
@@ -3829,6 +3833,7 @@ R"hlsl(
                 }
             }
         }
+#endif
         // The near plane is relative to the game, not to the eye. Behind
         // it there is no desktop UV. Keep the eye's own surface and use the
         // same world lighting, including its shadows, without a screen tap.
@@ -3836,12 +3841,16 @@ R"hlsl(
                      dot(surfacePos,surfacePos)<lightEnds()*lightEnds();
         if(behindCamera) uv=-1;
         else if(!(z>.01 && z<zFar)) {
+#ifdef LIGHT_HALF
+            discard;return 0;
+#else
             if((flags&8196u)==8196u && dot(surfacePos,surfacePos)>.0196*zFar*zFar) {
                 float4 unused;
                 float4 air=distantLight(surfacePos,unused);
                 if(air.a>0) return air;
             }
             return unmatched(int2(p.xy),local,d);
+#endif
         }
         else uv=.5+map*surfacePos.xy/z;
     }
@@ -3850,9 +3859,15 @@ R"hlsl(
     float margin=.5-max(abs(uv.x-.5),abs(uv.y-.5));
     // The dense pass may have replaced the material AND depth since
     // measurement. Such a pixel already owns the winning source colour.
+#ifdef LIGHT_HALF
+    // prepareHalves requires planes and carryLight. The only recovery
+    // exclusion was tested before any reconstruction work.
+    bool carry=true;
+#else
     bool recovered=(flags&1024u)!=0 && winners.Load(int3(int2(p.xy),0))!=0;
     bool carry=(flags&512u)!=0 && !reconstructed && !recovered && d>0;
     if(!inside(uv) && !carry) return unmatched(int2(p.xy),local,d);
+#endif
     float sourceZ=readZ(uv);
     bool matched=agrees(sourceZ,z);
 #ifdef LIGHT_HALF
@@ -3876,6 +3891,10 @@ R"hlsl(
             // A fitted diffuse gain is invalid for a reflection input.
             measuredSheet=matched && (displacedWater || abs(height)<.035) &&
                 abs(dot(sheet.normal,float3(worldUp.xy,-worldUp.z)))>.96;
+#ifdef LIGHT_HALF
+            // Neither case can enter the independent lighting estimate.
+            if(measuredSheet || displacedWater) {discard;return 0;}
+#else
             if(measuredSheet) carry=false;
             if(displacedWater && !inside(uv) && (flags&4u)!=0) {
                 float4 estimate=measuredWater(uv.x,z);
@@ -3903,6 +3922,7 @@ R"hlsl(
                     }
                 }
             }
+#endif
         }
     }
 )hlsl"
@@ -4056,6 +4076,9 @@ R"hlsl(            float supported;
     }
 )hlsl"
 R"hlsl(
+#ifdef LIGHT_HALF
+    return 0;
+#else
     // Apply the same footprint rule when a moving object exposes a
     // historical source colour. Otherwise the outline reappears for one
     // frame as a different texture mip inside the newly revealed region.
@@ -4220,6 +4243,7 @@ R"hlsl(
         }
     }
     return float4(displayColor(rgb),alpha);
+#endif
 }
 #ifdef LIGHT_HALF
 // Everything the game's picture does not show is estimated here once per scene
