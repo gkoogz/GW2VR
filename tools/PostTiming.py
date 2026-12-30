@@ -23,6 +23,7 @@ GROUPS = {
 }
 PARTS = [name for group in GROUPS.values() for name in group.split()]
 DETAILS = {
+    "Post": "PostFlush PostYield",
     "Seal": "SealNormals SealEmpty SealStreams SealKey SealComparison SealBlocks SealFence",
     "Animate": "PoseInspect PosePriority PoseLocate PosePack PosePublish",
 }
@@ -102,6 +103,13 @@ def analyze(rows, start=10, end=26, details=False):
             raise ValueError("Inconsistent pose pool counts")
         if result["psRequests"]:
             result["psReusePct"] = result["psHits"] * 100 / result["psRequests"]
+    if "vsFrames" in first:
+        for key in ("vsFrames", "vsRequests", "vsHits", "vsBytes"):
+            result[key] = int(delta(key))
+        if result["vsHits"] > result["vsRequests"]:
+            raise ValueError("Inconsistent constant pool counts")
+        if result["vsRequests"]:
+            result["vsReusePct"] = result["vsHits"] * 100 / result["vsRequests"]
     if "haTried" in first:
         # Preparation is nested in Hud. Worker CPU time can overlap the
         # game and lead is elapsed time to consumption, not waiting time.

@@ -2474,9 +2474,20 @@ void post() {
         const auto period=audit::copyTimeline.period();
         const auto run=audit::copyTimeline.active();
         if(inWorld && !c.mapPaused && run && period) {
+#ifdef GW2VR_TEST_POST_COST
+            PostCost::Scope flushCost(PostCost::PostFlush);
+#endif
             ctx->Flush();
+#ifdef GW2VR_TEST_POST_COST
+            flushCost.finish();
+#endif
             const auto wait=delay.wait(run,period,CardStamps::now());
-            if(wait)Sleep(wait);
+            if(wait) {
+#ifdef GW2VR_TEST_POST_COST
+                PostCost::Scope yieldCost(PostCost::PostYield);
+#endif
+                Sleep(wait);
+            }
             delay.last=CardStamps::now();
         } else delay={};
 #endif

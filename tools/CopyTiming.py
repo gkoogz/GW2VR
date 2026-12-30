@@ -24,7 +24,7 @@ def read(path):
         if not all(isfinite(v) and (name == "shift" or v >= 0) for name,v in row.items()):
             raise ValueError("Bad timestamp or count")
         if "finished" in row and not (row["issued"] <= row["handed"] <= row["finished"] <= row["seen"]
-               and row["limit"] in (0,53,81) and
+               and row["limit"] in (0,1,28,30,53,81) and
                (row["kind"] in (1,2,3) if row["eye"] == 2 else row["kind"] == 0)):
             raise ValueError("Invalid queue issue or experiment")
         if not (row["start"] < row["end"] and row["issued"] <= row["seen"] and

@@ -4,6 +4,7 @@
 #endif
 #include <array>
 #include <atomic>
+#include <cmath>
 #include <cstdio>
 #include <mutex>
 
@@ -36,10 +37,17 @@ inline thread_local Bindings copyBindings;
 // Controller belongs to the simulator only. Work out one bounded sleep
 // AFTER the game submitted its work. No debt across a late frame or a pause.
 struct PictureDelay {
+    // Keep an independent flush control. A one millisecond *code* always
+    // returns zero, even for two callbacks inside the same millisecond.
+    static constexpr unsigned flushOnly=1;
+    static constexpr bool supported(unsigned ms) noexcept {
+        return ms==flushOnly || ms==28 || ms==30 || ms==53 || ms==81;
+    }
     unsigned run{},period{};
     double last{};
     unsigned wait(unsigned id,unsigned ms,double now) noexcept {
-        if(!id || (ms!=53 && ms!=81) || id!=run || ms!=period || now<=last) {
+        if(!std::isfinite(now)) {*this={};return 0;}
+        if(!id || !supported(ms) || ms==flushOnly || id!=run || ms!=period || now<=last) {
             run=id;period=ms;last=now;
             return 0;
         }
@@ -77,7 +85,7 @@ public:
     void pace(bool ready) noexcept {period_.store(ready?limit_:0,std::memory_order_relaxed);}
     bool begin(const char* name,unsigned run,bool duplicate,unsigned delay=0) noexcept {
         const std::lock_guard guard(lock_);
-        if(delay && (duplicate || (delay!=53 && delay!=81)))return false;
+        if(delay && (duplicate || !PictureDelay::supported(delay)))return false;
         if(!run || file_ || !name || fopen_s(&file_,name,"wx") || !file_)return false;
         count_=dropped_=0;
         twice_=duplicate;

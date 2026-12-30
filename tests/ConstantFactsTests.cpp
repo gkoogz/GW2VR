@@ -24,6 +24,12 @@ using Microsoft::WRL::ComPtr;
 void expect(bool test,const char* reason) {if(!test)throw std::runtime_error(reason);}
 void fixture(bool duplicate) {
     audit::PictureDelay delay;
+    expect(!delay.wait(4,28,100.) && delay.wait(4,28,118.)==10 &&
+           !delay.wait(4,30,121.) && delay.wait(4,30,149.7)==1 &&
+           !delay.wait(4,30,155.) && !delay.wait(4,30,NAN) && !delay.wait(4,30,158.),
+           "short pacing leaked or delayed a slow frame");
+    expect(!delay.wait(4,1,180.) && !delay.wait(4,1,180.2) && !delay.wait(4,29,190.) &&
+           !delay.wait(4,29,193.),"flush-only control or unknown period throttled the game");
     expect(!delay.wait(1,53,1000.) && delay.wait(1,53,1020.)==33 &&
            !delay.wait(1,53,1054.),"bad frame spacing");
     expect(!delay.wait(2,53,1010.) && !delay.wait(2,81,1025.) &&

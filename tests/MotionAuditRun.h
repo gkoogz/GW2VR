@@ -3,6 +3,9 @@
 #error "Only in the storage-guarded motion host"
 #endif
 #include "MotionPose.h"
+#ifdef GW2VR_TEST_CONSTANT_STORAGE
+#include "ConstantStorageTrial.h"
+#endif
 #ifdef GW2VR_TEST_POSE_STORAGE
 #include "PoseStorageTrial.h"
 #endif
@@ -110,6 +113,9 @@ inline void close() noexcept {
 #ifdef GW2VR_TEST_POSE_STORAGE
     poseStorage.arm();
 #endif
+#ifdef GW2VR_TEST_CONSTANT_STORAGE
+    constantPool.arm();
+#endif
 #ifdef GW2VR_TEST_MATERIAL_TIMING
     materialTiming.arm(false);
 #endif
@@ -169,14 +175,16 @@ inline bool begin() noexcept {
 #ifdef GW2VR_TEST_COPY_TIME
     if(marker("copytime") || marker("doublecb")) {
         const bool twice=marker("doublecb");
-        const bool low=marker("pace81"),mid=marker("pace53");
-        if((low || mid) && ((low && mid) || twice || !marker("fixedpx") || marker("captureonly") ||
+        const bool low=marker("pace81"),mid=marker("pace53"),fast28=marker("pace28"),
+                   fast30=marker("pace30"),flush=marker("paceflush");
+        const auto rate=low?81u:mid?53u:fast28?28u:fast30?30u:flush?PictureDelay::flushOnly:0u;
+        if(rate && ((low+mid+fast28+fast30+flush!=1) || twice || !marker("fixedpx") || marker("captureonly") ||
            marker("halfpx") || marker("newonly") || marker("tail") || marker("tailready") ||
            GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES)) {close();return false;}
         if(marker("sight") || marker("sibling") || marker("depth") || marker("camera") ||
            !storage::reserve(12*1024*1024+CopyTimeline::budget) ||
            sprintf_s(path,GW2VR_AUDIT_DIR "copytime-%02u.tsv",take)<0 ||
-           !copyTimeline.begin(path,take,twice,low?81u:mid?53u:0u)) {close();return false;}
+           !copyTimeline.begin(path,take,twice,rate)) {close();return false;}
     }
 #endif
     legacyGroups=marker("oldgroups");
@@ -202,6 +210,9 @@ inline bool begin() noexcept {
 #endif
 #ifdef GW2VR_TEST_POSE_STORAGE
     poseStorage.arm(marker("writeonce"),marker("posepool"));
+#endif
+#ifdef GW2VR_TEST_CONSTANT_STORAGE
+    constantPool.arm(marker("rowpool"));
 #endif
 #ifdef GW2VR_TEST_MATERIAL_TIMING
     materialTiming.arm(marker("mattime"));
@@ -314,6 +325,9 @@ inline bool begin() noexcept {
 #endif
 #ifdef GW2VR_TEST_POSE_STORAGE
     poseStorage.header(stream);
+#endif
+#ifdef GW2VR_TEST_CONSTANT_STORAGE
+    constantPool.header(stream);
 #endif
 #ifdef GW2VR_TEST_MATERIAL_TIMING
     materialTiming.header(stream);
@@ -438,6 +452,9 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
 #endif
 #ifdef GW2VR_TEST_POSE_STORAGE
     poseStorage.record(stream);
+#endif
+#ifdef GW2VR_TEST_CONSTANT_STORAGE
+    constantPool.record(stream);
 #endif
 #ifdef GW2VR_TEST_MATERIAL_TIMING
     materialTiming.record(stream);

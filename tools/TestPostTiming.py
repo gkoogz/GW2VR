@@ -52,6 +52,20 @@ class PostTest(unittest.TestCase):
         self.assertAlmostEqual(value["newIssuedHz"], 8/.48)
         self.assertEqual(len(value), len({key.lower() for key in value}))
 
+    def test_control_flush_and_delay_are_subdivisions_of_game_post(self):
+        rows = observations()
+        for i, row in enumerate(rows):
+            row.update(pcPostFlushUs=50*i, pcPostFlushN=i, pcPostYieldUs=1000*i,
+                       pcPostYieldN=i//2, vsRequests=80*i, vsHits=60*i,
+                       vsFrames=i, vsBytes=16688*80*i)
+        sample = analyze(rows, 0, 1, True)
+        self.assertEqual((sample["PostMs"], sample["PostYieldN"], sample["vsReusePct"]),
+                         (1.05, 8, 75))
+        self.assertAlmostEqual(sample["scopedMs"], 5.05)
+        rows[-1]["vsHits"] += 500
+        with self.assertRaisesRegex(ValueError, "pool counts"):
+            analyze(rows, 0, 1)
+
     def test_no_sample_is_not_zero_cost(self):
         self.assertNotIn("sampleCommandMs", analyze(observations()[:6], 0, 1))
 

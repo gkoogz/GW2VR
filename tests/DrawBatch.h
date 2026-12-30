@@ -16,6 +16,9 @@
 #include <cstring>
 #include "Snapshot.h"
 #include "CapturedBatch.h"
+#ifdef GW2VR_TEST_CONSTANT_STORAGE
+#include "ConstantStorageTrial.h"
+#endif
 #include "SceneryAudit.h"
 #if defined(GW2VR_LAB)
 #include "AnimationCapture.h"
@@ -157,6 +160,10 @@ class DrawBatch {
     OverlayCapture overlays_;
     StagePool pool_;
     ConstantReadback vertexReadback_,pixelReadback_;
+#ifdef GW2VR_TEST_CONSTANT_STORAGE
+    std::shared_ptr<capture::ConstantStorage> constantBank_;
+    audit::ConstantPoolTrial::Sample bankUse_{};
+#endif
     NormalMatch normals_;
     GeometryPages pages_;
     GeometryPages::Indices indices_;
@@ -496,7 +503,21 @@ class DrawBatch {
 #endif
             auto& p=work_[stagedRows_];
             if(p.draw.cb.empty()) {
+#ifdef GW2VR_TEST_CONSTANT_STORAGE
+                // Keep partial rows private through retries. Do not change
+                // allocation policy for material, probe or animation data.
+                HRESULT hr;
+                if(p.vertex.page) {
+                    const uint8_t* src=nullptr;
+                    hr=vertices.get(p.vertex,src);
+                    if(hr==S_OK) {
+                        bankUse_.prepare(constantBank_.get(),p.draw.cb,p.vertex.bytes);
+                        p.draw.cb.assign(src,src+p.vertex.bytes);
+                    }
+                } else hr=readBuffer(ctx,p.b.Get(),p.draw.cb);
+#else
                 const auto hr=p.vertex.page ? vertices.read(p.vertex,p.draw.cb) : readBuffer(ctx,p.b.Get(),p.draw.cb);
+#endif
                 if(hr==DXGI_ERROR_WAS_STILL_DRAWING) {++inputEvidence_.vertexWait;return false;}
                 if(hr!=S_OK) continue;
             }
@@ -889,7 +910,14 @@ class DrawBatch {
             }
         }
 #endif
+#ifdef GW2VR_TEST_CONSTANT_STORAGE
+        audit::constantPool.observe(bankUse_);
+        std::shared_ptr<CapturedBatch> frame;
+        if(constantBank_)frame=std::make_shared<capture::ReturningBatch<CapturedBatch>>(constantBank_);
+        else frame=std::make_shared<CapturedBatch>();
+#else
         auto frame=std::make_shared<CapturedBatch>();
+#endif
         const auto readStarted=monotonicMs();
         frame->began=startMs_;
         // A deferred poll counts toward fence latency. Only the CPU time
@@ -1376,6 +1404,9 @@ public:
         work_.clear();
         normals_.reset();
         vertexReadback_.clear();pixelReadback_.clear();
+#ifdef GW2VR_TEST_CONSTANT_STORAGE
+        constantBank_.reset();
+#endif
         depth_.Reset();camera_.reset();fence_.Reset();
         pages_.reset();pool_.nextFrame();materials_.nextFrame();indices_={};
         primaryCalibration_={};primaryPrograms_=0;
@@ -1530,6 +1561,11 @@ public:
         vertexReadback_.reset();pixelReadback_.reset();
         eligible_=0;
         stagedRows_=0;inputMs_=imageMs_=0;
+#ifdef GW2VR_TEST_CONSTANT_STORAGE
+        bankUse_={};
+        if(!audit::constantPool.enabled.load())constantBank_.reset();
+        else if(!constantBank_)try {constantBank_=std::make_shared<capture::ConstantStorage>();}catch(...) {}
+#endif
         inputEvidence_={};
         pickup_=Pickup::None;
         fenceStatus_=S_OK;
