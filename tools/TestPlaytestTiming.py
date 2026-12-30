@@ -28,6 +28,26 @@ def parse(events, read=latest):
 
 
 class PlaytestTimingTest(unittest.TestCase):
+    def test_distinguish_scene_draw_and_head_refresh(self):
+        def data(second, views, fresh, scenes, age, light, heavy, missed):
+            return (f"World totals at {second*1000} ms. Views {views}, fresh {fresh}, scenes {scenes}, "
+                    f"age sum {age} ms, eased {light}/{heavy}, missed {missed}. Worker 1, eye 900x850, "
+                    "period 11.11, span 36.11, cost fraction 0.560, interval 50.10, latency 42.52, warp 1.01 ms.")
+        start = SETUP + [(1, xr(1, 0, 0, 0)), (1, data(1, 2, 1, 1, 900, 0, 0, 2))]
+        end = data(11, 902, 201, 181, 90900, 90, 180, 7)
+        trial = parse(start + [(11, xr(11)), (11, end)])
+        world = trial.rows[-1]
+        self.assertEqual(world[2:7], ((900, 850), "World", 10000, 18, 20))
+        self.assertEqual(world[7][:4], (100, 10, 20, 5))
+        self.assertIn("world/s 18.00 fresh/s 20.00", "\n".join(trial.describe()))
+        for broken in (end.replace("11000 ms", "12000 ms"), end.replace("Worker 1", "Worker 0"),
+                       end.replace("11.11", "8.33"), end.replace("scenes 181", "scenes 0"),
+                       end.replace("eased 90", "eased 890"), end.replace("Views 902", "Views 903"),
+                       end.replace("span 36.11", "span NaN"), end[:-8]):
+            self.assertEqual(len(parse(start + [(11, xr(11)), (11, broken)]).rows), 1)
+        self.assertEqual(len(parse(start + [(11, xr(11, pixels=1000)), (11, end)]).rows), 0)
+        self.assertFalse(parse(start + [(8, "VR capture stopped."), (11, xr(11)), (11, end)]).rows)
+
     def test_independent_clocks_and_redaction(self):
         s = parse(SETUP + [(1, xr(1, 0, 0, 0)), (3, scene(114)), (6, "chat with private detail"),
                            (11, MEM), (11, xr(11)), (13, scene(639))])

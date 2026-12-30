@@ -104,7 +104,7 @@ public:
         uint64_t serial{};  // commands seen by the pair that set these
         uint64_t visit{};
         double at{};
-        float gpuMs{},latencyMs{},intervalMs{};
+        float gpuMs{},latencyMs{},intervalMs{},charge{};
         unsigned pairs{},reuses{};
         GpuParts parts{};
         StereoGpuTime::Counts queries{};
@@ -716,6 +716,7 @@ private:
                         if(extended)first=potential;
                         std::lock_guard guard(lock_);
                         status_.pairs=drawn;status_.gpuMs=cost;status_.latencyMs=latency;status_.intervalMs=interval;
+                        status_.charge=pace.own();
                         status_.queries=gpu.counts();status_.priority=priority;
                         status_.reuses=eyes.lightReuses();status_.boom=eyes.boomContact();
                         status_.materials=eyes.arrivalMaterialsReady();

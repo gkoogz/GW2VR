@@ -16,6 +16,11 @@ from RecoveryReport import LOG, START, VIEW, records
 
 TOTALS = re.compile(r"XR totals at (\d+) ms\. Nonempty frames (\d+), "
                     r"projection pairs (\d+), both-eye pixels (\d+)\.")
+DELIVERY = re.compile(
+    r"World totals at (\d+) ms\. Views (\d+), fresh (\d+), scenes (\d+), age sum (\d+) ms, "
+    r"eased (\d+)/(\d+), missed (\d+)\. Worker ([01]), eye (\d+)x(\d+), "
+    r"period (\d+\.\d+), span (\d+\.\d+), cost fraction (\d+\.\d+), "
+    r"interval (\d+\.\d+), latency (\d+\.\d+), warp (\d+\.\d+) ms\.")
 SIZE = re.compile(r"OpenXR stereo active at (\d+) x (\d+) per eye\.")
 SCENE = re.compile(r"Geometry (\d+)\. Eligible (\d+), unfamiliar \d+, staged (\d+),")
 MEMORY = re.compile(r"VR resources \(MiB\)\..*? adapter local (\d+) / budget (\d+),")
@@ -39,12 +44,13 @@ class Launch:
     mode: str = ""
     size: tuple = ()
     previous: tuple = ()
+    delivered: tuple = ()
     geometry: tuple = ()
     memory: tuple = ()
     last: int = 0
 
     def cut(self):
-        self.previous = self.geometry = self.memory = ()
+        self.previous = self.geometry = self.memory = self.delivered = ()
 
     def observe(self, time, msg):
         at = round((time - self.start).total_seconds() * 1000)
@@ -81,6 +87,9 @@ class Launch:
             elif msg.startswith("XR totals "):
                 m = TOTALS.match(msg)
                 self.submit(at, tuple(map(int, m.groups())) if m else ())
+            elif msg.startswith("World totals ") and not self.mode.startswith("depth"):
+                m = DELIVERY.fullmatch(msg)
+                self.world_delivery(at, m)
             elif msg.startswith("Geometry ") and not self.mode.startswith("depth"):
                 if m := SCENE.match(msg):
                     self.capture(at, int(m[1]), int(m[2]), int(m[3]))
@@ -114,6 +123,37 @@ class Launch:
             self.rejected += 1
             self.geometry = ()
 
+    def world_delivery(self, at, match):
+        # The XR and scene rows share a monotonic stamp. Do not infer
+        # delivered views from a capture ID or cross a change of worker.
+        old = self.delivered
+        self.delivered = ()
+        if not match or not self.previous or int(match[1]) != self.previous[1]:
+            return
+        counters = tuple(map(int, match.groups()[:8]))
+        worker, w, h = map(int, match.groups()[8:11])
+        period, span, fraction, interval, latency, warp = map(float, match.groups()[11:])
+        if (worker != self.mode.endswith("-thread") or min(w, h) <= 0 or
+                not 1 < period < 100 or not 0 <= fraction <= 1):
+            return
+        self.delivered = (at, counters, period, self.previous[3])
+        if not old or abs(old[2] - period) > .05 * period:
+            return
+        ms, views, fresh, scenes, age, light, heavy, missed = (
+            b - a for a, b in zip(old[1], counters))
+        if (not 9000 <= ms <= 12000 or abs(at - old[0] - ms) > 500 or
+                not 0 < views <= self.previous[3] - old[3] or
+                not 0 <= fresh <= views or not 0 <= scenes <= views or
+                min(age, light, heavy, missed) < 0 or light + heavy > views or
+                not self.rows or self.rows[-1][3] != "XR" or
+                self.rows[-1][4] != ms or abs(self.rows[-1][0] - at) > 500):
+            self.rejected += 1
+            return
+        info = (age / views, 100 * light / views, 100 * heavy / views, missed,
+                period, span, fraction, interval, latency, warp)
+        self.rows.append((at, self.mode, (w, h), "World", ms,
+                          scenes * 1000 / ms, fresh * 1000 / ms, info))
+
     def capture(self, at, serial, eligible, staged):
         old = self.geometry
         self.geometry = (at, serial)
@@ -130,6 +170,9 @@ class Launch:
         kind = "simulator markers found" if self.simulated else "no simulator markers found"
         yield f"GW2VR {self.version} | {kind} | {len(self.rows)} intervals | {self.rejected} excluded"
         yield "XR counts submissions. Serial includes captures that may never have been shown."
+        if any(row[3] == "World" for row in self.rows):
+            yield ("World counts displayed changes. Age and pacing shares cover the interval. "
+                   "Eye size and GPU timings are end samples.")
         if self.size_mismatches:
             expected, seen = self.last_mismatch
             yield (f"Excluded {self.size_mismatches} size mismatches. Last both-eye pixels "
@@ -139,6 +182,12 @@ class Launch:
                 result = f"submitted/s {a:.2f} projected/s {b:.2f}"
                 if c:
                     result += f" adapter MiB {c[0]}/{c[1]}"
+            elif group == "World":
+                age, light, heavy, missed, period, span, fraction, interval, latency, warp = c
+                result = (f"world/s {a:.2f} fresh/s {b:.2f} mean age {age:.1f} ms "
+                          f"pressure 1/2 {light:.1f}%/{heavy:.1f}% missed {missed} period {period:.2f} ms "
+                          f"span {span:.2f} fraction {fraction:.3f} interval {interval:.2f} "
+                          f"latency {latency:.2f} warp {warp:.2f} ms")
             else:
                 result = f"serial/s {a:.2f} ending sample eligible {b} staged {c}"
             yield f"{at / 1000:9.2f}s {mode:13s} {w}x{h} {ms / 1000:.2f}s  {result}"

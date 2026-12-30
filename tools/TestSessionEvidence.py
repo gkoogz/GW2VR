@@ -114,6 +114,12 @@ class SessionEvidenceTest(unittest.TestCase):
         arm = ["surplus-02", "highsupply-02"]
         row = dict(srSurplus=1, srPhase=0, srHigh=1, srOpen=3, srOffered=1, srStarts=0)
         self.assertTrue(schedule([row], arm, 2)["highSupply"])
+        single = arm + ["singlelead-02"]
+        self.assertTrue(schedule([dict(row, srSingleLead=1)], single, 2)["singleLead"])
+        with self.assertRaises(ValueError):
+            schedule([row], single, 2)
+        with self.assertRaises(ValueError):
+            schedule([dict(row, srSingleLead=1)], arm, 2)
         for data, markers in (([row], arm[1:]), ([row], arm[:1]),
                               ([row, dict(row, srHigh=0)], arm),
                               ([{k: v for k, v in row.items() if k != "srHigh"}], arm)):

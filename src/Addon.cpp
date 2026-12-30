@@ -821,6 +821,7 @@ struct Addon {
             bool allowed=sceneOpportunity.observe(walking?CameraTrack::now():0.,walking,display.displayMs,display.head,wider,independent);
 #ifdef GW2VR_MOTION_AUDIT
             allowed=allowed && !audit::motion::spaced.load();
+            graphics->batch.singleLead(walking && audit::motion::singleLead);
             audit::motion::overlap=allowed;
             const bool recover=audit::motion::phaseCapture;
 #else
@@ -867,6 +868,19 @@ struct Addon {
             std::snprintf(line,sizeof line,"XR totals at %llu ms. Nonempty frames %llu, projection pairs %llu, both-eye pixels %llu. Camera blending %s.",
                 lastResources,display.presented,display.projectionPairs,display.projectionPixels,display.passthrough?(settings.keyboard?"on":"available"):"not offered");
             if(api->Log) api->Log(LOGL_INFO,title,line);
+            // Report the same distinct-scene count the player sees. Serial
+            // numbers can advance through captures that were never shown.
+            if(api->Log && display.projected && display.worldViews) {
+                const auto& h=display.head;
+                const auto& size=display.worldSize.eye[0];
+                std::snprintf(line,sizeof line,
+                    "World totals at %llu ms. Views %llu, fresh %llu, scenes %llu, age sum %llu ms, eased %llu/%llu, missed %u. "
+                    "Worker %u, eye %ux%u, period %.2f, span %.2f, cost fraction %.3f, interval %.2f, latency %.2f, warp %.2f ms.",
+                    lastResources,display.worldViews,display.freshViews,display.scenes,display.worldAgeMs,
+                    display.easedViews,display.fullEaseViews,h.missed,unsigned(h.active),size.width,size.height,
+                    h.active?h.periodMs:display.displayMs,h.gpuMs,h.charge,h.intervalMs,h.latencyMs,h.warpMs);
+                api->Log(LOGL_INFO,title,line);
+            }
         }
         // The headset thread watches this window's place in Windows.
         HWND gameWindow=nullptr;

@@ -55,6 +55,10 @@ struct Status {
     float displayMs=0;     // fastest display period of this session
     unsigned sceneAge=0;   // ms, of the world in the last pair
     uint64_t scenes=0;     // different worlds shown
+    // Cumulative counts of projected world views only. A fresh stereo draw
+    // can reuse a scene. A refresh of the head view can reuse both.
+    uint64_t worldViews{},freshViews{},worldAgeMs{};
+    uint64_t easedViews{},fullEaseViews{};
     bool asleep=false;     // the headset asks for no images
     SessionEnd end=SessionEnd::None;
     GpuParts gpuParts{};
@@ -64,6 +68,7 @@ struct Status {
     struct Head {
         bool active{},failed{};
         float shown{},world{},ageMs{},warpMs{},gpuMs{};
+        float intervalMs{},latencyMs{},charge{},periodMs{};
         unsigned missed{},ease{},serial{};
         EyeSizePair size{};
         std::shared_ptr<const std::string> reason; // why it stopped for this session

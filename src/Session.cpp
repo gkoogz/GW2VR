@@ -2141,6 +2141,8 @@ void Session::run(LUID adapter) {
                         headState.shown=float(1000*headShown/span);headState.world=float(1000*headPairs/span);
                         headState.ageMs=float(ageSum/headShown);
                         headState.gpuMs=r.worldState.gpuMs;headState.size=r.pair->size;
+                        headState.intervalMs=r.worldState.intervalMs;headState.latencyMs=r.worldState.latencyMs;
+                        headState.charge=r.worldState.charge;headState.periodMs=r.periodMs;
                         headState.missed=r.headPace.missed();headState.ease=r.headPace.ease();
                         ++headState.serial;
                         headWindow=submitted;ageSum=0;headShown=headPairs=0;
@@ -2268,6 +2270,17 @@ void Session::run(LUID adapter) {
                 if(work.gpu>0) state_.gpuMs=state_.gpuMs>0 ? state_.gpuMs+.2f*(work.gpu-state_.gpuMs) : work.gpu;
                 if(projected && geometrySelected) {
                     state_.sceneAge=unsigned(work.age);
+                    ++state_.worldViews;
+                    state_.worldAgeMs+=state_.sceneAge;
+#ifdef GW2VR_HEAD_THREAD
+                    if(displayed) {
+                        state_.freshViews+=r.freshPair;
+                        state_.easedViews+=r.headPace.ease()==1;
+                        state_.fullEaseViews+=r.headPace.ease()>=2;
+                        state_.head.missed=r.headPace.missed();
+                    } else
+#endif
+                        ++state_.freshViews;
                     if(const unsigned scene=lab::shown.load();scene && scene!=lastScene) {lastScene=scene;++state_.scenes;}
                 }
 #endif

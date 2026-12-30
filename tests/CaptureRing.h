@@ -43,6 +43,9 @@ class CaptureRing final : private DrawBatch {
     unsigned retrying_{}; // do not replace a camera retry before its outcome
     bool tight_{};
     bool adjacent_{};
+#ifdef GW2VR_MOTION_AUDIT
+    bool singleLead_{};
+#endif
     void forgetBudget() noexcept {tight_=false;checked_=0;adjacent_=false;}
     unsigned spacing() const noexcept {return adjacent_ || !switches::captureSpacing.on()?1u:2u;}
     static constexpr uint64_t headroom=1024ull<<20;
@@ -90,6 +93,11 @@ public:
     unsigned slots() const noexcept {return second_?2:1;}
     // Producer only. This permission never overrides a scene still in use.
     void allowAdjacent(bool allow) noexcept {adjacent_=allow;}
+#ifdef GW2VR_MOTION_AUDIT
+    // Keep both sets of resources. Hold only new work that would queue
+    // behind a scene the consumer has not imported yet.
+    void singleLead(bool hold) noexcept {singleLead_=hold;}
+#endif
     // Once per game frame, at PostRender.
     void frame() noexcept {
         prelight_.endFrame();
@@ -104,6 +112,9 @@ public:
     // them alone, as well as a view that is not yet on the headset.
     enum class Admission { Allow, Closed, Spacing, Unsealed, Retired, Busy, Retry };
     Admission admission() const noexcept {
+#ifdef GW2VR_MOTION_AUDIT
+        if(singleLead_)return Admission::Closed;
+#endif
         if(!lab::sceneSlots.load() || tight_ || consumedBatch.load()<4)return Admission::Closed;
         if(age_<spacing())return Admission::Spacing;
         if(!front_->sealedLive())return Admission::Unsealed;
