@@ -9,15 +9,22 @@
 namespace vr::audit {
 inline std::atomic<bool> actorProbe{};
 inline std::atomic<bool> legacyGroups{};
+struct ActorSource {
+    unsigned gap{},cause{},sibling{},prior{},relation{},first{},count{},priorFirst{},priorCount{},beyond{};
+    unsigned raw{},held{},live{},split{},mixed{},playerSplit{};
+};
 // Immutable with the world pair. A slot is a draw input, not a distinct
 // character. Submission in both eyes does not imply any visible pixels.
 // Freeze the two confirmed poses, camera and seat. Compare the interpolation
 // used for this pair to one display interval later, then that to two later.
 // NonClip and XYZ are overlapping subsets of Player + Other.
-struct ActorDelta {
+struct ActorDelta : ActorSource {
     uint64_t tick{};
     unsigned bound{},gliding{};
     double time{},pose{},sample{},offered{},shadow{},credit{};
+    double advance{},began{},issued{},completed{};
+    unsigned actual{},outside{},stream{};
+    unsigned completeBase{},useBase{};
     unsigned sliding{};
     unsigned action{},capture{},linked{},members{},glides{},rendered{},joined{},stopped{},alone{},halt{};
     unsigned blocker{},reason{},failures{},cohort{},present{},size{},streamed{},hasLink{},wasGliding{};
@@ -31,6 +38,10 @@ struct ActorDelta {
         std::fputs(" adAction adCapture adLinked adMembers adGlides adRendered adJoined adStopped adAlone adHalt"
                    " adBlocker adReason adFailures adCohort adPresent adBytes adStreamed adHasLink adInterrupted",f);
         std::fputs(" adGroupOther adOwner adOtherSeen adGroupSaved adJointShape adJointFar",f);
+        std::fputs(" adStreamGap adBaseCause adSiblingCause adBefore adRelation adBoneRow adBoneN adPriorRow adPriorN adBeyond"
+                   " adClothRaw adClothHeld adClothLive adClothSplit adClothMixed adPlayerSplit",f);
+        std::fputs(" adForward adBegan adIssued adCompleted adActual adOutside adStream",f);
+        std::fputs(" adCompleteBase adUseBase",f);
     }
     void record(FILE* f) const noexcept {
         std::fprintf(f," %llu %u %u %u %u %u %u %u %u %u %u",
@@ -42,6 +53,11 @@ struct ActorDelta {
                      action,capture,linked,members,glides,rendered,joined,stopped,alone,halt,
                      blocker,reason,failures,cohort,present,size,streamed,hasLink,wasGliding);
         std::fprintf(f," %u %u %u %u %u %u",groupOther,owner,otherSeen,groupSaved,shapeChanged,jointFar);
+        std::fprintf(f," %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u",
+                     gap,cause,sibling,prior,relation,first,count,priorFirst,priorCount,beyond,
+                     raw,held,live,split,mixed,playerSplit);
+        std::fprintf(f," %.3f %.3f %.3f %.3f %u %u %u",advance,began,issued,completed,actual,outside,stream);
+        std::fprintf(f," %u %u",completeBase,useBase);
     }
 };
 } // namespace vr::audit

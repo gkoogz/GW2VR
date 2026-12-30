@@ -289,7 +289,7 @@ class Eyes {
 #endif
     std::unique_ptr<NativeStereo> live_, spare_;
 #ifdef GW2VR_MOTION_AUDIT
-    PoseBlend::ActorSlots actorSlots_[2]{};
+    PoseBlend::ActorSlots actorSlots_[2]{},actorDrawn_[2]{},actorHeld_[2]{};
 #endif
 #ifdef GW2VR_TEST_SIBLING_AUDIT
     audit::motion::SiblingAudit sibling_;
@@ -828,7 +828,8 @@ public:
     StereoPacing::Work::Import takeImport() noexcept {return std::exchange(lastImport_,{});}
 #ifdef GW2VR_MOTION_AUDIT
     audit::ActorDelta actorDelta(double period) const noexcept {
-        return live_ ? live_->actorDelta(actorSlots_[0]&actorSlots_[1],period) : audit::ActorDelta{};
+        return live_ ? live_->actorDelta(actorSlots_[0]&actorSlots_[1],period,actorDrawn_[0]&actorDrawn_[1],
+                                         actorHeld_[0]&actorHeld_[1]) : audit::ActorDelta{};
     }
 #endif
     bool boomContact() const noexcept {return boomContact_;}
@@ -874,6 +875,8 @@ public:
                  unsigned cameraOrigin=0,bool preferSubmission=false,bool fullZoom=true) {
 #ifdef GW2VR_MOTION_AUDIT
         for(auto& slots:actorSlots_) slots.reset();
+        for(auto& slots:actorDrawn_) slots.reset();
+        for(auto& slots:actorHeld_) slots.reset();
 #endif
         presentation_.begin();
         panWindow_={};
@@ -1620,6 +1623,8 @@ public:
                        mode_ && hasLighting && lit_.usesTrueLight()?&directions:nullptr);
 #ifdef GW2VR_MOTION_AUDIT
         actorSlots_[index]=live_->submission().actorSlots;
+        actorDrawn_[index]=live_->submission().actorDrawn;
+        actorHeld_[index]=live_->submission().actorHeld;
         const audit::motion::Layers layers{index?0u:audit::motion::Layers::requested.exchange(0)};
         layers.save(ctx,live_->depthView(),"mesh");
 #endif

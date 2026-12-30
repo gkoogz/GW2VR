@@ -149,3 +149,56 @@ interpolation shares of 598/1,142 and 778/1,159 cannot be attributed to
 the grouping change alone. The 80 Hz presentation rate includes reusing
 older pairs. Actual pair rates across seconds 4–30 were 36.17, 37.48,
 35.44 and 35.13/s. This test does not demonstrate faster rendering.
+
+## When a new scene drops a coat
+
+The producer creates a Base from rows that the previous scene selected.
+The new scene will decide what to draw later. Between those steps the
+cohort check can see an unselected sibling, then discard even a linked,
+verified garment. The next animation update has no matching prior row.
+
+The `localbase` host trial builds a separate immutable Base after selection.
+It uses the resolved constants and vertex data of the same scene. Require a
+registered, consistent sample and a skin and streamed piece identified as
+one player cohort. Validate every selected member, its layout, topology,
+position, byte counts and any rows already in the packet. Recheck all size
+limits before reserving storage. Keep unrelated rows and the original
+remaps unchanged. The local packet replaces only a reference to that exact
+Base in the player lane after publication. A timestamp alone cannot select it.
+
+The first three delta29 passes used a common zoom in the Wizard’s Tower
+at 1821 square and 80 Hz, with changing crowds and simulated head turns.
+Seconds 10–26 gave these measurements from the initial implementation.
+
+| Pass | Distinct pairs | New local Base available / used as goal | Interrupted blends | RMS animation time step error |
+|---|---:|---:|---:|---:|
+| Original | 600 | 0 / 0 | 94 | 25.28 ms |
+| Local 1 | 588 | 218 / 67 | 46 | 17.05 ms |
+| Local 2 | 593 | 68 / 18 | 29 | 15.60 ms |
+
+The original had 60 first missing player streams caused by an unselected
+sibling in the same scene. Neither local pass had that case. Other joint
+checks still interrupted motion. The zoom changed before the control
+repeat, so a second balanced test is needed. These counters measure the
+animation clock, not visible motion or a verified change in frame rate.
+
+The next regression test made an unfinished glide change scene and
+receive an immediate Update. A group could stop at rebase but leave its
+clock and feet behind until after the Update. Align the player as soon
+as the group stops. Let independent neighbors continue on their own way.
+The test failed before the change and passed afterward.
+
+## Can a single worker fit extra character draws?
+
+`tools/PoseSupplyTiming.py` uses the first repeated display of each
+worker pair. Keep only confirmed forward changes to submitted player
+inputs in both eyes, outside the projection, without overtaking the
+following confirmed pose. Stop the available interval at the earlier
+of the repeat's submission and the next worker pair's start. This is
+generous because presentation needs time and the GPU can be occupied.
+
+Across all six passes, 1,922 out of 3,539 pairs had a candidate repeat
+in the analysis window. Median available time was zero. Just 262 had
+3.03 ms available, 175 had five and 58 had ten. Adding a serial actor
+render at every repeat would compete with incoming complete pairs.
+No extra actor render or image warp is enabled.

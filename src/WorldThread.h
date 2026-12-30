@@ -447,6 +447,9 @@ private:
                 if(hr==S_OK) {
 #ifdef GW2VR_MOTION_AUDIT
                     timing.complete(now);
+                    // Before ready(), while the worker still owns this
+                    // slot. A timeline run intentionally has no such mark.
+                    pairs[unsigned(flying)].actorDelta.completed=now;
 #endif
                     const float took=float(now-started);
                     latency=latency?latency*.8f+took*.2f:took;
@@ -574,6 +577,7 @@ private:
                         submitted=CameraTrack::now();
 #ifdef GW2VR_MOTION_AUDIT
                         audit::issuing[audit::PairIssue::Flushed]=submitted;
+                        pairs[unsigned(index)].actorDelta.issued=submitted;
                         if(live && !lab::failed)
                             audit::pairTotals.issue.finish(audit::issuing,eyes.pictureSequence()!=previous);
 #endif
@@ -760,6 +764,7 @@ private:
         const bool actors=live && audit::actorProbe.load(std::memory_order_relaxed);
         pair.actorDelta=actors ? eyes.actorDelta(q.periodMs) : audit::ActorDelta{};
         pair.actorDelta.tick=actors ? q.tick : 0;
+        if(actors) pair.actorDelta.began=now;
 #endif
         {
             std::lock_guard guard(lock_);

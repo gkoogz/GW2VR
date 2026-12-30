@@ -191,12 +191,13 @@ public:
 #endif
     }
 #ifdef GW2VR_MOTION_AUDIT
-    audit::ActorDelta actorDelta(const PoseBlend::ActorSlots& submitted,double period) const noexcept {
+    audit::ActorDelta actorDelta(const PoseBlend::ActorSlots& submitted,double period,const PoseBlend::ActorSlots& drawn,
+                                 const PoseBlend::ActorSlots& held) const noexcept {
         audit::ActorDelta out{};
         out.bound=unsigned(submitted.count());
-        if(!out.bound || !feed_ || !active() || !(glideClock_>0 && period>0 && std::isfinite(period))) return out;
+        if(!feed_ || !active() || !(glideClock_>0 && period>0 && std::isfinite(period))) return out;
         if(player_.enabled && !player_.pending && player_.blending())
-            player_.blend->arrival(out,glideClock_,*feed_,submitted);
+            player_.blend->arrival(out,glideClock_,*feed_,submitted,drawn,held,period);
         for(unsigned i=1;i<PoseBlend::slots;++i) if(submitted[i]) {
             const auto& s=side(i);
             if(s.enabled && s.mixed && !s.pending && s.blend && s.frame)
@@ -240,6 +241,9 @@ private:
         s.observed=old.observed;
         if(old.enabled && old.frame && old.frame->scene==feed_->scene && feed_->confirmed(*old.frame)) {
             s.carried=old.frame;
+#ifdef GW2VR_TEST_LOCAL_BASE
+            if(s.lane==Lane::Player) s.carried=feed_->local(s.carried);
+#endif
             s.incoming=old.kept;
         } else if(s.lane==Lane::Player && old.enabled && old.frame) {
             // The pose on display was rewritten for the old scene from one
@@ -427,6 +431,9 @@ private:
                 // A new scene can come up before any later pose. Let its
                 // own frame be the next step, not a leap ahead and back.
                 if(!candidate && !s.enabled && s.blending()) candidate=feed_->base;
+#ifdef GW2VR_TEST_LOCAL_BASE
+                if(his && candidate)candidate=feed_->local(candidate);
+#endif
                 if(!candidate || !relative(candidate,delta,true)) return;
             }
         }

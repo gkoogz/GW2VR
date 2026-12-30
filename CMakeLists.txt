@@ -551,6 +551,7 @@ if(BUILD_TESTING)
     # It also draws a pair with the eyes of the lab, for the names behind water.
     target_compile_definitions(MaterialTests PRIVATE GW2VR_LAB)
     add_executable(PoseBlendTests tests/PoseBlendTests.cpp)
+    target_compile_definitions(PoseBlendTests PRIVATE GW2VR_TEST_LOCAL_BASE)
     add_executable(PoseArrivalTests tests/PoseArrivalTests.cpp)
     add_test(NAME PoseArrival COMMAND PoseArrivalTests)
     target_link_libraries(PoseBlendTests PRIVATE video)
@@ -1140,7 +1141,7 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_LAYOUT_SHARE GW2VR_TEST_PAIR_TIMELINE)
     target_include_directories(GW2VRMotionHost PRIVATE ${lab_INCLUDE_DIRECTORIES} ${openxr_SOURCE_DIR}/include)
     target_compile_definitions(GW2VRMotionHost PRIVATE ${lab_COMPILE_DEFINITIONS} GW2VR_STANDALONE
-        GW2VR_PLAYER_RELEASE GW2VR_MOTION_AUDIT GW2VR_TEST_BLOCK_DELTA GW2VR_TEST_INDEX_PAGES
+        GW2VR_PLAYER_RELEASE GW2VR_MOTION_AUDIT GW2VR_TEST_LOCAL_BASE GW2VR_TEST_BLOCK_DELTA GW2VR_TEST_INDEX_PAGES
         GW2VR_TEST_WRITES GW2VR_TEST_SOURCE_VERSIONS GW2VR_TEST_PIXEL_DELTA GW2VR_TEST_BOUND_RUNS
         GW2VR_TEST_DRAW_BINDINGS GW2VR_TEST_SIBLING_AUDIT GW2VR_TEST_SHADE_POOL)
     gw2vr_capture_storage(GW2VRMotionHost frame-audit)

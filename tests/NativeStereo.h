@@ -106,7 +106,7 @@ public:
         unsigned leftOut{}; // kept scenery left out by a dynamic resolution level
         unsigned refreshed{},skinned{},skinUpdates{},poseOrdinal{},poseScene{};
 #ifdef GW2VR_MOTION_AUDIT
-        PoseBlend::ActorSlots actorSlots{};
+        PoseBlend::ActorSlots actorSlots{},actorDrawn{},actorHeld{};
 #endif
         uint64_t poseTime{};
         PlayerSubmission player;
@@ -1848,8 +1848,9 @@ public:
     PoseBlend::Report poseMotion() const noexcept {return animation_.motion();}
     const scenery::ShownEvidence& poseShown() const noexcept {return animation_.shown();}
 #ifdef GW2VR_MOTION_AUDIT
-    audit::ActorDelta actorDelta(const PoseBlend::ActorSlots& submitted,double period) const noexcept {
-        return animation_.actorDelta(submitted,period);
+    audit::ActorDelta actorDelta(const PoseBlend::ActorSlots& submitted,double period,const PoseBlend::ActorSlots& drawn,
+                                 const PoseBlend::ActorSlots& held) const noexcept {
+        return animation_.actorDelta(submitted,period,drawn,held);
     }
 #endif
     void animate(ID3D11DeviceContext* ctx,const good_render::Camera& base,const WalkAvatar& player,
@@ -3325,9 +3326,10 @@ public:
                 else if(particle) ctx->DrawIndexed(particle->count,0,0);
                 else ctx->DrawIndexed(call.count,call.firstIndex,0);
 #ifdef GW2VR_MOTION_AUDIT
-                if(updated && !updated.retained && !particle && !depthOnly && call.count && submitted &&
-                   call.animationSlot && call.animationSlot<PoseBlend::slots)
-                    submission_.actorSlots[call.animationSlot]=true;
+                if(!particle && !depthOnly && call.count && submitted && call.animationSlot && call.animationSlot<PoseBlend::slots) {
+                    submission_.actorDrawn[call.animationSlot]=true;
+                    if(updated) (updated.retained?submission_.actorHeld:submission_.actorSlots)[call.animationSlot]=true;
+                }
 #endif
                 const bool eligible=direct && !particle && call.authored;
 #ifdef GW2VR_FRAME_AUDIT

@@ -5,6 +5,9 @@
 #include "PoseJournal.h"
 #include "LiveSwitch.h"
 #include <atomic>
+#ifdef GW2VR_TEST_LOCAL_BASE
+#include <bitset>
+#endif
 #include <memory>
 #ifdef GW2VR_MOTION_AUDIT
 #include <chrono>
@@ -58,6 +61,11 @@ struct AnimationFrame {
     double clock{}; // the same instant on the fine clock, to pace motion only
 #ifdef GW2VR_MOTION_AUDIT
     double offeredMs{};
+    // First cause of missing rows in an incoming scene's own packet.
+    // Retain only classifications. No extra mesh or palette bytes.
+    enum BaseCause : uint8_t { Unseen, Unlinked, Unselected, NoConstants, NoInput,
+                               NotAccepted, ShortInput, Full, Supplied, GroupDropped };
+    std::array<uint8_t,maxSlots+1> baseCause{},baseSibling{};
 #endif
     Capture capture{Capture::Base};
     unsigned scene{},ordinal{},count{},repeated{},matched{};
@@ -170,6 +178,9 @@ struct AnimationFrame {
     }
 };
 struct AnimationFeed {
+#ifdef GW2VR_TEST_LOCAL_BASE
+    static inline std::atomic<bool> supplyLocal{};
+#endif
     // Once the capture worker knows which objects were stationary, omit
     // their constants as well. A fast frame may already be in flight.
     std::array<uint8_t,AnimationFrame::maxSlots+1> selected{};
@@ -191,6 +202,14 @@ struct AnimationFeed {
     std::shared_ptr<const AnimationFrame> completePlayer;
     // The complete scene's own pose, where nothing newer has arrived yet.
     std::shared_ptr<const AnimationFrame> base;
+#ifdef GW2VR_TEST_LOCAL_BASE
+    // Visible only to this scene after selection. The producer's immutable
+    // packet may already have travelled to two earlier scenes.
+    std::shared_ptr<const AnimationFrame> localBase;
+    std::shared_ptr<const AnimationFrame> local(const std::shared_ptr<const AnimationFrame>& packet) const noexcept {
+        return ready.load(std::memory_order_acquire) && localBase && packet==base ? localBase : packet;
+    }
+#endif
     std::atomic<unsigned> withheld{};
     // The producer builds a new list for every full scene. This is
     // scheduling information, never an independent source of geometry.
@@ -270,12 +289,18 @@ struct AnimationFeed {
         if(pieces.empty()) return;
         const bool filtered=ready.load(std::memory_order_acquire);
         std::array<bool,AnimationFrame::maxSlots+1> missing{};
+#ifdef GW2VR_MOTION_AUDIT
+        std::array<uint8_t,AnimationFrame::maxSlots+1> first{};
+#endif
         bool incomplete=false;
         for(unsigned slot=1;slot<cohort.size();++slot) {
             if(!cohort[slot] || (filtered && !selected[slot])) continue;
             const auto id=previous ? unsigned(f.fromPrevious[slot]) : slot;
             if(!id || id>AnimationFrame::maxSlots || !f.rows[id].bytes ||
                (streamed[slot] && !f.rows[id].vertexBytes)) {
+#ifdef GW2VR_MOTION_AUDIT
+                if(!previous && !missing[cohort[slot]]) first[cohort[slot]]=f.baseCause[slot];
+#endif
                 missing[cohort[slot]]=true;
                 incomplete=true;
             }
@@ -284,6 +309,12 @@ struct AnimationFeed {
         for(unsigned slot=1;slot<cohort.size();++slot) if(missing[cohort[slot]]) {
             if(previous) f.fromPrevious[slot]=0;
             else if(f.rows[slot].bytes) {
+#ifdef GW2VR_MOTION_AUDIT
+                if(f.capture==AnimationFrame::Capture::Base) {
+                    f.baseCause[slot]=AnimationFrame::GroupDropped;
+                    f.baseSibling[slot]=first[cohort[slot]];
+                }
+#endif
                 f.rows[slot]={};--f.count;
             }
         }
@@ -700,24 +731,128 @@ struct AnimationFeed {
             return d.animationSlot && d.animationSlot<=AnimationFrame::maxSlots &&
                    front->selected[toPrevious[d.animationSlot]] && !d.cb.empty();
         };
-        for(const auto& d:draws) if(wanted(d)) bytes+=AnimationFrame::rounded(UINT(d.cb.size()));
+        for(const auto& d:draws) {
+            if(wanted(d)) bytes+=AnimationFrame::rounded(UINT(d.cb.size()));
+#ifdef GW2VR_MOTION_AUDIT
+            const auto k=d.animationSlot;
+            if(k && k<=AnimationFrame::maxSlots) {
+                const auto old=toPrevious[k];
+                f->baseCause[k]=!old ? AnimationFrame::Unlinked : !front->selected[old] ? AnimationFrame::Unselected :
+                    d.cb.empty() ? AnimationFrame::NoConstants : AnimationFrame::Full;
+            }
+#endif
+        }
         f->data.reserve(std::min<size_t>(bytes,AnimationFrame::maxBytes));
         f->vertices.reserve(vertexBudget);
         for(unsigned pass=0;pass<2;++pass) for(const auto& d:draws) if(wanted(d)) {
             const auto slot=d.animationSlot;
             if((priority[slot] || front->priority[toPrevious[slot]])!=(pass==0)) continue;
             const auto* in=streamed[slot] && inputs ? inputs->find(slot) : nullptr;
+#ifdef GW2VR_MOTION_AUDIT
+            if(streamed[slot]) f->baseCause[slot]=!in ? AnimationFrame::NoInput :
+                !d.animatedVertices ? AnimationFrame::NotAccepted : in->available<d.animatedVertices ?
+                AnimationFrame::ShortInput : AnimationFrame::Full;
+#endif
             if(streamed[slot] && (!in || !d.animatedVertices || in->available<d.animatedVertices)) continue;
             f->place(slot,d.cb.data(),UINT(d.cb.size()),in?in->vertices:nullptr,d.animatedVertices);
+#ifdef GW2VR_MOTION_AUDIT
+            if(f->rows[slot].bytes)f->baseCause[slot]=AnimationFrame::Supplied;
+#endif
         }
         publish(std::move(f),view);
     }
+#ifdef GW2VR_TEST_LOCAL_BASE
+    // At refreshPrior the old roster is known, the new one is not. A
+    // missing sibling can invalidate even a verified stream. At select we
+    // know the actual set. Rebuild only from that very capture, never from
+    // an update, never alter links, and never forward the result.
+    void completeLocal(const std::vector<Snapshot>& draws) {
+        using Frame=AnimationFrame;
+        if(!sorted || pieces.empty() || !base || localBase || base->capture!=Frame::Capture::Base ||
+           base->scene!=scene || base->instant!=scene || base->ordinal!=1 || !origin || base->time!=origin ||
+           !base->registered || base->conflict || !base->player.valid || !reference.valid())return;
+        std::array<uint8_t,Frame::maxSlots+1> seen{};
+        bool need=false;
+        for(unsigned i=1;i<cohort.size();++i) if(selected[i] && cohort[i] && member[i]) {
+            const auto id=cohort[i];
+            if(id>=seen.size())return;
+            seen[id]|=streamed[i]?1:2;
+            if(!base->rows[i].bytes) {seen[id]|=4;need=true;}
+        }
+        if(!need)return;
+        // Reject incomplete or over-budget cohorts before allocating a
+        // second packet. Only the selected draws can supply new rows.
+        std::array<const Snapshot*,Frame::maxRows> extra;
+        size_t count=0,constants=base->data.size(),vertices=base->vertices.size();
+        const auto wanted=[&](unsigned i) {
+            return i && i<cohort.size() && selected[i] && member[i] && cohort[i] && seen[cohort[i]]==7;
+        };
+        std::bitset<Frame::maxSlots+1> visited;
+        for(const auto& d:draws) {
+            const auto slot=d.animationSlot;
+            if(!wanted(slot))continue;
+            if(visited[slot] || !eligible(d,0) || d.cb.empty() || d.cb.size()%16 || d.cb.size()>65536 ||
+               (streamed[slot]!=0)!=d.transientGeometry || (!streamed[slot] && !scenery::skinned(d)))return;
+            visited[slot]=true;
+            const auto n=UINT(d.cb.size());
+            UINT vb=0;
+            if(streamed[slot]) {
+                const auto* part=piece(slot);
+                if(!part || d.stride!=part->stride || PlayerGeometry::position(d)!=part->offset ||
+                   !part->vertexBytes || part->vertexBytes!=d.vb.size() || part->vertexBytes!=d.animatedVertices)return;
+                const auto& indices=d.triangles();
+                if(indices.empty() || indices.size()>PlayerGeometry::maxIndices)return;
+                const size_t size=part->indices.size()/indices.size();
+                if((size!=2 && size!=4) || size*indices.size()!=part->indices.size())return;
+                for(size_t j=0;j<indices.size();++j) {
+                    uint32_t index=0;
+                    std::memcpy(&index,part->indices.data()+size*j,size);
+                    if(index!=indices[j])return;
+                }
+                vb=part->vertexBytes;
+                scenery::Point center{};
+                if(!part->locate(d.cb.data(),n,d.vb.data(),vb,reference,base->camera,base->player,center) ||
+                   !scenery::nearPoint(center,part->center,1.f))return;
+            }
+            const auto& old=base->rows[slot];
+            if(old.bytes) {
+                if(!old.valid(base->data.size(),n) || old.vertexBytes!=vb || !old.verticesFit(base->vertices.size()) ||
+                   std::memcmp(base->data.data()+old.first,d.cb.data(),n) ||
+                   (vb && std::memcmp(base->vertices.data()+old.vertexOffset,d.vb.data(),vb)))return;
+                continue;
+            }
+            constants+=Frame::rounded(n);
+            vertices+=vb;
+            if(base->count+count>=Frame::maxRows || constants>Frame::maxBytes ||
+               vertices>PlayerGeometry::maxBytes || vb>PlayerGeometry::maxPiece || vb%4)return;
+            extra[count++]=&d;
+        }
+        if(!count)return;
+        for(unsigned i=1;i<cohort.size();++i)if(wanted(i) && !visited[i])return;
+        // Neighboring cohorts can share this lane. Keep their packet,
+        // instant and links unchanged. Reserve once before assignment.
+        auto fixed=std::make_shared<Frame>();
+        fixed->data.reserve(constants);
+        fixed->vertices.reserve(vertices);
+        *fixed=*base;
+        for(size_t i=0;i<count;++i) {
+            const auto& d=*extra[i];
+            const auto vb=streamed[d.animationSlot] ? d.animatedVertices : 0u;
+            if(!fixed->place(d.animationSlot,d.cb.data(),UINT(d.cb.size()),vb?d.vb.data():nullptr,vb))return;
+        }
+        localBase=std::move(fixed);
+    }
+#endif
     void select(const std::vector<Snapshot>& draws,const SurfaceMesh& mesh,
                 const scenery::MotionPermits& stable) noexcept {
         for(const auto& part:mesh.parts) if(part.draw<draws.size()) {
             const auto& d=draws[part.draw];
             if(eligible(d,stable.tag(part.draw))) selected[d.animationSlot]=1;
         }
+#ifdef GW2VR_TEST_LOCAL_BASE
+        if(supplyLocal.load(std::memory_order_relaxed)) try {completeLocal(draws);}
+        catch(const std::bad_alloc&) {} // The producer's packet is intact.
+#endif
         ready.store(true,std::memory_order_release);
         arrived();
     }

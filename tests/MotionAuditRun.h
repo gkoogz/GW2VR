@@ -55,6 +55,9 @@
 #include "RecipeAudit.h"
 #include "PairRoom.h"
 #include "ActorDelta.h"
+#ifdef GW2VR_TEST_LOCAL_BASE
+#include "AnimationFrame.h"
+#endif
 #include "BoundRuns.h"
 #ifdef GW2VR_TEST_DRAW_BINDINGS
 #include "DrawBindings.h"
@@ -81,12 +84,12 @@ inline bool timedOut() noexcept {
     return seconds>=duration || (cameraTest && cameraObservation.failed());
 }
 inline void close() noexcept {
-    pageTraffic.arm(false);
-#ifdef GW2VR_TEST_MAT_CACHE
-    matCache.arm(false);
 #ifdef GW2VR_TEST_COPY_TIME
     copyTimeline.close();
 #endif
+    pageTraffic.arm(false);
+#ifdef GW2VR_TEST_MAT_CACHE
+    matCache.arm(false);
 #endif
 #ifdef GW2VR_TEST_PAIR_TIMELINE
     pairLead.arm(false);
@@ -155,9 +158,6 @@ inline bool begin() noexcept {
     pairTotals.head=marker("eager");
     freshPace=marker("ready") || pairTotals.head;
     actorProbe=marker("actors");
-    legacyGroups=marker("oldgroups");
-#ifdef GW2VR_TEST_MAT_CACHE
-    matCache.arm(marker("matcache"),marker("matsplit"),marker("matverify"));
 #ifdef GW2VR_TEST_COPY_TIME
     if(marker("copytime") || marker("doublecb")) {
         const bool twice=marker("doublecb");
@@ -167,6 +167,12 @@ inline bool begin() noexcept {
            !copyTimeline.begin(path,take,twice)) {close();return false;}
     }
 #endif
+    legacyGroups=marker("oldgroups");
+#ifdef GW2VR_TEST_LOCAL_BASE
+    AnimationFeed::supplyLocal=marker("localbase");
+#endif
+#ifdef GW2VR_TEST_MAT_CACHE
+    matCache.arm(marker("matcache"),marker("matsplit"),marker("matverify"));
 #endif
 #ifdef GW2VR_TEST_PAIR_TIMELINE
     pairLead.arm(marker("tailready") ? 3u : marker("tail") ? 2u : marker("timeline") ? 1u : 0u,

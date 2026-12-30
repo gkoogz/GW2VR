@@ -70,6 +70,7 @@ private:
     // their first cause before group() unsets the remaining blend bits.
     unsigned decision_{},blocker_{},interrupted_{};
     unsigned otherCoat_{},jointShape_{},jointFar_{};
+    audit::ActorSource sourceReport_{};
     void block(unsigned i) noexcept {
         if(blocker_ || lane_==AnimationFeed::Lane::Others || !audit::actorProbe.load(std::memory_order_relaxed))return;
         blocker_=i;
@@ -266,8 +267,15 @@ public:
     bool refused() const noexcept {return refused_;}
 #ifdef GW2VR_MOTION_AUDIT
     using ActorSlots=std::bitset<slots>;
-    void arrival(audit::ActorDelta& out,double now,const AnimationFeed& feed,const ActorSlots& submitted) const noexcept {
+    void arrival(audit::ActorDelta& out,double now,const AnimationFeed& feed,const ActorSlots& submitted,
+                 const ActorSlots& drawn,const ActorSlots& held,double period) const noexcept {
         if(!goal_)return;
+        static_cast<audit::ActorSource&>(out)=sourceReport_;
+#ifdef GW2VR_TEST_LOCAL_BASE
+        out.completeBase=feed.localBase!=nullptr;
+        out.useBase=feed.localBase==goal_;
+#endif
+        std::array<uint8_t,slots> presence{};
         out.time=now;
         out.pose=content();
         out.sample=goalClock_;
@@ -298,6 +306,12 @@ public:
                 out.streamed=row.vertexBytes!=0;
                 out.hasLink=feed.toPrevious[i]!=0;
             }
+            if(const auto id=feed.cohort[i];id && id<slots && drawn[i]) {
+                if(submitted[i]) {++out.live;presence[id]|=p.blend && between()?4:8;}
+                else if(held[i]) {++out.held;presence[id]|=2;}
+                else {++out.raw;presence[id]|=1;}
+                if(feed.member[i])presence[id]|=16;
+            }
             if(p.follow<=0)continue;
             ++out.members;
             out.linked+=feed.toPrevious[i]!=0;
@@ -309,6 +323,11 @@ public:
             }
         }
         out.groupSaved=out.groupOther && out.joined>0;
+        out.advance=out.sliding ? fromClock_+(goalClock_-fromClock_)*progress(now+period) : out.pose;
+        for(const auto mask:presence) if(mask) {
+            out.mixed+=(mask&12)==12;
+            if(((mask&3) && (mask&12)) || (mask&3)==3) {++out.split;out.playerSplit+=(mask&16)!=0;}
+        }
     }
 #endif
     // The moment the shown body belongs to, on the clock of the draws.
@@ -345,11 +364,19 @@ public:
         for(unsigned i=1;i<slots;++i)
             if(const unsigned was=feed.toPrevious[i];was && was<slots && feed.owns(lane_,i)) parts_[i]=old[was];
         scene_=feed.scene;
+#ifdef GW2VR_TEST_LOCAL_BASE
+        if(lane_==AnimationFeed::Lane::Player) goal_=feed.local(goal_);
+#endif
         // A piece without a link shows the pose itself. So must the rest.
 #ifdef GW2VR_MOTION_AUDIT
         decision_=3;blocker_=interrupted_=otherCoat_=jointShape_=jointFar_=0;
 #endif
-        if(goal_->scene==scene_) group(feed,*goal_);
+        if(goal_->scene==scene_) {
+            group(feed,*goal_);
+            // The first step on this scene can immediately adopt a
+            // newer packet. Give it the real starting pose now.
+            alignStoppedBody(feed);
+        }
         rebased_=true;
     }
     bool rebased_{};
@@ -369,24 +396,12 @@ public:
         const bool fresh=goal_!=frame;
 #ifdef GW2VR_MOTION_AUDIT
         if(fresh || !rebased_) {decision_=fresh?2u:0u;blocker_=interrupted_=otherCoat_=jointShape_=jointFar_=0;}
+        sourceReport_={};
 #endif
         if(!smooth) settle();
         wide_=switches::longGlide.on();
         if(fresh && !renumber(feed,frame)) adopt(feed,frame,clock,smooth);
-        // A hard stop already put every part on the new pose. Its clock
-        // and feet must land there too, including a stop during rebase or
-        // renumber. Keep held rows so the next complete pose can rejoin
-        // a missing weapon at the body's actual time. Never advance an
-        // independently gliding bystander in a shared lane.
-        if(lane_==AnimationFeed::Lane::Player && (fresh || rebased_) && span_>0 &&
-           std::none_of(parts_.begin(),parts_.end(),[](const Part& p){return p.blend;})) {
-            fromClock_=goalClock_;
-            fromPlayer_=player_;
-            span_=0;
-#ifdef GW2VR_MOTION_AUDIT
-            arrival_.snap(goalClock_);
-#endif
-        }
+        if(fresh) alignStoppedBody(feed);
 #ifdef GW2VR_MOTION_AUDIT
         if(!smooth)arrival_.snap(goalClock_);
         arrival_.pair(clock);
@@ -489,6 +504,11 @@ public:
                                  frame.vertices.data()+row.vertexOffset+v,12,true);
         }
         const unsigned changed=constants(clip,clip+64,nonClip|xyz);
+        if(lane_==AnimationFeed::Lane::Player && p.follow>0 && (changed&1u)) {
+            ++out.actual;
+            out.outside+=((nonClip|xyz)&1u)!=0;
+            out.stream+=xyz&1u;
+        }
         for(unsigned k=0;k<2;++k) if(changed&(1u<<k)) {
             auto& step=out.step[k];
             if(lane_==AnimationFeed::Lane::Player) ++step.player;
@@ -531,6 +551,33 @@ public:
 private:
     int8_t follows(const AnimationFeed& feed,unsigned slot) const noexcept {
         return feed.member[slot] && feed.owns(lane_,slot) ? 4 : 0;
+    }
+    void alignStoppedBody(const AnimationFeed& feed) noexcept {
+        // A hard stop already put every part on the new pose. Its clock
+        // and feet must land there too, including a stop during rebase or
+        // renumber. Keep held rows so the next complete pose can rejoin
+        // a missing weapon at the body's actual time. Never advance an
+        // independently gliding bystander in a shared lane.
+        if(lane_==AnimationFeed::Lane::Player && span_>0) {
+            bool any=false,body=false,moving=false;
+            for(unsigned i=1;i<slots;++i) {
+                any|=parts_[i].blend;
+                if(travels(feed,i) && source(*goal_,feed.scene,i).bytes) {
+                    body=true;
+                    moving|=parts_[i].blend;
+                }
+            }
+            if(!any || (body && !moving)) {
+                fromClock_=goalClock_;
+                fromPlayer_=player_;
+                // Other actors can share this packet. Preserve their
+                // interpolation interval when only the player stopped.
+                if(!any) span_=0;
+#ifdef GW2VR_MOTION_AUDIT
+                arrival_.snap(goalClock_);
+#endif
+            }
+        }
     }
     void settle() noexcept {
         if(from_.empty()) return;
@@ -813,6 +860,12 @@ private:
                     if(!same || mine.count!=theirs.count) ++jointShape_;
                     else ++jointFar_;
                 }
+                if(!blend && why==Joints && !sourceReport_.beyond && (rides || row.vertexBytes)) {
+                    auto& a=sourceReport_;
+                    a.beyond=row.vertexBytes?2:1;
+                    a.first=theirs.first;a.count=theirs.count;
+                    a.priorFirst=last.first;a.priorCount=last.count;
+                }
 #endif
                 const auto vat=nextVertices_.size();
                 if(blend && row.vertexBytes) {
@@ -836,7 +889,23 @@ private:
                     p.vertexFirst=UINT(vat);p.vertexBytes=row.vertexBytes;
                     if(kept) level(p,out,now,shownClock,content,feet);
                 } else {next_.resize(first);++report_.snapped;++report_.why[why];p.lately=uint8_t(why);}
-            } else {p.lately=uint8_t(was.bytes ? Size : Fresh);++report_.why[p.lately];}
+            } else {
+                p.lately=uint8_t(was.bytes ? Size : Fresh);++report_.why[p.lately];
+#ifdef GW2VR_MOTION_AUDIT
+                if(!was.bytes && row.vertexBytes && !sourceReport_.gap) {
+                    auto& a=sourceReport_;
+                    a.gap=rides?2:1;
+                    a.prior=1+unsigned(before->capture);
+                    const auto slot=before->scene==feed.scene ? i : before->scene==feed.scene+1 ?
+                        unsigned(before->fromPrevious[i]) : before->scene+1==feed.scene ? unsigned(feed.toPrevious[i]) : 0u;
+                    a.relation=before->scene==feed.scene?1:before->scene>feed.scene?2:3;
+                    if(slot && slot<slots) {
+                        a.cause=before->baseCause[slot];
+                        a.sibling=before->baseSibling[slot];
+                    } else a.cause=10;
+                }
+#endif
+            }
             p.blend=blend;
             if(compared) {
                 p.failed=uint8_t(blend ? p.failed-(p.failed>0) : std::min(3,p.failed+1));

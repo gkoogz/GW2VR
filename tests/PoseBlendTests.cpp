@@ -311,7 +311,7 @@ void group() {
     // A bad weapon forces the body to the newest pose. A second one
     // misses that packet. When it comes back the next blend must start at
     // the time that was actually shown, including its feet and both hands.
-    {
+    for(bool neighbor:{false,true}) {
         AnimationFeed group;group.scene=1;group.reference=clip;group.sorted=true;
         for(unsigned i=1;i<=3;++i) {group.member[i]=2;group.selected[i]=1;}
         PoseBlend player(AnimationFeed::Lane::Player);
@@ -319,12 +319,22 @@ void group() {
         const auto next=make(.4f,2,1040,{{0,true},{0,true},{0,true}});
         const auto snap=make(.6f,3,1060,{{0,true},{3.1f,true},{0,false}});
         const auto resume=make(.8f,4,1080,{{0,true},{3.1f,true},{0,true}});
+        if(neighbor) {
+            group.cohort[4]=group.cohort[5]=4;
+            group.selected[4]=group.selected[5]=1;
+            for(auto f:{first,next,snap,resume}) for(unsigned i:{4u,5u}) {
+                const auto cb=constants({at({2.f+.002f*float(f->clock-1000),0,0}),0,i,false},view);
+                expect(f->place(i,cb.data(),UINT(cb.size())),"Independent neighbor fixture");
+            }
+        }
         player.step(group,first,view,same,1010,nullptr);
         player.step(group,next,view,same,1050,nullptr);
         player.step(group,snap,view,same,1070,nullptr);
         expect(player.report().stopped && player.content()==1060,"A confirmed hard stop was not exercised");
+        if(neighbor) expect(player.between() && body(player,*snap,4)<2.119f,
+                            "Snapping a player snapped an unrelated character");
         player.step(group,resume,view,same,1090,nullptr);
-        expect(player.report().blended==3,"A held weapon could not rejoin the body");
+        expect(player.report().blended==(neighbor?5u:3u),"A held weapon could not rejoin the body");
         expect(std::abs(player.content()-1060)<.001,"The player clock rewound after a snap");
         for(double dt:{0.,8.,20.,90.}) {
             player.step(group,resume,view,same,1090+dt,nullptr);
@@ -969,10 +979,119 @@ void crossing() {
                     linked?"":", coat without a link",body/inches,coat/inches,skirt/inches);
         expect(std::abs(body-want)<.05f && std::abs(coat-body)<.05f && std::abs(skirt-body)<.05f && other==.5f,
                "Cloth left the body when a scene came up");
+#ifdef GW2VR_TEST_LOCAL_BASE
+        // The next pose is ready on the very pair that changes slot
+        // numbering. There is no intervening step on the new base.
+        if(!linked) {
+            auto later=make(2,now,1080);
+            later->ordinal=3;later->capture=AnimationFrame::Capture::Update;
+            for(unsigned slot:{6u,7u}) {
+                for(auto& feed:feeds) {
+                    feed.cohort[slot]=6;
+                    feed.selected[slot]=1;
+                }
+                feeds[1].link(slot,slot);
+                b->fromPrevious[slot]=uint16_t(slot);
+                for(auto f:{a,b,later}) {
+                    const float atX=2.f+.002f*float(f->clock-1000);
+                    const auto cb=constants({at({atX,0,0}),0,slot,false},view);
+                    expect(f->place(slot,cb.data(),UINT(cb.size())),"Bystander at scene boundary");
+                }
+            }
+            auto early=std::make_shared<AnimationFrame>(*b);
+            feeds[1].base=early;
+            feeds[1].localBase=b;
+            feeds[1].ready=true;
+            PoseBlend direct(AnimationFeed::Lane::Player);
+            direct.step(feeds[0],a,view,same,1030,nullptr);
+            expect(direct.step(feeds[0],early,view,same,1070,nullptr) && direct.report().blended==5,
+                   "Early player and neighbor did not glide");
+            direct.rebase(feeds[1]);
+            direct.step(feeds[1],later,view,same,half,nullptr);
+            expect(direct.report().blended==5,"New update could not use the resolved pose");
+            expect(std::abs(direct.content()-1040.)<.001 && std::abs(direct.target().x-.24f)<.002,
+                   "The immediate update started at stale feet after a rebase stop");
+            auto out=later->data,mesh=later->vertices;
+            direct.write(out.data(),mesh.data(),2);
+            const auto neighbor=shown(out.data()+later->rows[6].first,false,same,view).x-1/inches;
+            expect(std::abs(neighbor-2.04f)<.003f,"Neighbor jumped at the player's rebase stop");
+        }
+#endif
     }
 }
 }
+#ifdef GW2VR_TEST_LOCAL_BASE
+static void localCohort() {
+    const auto view=camera({0,2,-4},0,0);
+    for(unsigned failure=0;failure<=13;++failure) {
+        auto feed=std::make_shared<AnimationFeed>();
+        auto sent=std::make_shared<AnimationFrame>();
+        feed->scene=sent->scene=sent->instant=5;
+        feed->reference=clip;feed->sorted=true;
+        feed->origin=sent->time=1000;sent->clock=1000.5;sent->ordinal=1;
+        sent->game=408;sent->camera=view;sent->player.valid=sent->registered=true;
+        const auto body=constants({at({0,0,0}),0,1,false},view);
+        expect(sent->place(4,body.data(),UINT(body.size())),"Local packet control");
+        std::vector<Snapshot> draws(2);
+        for(unsigned slot=1;slot<=2;++slot) {
+            feed->member[slot]=2;feed->cohort[slot]=1;feed->selected[slot]=1;
+            feed->link(slot,slot+2);sent->fromPrevious[slot+2]=uint16_t(slot);
+            auto& d=draws[slot-1];
+            d.material=std::make_shared<Material>();d.animationSlot=slot;d.cb=body;
+        }
+        draws[0].layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,0});
+        auto& coat=draws[1];
+        coat.cb.resize(400);coat.layout.push_back({"POSITION",0,DXGI_FORMAT_R32G32B32_FLOAT,0});
+        coat.stride=12;coat.transientGeometry=true;coat.indices={0,1,2};
+        const float xyz[]{0,0,1,10,0,1,0,20,1};
+        coat.animatedVertices=sizeof xyz;coat.vb.resize(sizeof xyz);
+        std::memcpy(coat.vb.data(),xyz,sizeof xyz);
+        feed->streamed[2]=1;
+        PlayerGeometry::Piece p;
+        const uint16_t ix[]{0,1,2};
+        const PlayerGeometry::Input data{2,reinterpret_cast<const uint8_t*>(ix),coat.vb.data(),sizeof ix,2,sizeof xyz};
+        expect(p.layout(coat,data) && p.locate(coat.cb.data(),400,data.vertices,sizeof xyz,clip,view,sent->player,p.center),
+               "Source cohort is valid");
+        feed->pieces.push_back(p);
+        switch(failure) {
+        case 1: feed->member[1]=feed->member[2]=0; break;
+        case 2: coat.indices[1]=2;break;
+        case 3: coat.vb.pop_back();break;
+        case 4: sent->conflict=true;break;
+        case 5: sent->registered=false;break;
+        case 6: ++sent->time;break;
+        case 7: sent->count=AnimationFrame::maxRows;break;
+        case 8: feed->selected[1]=0;break;
+        case 9: draws.push_back(draws[1]);break;
+        case 10: feed->member[2]=0;break;
+        case 11: sent->data.resize(AnimationFrame::maxBytes);break;
+        case 12: coat.cb.pop_back();break;
+        case 13: sent->count=AnimationFrame::maxRows-1;break;
+        }
+        feed->base=sent;
+        const auto prior=sent->data;
+        feed->completeLocal(draws);
+        expect(feed->local(sent)==sent,"Early reader saw changes before readiness");
+        feed->ready=true;
+        const auto local=feed->local(sent);
+        expect((local!=sent)==!failure,"Wrong local reconstruction decision");
+        expect(!sent->rows[1].bytes && !sent->rows[2].bytes && sent->data==prior && sent->vertices.empty(),
+               "Mutated producer's packet");
+        if(failure)continue;
+        expect(local->time==sent->time && local->clock==sent->clock && local->game==sent->game &&
+               local->fromPrevious==sent->fromPrevious && local->count==3 && local->rows[2].bytes==400 &&
+               local->rows[2].vertexBytes==sizeof xyz && local->vertices==coat.vb &&
+               !std::memcmp(local->data.data()+local->rows[1].first,body.data(),body.size()),
+               "Changed sample, link, skin or cloth bytes");
+        const auto later=std::make_shared<AnimationFrame>(*sent);
+        expect(feed->local(later)==later,"A different packet was silently replaced");
+    }
+}
+#endif
 int main() try {
+#ifdef GW2VR_TEST_LOCAL_BASE
+    localCohort();
+#endif
     mixedStill();
     fates();
     crossing();
