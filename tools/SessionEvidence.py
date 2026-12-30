@@ -7,6 +7,23 @@ import re
 from IntakeTiming import admissions
 from MotionTiming import DISPLAY_RATES, read, report
 
+RIGS = {"frame": (0, 3036, 3036), "compact": (1, 1832, 1920), "tall": (2, 2160, 2400)}
+
+
+def rig_check(rows, markers, take, scale, size):
+    """A marker alone does not show that the simulator picked up this profile."""
+    requested = [name for name in RIGS if f"{name}-{take:02}" in markers]
+    if len(requested) > 1:
+        raise ValueError("Conflicting simulated displays")
+    if not requested and "srRig" not in rows[0]:
+        return {}  # Preserve support for older recordings.
+    name = next(iter(requested), "frame")
+    code, w, h = RIGS[name]
+    if (size != f"{w*scale//100}x{h*scale//100}" or
+            any(row.get("srRig") != code for row in rows)):
+        raise ValueError("Wrong simulated display or recommended extent")
+    return dict(rig=name)
+
 
 def display_plan(marks):
     plan = {}
@@ -260,7 +277,7 @@ def actor_check(rows):
                 skippedSceneIds=int(sum(max(0,b["scene"]-a["scene"]-1) for a,b in zip(draws,draws[1:]))))
 
 
-def verify(directory, requested_sizes=None):
+def verify(directory, requested_sizes=None, *, analyze=None):
     meta = json.loads((directory / "Run.json").read_text(encoding="utf-8-sig"))
     if (not re.fullmatch("[0-9a-fA-F]{40}", meta["revision"]) or
         any(not re.fullmatch("[0-9a-fA-F]{64}", meta[key]) for key in
@@ -328,8 +345,11 @@ def verify(directory, requested_sizes=None):
                             turnSamples=len(turns), moving=summary[-6], held=summary[-5],
                             panStep=float(summary[-4]), panP95=float(summary[-3]),
                             panError=float(summary[-2]), **coverage(rows), **schedule(rows, marks, i),
+                            **rig_check(rows, marks, i, scales[i-1], eyes[i-1]),
                             **column_check(rows, marks, i), **intake_check(rows, marks, i),
                             **build_check(rows, marks, i), **actor_check(rows)))
+        if analyze is not None:
+            results[-1]["timing"] = analyze(path, data, results[-1])
     return dict(revision=meta["revision"], binary=meta["simSha256"],
                 map=target, takes=results)
 

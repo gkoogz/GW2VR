@@ -3,7 +3,7 @@ import unittest
 
 from SessionEvidence import (actor_check, build_check, column_check, coverage, display_plan,
                              intake_check, isolate, launch_log, schedule, source_sizes, starts,
-                             eye_sizes, scale_plan)
+                             eye_sizes, scale_plan, rig_check)
 from IntakeTiming import keys
 
 WORLD = b"Game phase world, was loading. Tick age 0 ms, own link 1, world drawn 1, interface drawn 1, map 375, cursor 1.\n"
@@ -11,6 +11,18 @@ TAKE = b"2026-12-30 00:43:00.100 [INFO] Timing worker. Take 1, map 375, target 3
 
 
 class SessionEvidenceTest(unittest.TestCase):
+    def test_display_profile_is_cross_checked(self):
+        self.assertEqual(display_plan(["onetwenty-01", "onefortyfour-02"]), {1: 120, 2: 144})
+        self.assertEqual(rig_check([{}], [], 1, 60, "legacy"), {})
+        rows = [dict(srRig=1), dict(srRig=1)]
+        self.assertEqual(rig_check(rows, ["compact-01"], 1, 60, "1099x1152"), dict(rig="compact"))
+        for markers, size in [([], "1099x1152"), (["compact-01"], "1821x1821"),
+                              (["compact-01","tall-01"], "1099x1152")]:
+            with self.assertRaises(ValueError):
+                rig_check(rows, markers, 1, 60, size)
+        with self.assertRaises(ValueError):
+            rig_check([rows[0], dict(srRig=0)], ["compact-01"], 1, 60, "1099x1152")
+
     def test_scaling_preserves_the_requested_size(self):
         self.assertEqual(scale_plan([], 60, 2), [60,60])
         plan = scale_plan(["scale100-02", "scale75-03"], [60,100,75], 3)

@@ -4,7 +4,8 @@ import math
 from pathlib import Path
 from statistics import fmean, median
 
-DISPLAY_RATES = {"sixty": 60, "seventytwo": 72, "eighty": 80, "ninety": 90, "hundred": 100}
+DISPLAY_RATES = {"sixty": 60, "seventytwo": 72, "eighty": 80, "ninety": 90, "hundred": 100,
+                 "onetwenty": 120, "onefortyfour": 144}
 
 
 def percentile(values, q):

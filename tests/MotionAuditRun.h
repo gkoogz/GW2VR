@@ -68,6 +68,7 @@
 #include "ActorDelta.h"
 #include "SurfaceLight.h"
 #include "GainColumns.h"
+#include "TimingRig.h"
 #ifdef GW2VR_TEST_LOCAL_BASE
 #include "AnimationFrame.h"
 #endif
@@ -89,6 +90,7 @@ namespace vr::audit::motion {
 // only after the preceding worker has joined. Never read a display image.
 inline double first{},seconds{};
 inline unsigned take{},hertz=90;
+inline TimingRig rig;
 inline unsigned testStalls{};
 inline bool referenceRecovery{};
 inline bool fenceClock{};
@@ -163,7 +165,7 @@ inline void close() noexcept {
 inline bool begin() noexcept {
     close();
     first=seconds=0;
-    if(!storage::reserve(12*1024*1024)) return false;
+    if(!storage::reserve(TimingRig::paceBytes)) return false;
     const auto report=AuditName::table(GW2VR_AUDIT_DIR,"pace",++take);
     if(!report || fopen_s(&stream,report.path(),"wx") || !stream)return false;
     Layers::requested=0;
@@ -171,13 +173,15 @@ inline bool begin() noexcept {
         const auto probe=AuditName::control(GW2VR_AUDIT_DIR,what,take);
         return probe && GetFileAttributesA(probe.path())!=INVALID_FILE_ATTRIBUTES;
     };
+    if(!rig.select(marker)){close();return false;}
+    hertz=rig.hz;
 #ifdef GW2VR_TEST_SIBLING_AUDIT
     if(marker("sibling")) {
         const bool fixed=marker("freeze");
         const auto file=AuditName::table(GW2VR_AUDIT_DIR,"sibling",take);
         if(GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES ||
            marker("camera") || marker("reference") || marker("sight") || marker("depth") ||
-           !storage::reserve(12*1024*1024+SiblingLog::budget) ||
+           !storage::reserve(TimingRig::paceBytes+SiblingLog::budget) ||
            !file || !siblingLog.begin(file.path(),take,fixed)) {close();return false;}
     }
 #endif
@@ -239,7 +243,7 @@ inline bool begin() noexcept {
            marker("halfpx") || marker("newonly") || marker("tail") || marker("tailready") || marker("tailprep") ||
            GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES)) {close();return false;}
         if(marker("sight") || marker("sibling") || marker("depth") || marker("camera") ||
-           !storage::reserve(12*1024*1024+CopyTimeline::budget) ||
+           !storage::reserve(TimingRig::paceBytes+CopyTimeline::budget) ||
            !file || !copyTimeline.begin(file.path(),take,twice,rate,service,phase)) {close();return false;}
     }
 #endif
@@ -362,17 +366,6 @@ inline bool begin() noexcept {
 #endif
     eventPairs=0;eventWakes=0;freshStarts=0;
     fast=marker("fast");
-    // Keep the default 90 Hz for old sessions. Mixed-rate experiments
-    // must carry exactly one explicit clock per take.
-    constexpr struct {const char* tag; unsigned rate;} clocks[]{
-        {"sixty",60},{"seventytwo",72},{"eighty",80},{"ninety",90},{"hundred",100}};
-    unsigned requested{};
-    for(const auto& clock:clocks) {
-        if(!marker(clock.tag))continue;
-        if(requested){close();return false;}
-        requested=clock.rate;
-    }
-    hertz=requested?requested:90;
     depthTest=marker("depth") && storage::reserve(Layers::budget);
     std::fprintf(stream,"s submit predict projected stage geometry thread scene source pair pairAge "
                         "sceneAge fresh gpu warp wait begin prepare eyes flush acquire end ease failed w h turnDeg moveMM outside interior lead dwell pose joints reversals mixed "
@@ -460,7 +453,7 @@ inline bool begin() noexcept {
     std::fputs(" dlGeneral dlOpaque dlStockGeneral dlStockOpaque",stream);
     std::fputs(" colEnabled colRequested colIssued",stream);
     std::fputs(" srSurplus srPhase srOpen srOffered srStarts srHigh srSustained srDisplay srSingleLead"
-               " srSlotBudget srFenceClock srDeferred\n",stream);
+               " srSlotBudget srFenceClock srDeferred srRig\n",stream);
     return true;
 }
 template<class W>
@@ -609,9 +602,9 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     // a display sample, but a completed job always had an offer.
     const auto sentColumns=columns::issued.load();
     std::fprintf(stream," %u %u %u",unsigned(columns::selected()),columns::requested.load(),sentColumns);
-    std::fprintf(stream," %u %u %u %u %u %u %u %u %u %u %u %u\n",unsigned(surplus.load()),unsigned(phaseCapture.load()),
+    std::fprintf(stream," %u %u %u %u %u %u %u %u %u %u %u %u %u\n",unsigned(surplus.load()),unsigned(phaseCapture.load()),
                  supplyOpen.load(),supplyEarly.load(),phaseStarts.load(),unsigned(highSupply.load()),
                  unsigned(sustainedSupply.load()),unsigned(displaySupply.load()),unsigned(singleLead.load()),
-                 unsigned(slotBudget.load()),unsigned(fenceClock),deferredRefreshes);
+                 unsigned(slotBudget.load()),unsigned(fenceClock),deferredRefreshes,rig.id);
 }
 } // namespace vr::audit::motion

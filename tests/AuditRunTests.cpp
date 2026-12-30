@@ -1,6 +1,7 @@
 #include "AuditRun.h"
 #include "TimingMap.h"
 #include "TimingScale.h"
+#include "TimingRig.h"
 #include "FrameLens.h"
 #include "StudyGuard.h"
 #include "MotionAudit.h"
@@ -143,6 +144,19 @@ int main(int argc,char** argv) try {
     std::ofstream(dir/"scale100-01")<<"";
     expect(!timingScale(root.c_str(),1),"Conflicting resolutions accepted");
     fs::remove(dir/"scale60-01");fs::remove(dir/"scale100-01");
+    TimingRig rig;
+    const auto select=[&](std::string_view a="",std::string_view b="") {
+        return rig.select([&](std::string_view key){return key==a || key==b;});
+    };
+    expect(select("compact","seventytwo") && rig.id==1 && rig.width==1832 && rig.height==1920 &&
+           rig.hz==72 && rig.lens[0].x==-.030f,"Wrong compact profile");
+    expect(select("tall","onefortyfour") && rig.id==2 && rig.width==2160 && rig.height==2400 &&
+           rig.hz==144 && rig.lens[1].x==.035f,"Wrong tall profile");
+    expect(!select("compact","tall") && !select("eighty","onetwenty"),"Conflicting display markers");
+    expect(select("onetwenty") && rig.hz==120 && !rig.id && rig.width==3036 &&
+           rig.lens[0].left==frameLenses[0].left,"Profile leaked across takes");
+    expect(select() && rig.hz==90 && rig.height==3036 && rig.lens[1].x==frameLenses[1].x,
+           "Missing legacy profile");
     TimingMap ordinary;
     ordinary.read(dir);
     expect(ordinary.allows(0,false),"Missing optional map file blocks an ordinary trial");

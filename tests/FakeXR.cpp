@@ -74,7 +74,9 @@ vr::audit::DisplayQueue displayQueue;
 constexpr XrDuration period = 3'000'000;
 #endif
 constexpr int64_t formats[]{DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB};
-#ifdef GW2VR_FRAME_AUDIT
+#ifdef GW2VR_MOTION_AUDIT
+XrFovf fovs[2]{};
+#elif defined(GW2VR_FRAME_AUDIT)
 const XrFovf fovs[2]{vr::audit::frameLenses[0].angles<XrFovf>(), vr::audit::frameLenses[1].angles<XrFovf>()};
 #elif defined(GW2VR_SIM_EYE_PAIRS)
 // Symmetric lens centers for direct alternation, square pixel pitch.
@@ -370,6 +372,7 @@ void reset(LUID adapter) {
 #ifdef GW2VR_FRAME_AUDIT
 #ifdef GW2VR_MOTION_AUDIT
     if(!vr::audit::motion::begin()) auditRun.done=true;
+    for(unsigned i=0;i<2;++i)fovs[i]=vr::audit::motion::rig.lens[i].angles<XrFovf>();
     period=(1'000'000'000LL+vr::audit::motion::hertz-1)/vr::audit::motion::hertz;
 #else
     if(GetFileAttributesA(GW2VR_AUDIT_DIR "panel-eyes")!=INVALID_FILE_ATTRIBUTES)
@@ -519,7 +522,11 @@ XrResult XRAPI_CALL xrEnumerateViewConfigurationViews(XrInstance instance, XrSys
         views[i].recommendedImageRectWidth = 448;
         views[i].recommendedImageRectHeight = 400;
 #endif
-#ifdef GW2VR_FRAME_AUDIT
+#ifdef GW2VR_MOTION_AUDIT
+        const auto& rig=vr::audit::motion::rig;
+        views[i].maxImageRectWidth=views[i].recommendedImageRectWidth=rig.width;
+        views[i].maxImageRectHeight=views[i].recommendedImageRectHeight=rig.height;
+#elif defined(GW2VR_FRAME_AUDIT)
         const UINT edge=GetFileAttributesA(GW2VR_AUDIT_DIR "frame-recommended")!=INVALID_FILE_ATTRIBUTES ?
                         3036u:vr::audit::Run::extent;
         views[i].maxImageRectWidth=views[i].recommendedImageRectWidth=edge;
@@ -705,7 +712,7 @@ XrResult XRAPI_CALL xrLocateViews(XrSession session, const XrViewLocateInfo* inf
     for (uint32_t i = 0; i < *count; ++i) {
         REQUIRE(views[i].type == XR_TYPE_VIEW);
 #ifdef GW2VR_MOTION_AUDIT
-        views[i].pose=trackedPose(vr::audit::frameLenses[i].x,vr::audit::motion::predict(
+        views[i].pose=trackedPose(vr::audit::motion::rig.lens[i].x,vr::audit::motion::predict(
             vr::audit::motion::seconds,double(info->displayTime-runtime.predicted)*1.e-9));
 #elif defined(GW2VR_FRAME_AUDIT)
         views[i].pose = trackedPose(vr::audit::frameLenses[i].x);

@@ -130,7 +130,9 @@ class CopyTimeline {
         CopyFrame frame;
         CopyIssue issue;
     };
-    std::array<Row,8192> data_{};
+    // Game, display and worker entries share this bounded trace. Leave
+    // space for a 144 Hz display plus a fast source for thirty seconds.
+    std::array<Row,12288> data_{};
     std::mutex lock_;
     unsigned count_{},dropped_{};
     FILE* file_{};
@@ -143,7 +145,7 @@ class CopyTimeline {
 public:
     DisplayRelease release;
     void submitted(double when) noexcept {if(permitted_)release.signal(when);}
-    static constexpr unsigned budget=3u<<20;
+    static constexpr unsigned budget=4u<<20;
     unsigned active() const noexcept {return active_.load(std::memory_order_acquire);}
     bool twice() const noexcept {return active() && twice_.load(std::memory_order_relaxed);}
     unsigned period() const noexcept {return period_.load(std::memory_order_relaxed);}
