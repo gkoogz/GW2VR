@@ -1,5 +1,6 @@
 // WARP only. Validate the bytes actually copied from each draw and the
 // current D3D11.1 range, even when the buffer object's address is unchanged.
+#define GW2VR_TEST_COPY_TIME
 #ifndef GW2VR_TEST_CB_FACTS
 #define GW2VR_TEST_CB_FACTS
 #endif
@@ -21,7 +22,9 @@ using namespace vr;
 using Microsoft::WRL::ComPtr;
 
 void expect(bool test,const char* reason) {if(!test)throw std::runtime_error(reason);}
-void fixture() {
+void fixture(bool duplicate) {
+    audit::copyFrame={};
+    audit::copyFrame.twice=duplicate;
     ComPtr<ID3D11Device> gpu;
     ComPtr<ID3D11DeviceContext> ctx;
     ComPtr<ID3D11DeviceContext1> one;
@@ -107,6 +110,9 @@ void fixture() {
            "verified descriptor hits");
     contents(earlier.ranges[0],1024,0x11);contents(earlier.ranges[2],1024,0x11);
     contents(newer.ranges[0],1024,0x22);contents(newer.ranges[2],1024,0x22);
+    const auto& frame=audit::copyFrame;
+    expect(frame.copies==6 && frame.bytes==6144 && frame.pages==unsigned(duplicate) &&
+           frame.duplicates==unsigned(duplicate)*6,"extra copy or wrong accounting");
     const auto tries=cbFacts.pilot.draws.load();
     expect(collect().data!=nullptr,"no owner fallback");
     {
@@ -152,13 +158,17 @@ void fixture() {
     auto actual=draw();
     expect(actual.data && cbFacts.wrong==1 && !cbFacts.mode,"stale descriptor did not fail closed");
     contents(actual.ranges[0],1024,0x22);
+    expect(frame.duplicates==(duplicate?frame.copies:0) && (duplicate?frame.pages>=2:!frame.pages),
+           "copy trial skipped a page or retained the previous arm");
     pages.clear();ctx->ClearState();
     expect(SUCCEEDED(gpu->GetDeviceRemovedReason()),"WARP device lost");
 }
 } // namespace
 
-int main() try {
-    fixture();
+int main(int argc,char** argv) try {
+    const bool duplicate=argc==2 && !std::strcmp(argv[1],"--double");
+    expect(argc==1 || duplicate,"invalid test arguments");
+    fixture(duplicate);
     std::puts("Constant binding checks passed, including alias, discard, ranges, lifetime and rejection.");
     return 0;
 } catch(const std::exception& e) {

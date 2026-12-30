@@ -409,6 +409,9 @@ class AnimationCapture {
         Copy row{slot,entry.bytes,{},entry.members.count>1};
         if(part && !capturePiece(c,p,row,mesh,*part)) return;
         if(!p.constants.copy(device_.Get(),c,constants.Get(),entry.bytes,row.constants))return;
+#ifdef GW2VR_TEST_COPY_TIME
+        ++audit::copyFrame.poses;
+#endif
         p.bytes+=AnimationFrame::rounded(entry.bytes);
         p.copies.push_back(std::move(row));
         ++p.verified;

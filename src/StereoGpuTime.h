@@ -183,6 +183,9 @@ private:
     }
 public:
     const Counts& counts() const noexcept {return counts_;}
+#ifdef GW2VR_TEST_COPY_TIME
+    void worldSamples() noexcept {spans_.channel=2;}
+#endif
     void start(ID3D11DeviceContext* ctx,uint64_t generation,uint64_t tag=0,uint64_t adaptiveMs=0) noexcept {
         if(ctx && generation) spans_.begin(ctx);
         if(!ctx || !generation || active_ || unavailable_) return;

@@ -195,6 +195,9 @@ struct Command {
     }
 #endif
     Command(ID3D11DeviceContext* c,UINT n,bool indexed,bool instanced) noexcept {
+#ifdef GW2VR_TEST_COPY_TIME
+        vr::audit::copyBindings.count=0;
+#endif
         auto* log=vr::ledger::observer;
 #ifdef GW2VR_MOTION_AUDIT
         using Cost=vr::audit::CollectionCost;

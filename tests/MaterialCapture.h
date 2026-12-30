@@ -1392,7 +1392,13 @@ public:
                 if(!pages || !pages->copy(dev.Get(),c,cb.Get(),d.ByteWidth,pending.ranges[i])) {
                     if(!pool_.buffer(dev.Get(),d.ByteWidth,pending.buffers[i])) return false;
                     c->CopyResource(pending.buffers[i].Get(),cb.Get());
+#ifdef GW2VR_TEST_COPY_TIME
+                    ++audit::copyFrame.fallback;
+#endif
                 }
+#ifdef GW2VR_TEST_COPY_TIME
+                else audit::copyBindings.note(cb.Get(),d.ByteWidth,d.Usage==D3D11_USAGE_IMMUTABLE);
+#endif
             }
             return true;
         };

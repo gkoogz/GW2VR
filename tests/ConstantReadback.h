@@ -1,4 +1,7 @@
 #pragma once
+#ifdef GW2VR_TEST_COPY_TIME
+#include "CopyTimeline.h"
+#endif
 #ifdef GW2VR_TEST_CB_FACTS
 #include "ConstantFacts.h"
 #endif
@@ -18,6 +21,12 @@ class ConstantReadback {
     static constexpr UINT capacity=1u<<20;
     static constexpr UINT limit=16;
     std::vector<Ptr> pages_;
+#ifdef GW2VR_TEST_COPY_TIME
+    // One independent staging destination per real page. Never mapped or
+    // substituted for a real result. A failed test allocation is counted
+    // as a missing duplicate and does not affect the original capture.
+    std::array<Ptr,limit> trial_;
+#endif
     ID3D11Device* owner_{};
     UINT count_{},used_{};
 public:
@@ -41,6 +50,9 @@ public:
         facts.reset();
 #endif
         pages_.clear();owner_=nullptr;used_=count_=0;
+#ifdef GW2VR_TEST_COPY_TIME
+        trial_={};
+#endif
     }
     UINT count() const noexcept {return count_;}
     // The caller has read the exact byte width from the bound buffer.
@@ -68,6 +80,22 @@ public:
         // Null source box copies the ENTIRE binding. Only the staging
         // destination has a byte offset. No shader or IA state changes.
         ctx->CopySubresourceRegion(out.page,0,used_,0,0,source,0,nullptr);
+#ifdef GW2VR_TEST_COPY_TIME
+        auto& frame=audit::copyFrame;
+        ++frame.copies;frame.bytes+=bytes;
+        if(frame.twice) {
+            auto& duplicate=trial_[count_-1];
+            if(!duplicate && !used_) {
+                D3D11_BUFFER_DESC desc{};
+                out.page->GetDesc(&desc);
+                if(SUCCEEDED(device->CreateBuffer(&desc,nullptr,&duplicate)))++frame.pages;
+            }
+            if(duplicate) {
+                ctx->CopySubresourceRegion(duplicate.Get(),0,used_,0,0,source,0,nullptr);
+                ++frame.duplicates;
+            }
+        }
+#endif
         used_+=(bytes+255u)&~255u;
         return true;
     }

@@ -1,5 +1,8 @@
 #pragma once
 #include "LiveSwitch.h"
+#ifdef GW2VR_TEST_COPY_TIME
+#include "../tests/CopyTimeline.h"
+#endif
 #include <d3d11.h>
 #include <dxgi.h>
 #include <windows.h>
@@ -328,6 +331,10 @@ class CardStamps {
         double issued{},handed{},shift{};
         unsigned number{};
         bool out{};
+#ifdef GW2VR_TEST_COPY_TIME
+        unsigned run{};
+        audit::CopyFrame frame;
+#endif
     };
     std::array<Set,32> sets_; // a third of a second at 90 pairs, the card can be that far behind
     ID3D11Device* device_{}; // to compare only, the queries hold it
@@ -369,6 +376,9 @@ private:
             span.from=CardLedger::ms(a,f.Frequency);span.to=CardLedger::ms(b,f.Frequency);span.issued=s.issued;
             span.handed=s.handed;span.shift=s.shift;span.seen=now();span.number=s.number;span.device=device_;
             span.late=s.late;span.plain=!eyes_;
+#ifdef GW2VR_TEST_COPY_TIME
+            audit::copyTimeline.push(s.run,eyes_?channel:0u,s.number,s.issued,span.from,span.to,span.seen,s.frame);
+#endif
             if(s.images && !(s.images&1)) {
                 span.image=0;
                 for(unsigned i=0;i+1<s.images;i+=2) if(m[i+1]>m[i]) span.image+=1000.*double(m[i+1]-m[i])/double(f.Frequency);
@@ -378,6 +388,9 @@ private:
     }
 public:
     explicit CardStamps(bool eyes) noexcept:eyes_(eyes) {}
+#ifdef GW2VR_TEST_COPY_TIME
+    unsigned channel{1}; // 0 game, 1 display, 2 new stereo pair
+#endif
     ~CardStamps() {if(current_==this) current_=nullptr;}
     void reset() noexcept {if(current_==this) current_=nullptr;sets_={};open_=nullptr;ctx_=nullptr;device_=nullptr;broken_=false;}
     bool open() const noexcept {return open_!=nullptr;}
@@ -395,6 +408,9 @@ public:
         s->images=0;s->late=lateOrder && lateOrder();
         s->shift=clock_.shift();s->number=number_;s->handed=0;
         s->issued=now();
+#ifdef GW2VR_TEST_COPY_TIME
+        s->run=audit::copyTimeline.active();
+#endif
         c->Begin(s->clock.Get());c->End(s->from.Get());
         open_=&*s;ctx_=c;current_=this;
     }
@@ -411,6 +427,9 @@ public:
     void end() noexcept {
         if(!open_) return;
         if(!open_->handed) open_->handed=now(); // the caller flushes next
+#ifdef GW2VR_TEST_COPY_TIME
+        if(!eyes_)open_->frame=audit::copyFrame;
+#endif
         if(current_==this) current_=nullptr;
         ctx_->End(open_->to.Get());ctx_->End(open_->clock.Get());
         open_->out=true;open_=nullptr;ctx_=nullptr;

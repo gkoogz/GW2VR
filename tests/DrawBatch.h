@@ -2417,6 +2417,11 @@ public:
             if(!staging.buffer(device.Get(),b.ByteWidth,p.b))return;
             c->CopyResource(p.b.Get(),cb.Get());
         }
+#ifdef GW2VR_TEST_COPY_TIME
+        if(!interval)++audit::copyFrame.vertices;
+        audit::copyFrame.fallback+=!p.vertex.page;
+        if(p.vertex.page)audit::copyBindings.note(cb.Get(),b.ByteWidth,b.Usage==D3D11_USAGE_IMMUTABLE);
+#endif
 #ifdef GW2VR_EYE_AUDIT
         if(surfaceOnly) --charge.capacity;
 #endif

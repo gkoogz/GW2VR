@@ -373,6 +373,9 @@ private:
         eyes.displays=false;
         WorldBudget budget;
         StereoGpuTime gpu;
+#ifdef GW2VR_TEST_COPY_TIME
+        gpu.worldSamples();
+#endif
         WorldPace pace;
 #ifdef GW2VR_MOTION_AUDIT
         FreshPace fresh;

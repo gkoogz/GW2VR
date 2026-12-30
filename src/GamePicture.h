@@ -18,6 +18,10 @@ public:
     // After the last draw of a picture. wanted: the next one is part of play.
     void next(bool wanted) noexcept {
         stamps_.end(); // nothing, if none was begun
+#ifdef GW2VR_TEST_COPY_TIME
+        audit::copyFrame={};
+        audit::copyFrame.twice=wanted && audit::copyTimeline.twice();
+#endif
         if(wanted_ && looked_>=most) cardLedger.miss();
         looked_=0;
         wanted_=wanted && switches::cardTime.on();

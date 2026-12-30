@@ -3,6 +3,9 @@
 #error "Only in the storage-guarded motion host"
 #endif
 #include "MotionPose.h"
+#ifdef GW2VR_TEST_COPY_TIME
+#include "CopyTimeline.h"
+#endif
 #include "PageTraffic.h"
 #include "PrepareAhead.h"
 #ifdef GW2VR_TEST_MAT_CACHE
@@ -81,6 +84,9 @@ inline void close() noexcept {
     pageTraffic.arm(false);
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.arm(false);
+#ifdef GW2VR_TEST_COPY_TIME
+    copyTimeline.close();
+#endif
 #endif
 #ifdef GW2VR_TEST_PAIR_TIMELINE
     pairLead.arm(false);
@@ -152,6 +158,15 @@ inline bool begin() noexcept {
     legacyGroups=marker("oldgroups");
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.arm(marker("matcache"),marker("matsplit"),marker("matverify"));
+#ifdef GW2VR_TEST_COPY_TIME
+    if(marker("copytime") || marker("doublecb")) {
+        const bool twice=marker("doublecb");
+        if(marker("sight") || marker("sibling") || marker("depth") || marker("camera") ||
+           !storage::reserve(12*1024*1024+CopyTimeline::budget) ||
+           sprintf_s(path,GW2VR_AUDIT_DIR "copytime-%02u.tsv",take)<0 ||
+           !copyTimeline.begin(path,take,twice)) {close();return false;}
+    }
+#endif
 #endif
 #ifdef GW2VR_TEST_PAIR_TIMELINE
     pairLead.arm(marker("tailready") ? 3u : marker("tail") ? 2u : marker("timeline") ? 1u : 0u,

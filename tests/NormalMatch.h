@@ -198,7 +198,11 @@ private:
            (length && 16ull*length<b.ByteWidth)) return false;
         Ptr<ID3D11Device> device;
         c->GetDevice(&device);
-        return page.copy(device.Get(),c,buffer.Get(),b.ByteWidth,range);
+        const bool ok=page.copy(device.Get(),c,buffer.Get(),b.ByteWidth,range);
+#ifdef GW2VR_TEST_COPY_TIME
+        if(ok)audit::copyBindings.note(buffer.Get(),b.ByteWidth,b.Usage==D3D11_USAGE_IMMUTABLE);
+#endif
+        return ok;
     }
 public:
     void reset() noexcept {selected_.Reset();choices_.clear();chains_.fill(0);ordinary_=0;}
