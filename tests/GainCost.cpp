@@ -5,7 +5,7 @@
 // Only the three half-float outputs and only this PS draw are compared.
 // Replays use recorded buffers; they do not time neutral geometry or a pair.
 #include <d3d11.h>
-namespace vr::audit {void probeGain(ID3D11DeviceContext*,const char*);}
+namespace vr::audit {void probeGain(ID3D11DeviceContext*,const char*,ID3D11PixelShader*,ID3D11PixelShader*);}
 #define GW2VR_TEST_GAIN_COST
 #define GW2VR_TEST_MIRROR_INPUTS
 #define GW2VR_TEST_SPARSE_LIGHT // read-only access to the source for compilation checks
@@ -27,23 +27,27 @@ using namespace vr;
 using Microsoft::WRL::ComPtr;
 void require(bool test,const char* why) {if(!test)throw std::runtime_error(why);}
 
-constexpr const char* names[]{"general","batch4","source","source4"};
+constexpr const char* names[]{"general","batch4","rows","source","source4","sourceRows"};
 constexpr size_t arms=std::size(names);
 struct Program {const char* label;ComPtr<ID3D11PixelShader> ps;};
 using Programs=std::vector<Program>;
 Programs compile(ID3D11Device* device,bool focus) {
-    // Install the unchanged general program for the reference draw, even
-    // after the option is enabled in the player.
+    static_assert(!LitStereo::reuseGainRows(0,3036));
+    static_assert(!LitStereo::reuseGainRows(1440,2699));
+    static_assert(LitStereo::reuseGainRows(1440,2700));
+    static_assert(!LitStereo::reuseGainRows(2160,3036));
     require(LiveSwitch::set("batched-gain",false),"Missing gain path selector");
+    require(switches::gainRows.on(),"Missing production row selector");
     Programs shaders;
-    for(size_t k=0;k<(focus?2u:arms);++k) {
+    for(size_t k=0;k<(focus?3u:arms);++k) {
         ComPtr<ID3DBlob> code,error;
-        const bool batch=k%2==1;
-        if(k<2)code=baked::lighting(batch?"measureNeutralGain":"measureGain","ps_5_0");
+        if(k<3)code=baked::lighting(k==2?"measureRowGain":k==1?"measureNeutralGain":"measureGain","ps_5_0");
         else {
             const auto* src=LitStereo::sparseShaderSource();
             const D3D_SHADER_MACRO batched[]={{"BATCHED_GAIN","1"},{nullptr,nullptr}};
-            if(FAILED(vr::cache::exact(src,std::strlen(src),"LitStereo",batch?batched:nullptr,nullptr,"measureGain","ps_5_0",
+            const D3D_SHADER_MACRO rows[]={{"BATCHED_GAIN","1"},{"ROW_GAIN","1"},{nullptr,nullptr}};
+            const auto* defines=k==5?rows:k==4?batched:nullptr;
+            if(FAILED(vr::cache::exact(src,std::strlen(src),"LitStereo",defines,nullptr,"measureGain","ps_5_0",
                     D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&error)))
                 throw std::runtime_error(error?static_cast<const char*>(error->GetBufferPointer()):"compile gain");
         }
@@ -55,7 +59,7 @@ Programs compile(ID3D11Device* device,bool focus) {
         std::fprintf(stderr,"%s: %u instruction slots, %u temporary registers, %u texture loads\n",
             names[k],desc.InstructionCount,desc.TempRegisterCount,desc.TextureLoadInstructions);
         shaders.push_back({names[k],{}});
-        if(device && k)check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shaders.back().ps),"gain PS");
+        if(device)check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shaders.back().ps),"gain PS");
     }
     return shaders;
 }
@@ -66,9 +70,10 @@ struct Pilot {
     ID3D11Device* dev;
     ID3D11DeviceContext* ctx;
     Programs shaders;
+    ComPtr<ID3D11PixelShader> selected;
     unsigned rounds;
     bool hardware,incident,called{},failed{};
-    unsigned pose{};
+    unsigned pose{},receiver{};
     UINT width{},height{};
     ComPtr<ID3D11RenderTargetView> rt[3];
     ComPtr<ID3D11Texture2D> source[3],stage[3];
@@ -108,8 +113,11 @@ struct Pilot {
             ctx->PSGetShaderResources(slot,1,&input);
             require(input!=nullptr,"missing source, depth, mixed visibility or lighting inputs");
         }
-        ctx->PSGetShader(&shaders[0].ps,nullptr,nullptr);
-        require(shaders[0].ps!=nullptr,"missing production gain PS");
+        ctx->PSGetShader(&selected,nullptr,nullptr);
+        // Compare to the actual objects owned by this renderer. A separate
+        // CreatePixelShader on identical bytes may return another object.
+        const bool rows=LitStereo::reuseGainRows(p.sourceH,UINT(p.size[1]));
+        require(selected && selected.Get()==shaders[rows?2:0].ps.Get(),"unexpected neutral gain PS");
         ctx->OMGetRenderTargets(3,targets,nullptr);
         for(int i=0;i<3;++i)rt[i].Attach(targets[i]);
         for(int i=0;i<3;++i) {
@@ -209,7 +217,7 @@ struct Pilot {
                 ++r;
             }
         }
-        ctx->PSSetShader(shaders[0].ps.Get(),nullptr,0); // original draw immediately follows
+        ctx->PSSetShader(selected.Get(),nullptr,0); // original draw immediately follows
         for(size_t k=0;k<used;++k) {
             auto& t=times[k];
             std::sort(t.begin(),t.end());
@@ -245,14 +253,30 @@ std::vector<uint32_t> picture(const std::string& path,UINT& w,UINT& h) {
     return rgba;
 }
 
+// Synthetic coverage sweep only. Keep all original source, lighting and
+// game inputs. Resample material, normal and depth from one receiver grid
+// onto the requested one with identical point sampling. No files written.
+template<class T>
+std::vector<T> pointGrid(const std::vector<T>& input,UINT w,UINT h,UINT side) {
+    require(w && h && side && side<=4096 && input.size()==size_t(w)*h,"receiver grid outside test bounds");
+    std::vector<T> out(size_t(side)*side);
+    for(UINT y=0;y<side;++y) {
+        const size_t row=size_t((2*y+1)*h/(2*side))*w;
+        for(UINT x=0;x<side;++x)
+            out[size_t(y)*side+x]=input[row+(2*x+1)*w/(2*side)];
+    }
+    return out;
+}
+
 // Same archived inputs as LightingCost in GW2VR_COST_INCIDENT mode.
 // Lighting history and live geometry are not inputs to this one pass.
-void replay(Pilot& trial) {
+void replay(Pilot& trial,bool fixture=false) {
     auto* dev=trial.dev;
     auto* ctx=trial.ctx;
     const auto id=trial.pose;
     const std::string prefix=(id<10?"0":"")+std::to_string(id)+"-0-";
-    auto a=metadata("eyes.tsv",id,true),b=metadata("camera.tsv",id,false);
+    auto a=fixture?std::istringstream("1 257 144 100 1 .6 0 0"):metadata("eyes.tsv",id,true);
+    auto b=fixture?std::istringstream("0 0 0 1 0 1 0 0 0 1000"):metadata("camera.tsv",id,false);
     Sample scene{};
     scene.separated=true;
     auto& f=scene.info;
@@ -278,22 +302,45 @@ void replay(Pilot& trial) {
         check(dev->CreateShaderResourceView(tex,nullptr,&result),"replay view");
         return result;
     };
-    const auto depth=[&](const char* file,UINT w,UINT h) {
-        std::ifstream input(prefix+file,std::ios::binary);
+    const auto depth=[&](const char* file,UINT w,UINT h,UINT side=0) {
         std::vector<float> z(size_t(w)*h);
-        require(input.read(reinterpret_cast<char*>(z.data()),z.size()*4) &&
-            input.peek()==std::char_traits<char>::eof(),"bad or missing depth");
+        if(fixture) {
+            for(UINT y=0;y<h;++y)for(UINT x=0;x<w;++x) {
+                const float metres=((x/23+y/19)&1)?10.f:8.f;
+                z[size_t(y)*w+x]=side?.08f/metres:metres/f.zFar;
+            }
+        } else {
+            std::ifstream input(prefix+file,std::ios::binary);
+            require(input.read(reinterpret_cast<char*>(z.data()),z.size()*4) &&
+                input.peek()==std::char_traits<char>::eof(),"bad or missing depth");
+        }
+        if(side) {z=pointGrid(z,w,h,side);w=h=side;}
         return view(texture(w,h,DXGI_FORMAT_R32_FLOAT,D3D11_BIND_SHADER_RESOURCE,z.data()).Get());
     };
     ComPtr<ID3D11UnorderedAccessView> ignored;
-    const auto clean=picture(prefix+"clean.ppm",f.width,f.height);
+    const auto paint=[&](const char* file,UINT& w,UINT& h,unsigned seed) {
+        if(!fixture)return picture(prefix+file,w,h);
+        w=f.width;h=f.height;
+        std::vector<uint32_t> color(size_t(w)*h);
+        for(auto& p:color) {
+            seed=seed*1664525u+1013904223u;
+            p=0xff404040u|(seed&0x00bfbfbfu);
+        }
+        return color;
+    };
+    const auto clean=paint("clean.ppm",f.width,f.height,23);
     require(LitStereo::incidentTexture(dev,f.width,f.height,scene.world,ignored,clean.data()),"incident texture");
     scene.depth=depth("depth.f32",f.width,f.height);
     UINT w=0,h=0;
-    const auto neutral=picture(prefix+"reference.ppm",w,h);
+    auto neutral=paint("reference.ppm",w,h,17);
+    const auto z=depth("reference-depth.f32",w,h,trial.receiver);
+    UINT captureW=w,captureH=h;
+    if(trial.receiver) {
+        neutral=pointGrid(neutral,w,h,trial.receiver);
+        w=h=trial.receiver;
+    }
     constexpr auto format=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
     auto reference=texture(w,h,format,D3D11_BIND_SHADER_RESOURCE,neutral.data());
-    const auto z=depth("reference-depth.f32",w,h);
     auto output=texture(w,h,format,D3D11_BIND_RENDER_TARGET);
     ComPtr<ID3D11RenderTargetView> target;
     check(dev->CreateRenderTargetView(output.Get(),nullptr,&target),"gain replay target");
@@ -305,7 +352,8 @@ void replay(Pilot& trial) {
                 std::filesystem::exists(normals)?normals:"") && input.light && input.lamps,"incident inputs missing or mismatched");
         scene.observerLight=input.normals!=nullptr;
         if(std::filesystem::exists(replay)) {
-            const auto encoded=picture(replay,w,h);
+            auto encoded=picture(replay,captureW,captureH);
+            if(trial.receiver)encoded=pointGrid(encoded,captureW,captureH,trial.receiver);
             directions=view(texture(w,h,DXGI_FORMAT_R8G8B8A8_UNORM,D3D11_BIND_SHADER_RESOURCE,encoded.data()).Get());
         }
     }
@@ -321,16 +369,25 @@ void replay(Pilot& trial) {
     ctx->ClearState();
 }
 } // namespace
-void vr::audit::probeGain(ID3D11DeviceContext* ctx,const char* source) {
+void vr::audit::probeGain(ID3D11DeviceContext* ctx,const char* source,
+                          ID3D11PixelShader* general,ID3D11PixelShader* rows) {
     require(current && current->ctx==ctx && !std::strcmp(source,LitStereo::sparseShaderSource()),"unexpected gain hook");
+    require(general && rows && general!=rows,"missing program on the renderer");
+    current->shaders[0].ps=general;
+    current->shaders[2].ps=rows;
     current->run();
 }
 int main(int argc,char** argv) try {
     int start=1;
     bool hardware=false,warp=false,compileOnly=false,plain=false,focus=false;
+    unsigned receiver{};
     for(;start<argc;++start) {
         const auto arg=argv[start];
         if(!std::strcmp(arg,"--focus"))focus=true;
+        else if(!std::strcmp(arg,"--receiver") && start+1<argc) {
+            receiver=std::stoul(argv[++start]);
+            require(receiver>=256 && receiver<=4096,"invalid receiver size");
+        }
         else if(!std::strcmp(arg,"--plain"))plain=true;
         else if(!std::strcmp(arg,"--compile"))compileOnly=true;
         else if(!std::strcmp(arg,"--gpu"))hardware=true;
@@ -339,7 +396,7 @@ int main(int argc,char** argv) try {
     }
     require(int(hardware)+int(warp)+int(compileOnly)==1 &&
             (compileOnly?(!plain && argc==start):argc>start+1),
-        "Usage: GainCost [--focus] (--compile | --gpu|--warp [--plain] rounds pose [pose ...])");
+        "Usage: GainCost [--focus] (--compile | --gpu|--warp [--plain] [--receiver pixels] rounds pose [pose ...])");
     if(compileOnly) {compile(nullptr,focus);return 0;}
     const auto rounds=std::stoul(argv[start]);
     require(rounds && rounds<=1000,"invalid number of rounds");
@@ -351,9 +408,20 @@ int main(int argc,char** argv) try {
     std::puts("pose,variant,grid_w,grid_h,active,gain_words_changed,ambient_words_changed,surface_words_changed,rounds,median_us,p90_us");
     bool failed=false;
     for(int i=start+1;i<argc;++i) {
+        if(!std::strcmp(argv[i],"fixture")) {
+            require(!receiver,"fixture already varies receiver dimensions");
+            for(UINT side:{269u,270u,271u,382u}) {
+                Pilot trial(dev.Get(),ctx.Get(),shaders,rounds,hardware,false,side);
+                trial.receiver=side;
+                replay(trial,true);
+                failed|=trial.failed;
+            }
+            continue;
+        }
         const auto pose=std::stoul(argv[i]);
         require(pose<100,"invalid pose");
         Pilot trial(dev.Get(),ctx.Get(),shaders,rounds,hardware,!plain,pose);
+        trial.receiver=receiver;
         replay(trial);
         failed|=trial.failed;
     }

@@ -112,6 +112,11 @@ struct ShineInput {
 // fills holes and restores clearly nearer surfaces missing from the replay.
 class LitStereo {
 public:
+    // Repeated integer source rows become common when fitting 8x8 rays
+    // to a tall receiver. Keep the ordinary program on small receivers.
+    static constexpr bool reuseGainRows(UINT sourceHeight,UINT targetHeight) noexcept {
+        return sourceHeight && 8ull*targetHeight>=15ull*sourceHeight;
+    }
     // The depth buffer before refraction belongs to opaque materials.
     // Only a combined replay may need water colour inferred from the source.
     enum class Layer { Combined, OpaqueBeforeRefraction };
@@ -287,7 +292,7 @@ private:
 #endif
     // Material scratch is reused after the source pass. Only the light
     // measured from the original camera can be shared across eye views.
-    ComPtr<ID3D11PixelShader> gainPS_,neutralGainPS_;
+    ComPtr<ID3D11PixelShader> gainPS_,neutralGainPS_,rowGainPS_;
     struct {
         ComPtr<ID3D11ComputeShader> reduce,refine,settle;
         ComPtr<ID3D11UnorderedAccessView> sums;
@@ -2701,6 +2706,47 @@ LightingFit measureGain(float4 p:SV_Position) {
     float owned=0,residualEnergy=0;
     const float3 ownNormal=-fit.surface.xyz; // that one points away from the eye
     const bool checked=neutral && lightKnown() && trueSunColour.w>0 && any(ownNormal!=0) && ref*zFar<lightEnds();
+#ifdef ROW_GAIN
+    // A repeated row in this neutral cell uses identical source positions,
+    // receiver depth and inputs. Reuse the hits, including underLight.
+    // Keep the reductions in the original order. Pre-summing the row or
+    // caching the dot products changes the half-precision output.
+    int lastY=-1;
+    float4 lineScene[8];
+    float3 lineRaw[8];
+    [unroll] for(int init=0;init<8;init++) {
+        lineScene[init]=0;lineRaw[init]=0;
+    }
+    [loop] for(int j=0;j<8;j++) {
+        int y=int((floor(p.y)+(float(j)+.5)*.125)*sourceSize.y/grid.y);
+        [branch] if(y!=lastY) {
+            [unroll] for(int k=0;k<8;k++) {
+                int2 at=int2(int((floor(p.x)+(float(k)+.5)*.125)*sourceSize.x/grid.x),y);
+                float depth=sourceDepth.Load(int3(at,0));
+                float3 r,src,raw;int2 dst;
+                lineScene[k]=0;
+                if(gainHit(at,depth,mixedTexel(at),ref,r,dst,src,raw)) {
+                    float3 lit=linearColor(src);
+                    [branch] if(lightKnown()) {
+                        float3 shown=trueSeen.Load(int3(at,0)).rgb;
+                        raw=underLight(raw,shown,gameDistance(at,depth));
+                    }
+                    lineScene[k]=float4(lit,1);lineRaw[k]=raw;
+                }
+            }
+            lastY=y;
+        }
+        [unroll] for(int col=0;col<8;col++) if(lineScene[col].w) {
+            float3 raw=lineRaw[col],lit=lineScene[col].xyz;
+            exposure+=clamp(log2((lit+.006)/(max(raw,0)+.006)),-2.7,3.5);
+            rawEnergy+=dot(raw,raw);
+            sceneEnergy+=dot(lit,lit);
+            crossEnergy+=dot(raw,lit);
+            meanRaw+=raw;meanScene+=lit;
+            count+=1;
+        }
+    }
+#else
     // Integrate the same rays in the same order. While measuring the neutral
     // reference, the next four depths and exclusions are independent. Read
     // them together in one row of the 8x8 footprint to hide texture latency.
@@ -2747,6 +2793,9 @@ LightingFit measureGain(float4 p:SV_Position) {
     }
 #ifdef BATCHED_GAIN
     }
+#endif
+#endif
+#ifdef BATCHED_GAIN
     // These sums are independent of exposure. Revisit just the original
     // four texels, so no lamp temporaries live through the 64-ray loop.
     [branch] if(checked) {
@@ -2762,6 +2811,8 @@ LightingFit measureGain(float4 p:SV_Position) {
         }
     }
 #endif
+)hlsl"
+R"hlsl(
     if(count<3) return fit;
     exposure/=count;
     // Not everything the game shines with is known here: blocks of baked
@@ -4156,7 +4207,9 @@ public:
         ComPtr<ID3DBlob> code,err;
         const D3D_SHADER_MACRO opaque[]={{"BEFORE_REFRACTION","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO batched[]={{"BATCHED_GAIN","1"},{nullptr,nullptr}};
-        const bool neutral=std::strcmp(name,"measureNeutralGain")==0;
+        const D3D_SHADER_MACRO rows[]={{"BATCHED_GAIN","1"},{"ROW_GAIN","1"},{nullptr,nullptr}};
+        const bool perRow=std::strcmp(name,"measureRowGain")==0;
+        const bool neutral=perRow || std::strcmp(name,"measureNeutralGain")==0;
         const D3D_SHADER_MACRO leading[]={{"BEFORE_REFRACTION","1"},{"LIGHT_FIRST","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO generalLeading[]={{"LIGHT_FIRST","1"},{nullptr,nullptr}};
         const D3D_SHADER_MACRO halves[]={{"BEFORE_REFRACTION","1"},{"LIGHT_HALF","1"},{nullptr,nullptr}};
@@ -4164,7 +4217,7 @@ public:
         const bool half=std::strcmp(name,"opaqueHalfPS")==0,generalHalf=std::strcmp(name,"halfPS")==0;
         const bool first=std::strcmp(name,"opaqueFirstPS")==0,generalFirst=std::strcmp(name,"firstPS")==0;
         const bool before=first || std::strcmp(name,"opaquePS")==0;
-        const HRESULT hr=D3DCompile(ordinarySource(),std::strlen(ordinarySource()),"LitStereo",neutral?batched:half?halves:generalHalf?generalHalves:first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
+        const HRESULT hr=D3DCompile(ordinarySource(),std::strlen(ordinarySource()),"LitStereo",perRow?rows:neutral?batched:half?halves:generalHalf?generalHalves:first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
                                    neutral?"measureGain":before || generalFirst || half || generalHalf?"ps":name,target,
                                    D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&err);
         if(FAILED(hr)) throw std::runtime_error(err?static_cast<const char*>(err->GetBufferPointer()):
@@ -4477,13 +4530,14 @@ public:
     bool measured(const Sample& frame) const {
         return reference_.matches(frame);
     }
-    void measure(ID3D11DeviceContext* ctx,bool reference=false) {
+    void measure(ID3D11DeviceContext* ctx,UINT neutralSourceHeight=0) {
         ID3D11RenderTargetView* targets[]={gainRT_.Get(),ambientRT_.Get(),receiverRT_.Get()};
         ctx->OMSetRenderTargets(3,targets,nullptr);
-        const bool batched=reference && neutralGainPS_ && switches::batchedGain.on();
-        ctx->PSSetShader(batched?neutralGainPS_.Get():gainPS_.Get(),nullptr,0);
+        const bool rows=rowGainPS_ && reuseGainRows(neutralSourceHeight,materialHeight_) && switches::gainRows.on();
+        const bool batched=neutralSourceHeight && neutralGainPS_ && switches::batchedGain.on();
+        ctx->PSSetShader(rows?rowGainPS_.Get():batched?neutralGainPS_.Get():gainPS_.Get(),nullptr,0);
 #ifdef GW2VR_TEST_GAIN_COST
-        audit::probeGain(ctx,code_);
+        audit::probeGain(ctx,ordinarySource(),gainPS_.Get(),rowGainPS_.Get());
 #endif
         ctx->Draw(3,0);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
@@ -5209,7 +5263,7 @@ public:
         ctx->PSSetShaderResources(0,3,input);
         ctx->PSSetShaderResources(10,1,materialSRV_.GetAddressOf());
         ctx->PSSetShaderResources(47,1,&mixed);
-        measure(ctx,true);
+        measure(ctx,info.height);
         ctx->PSSetShaderResources(47,1,none);
         if(lamps) {
             bindTrueLight(ctx,false);
@@ -5344,6 +5398,11 @@ public:
             auto neutral=compile("measureNeutralGain","ps_5_0");
             device->CreatePixelShader(neutral->GetBufferPointer(),neutral->GetBufferSize(),nullptr,&neutralGainPS_);
         } catch(...) {neutralGainPS_.Reset();}
+        rowGainPS_.Reset();
+        try {
+            auto rows=compile("measureRowGain","ps_5_0");
+            if(rows)device->CreatePixelShader(rows->GetBufferPointer(),rows->GetBufferSize(),nullptr,&rowGainPS_);
+        } catch(...) {rowGainPS_.Reset();}
         auto response=compile("finishEye","ps_5_0");
         check(device->CreatePixelShader(response->GetBufferPointer(),response->GetBufferSize(),nullptr,&responsePS_),"Eye display response");
         auto point=compile("pointerVS","vs_5_0"),ink=compile("pointerPS","ps_5_0");

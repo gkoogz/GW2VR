@@ -49,6 +49,57 @@ Two hardware runs compared ten views each. The figures are medians of the pose m
 | Two views without incident light, run 1 | 3,036 | 2,845 | 2,754 | 2,136 |
 | Same, run 2 | 3,036 | 2,626 | 2,479 | 2,043 |
 
+## Repeated source rows at larger eye sizes
+
+An 8 by 8 neutral lighting cell makes 64 observations in the coordinates
+of GW2's source image. For a 3,036-square receiver and 2,560 by 1,440
+desktop source the step down that image is only 0.474 pixels. Consecutive
+rows often refer to the same source pixels. Inside one cell only, keep
+the success bit, linear color and corrected raw material for each of the
+eight columns until the integer row changes. Revisit the observations in
+order and make the four distinct lamp checks as before. This adds no
+texture, frame history or cross-eye dependency.
+
+The candidate uses the new shader with a neutral receiver height at least
+15/8 of the game's source height. At 1,440 lines that means 2,700 pixels
+or higher. The measured crossover varied by scene. Keep smaller sizes on
+the general path. The off-axis eye fallback has no eligible source height.
+If shader creation fails the ordinary measurement is still available.
+
+| Saved inputs, 48 timing rounds | Ordinary median µs | Row reuse median µs |
+|---|---:|---:|
+| 1,821 square, eight views with incident lighting | 946 | 882 |
+| 3,036 square, two views without incident lighting | 2,196 | 1,504 |
+
+These are medians of individual view medians, for the measurement pass
+alone on an RX 7900 XT. All 8,456,064 output words of the row shader
+matched the general shader, including ambient and surface outputs.
+A separate 40-round synthetic test enlarged eight incident-lit receivers
+to 3,036 square. The earlier prototype gave 2,156 vs 1,580 µs. That test
+kept the original camera, source lighting and source resolution. It did
+not capture new high-resolution geometry.
+
+For a dimension check, add `--receiver 2700` to GainCost. This resamples
+only the saved receiving material, depth and directions together in memory.
+Use one round for correctness, more for timings. The harness checks the
+shader selected by the real renderer, then compares all three lighting
+attachments. A 28-size hardware sweep on two incident-lit views covered
+911–3,840 pixels, including 2,699, 2,700 and 2,701. WARP covered four
+sizes on both views. Every one of the 46,766,088 hardware and 10,196,928
+WARP half-float words matched. WARP timings are not used.
+
+`ctest -R NeutralRowsSoftware` repeats the row boundary checks without
+any recordings. It uses generated textures and the software renderer to
+cover the switch at 269, 270 and 271 rows for a 144-row source, plus
+a larger nonintegral ratio. It checks the selected shader and all three
+outputs at each size.
+
+Two rejected variants show why the shader stops at this point. Storing
+the dot products and logarithms changed ambient values after rounding.
+Checking the previous column as well as the previous row increased
+register use from 51 to 56 and slowed all six measured 3,036-square
+views in the comparison. Neither variant is in the player.
+
 ## Reducing unnecessary layout checks
 
 The `layout` trial checks the first one or two letters of a vertex attribute before trying the five skinning prefixes. It still verifies possible matches with the original comparison routine, including non-ASCII prefixes. It has no cache or lifetime requirements. [LayoutClassificationTests](../tests/LayoutClassificationTests.cpp) exercises mixed case, short strings, mutating layouts and every one-byte mutation of seven prefixes. Four scans of 512 synthetic layouts averaged 215 µs before and 28 µs with the guard on one run.
