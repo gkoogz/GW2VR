@@ -6,6 +6,7 @@
 #include <array>
 #include <atomic>
 #include <cctype>
+#include <cstdint>
 #include <mutex>
 #include <new>
 #include <string>
@@ -18,7 +19,9 @@ struct Shortcut { std::string id; INPUTBINDS_PROCESS call; Chord chord; bool dow
 struct Escape { std::string name; bool* open; bool visible{},close{}; };
 std::mutex lists;  // callbacks, shortcuts and Escape. Never held during a call.
 std::mutex inputs; // the inbox and the last published capture decision
-std::vector<WNDPROC_CALLBACK> callbacks;
+struct Registration { uint64_t id; WNDPROC_CALLBACK call; };
+std::vector<Registration> callbacks;
+uint64_t lastRegistration{};
 std::vector<Shortcut> shortcuts;
 std::vector<Escape> escapes;
 std::atomic<HWND> window{};
@@ -92,15 +95,37 @@ void clearInput() noexcept {
     inbox={};inbox.reset=true;
 }
 bool escapeHeld{};
-std::atomic<int> calling{};
-std::atomic<DWORD> callingThread{};
+std::atomic<unsigned> calling{};
+thread_local unsigned localCalls{};
 struct Calling {
-    Calling() { callingThread=GetCurrentThreadId(); ++calling; }
-    ~Calling() { --calling; }
+    Calling() { ++localCalls; ++calling; }
+    ~Calling() { --calling; --localCalls; }
 };
-// After a removal the caller may free what the callback uses.
+// Allow in-progress calls on other threads to drain without waiting for
+// ourselves or hanging shutdown if the message pump is blocked.
 void settle() {
-    for(int i=0;i<100 && calling && callingThread!=GetCurrentThreadId();++i) Sleep(1);
+    for(int i=0;i<100 && calling>localCalls;++i) Sleep(1);
+}
+
+// The usual path is one handler and one lock. Copy just the current entry
+// and mark it in use before releasing the list lock. Any later entries must
+// still be registered when their turn comes, even after a nested message.
+bool dispatch(HWND w,UINT m,WPARAM wp,LPARAM lp) {
+    std::unique_lock guard(lists);
+    if(callbacks.empty())return false;
+    const Calling scope;
+    const auto last=callbacks.back().id;
+    auto entry=callbacks.front();
+    for(;;) {
+        guard.unlock();
+        if(!entry.call(w,m,wp,lp))return true;
+        if(entry.id==last)return false;
+        guard.lock();
+        const auto it=std::upper_bound(callbacks.begin(),callbacks.end(),entry.id,
+            [](uint64_t id,const Registration& r){return id<r.id;});
+        if(it==callbacks.end() || it->id>last)return false;
+        entry=*it;
+    }
 }
 
 LRESULT pass(WNDPROC to,bool unicode,HWND w,UINT m,WPARAM wp,LPARAM lp) {
@@ -125,12 +150,14 @@ bool held(int key) { return (GetKeyState(key)&0x8000)!=0; }
 void focusLost() {
     hostlink::settings.leave();
     hostlink::settings.buttons=0;
-    std::vector<Shortcut> release;
     {
-        std::lock_guard guard(lists);
+        std::vector<Shortcut> release;
+        std::unique_lock guard(lists);
         for(auto& s:shortcuts) if(s.down) { s.down=false; release.push_back(s); }
+        const Calling scope;
+        guard.unlock();
+        for(auto& s:release) s.call(s.id.c_str(),true);
     }
-    { const Calling scope; for(auto& s:release) s.call(s.id.c_str(),true); }
     if(std::exchange(menuCapture,false) && GetCapture()==window.load()) ReleaseCapture();
     escapeHeld=false;
     std::lock_guard guard(inputs);
@@ -140,28 +167,23 @@ void focusLost() {
 bool shortcut(UINT m,LPARAM lp) {
     const bool down=m==WM_KEYDOWN || m==WM_SYSKEYDOWN;
     const UINT scan=UINT(lp>>16)&0x1ff; // with the extended bit
-    Shortcut hit{};
-    bool repeat=false;
-    {
-        std::lock_guard guard(lists);
-        for(auto& s:shortcuts) {
-            if(!s.chord.scan || s.chord.scan!=scan) continue;
-            if(down) {
-                if(s.down) { repeat=true; break; }
-                if(s.chord.ctrl!=held(VK_CONTROL) || s.chord.alt!=held(VK_MENU) || s.chord.shift!=held(VK_SHIFT)) continue;
-                if(lp&(1<<30)) continue; // held since before the modifiers
-                s.down=true;
-            } else if(!s.down) continue;
-            else s.down=false;
-            hit=s;
-            break;
-        }
+    std::unique_lock guard(lists);
+    for(auto& s:shortcuts) {
+        if(!s.chord.scan || s.chord.scan!=scan) continue;
+        if(down) {
+            if(s.down)return true;
+            if(s.chord.ctrl!=held(VK_CONTROL) || s.chord.alt!=held(VK_MENU) || s.chord.shift!=held(VK_SHIFT)) continue;
+            if(lp&(1<<30)) continue; // held since before the modifiers
+            s.down=true;
+        } else if(!s.down) continue;
+        else s.down=false;
+        const auto hit=s;
+        const Calling scope;
+        guard.unlock();
+        hit.call(hit.id.c_str(),!down);
+        return true;
     }
-    if(repeat) return true;
-    if(!hit.call) return false;
-    const Calling scope;
-    hit.call(hit.id.c_str(),!down);
-    return true;
+    return false;
 }
 bool escape(UINT m,WPARAM wp) {
     if(wp!=VK_ESCAPE) return false;
@@ -269,18 +291,8 @@ LRESULT CALLBACK procedure(HWND w,UINT m,WPARAM wp,LPARAM lp) {
     if(hostlink::cameraDispatch.take(w,m,wp,lp))return pass(to,unicode,w,m,wp,lp);
     if(m==WM_CLOSE && onClose) onClose();
     if(m==WM_KILLFOCUS || (m==WM_ACTIVATEAPP && !wp)) focusLost();
-    std::vector<WNDPROC_CALLBACK> calls;
-    {
-        std::lock_guard guard(lists);
-        calls=callbacks;
-    }
-    bool handled=false;
-    if(!calls.empty()) {
-        const Calling scope;
-        for(auto c:calls) if(!c(w,m,wp,lp)) { handled=true; break; }
-    }
     const bool key=m==WM_KEYDOWN || m==WM_SYSKEYDOWN || m==WM_KEYUP || m==WM_SYSKEYUP;
-    if(handled) {
+    if(dispatch(w,m,wp,lp)) {
         // Nobody may be left with a key or button that never comes up.
         if(m==WM_KEYUP || m==WM_SYSKEYUP || m==WM_LBUTTONUP || m==WM_RBUTTONUP || m==WM_MBUTTONUP || m==WM_XBUTTONUP) menu(w,m,wp,lp);
         return 0;
@@ -386,12 +398,14 @@ void clear() noexcept {
 }
 void addCallback(WNDPROC_CALLBACK c) {
     std::lock_guard guard(lists);
-    if(c && std::find(callbacks.begin(),callbacks.end(),c)==callbacks.end()) callbacks.push_back(c);
+    if(c && std::none_of(callbacks.begin(),callbacks.end(),[&](const auto& r){return r.call==c;}))
+        callbacks.push_back({++lastRegistration,c});
 }
 void removeCallback(WNDPROC_CALLBACK c) {
     {
         std::lock_guard guard(lists);
-        callbacks.erase(std::remove(callbacks.begin(),callbacks.end(),c),callbacks.end());
+        callbacks.erase(std::remove_if(callbacks.begin(),callbacks.end(),
+            [&](const auto& r){return r.call==c;}),callbacks.end());
     }
     settle();
 }

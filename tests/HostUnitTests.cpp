@@ -41,6 +41,34 @@ static void menuCamera() {
     auto& io=ImGui::GetIO();
     io.IniFilename=nullptr;io.BackendPlatformName="test";io.WantCaptureMouse=true;
     window::attach(client);
+    // A handler can unregister itself and replace another while delivering
+    // a message. Only the following message can use the new registration.
+    static constexpr UINT marker=WM_APP+42;
+    static unsigned order=0;
+    static const WNDPROC_CALLBACK later=[](HWND,UINT m,WPARAM,LPARAM) -> UINT {
+        if(m==marker)order=order*10+2;
+        return 1;
+    };
+    static const WNDPROC_CALLBACK first=[](HWND,UINT m,WPARAM,LPARAM) -> UINT {
+        if(m==marker) {
+            order=order*10+1;
+            window::removeCallback(first);
+            window::removeCallback(later);
+            window::addCallback(later);
+        }
+        return 1;
+    };
+    const auto last=[](HWND,UINT m,WPARAM,LPARAM) -> UINT {
+        if(m==marker)order=order*10+3;
+        return 1;
+    };
+    window::addCallback(first);window::addCallback(later);window::addCallback(last);
+    SendMessageW(client,marker,0,0);
+    NEED(order==13);
+    window::addCallback(later); // duplicate registration is a no-op
+    SendMessageW(client,marker,0,0);
+    NEED(order==1332);
+    window::removeCallback(later);window::removeCallback(last);
     window::frameInput();window::publishInput();
     auto& menu=hostlink::settings;
     NEED(window::current()==client && menu.widget);
