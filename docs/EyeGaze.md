@@ -70,9 +70,36 @@ the worst single call changed 105,178 peripheral pixels by more than four
 codes for ceiling and 343 for inner. These are repeated comparisons on
 saved data. They do not measure the location error of a real eye tracker.
 
+## How much more work could be avoided?
+
+`GW2VR_COST_GAZE=bound` estimates the headroom for this specific shader.
+It discards the entire lighting calculation outside the protected disc.
+There is no substitute lighting and those pictures cannot be shown to a
+player. Both geometry passes still run as usual in the game. The offline
+tool measures only shading of the two already-rendered inputs.
+
+With the same 25° disc, two balanced orders of 22 and 30 repeats saved
+the following median time across the two calls. The workstation also
+had video decoding active, so these are indicative. The timing includes
+invalid gaze samples that return to full lighting.
+
+| Recording | Saved, reverse order (ms) | Saved, forward order (ms) |
+|---|---:|---:|
+| Grass 1 | 2.778 | 2.596 |
+| Grass 2 | 2.522 | 2.619 |
+| Grass 3 | 1.031 | 1.076 |
+| Grass 4 | 1.771 | 1.839 |
+
+All 128 separate verification calls retained depth, alpha and protected
+colour. On the first exposure of Grass 1, 2,978,394 pixels outside
+the disc differed by more than four codes. An actual implementation
+must pay for a lower-rate shading solution and reconstruct those pixels.
+These results neither bound other rendering stages nor predict a gain
+in headset frame rate.
+
 ## Decision and next steps
 
-Keep both variants offline. The additional tests and loop divergence cost
+Keep these experiments offline. The additional tests and loop divergence cost
 more time than the saved reads in this implementation. A larger experiment
 would need to reduce the area of the expensive shading passes themselves.
 Protect depth and geometry edges, prevent reduced-rate pixels from entering

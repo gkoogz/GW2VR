@@ -17,13 +17,14 @@ using Microsoft::WRL::ComPtr;
 struct Comparison {
     // "ceiling" drops both fine filters outside a sharp disc. Deliberately
     // unsuitable for display. "inner" attempts fewer taps on smooth surfaces.
-    enum class Path { Off,Ceiling,Inner };
+    enum class Path { Off,Ceiling,Inner,Bound };
     static Path path() {
         const char* name=std::getenv("GW2VR_COST_GAZE");
         if(!name)return Path::Off;
         if(!std::strcmp(name,"ceiling"))return Path::Ceiling;
         if(!std::strcmp(name,"inner"))return Path::Inner;
-        throw std::runtime_error("GW2VR_COST_GAZE must be ceiling or inner");
+        if(!std::strcmp(name,"bound"))return Path::Bound;
+        throw std::runtime_error("GW2VR_COST_GAZE must be ceiling, inner or bound");
     }
     Path mode=path();
     struct Aim {float x{},y{},z{},cosine{};};
@@ -40,6 +41,17 @@ struct Comparison {
         std::string s=vr::LitStereo::sparseShaderSource();
         if(s.find("register(b13)")!=std::string::npos)throw std::runtime_error("Gaze buffer occupied");
         s="cbuffer Synthetic : register(b13) { float4 aim; }\n"+s;
+        if(mode==Path::Bound) {
+            // Impossible best case for a rate reduction. Geometry still
+            // runs. Outside the protected cone no lighting is computed
+            // or reconstructed. Do not present this as a renderer.
+            once(s,"float4 lightEye(float4 p) {",R"(float4 lightEye(float4 p) {
+    float2 uvAim=p.xy/targetSize;
+    float3 toward=float3(lerp(tangents.x,tangents.y,uvAim.x),lerp(tangents.w,tangents.z,uvAim.y),-1);
+    [branch] if(dot(normalize(toward),aim.xyz)+.00001<aim.w) discard;
+)");
+            return s;
+        }
         // Keep the subject centred on an angular ray, even for asymmetric eyes.
         once(s,"float4 samples=0;",R"(
     float agreement=dot(normalize(local),aim.xyz);
