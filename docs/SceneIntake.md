@@ -298,3 +298,8 @@ the same motion-host `pace-*.tsv` recordings with `actors` enabled.
 The comparison above pools squared step errors over adjacent pairs
 from each take, excluding steps across take boundaries. The old path,
 survey masks and timing controls exist only in the motion host.
+
+Follow-up tests cover a second packet for the same instant with a
+slightly different camera, a reversal in mid-blend, and a displayed pose
+that still contains earlier unverified object or view motion. The extra
+checks and same-instant correction were tested offline after these runs.

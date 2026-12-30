@@ -160,10 +160,19 @@ private:
                           const Part& p,const PoseLandmarks& run,const ClipSource& lens,
                           const CameraDelta& d) noexcept {
         if(!p.transpose || run.first!=unsigned(p.row) || run.count!=3 || sameCamera(d))return false;
+#ifdef GW2VR_MOTION_AUDIT
+        if(audit::legacyView.load(std::memory_order_relaxed))return false;
+#endif
         // read() proved that each real 3x4 block fits and has perpendicular
         // axes. The fourth register may hold unrelated flags or colours.
         const size_t model=16u*(run.first+4),view=model+64;
-        if(std::memcmp(previous+model,current+model,48))return false;
+        // Interpolating two negative zeroes may produce positive zero.
+        // Compare numeric values exactly, including small nonzero motion.
+        float fixed[12],now[12],shown[12];
+        std::memcpy(fixed,previous+model,sizeof fixed);
+        std::memcpy(now,current+model,sizeof now);
+        std::memcpy(shown,out+model,sizeof shown);
+        for(unsigned i=0;i<12;++i)if(fixed[i]!=now[i] || fixed[i]!=shown[i])return false;
         float before[12],after[12],presented[12];
         std::memcpy(before,previous+view,48);std::memcpy(after,current+view,48);
         std::memcpy(presented,out+view,48);
@@ -175,11 +184,18 @@ private:
                     (i==3?double(lens.unitsPerMeter)*d.translation[j]:0.));
             }
         };
+        const auto agrees=[&](const float* source,const float* target) {
+            for(unsigned i=0;i<12;++i) {
+                const float eps=i%4==3?.01f*lens.unitsPerMeter:.0002f;
+                if(!(std::abs(source[i]-target[i])<=eps))return false;
+            }
+            return true;
+        };
+        // A small, unverified change might have blended normally one
+        // sample ago. Its unfinished motion is not evidence of a camera.
+        if(!agrees(presented,before))return false;
         move(before);
-        for(unsigned i=0;i<12;++i) {
-            const float eps=i%4==3?.01f*lens.unitsPerMeter:.0002f;
-            if(!(std::abs(before[i]-after[i])<=eps))return false;
-        }
+        if(!agrees(before,after))return false;
         move(presented);
         std::memcpy(out+view,presented,sizeof presented);
         return true;
@@ -642,6 +658,27 @@ private:
         turn(m,p.transpose,clip_,d);
         std::memcpy(data+16*p.row,m,sizeof m);
     }
+    void turnRenumbered(const AnimationFeed& feed,const AnimationFrame& f,unsigned i,
+                        const Slice& row,const CameraDelta& d) noexcept {
+        const auto& p=parts_[i];
+        auto* shown=from_.data()+p.first;
+        turnRow(shown,p,d);
+        if(!row.vertexBytes || !p.transpose)return;
+        const auto& was=shownRow(*goal_,feed,i);
+        if(was.vertexBytes!=row.vertexBytes || !was.valid(goal_->data.size(),row.bytes))return;
+        const auto* previous=goal_->data.data()+was.first;
+        const auto* next=f.data.data()+row.first;
+        const auto run=PoseLandmarks::read(previous,row.bytes);
+        if(run.first!=unsigned(p.row) || run.count!=3)return;
+        const auto end=PoseLandmarks::read(next,row.bytes);
+        if(run.first!=end.first || run.count!=end.count)return;
+        const auto calibrated=[&](const uint8_t* data) {
+            float m[16];scenery::Placement view;
+            std::memcpy(m,data+16*p.row,sizeof m);
+            return scenery::Placement::extract(m,true,clip_,view);
+        };
+        if(calibrated(previous) && calibrated(next))carryView(shown,previous,next,p,run,clip_,d);
+    }
     // The scene's own frame arrives twice, his parts ahead and then whole.
     // The second packet only names the rows anew. The way to it goes on.
     bool renumber(const AnimationFeed& feed,const std::shared_ptr<const AnimationFrame>& frame) {
@@ -663,7 +700,7 @@ private:
             if(p.blend) {
                 p.blend=row.bytes==p.bytes && row.valid(f.data.size(),row.bytes) && row.vertexBytes==p.vertexBytes &&
                         row.verticesFit(f.vertices.size()) && (!p.vertexBytes || pieceOf_[i]);
-                if(p.blend && off>1.e-6f) turnRow(from_.data()+p.first,p,d);
+                if(p.blend && off>1.e-6f)turnRenumbered(feed,f,i,row,d);
                 if(p.blend && joins) level(p,from_.data()+p.first,f.data.data()+row.first,fromClock_,goalClock_,
                                             strideEnabled_ ? player_ : Point::read(f.player.position));
             } else if(moving && row.bytes && travels(feed,i) && newcomer(feed,f,i) && !shownRow(*goal_,feed,i).bytes) {
@@ -898,8 +935,7 @@ private:
 #ifdef GW2VR_MOTION_AUDIT
                 const bool monitor=streamed && playerLane && audit::actorProbe.load(std::memory_order_relaxed);
                 const bool original=monitor && matches(theirs.along(out,row.bytes));
-                const bool carried=streamed && !audit::legacyView.load(std::memory_order_relaxed) &&
-                    carryView(out,goal,now,p,theirs,clip_,turnTo);
+                const bool carried=streamed && carryView(out,goal,now,p,theirs,clip_,turnTo);
 #else
                 if(streamed)carryView(out,goal,now,p,theirs,clip_,turnTo);
 #endif

@@ -232,7 +232,7 @@ void streamedCamera() {
             out[i]=v[i].x;out[i+4]=v[i].y;out[i+8]=v[i].z;
         }
     };
-    for(unsigned start:{6u,3u})for(unsigned bad:{0u,1u,2u,3u,4u,5u}) {
+    for(unsigned start:{6u,3u})for(unsigned bad:{0u,1u,2u,3u,4u,5u,6u,7u}) {
         AnimationFeed feed;feed.scene=1;feed.reference=clip;feed.sorted=true;
         PlayerGeometry::Piece cloth;cloth.slot=2;cloth.stride=20;cloth.vertexBytes=40;
         feed.pieces.push_back(cloth);feed.streamed[2]=1;
@@ -251,6 +251,8 @@ void streamedCamera() {
             if(id && bad==2)view.p.x+=4;
             if(id && bad==3)view=at(view.p,.8f);
             if(id && bad==4)model.p.y+=10;
+            if(!id && bad==6)model.p.x+=.3f;
+            if(!id && bad==7)view.p.y+=.3f;
             put(cb.data()+4*(start+4),model);
             put(cb.data()+4*(start+8),view);
             if(bad==5)put(cb.data()+4*(start+12),at({0,float(id)*20,0}));
@@ -262,7 +264,8 @@ void streamedCamera() {
                    f->place(2,cb.data(),UINT(sizeof cb),v.data(),UINT(sizeof v)),"Streamed view fixture");
             return f;
         };
-        const auto a=pose(0,.28f),b=pose(1,.315f);
+        const auto a=pose(0,bad>=6?.315f:.28f),b=pose(1,.315f);
+        b->instant=77;
         const auto& slice=b->rows[2];
         const auto* raw=b->data.data()+slice.first;
         const auto marks=PoseLandmarks::read(raw,slice.bytes);
@@ -270,12 +273,21 @@ void streamedCamera() {
         PoseBlend blend(AnimationFeed::Lane::Player);
         blend.step(feed,a,a->camera,same,1010,nullptr);
         blend.step(feed,b,b->camera,same,1050,nullptr);
-        if(bad) {
+        if(bad && bad<6) {
             expect(!blend.report().blended,"Garment motion or an ambiguous palette was accepted as a pan");
             continue;
         }
         expect(blend.report().blended==2,"Turning the camera stopped the streamed garment and its skin");
         blend.step(feed,b,b->camera,same,1050+.5*blend.report().span,nullptr);
+        if(bad>=6) {
+            // A small change under the limit blended normally. The two
+            // most recent endpoints agree across the pan, but the part
+            // still on display is not the recorded initial transform.
+            const auto c=pose(2,.28f);
+            blend.step(feed,c,c->camera,same,1080,nullptr);
+            expect(!blend.report().blended,"An unverified displayed start was carried into a new camera");
+            continue;
+        }
         auto data=b->data,vb=b->vertices;
         blend.write(data.data(),vb.data(),1);
         float x;std::memcpy(&x,vb.data(),4);
@@ -288,6 +300,18 @@ void streamedCamera() {
         float payload;
         std::memcpy(&payload,data.data()+slice.first+16*(start+11)+4,4);
         expect(payload==800.5f,"A non-camera uniform was overwritten");
+        const auto again=pose(1,.316f);
+        again->instant=b->instant;
+        const auto time=blend.content();
+        blend.step(feed,again,again->camera,same,1050+.5*blend.report().span,nullptr);
+        data=again->data;vb=again->vertices;
+        blend.write(data.data(),vb.data(),1);
+        std::memcpy(current,again->data.data()+slice.first+16*(start+8),sizeof current);
+        std::memcpy(mixed,data.data()+slice.first+16*(start+8),sizeof mixed);
+        std::memcpy(&x,vb.data(),4);
+        expect(std::abs(time-blend.content())<.01 && std::abs(x-2.f)<.001f,"Renumbering restarted the garment");
+        for(unsigned j=0;j<12;++j)expect(std::abs(mixed[j]-current[j])<(j%4==3?.05f:.0001f),
+            "Renumbering changed only the projection");
         const auto c=pose(2,.28f);
         blend.step(feed,c,c->camera,same,1080,nullptr);
         expect(blend.report().blended==2,"Turning back mid-blend broke the camera relation");
