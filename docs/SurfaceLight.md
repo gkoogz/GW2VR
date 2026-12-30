@@ -65,6 +65,33 @@ overlap or absorb these savings.
 | 3036 | Recorded surface | Combined | 2 | 1.951 | 1.807 | 0.144 |
 | 3036 | Recorded surface | Before refraction | 2 | 1.838 | 1.754 | 0.084 |
 
-This comparison says nothing about the relative cost of changing eye
-size. The large captures came from a different scene and had no incident
-light recording. The timing host is the next check for a delivery gain.
+The scene and the availability of the incident-light input changed
+between the two sizes. A 30-round repeat on the compiled programs gave
+savings of 265, 71, 145 and 83 µs per eye in table order.
+
+## Six live comparisons
+
+The 80 Hz simulator measured 1,821-square eyes, stationary in the home
+instance with matching camera turns and ordinary source textures. Six
+30-second trials used order ABBAAB. Only the B takes enabled the new
+shader. All 48 one-second windows during seconds 10–26 matched on draw
+counts and pose and adjacent coverage. In control take 1, 592 of 1,606
+lighting jobs ran before refraction. All other windows used combined
+lighting. Of 4,883 jobs in B, 4,881 selected the specialization. A
+counter can include a job that crosses a window edge.
+
+| Group | Ordinary | Specialized |
+| --- | ---: | ---: |
+| All matches, fresh stereo pairs/s | 50.15 | 50.29 |
+| All matches, distinct scenes/s | 48.80 | 49.19 |
+| Combined only, fresh stereo pairs/s | 50.45 | 50.25 |
+| Combined only, distinct scenes/s | 49.25 | 49.18 |
+| Combined only, p95 scene age, ms | 84.92 | 82.78 |
+
+The second comparison omits both takes 1 and 2. There were no missed
+simulated refreshes, split player groups, backwards scenes or uncovered
+interior rays in the six recordings. The control skipped 14 scene IDs
+and the trial skipped 22. Omitted scene IDs can matter for short-lived
+effects. Faster shaders in isolation did not give consistent gains in
+the live game. Keep the specialization confined to the test and timing
+programs. The player does not need the four extra programs.

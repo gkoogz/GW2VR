@@ -74,7 +74,8 @@ int main(int argc,char** argv) try {
             auto blob=blobs[next++].get();
             if(!blob || !blob->GetBufferSize())
                 throw std::runtime_error(std::string("No bytecode for ")+group+"."+entry);
-            if((carry || !std::strcmp(group,"lighting") || !std::strcmp(group,"effectTrial")) && !std::strcmp(profile,"ps_5_0"))
+            if((carry || !std::strcmp(group,"lighting") || !std::strcmp(group,"effectTrial") ||
+                !std::strcmp(group,"surfaceTrial")) && !std::strcmp(profile,"ps_5_0"))
                 checkLightingBindings(entry,blob.Get(),carry);
             out<<"if(!std::strcmp(name,\""<<entry<<"\") && !std::strcmp(profile,\""<<profile<<"\")) {\n"
                   "static constexpr unsigned char bytes[]={\n";
@@ -121,14 +122,17 @@ int main(int argc,char** argv) try {
     });
     pass("lighting",vr::LitStereo::compile,{
         {"vs_5_0",{"vs","recoverVS","pointerVS","poseVS","lensVS"}},
-        {"ps_5_0",{"ps","opaquePS","opaqueFirstPS","firstPS","opaqueHalfPS","halfPS","keepLight","gatherSky","skySolidity","measureGain","measureNeutralGain","measureRowGain","recoverPS","resolveCoverage","finishEye","pointerPS","posePS",
-                   "surfaceFirst","surfaceRest","surfaceOpaqueFirst","surfaceOpaqueRest"}},
+        {"ps_5_0",{"ps","opaquePS","opaqueFirstPS","firstPS","opaqueHalfPS","halfPS","keepLight","gatherSky","skySolidity","measureGain","measureNeutralGain","measureRowGain","recoverPS","resolveCoverage","finishEye","pointerPS","posePS"}},
         {"cs_5_0",{"paintSky","reduceSky","scatter","effectScatter","separateSurface","linearEyeDepth",
                    "mirrorEye","projectMirror","closeMirror","fitDisplay","measureResponse","measureHalo","reducePlanes","refinePlanes","settleLight","adjustShine","steadyPicture","markMixed","clearCount","clearResolve"}}
     });
     pass("panorama",vr::PanoramaStereo::compile,{{"vs_5_0",{"vs"}},{"ps_5_0",{"ps","skyPS"}}});
     out<<"#ifdef GW2VR_TEST_EFFECT_ROUTE\n";
     pass("effectTrial",vr::LitStereo::compile,{{"ps_5_0",{"effectResolve"}}});
+    out<<"#endif\n";
+    out<<"#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_SPARSE_LIGHT) || defined(GW2VR_TEST_DENSE_LIGHT)\n";
+    pass("surfaceTrial",vr::LitStereo::compile,{{"ps_5_0",{
+        "surfaceFirst","surfaceRest","surfaceOpaqueFirst","surfaceOpaqueRest"}}});
     out<<"#endif\n";
     out<<"}\n";
     out.close();

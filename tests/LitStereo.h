@@ -4257,6 +4257,10 @@ public:
         if(!std::strcmp(name,"effectResolve"))
             return baked::effectTrial(name,target);
 #endif
+#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_SPARSE_LIGHT) || defined(GW2VR_TEST_DENSE_LIGHT)
+        if(!std::strncmp(name,"surface",7))
+            return baked::surfaceTrial(name,target);
+#endif
         return baked::lighting(name,target);
 #else
         ComPtr<ID3DBlob> code,err;
