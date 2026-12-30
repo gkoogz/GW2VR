@@ -164,6 +164,30 @@ public:
                       const TrackedView& tracked={},float* displayedDesk=nullptr) noexcept {
         if(displayedDesk)*displayedDesk=pair.seat.desk;
         observer=pair.seat.observer;
+        const auto finish=[&](bool orbit) {
+            const auto allowed=[&](bool wide) {
+                return EyeWarp::withinTravel(out[0],pair.seat.placed[0],wide) &&
+                       EyeWarp::withinTravel(out[1],pair.seat.placed[1],wide);
+            };
+            if(allowed(orbit))return orbit;
+            // A large room jump or recenter can cross the warp limit in
+            // just one eye. Keep the pair at its rendered centre, with
+            // the fresh binocular axis, spacing and rotations. Never mix
+            // the old origin in one eye with the new one in the other.
+            for(unsigned k=0;k<3;++k) {
+                const float middle=.5f*(pair.seat.placed[0].position[k]+pair.seat.placed[1].position[k]);
+                const float half=.5f*(out[1].position[k]-out[0].position[k]);
+                out[0].position[k]=middle-half;
+                out[1].position[k]=middle+half;
+            }
+            if(!allowed(false))for(unsigned i=0;i<2;++i)
+                std::copy_n(pair.seat.placed[i].position,3,out[i].position);
+            // No valid world ray joins the current physical location to
+            // this emergency origin. Desktop controls remain independent.
+            observer={};
+            if(displayedDesk)*displayedDesk=pair.seat.desk;
+            return false;
+        };
         for(unsigned i=0;i<2;++i)out[i]=seats[i];
         if(observer.valid) {
             const auto& source=pair.seat.source;
@@ -193,11 +217,11 @@ public:
                         for(unsigned i=0;i<2;++i)out[i]=adjusted[i];
                     }
                 }
-                return orbit;
+                return finish(orbit);
             }
         }
         for(unsigned i=0;i<2;++i)out[i]=follow(pair.seats[i],pair.seat.placed[i],seats[i]);
-        return false;
+        return finish(false);
     }
     // The same head movement seen from another frame of reference.
     static Eye follow(const Eye& seat,const Eye& placed,const Eye& now) noexcept {
@@ -228,12 +252,7 @@ public:
         drawn_=true;reachedBy_=-1;
         auto& depth=reached_[index && (reached_[0].w!=w || reached_[0].h!=h)];
         auto* reached=lab::nameCover?depth.fit(device_.Get(),w,h):nullptr;
-        bool shown=warp_.draw(ctx,rt,w,h,eye,picture,reached);
-        if(!shown) {
-            // Too far to follow. At least keep the direction right.
-            std::copy_n(drawn.position,3,eye.position);
-            shown=warp_.draw(ctx,rt,w,h,eye,picture,reached);
-        }
+        const bool shown=warp_.draw(ctx,rt,w,h,eye,picture,reached);
         if(shown && reached) {reachedBy_=int(index);shownFrom_=eye;shownDepth_=&depth;}
         return shown;
     }

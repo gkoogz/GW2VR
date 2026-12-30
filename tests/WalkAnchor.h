@@ -309,22 +309,28 @@ struct WalkObserver {
                    const Eye (&drawn)[2],const Eye (&now)[2]) noexcept {
         if(!valid || !arm.valid) return false;
         auto before=*this;
-        const bool wasOrbit=before.orbit(source,arm,drawn[0],drawn[1]);
-        if(!orbit(source,arm,now[0],now[1]) || !wasOrbit) return false;
+        if(!before.orbit(source,arm,drawn[0],drawn[1]))return false;
+        // Retain the pivot used to draw the pair until a new pivot is
+        // proven for BOTH eyes. A room discontinuity cannot authorize
+        // even one eye to travel around the boom. apply() still uses
+        // current physical rotation, stereo spacing and translation.
+        auto next=*this;
+        *this=before;
         for(unsigned i=0;i<2;++i) {
             const auto& a=drawn[i].position;
             const auto& b=now[i].position;
             if(!(std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])<.28f)) return false;
         }
-        const float length=std::hypot(pos[0]-before.pos[0],pos[1]-before.pos[1],pos[2]-before.pos[2]);
-        if(!(length>2.f)) return true;
+        if(!next.orbit(source,arm,now[0],now[1]))return false;
+        const float length=std::hypot(next.pos[0]-pos[0],next.pos[1]-pos[1],next.pos[2]-pos[2]);
+        if(!(length>2.f)) {*this=next;return true;}
         // Beyond the measured fast-turn envelope, smoothly approach 2.7 m.
         // Leave room for independent lean inside the 3 m warp bound. Never
         // clamp the actual head rotation, cant, or stereo separation.
         const float over=length-2.f;
         const float scale=(2.f+.7f*over/(over+.7f))/length;
         float target[3];
-        for(int i=0;i<3;++i) target[i]=before.pos[i]+(pos[i]-before.pos[i])*scale;
+        for(int i=0;i<3;++i) target[i]=pos[i]+(next.pos[i]-pos[i])*scale;
         return place(source,target);
     }
 

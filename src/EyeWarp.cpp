@@ -246,7 +246,25 @@ bool usable(const Eye& e) noexcept {
     return std::abs(n-1)<.01f && e.right-e.left>.001f && e.up-e.down>.001f &&
            e.left>=-128 && e.right<=128 && e.down>=-128 && e.up<=128;
 }
+bool translation(const Eye& fresh,const Eye& drawn,const float (&basis)[3][3],
+                 bool orbitMotion,float (&delta)[3]) noexcept {
+    float moved=0;
+    for(int k=0;k<3;++k) {
+        float v=0;
+        for(int j=0;j<3;++j)v+=(fresh.position[j]-drawn.position[j])*basis[k][j];
+        delta[k]=v;
+        moved+=v*v;
+    }
+    // Only a verified orbit on the same boom gets the wider bound.
+    return std::sqrt(moved)<(orbitMotion?3.f:1.5f);
+}
 } // namespace
+
+bool EyeWarp::withinTravel(const Eye& fresh,const Eye& drawn,bool orbitMotion) noexcept {
+    float basis[3][3],delta[3];
+    axes(drawn,basis);
+    return translation(fresh,drawn,basis,orbitMotion,delta);
+}
 
 bool EyeWarp::constants(const Eye& fresh,unsigned w,unsigned h,const Eye& drawn,EyeExtent source,Constants& out,
                         bool orbitMotion) noexcept {
@@ -256,17 +274,9 @@ bool EyeWarp::constants(const Eye& fresh,unsigned w,unsigned h,const Eye& drawn,
     float* rows[]{out.across,out.up,out.back};
     for(int i=0;i<3;++i)for(int k=0;k<3;++k)
         rows[i][k]=n[i][0]*o[k][0]+n[i][1]*o[k][1]+n[i][2]*o[k][2];
-    float moved=0;
-    for(int k=0;k<3;++k) {
-        float v=0;
-        for(int j=0;j<3;++j)v+=(fresh.position[j]-drawn.position[j])*o[k][j];
-        rows[k][3]=v;
-        moved+=v*v;
-    }
-    moved=std::sqrt(moved);
-    // A change of origin still needs a new picture. A verified orbit on
-    // the same boom has its own bounded displacement (see lateOrbit).
-    if(!(moved<(orbitMotion?3.f:1.5f)))return false;
+    float delta[3];
+    if(!translation(fresh,drawn,o,orbitMotion,delta))return false;
+    for(int k=0;k<3;++k)rows[k][3]=delta[k];
     const Eye* e[]{&fresh,&drawn};
     float* lens[]{out.fresh,out.drawn};
     for(int i=0;i<2;++i) {

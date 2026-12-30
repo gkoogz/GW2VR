@@ -1,4 +1,5 @@
 #include "WalkAnchor.h"
+#include "EyeWarp.h"
 #include "WorldStereo.h"
 #include "FrameLens.h"
 #include "BoomClearance.h"
@@ -1091,7 +1092,56 @@ void turnBetweenPairs() {
     const auto idle=record(2,2470,.99f,false);
     require(!calm.turn.meets(idle.turn) && idle.turn.advance(40)==0,"Mouse response without a drag");
 }
+// Cross the ordinary warp displacement limit after loss of the wider
+// orbit permission. Both eyes have to pass on the first projection.
+// There is no independent fallback for a single eye.
+void orbitCliff() {
+    const WalkAvatar avatar{{0,0,0},true};
+    const auto source=camera(avatar,0,0,14);
+    const auto distance=[](const float* a,const float* b) {
+        return std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
+    };
+    bool coherent=true;
+    for(bool orbit:{false,true})for(float direction:{-1.f,1.f})
+    for(float dz:{.02f,.30f})for(float angle:{6.f,6.0831f,6.2f}) {
+        WalkAnchor anchor;
+        const auto arm=orbit ? OrbitSample{14,1.9f,0,true} : OrbitSample{};
+        auto pose=anchor.measure(source,avatar,14,1.9f,0,orbit?2:0);
+        auto initial=pose;
+        Eye drawn[2]{},fresh[2]{};
+        const float yaw=XMConvertToRadians(direction*angle);
+        for(unsigned i=0;i<2;++i) {
+            const float x=i?.032f:-.032f;
+            drawn[i].position[0]=x;
+            fresh[i].position[0]=x*std::cos(yaw);
+            fresh[i].position[2]=dz-x*std::sin(yaw);
+            fresh[i].orientation[1]=std::sin(yaw*.5f);
+            fresh[i].orientation[3]=std::cos(yaw*.5f);
+        }
+        if(orbit)require(initial.orbit(source,arm,drawn[0],drawn[1]),"initial orbit lost");
+        const bool wide=pose.lateOrbit(source,arm,drawn,fresh);
+        require(wide==(orbit && dz<.28f),"wrong orbit permission");
+        bool primary[2]{};
+        float shift[2]{};
+        Eye used[2]{};
+        for(unsigned i=0;i<2;++i) {
+            auto before=drawn[i];
+            used[i]=fresh[i];
+            require(initial.apply(source,before) && pose.apply(source,used[i]),"invalid eye");
+            shift[i]=distance(before.position,used[i].position);
+            EyeWarp::Constants data{};
+            primary[i]=EyeWarp::constants(used[i],512,512,before,{512,512},data,wide);
+        }
+        const float baseline=distance(used[0].position,used[1].position);
+        std::printf("orbit=%d yaw=%+.4f lean=%.2f wide=%d d=%.6f/%.6f primary=%d/%d baseline=%.6fm\n",
+                    int(orbit),direction*angle,dz,int(wide),shift[0],shift[1],
+                    int(primary[0]),int(primary[1]),baseline);
+        coherent&=primary[0] && primary[1] && std::abs(baseline-.064f)<.0001f;
+    }
+    require(coherent,"lost the common stereo origin at a translation guard");
+}
 void lateOrbitLimits() {
+    orbitCliff();
     const WalkAvatar avatar{{29,5,6},true};
     const auto source=camera(avatar,.2f,-.45f,14.f);
     const OrbitSample arm{14.f,6.f,.3f,true};

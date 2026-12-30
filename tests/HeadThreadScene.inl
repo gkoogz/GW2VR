@@ -354,8 +354,67 @@ void fromDesk() {
         view.turn.drag=0;pair.seat.turn.drag=0;untouched();
     }
 }
+// Put just one eye over the ordinary travel limit. Direction still
+// updates, but placement and pointer eligibility must be decided as a pair.
+void travelLimit() {
+    auto storage=std::make_unique<WorldPair>();
+    auto& pair=*storage;
+    const WalkAvatar player{{0,0,0},true};
+    auto& c=pair.seat.source;
+    c.aspect=16.f/9;c.fov=1.1f;c.front[2]=c.up[1]=1;
+    c.position[1]=1.9f;c.position[2]=-14;
+    const auto dist=[](const Eye& l,const Eye& r) {
+        return std::hypot(l.position[0]-r.position[0],l.position[1]-r.position[1],l.position[2]-r.position[2]);
+    };
+    for(unsigned mode:{0u,2u})for(float sign:{-1.f,1.f})for(float ipd:{.052f,.064f,.07552f})
+    for(float z:{.02f,.3f,1.5f,1.75f}) {
+        WalkAnchor boom;
+        pair.seat.desk=0;
+        pair.seat.observer=boom.measure(c,player,14,1.9f,0,mode);
+        pair.seat.orbit=mode?OrbitSample{14,1.9f,0,true}:OrbitSample{};
+        Eye fresh[2]{},out[2]{};
+        const auto yaw=sign*.10617f;
+        for(unsigned i=0;i<2;++i) {
+            const auto x=i?.5f*ipd:-.5f*ipd;
+            pair.seats[i].position[0]=x;
+            pair.seats[i].orientation[3]=1;
+            fresh[i].position[0]=x*std::cos(yaw);
+            fresh[i].position[2]=z-x*std::sin(yaw);
+            fresh[i].orientation[1]=std::sin(yaw*.5f);
+            fresh[i].orientation[3]=std::cos(yaw*.5f);
+        }
+        auto drawn=pair.seat.observer;
+        if(mode)expect(drawn.orbit(c,pair.seat.orbit,pair.seats[0],pair.seats[1]),"Missing original boom");
+        Eye predicted[2]{fresh[0],fresh[1]};
+        for(unsigned i=0;i<2;++i) {
+            pair.seat.placed[i]=pair.seats[i];
+            expect(drawn.apply(c,pair.seat.placed[i]) && drawn.apply(c,predicted[i]),"Missing eye");
+        }
+        if(z==1.5f)expect(EyeWarp::withinTravel(predicted[0],pair.seat.placed[0],false)!=
+                          EyeWarp::withinTravel(predicted[1],pair.seat.placed[1],false),"Need asymmetric refusal");
+        WalkObserver observer{};
+        float heading=1;
+        const bool wide=HeadView::place(pair,fresh,out,observer,{},&heading);
+        expect(wide==(mode && z<.28f) && heading==0,"Lost orbit permission or picked up desk motion");
+        expect(observer.valid==(z<1.5f),"Wrong ray authority on recenter");
+        expect(std::abs(dist(out[0],out[1])-ipd)<1.e-5f,"Warp split the stereo pair");
+        for(unsigned i=0;i<2;++i) {
+            expect(EyeWarp::withinTravel(out[i],pair.seat.placed[i],wide),"Retained only one eye");
+            float dot=0;
+            for(int k=0;k<4;++k)dot+=out[i].orientation[k]*predicted[i].orientation[k];
+            expect(std::abs(dot)>.99999f,"Lost fresh head turn");
+            for(int k=0;k<3;++k){
+                if(!wide && observer.valid)expect(std::abs(out[i].position[k]-predicted[i].position[k])<.00001f,
+                                                   "Dropped a legal lean or applied an unverified orbit");
+                if(z>=1.5f)expect(std::abs((out[1].position[k]-out[0].position[k])-
+                                 (predicted[1].position[k]-predicted[0].position[k]))<.00001f,
+                                 "Recenter used old binocular axis");
+            }
+        }
+    }
+}
 void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
-    fromDesk();
+    fromDesk();travelLimit();
     pace();
     step("Pictures from the ordinary renderer");
     const auto id=adapterId(device);

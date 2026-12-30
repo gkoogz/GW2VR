@@ -33,6 +33,9 @@ public:
         float clear[4];                      // 1 with a depth of what lies behind water and glass
     };
     static_assert(sizeof(Constants)%16==0);
+    // Called for a stereo pair before publishing the pointing rig and
+    // drawing either side. Uses the same translation test as constants().
+    static bool withinTravel(const Eye& fresh,const Eye& drawn,bool orbitMotion) noexcept;
     // Both eyes must be given in the same frame of reference.
     static bool constants(const Eye& fresh,unsigned w,unsigned h,const Eye& drawn,EyeExtent source,Constants& out,
                           bool orbitMotion=false) noexcept;
