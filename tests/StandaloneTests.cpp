@@ -2,7 +2,7 @@
 // of its own, from a folder that holds the loader under one of its names. No
 // Guild Wars 2, no headset, software graphics only.
 //
-//   StandaloneTests <group> <loader> <shipped loader> <probe host> <other loader> <GW2VR.dll> <GoodRender.dll>
+//   StandaloneTests <group> <loader> <shipped loader> <probe host> <other loader> <GW2VR.dll> <GoodRender.dll> [OpenXrFixture.dll]
 //
 // The program copies itself into a scratch folder and starts that copy with
 // "--game <case>". The copy never names d3d11 or dxgi in its import table,
@@ -510,26 +510,42 @@ void shippedRuntime() {
          SUCCEEDED(adapter->GetDesc(&desc)));
     prepare(desc.AdapterLuid);
     g.frames(60);
-    const auto toggle=[&] {
-        const LPARAM code=1|(LPARAM(0x3b)<<16);
-        SendMessageW(g.window,WM_KEYDOWN,VK_F1,code);
-        SendMessageW(g.window,WM_KEYUP,VK_F1,code|(3LL<<30));
+    const auto press=[&](WPARAM key) {
+        const LPARAM code=1|(LPARAM(0x3b+key-VK_F1)<<16);
+        SendMessageW(g.window,WM_KEYDOWN,key,code);
+        SendMessageW(g.window,WM_KEYUP,key,code|(3LL<<30));
+    };
+    const auto waitPairs=[&](int previous,int minimum) {
+        const auto end=GetTickCount64()+10000;
+        while(frames()>=0 && frames()<previous+minimum && GetTickCount64()<end) {g.frame();Sleep(3);}
+        NEED(frames()>=previous+minimum);
     };
     for(int run=0;run<2;++run) {
         const int previous=frames();
-        toggle();
-        const auto end=GetTickCount64()+10000;
-        while(frames()>=0 && frames()<previous+4 && GetTickCount64()<end) {g.frame();Sleep(3);}
+        press(VK_F1);
+        waitPairs(previous,4);
+        // Use the real player's menu and settings writer while the private
+        // runtime is running. Only this child process's window sees input.
+        press(VK_F2);g.frames(5);
+        NEED(g.pixel(200,200)!=0xffff0000);
+        waitPairs(frames(),2);
+        press(VK_F2);g.frames(5);
+        NEED(g.pixel(200,200)==0xffff0000);
+        if(run==1) {press(VK_F3);g.frames(3);}
         std::printf("Player session %d submitted %d projection pairs.\n",run+1,frames()-previous);
-        NEED(frames()>=previous+4);
-        toggle();
+        press(VK_F1);
         const auto closing=GetTickCount64()+4000;
         while(!released() && GetTickCount64()<closing) {g.frame();Sleep(3);}
         NEED(released());
         g.frames(20);
     }
     g.close();
-    NEED(released() && frames()>=8 && logSays("Stopped."));
+    NEED(released() && frames()>=12 && logSays("Stopped."));
+    std::ifstream settings(fs::path(folder())/"addons/GW2VR/settings.ini");
+    const std::string text{std::istreambuf_iterator<char>(settings),{}};
+    NEED(text.find("\nperformance=1\n")!=std::string::npos);
+    NEED(text.find("\nrenderScale=0.6\n")!=std::string::npos);
+    NEED(text.find("\nkey.menu=sc3c\n")!=std::string::npos);
     FreeLibrary(fixture);
 }
 // The shipped GW2VR.dll with the shipped Good Render, outside the game. Good
@@ -689,8 +705,12 @@ bool play(const Files& f,const char* name,const std::function<void(const fs::pat
 int wmain(int argc,wchar_t** argv) {
     if(argc==3 && !wcscmp(argv[1],L"--game")) {
         SetErrorMode(SEM_FAILCRITICALERRORS|SEM_NOGPFAULTERRORBOX);
-        const std::wstring w=argv[2];
-        const int code=game::run(std::string(w.begin(),w.end()));
+        std::string name;
+        for(const wchar_t* c=argv[2];*c;++c) {
+            NEED(*c<128); // internal case names are ASCII
+            name.push_back(static_cast<char>(*c));
+        }
+        const int code=game::run(name);
         std::fflush(stdout);
         return code; // an ordinary exit, with every DLL still loaded
     }
@@ -743,7 +763,8 @@ int wmain(int argc,wchar_t** argv) {
             // and shutdown with the ordinary and the separate world paths.
             std::ofstream(d/"addons/GW2VR/settings.ini")<<"gw2vr 4\nmode="<<(worker?2:0)<<"\nheadThread="<<worker<<
                 "\nimmersive=0\nrenderScale=0.6\n"
-                "panes=0\npaneAltTab=0\npaneUse=0\nautoStart=0\nkey.startStop=sc3b\n";
+                "panes=0\npaneAltTab=0\npaneUse=0\nautoStart=0\nkey.startStop=sc3b\n"
+                "performance=0\nkey.menu=sc3c\nkey.performance=sc3d\n";
         });
     } else if(group==L"shipped") {
         // Inspect the actual player DLL. Checking the global CMake flags
