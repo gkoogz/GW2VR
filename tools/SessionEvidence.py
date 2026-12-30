@@ -22,6 +22,41 @@ def display_plan(marks):
     return plan
 
 
+def scale_plan(marks, declared, count):
+    """Check both the declared plan and the individual timing host markers."""
+    expected = declared if isinstance(declared, list) else [declared] * count
+    if len(expected) != count or any(type(n) is not int or n not in range(50,101,5) for n in expected):
+        raise ValueError("Invalid scale plan")
+    plan = {}
+    for name in marks:
+        if not name.startswith("scale"):
+            continue
+        m = re.fullmatch(r"scale([1-9]\d{1,2})-0([1-6])", name)
+        if not m or int(m[2]) > count or int(m[2]) in plan:
+            raise ValueError("Invalid or conflicting scale marker")
+        plan[int(m[2])] = int(m[1])
+    if any(plan.get(i, 60) != n for i,n in enumerate(expected,1)):
+        raise ValueError("Scale markers do not match the declared plan")
+    return expected
+
+
+def eye_sizes(data, scales):
+    blocks = re.split(r" Timing (?:worker|direct|Depth)\.", data.decode("utf-8", "replace"))[1:]
+    if len(blocks) != len(scales):
+        raise ValueError("Eye size and timing counts differ")
+    sizes = []
+    for block, scale in zip(blocks, scales):
+        rows = re.findall(r"OpenXR stereo active at (\d+) x (\d+) per eye\. Scale (\d+)%, [^\n]*?Recommended (\d+) x (\d+)\.", block)
+        if len(rows) != 1 or block.count("OpenXR stereo active") != 1:
+            raise ValueError("Missing or ambiguous eye size")
+        w,h,actual,rw,rh = map(int, rows[0])
+        if (not 0 < rw <= 16384 or not 0 < rh <= 16384 or actual != scale or
+                (w,h) != (rw*scale//100, rh*scale//100) or not w or not h):
+            raise ValueError("Eye size inconsistent with the requested scale")
+        sizes.append(f"{w}x{h}")
+    return sizes
+
+
 def isolate(data, meta):
     size = meta["previousLogBytes"]
     if not isinstance(size, int) or size < 0 or size > len(data):
@@ -239,6 +274,8 @@ def verify(directory, requested_sizes=None):
             raise ValueError("Missing marker")
     plan = display_plan(marks)
     expected = len(plan)
+    scales = scale_plan(marks, meta["scalePercent"], expected)
+    eyes = eye_sizes(tail, scales)
     paths = sorted(directory.glob("pace-*.tsv"))
     if not 1 <= expected <= 6 or expected != len(paths) or expected != len(times):
         raise ValueError("Timing file and start counts do not match the headset clock plan")
@@ -254,7 +291,7 @@ def verify(directory, requested_sizes=None):
         summary = report(data, 4, 30, pan=True)
         if rows[0]["s"] > 4.1 or rows[-1]["s"] < 29.9:
             raise ValueError("The settled window is incomplete")
-        if summary[:3] != ("worker", "1821x1821", plan[i]) or meta["scalePercent"] != 60:
+        if summary[:3] != ("worker" if "worker" in marks else "direct", eyes[i-1], plan[i]):
             raise ValueError("Wrong mode, resolution or display rate")
         for order, code in (("crossa", 1), ("crossb", 2)):
             if f"{order}-{i:02}" in marks and any(r["sfCross"] != code for r in rows):
@@ -270,10 +307,11 @@ def verify(directory, requested_sizes=None):
         if any(step < 0 for step in steps):
             raise ValueError("Source sequence moved backward")
         results.append(dict(file=path.name, started=at, sha256=digest, sourceAtStart=sources[i-1],
+                            rendering=summary[0], eyeSize=eyes[i-1], scalePercent=scales[i-1],
                             requestedHz=plan[i], displayHz=float(summary[5]), long=summary[7],
                             missed=summary[4], observedSourceHz=float(summary[8]),
                             advancedSourceHz=round(sum(steps)/seconds, 2),
-                            pairsHz=float(summary[9]), scenesHz=float(summary[10]),
+                            pairsHz=float(summary[9]) if summary[0]=="worker" else None, scenesHz=float(summary[10]),
                             wallSamples=sum(int(r["panGate"]) & 16 != 0 for r in turns),
                             clearedSamples=sum(int(r["panGate"]) & 32768 != 0 for r in turns),
                             turnSamples=len(turns), moving=summary[-6], held=summary[-5],

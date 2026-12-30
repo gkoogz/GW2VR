@@ -1,5 +1,6 @@
 #include "AuditRun.h"
 #include "TimingMap.h"
+#include "TimingScale.h"
 #include "FrameLens.h"
 #include "StudyGuard.h"
 #include "MotionAudit.h"
@@ -128,6 +129,20 @@ int main(int argc,char** argv) try {
     expect(fs::create_directory(dir),"Test work directory already exists");
     constexpr std::time_t seconds=1'800'000'000;
     expect(!claim(dir,seconds),"Recorder armed without a request");
+    const auto root=(dir/"").string();
+    expect(timingScale(root.c_str(),1)==60 && !timingScale(root.c_str(),7),
+           "Unexpected scale default or take outside recording plan");
+    for(unsigned percent=50;percent<=100;percent+=5) {
+        const auto control=dir/("scale"+std::to_string(percent)+"-01");
+        std::ofstream(control)<<"";
+        expect(timingScale(root.c_str(),1)==percent && timingScale(root.c_str(),2)==60,
+               "Scale changed a neighbouring take");
+        fs::remove(control);
+    }
+    std::ofstream(dir/"scale60-01")<<"";
+    std::ofstream(dir/"scale100-01")<<"";
+    expect(!timingScale(root.c_str(),1),"Conflicting resolutions accepted");
+    fs::remove(dir/"scale60-01");fs::remove(dir/"scale100-01");
     TimingMap ordinary;
     ordinary.read(dir);
     expect(ordinary.allows(0,false),"Missing optional map file blocks an ordinary trial");

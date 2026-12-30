@@ -43,6 +43,7 @@
 #ifdef GW2VR_MOTION_AUDIT
 #include "FakeXR.h"
 #include "TimingMap.h"
+#include "TimingScale.h"
 #endif
 #if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT)
 #include "AuditRun.h"
@@ -706,11 +707,17 @@ struct Addon {
         if(now-inGame<4500 || audit::storage::stopped() ||
            GetFileAttributesA(GW2VR_AUDIT_DIR "stop")!=INVALID_FILE_ATTRIBUTES) return;
         if(samples && !audit::claim(GW2VR_AUDIT_DIR,std::time(nullptr))) return;
+        const unsigned scale=audit::timingScale(GW2VR_AUDIT_DIR,samples+1);
+        if(!scale) {
+            samples=6;
+            if(api->Log)api->Log(LOGL_WARNING,title,"Timing stopped. Invalid eye scale request.");
+            return;
+        }
         ++samples;
         const bool depth=GetFileAttributesA(GW2VR_AUDIT_DIR "depth")!=INVALID_FILE_ATTRIBUTES;
         const bool orbit=GetFileAttributesA(GW2VR_AUDIT_DIR "orbit")!=INVALID_FILE_ATTRIBUTES;
         settings.headThread=GetFileAttributesA(GW2VR_AUDIT_DIR "worker")!=INVALID_FILE_ATTRIBUTES;
-        settings.renderScale=.60f;settings.eyePixels=0;settings.hudAspect=0;
+        settings.renderScale=float(scale)/100.f;settings.eyePixels=0;settings.hudAspect=0;
         settings.autoStart=settings.panes=visible=false;
         choose(depth?Mode::Depth:orbit?Mode::Orbit:Mode::Fixed,true);
         if(api->Log) {

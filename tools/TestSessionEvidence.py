@@ -2,7 +2,8 @@ import hashlib
 import unittest
 
 from SessionEvidence import (actor_check, build_check, column_check, coverage, display_plan,
-                             intake_check, isolate, launch_log, schedule, source_sizes, starts)
+                             intake_check, isolate, launch_log, schedule, source_sizes, starts,
+                             eye_sizes, scale_plan)
 from IntakeTiming import keys
 
 WORLD = b"Game phase world, was loading. Tick age 0 ms, own link 1, world drawn 1, interface drawn 1, map 375, cursor 1.\n"
@@ -10,6 +11,24 @@ TAKE = b"2026-12-30 00:43:00.100 [INFO] Timing worker. Take 1, map 375, target 3
 
 
 class SessionEvidenceTest(unittest.TestCase):
+    def test_scaling_preserves_the_requested_size(self):
+        self.assertEqual(scale_plan([], 60, 2), [60,60])
+        plan = scale_plan(["scale100-02", "scale75-03"], [60,100,75], 3)
+        log = b""
+        for n, (w, h) in zip(plan, [(3036,3036),(3036,3036),(2064,2208)]):
+            log += TAKE + (f"OpenXR stereo active at {w*n//100} x {h*n//100} per eye. "
+                           f"Scale {n}%, texture detail 2. Recommended {w} x {h}.\n").encode()
+        self.assertEqual(eye_sizes(log,plan), ["1821x1821","3036x3036","1548x1656"])
+        for bad in [log.replace(b"1821", b"1820"), log.replace(b"75%",b"60%"),
+                    log.replace(b"OpenXR stereo",b"OpenXR"), log+TAKE]:
+            with self.assertRaises(ValueError):
+                eye_sizes(bad,plan)
+        for flags, n in [([],100), (["scale100-02"], [60]), (["scale55-01"],60),
+                         (["scale100-01","scale50-01"],[50,60]), (["scale95-99"],[60,60]),
+                         (["scale110-01"],[110,60]),([],60.0)]:
+            with self.assertRaises(ValueError):
+                scale_plan(flags,n,2)
+
     def test_each_take_requires_an_unambiguous_clock(self):
         self.assertEqual(display_plan(["worker", "eighty-02", "eighty-01"]), {1:80, 2:80})
         self.assertEqual(display_plan(["sixty-01", "seventytwo-02", "ninety-03", "hundred-04"]),
