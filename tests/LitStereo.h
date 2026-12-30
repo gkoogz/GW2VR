@@ -184,6 +184,12 @@ public:
     // Private LightingCost probe, armed for one offline draw at a time.
     static const char* sparseShaderSource() {return ordinarySource();}
     static std::string carryShaderSource(bool first) {return lightingSource(first,!first);}
+    // For the offline renderer only. Leave the full-resolution surface,
+    // depth, half estimates and recovery shaders untouched.
+    void costPrograms(bool opaque,ID3D11PixelShader* perPixel,ID3D11PixelShader* leading) {
+        (opaque?opaquePS_:ps_)=perPixel;
+        (opaque?opaqueFirstPS_:firstPS_)=leading;
+    }
     struct SparseProbe {
         virtual void recovered(ID3D11DeviceContext*,ID3D11ShaderResourceView*,bool,const void*,UINT)=0;
         virtual bool shade(ID3D11DeviceContext*)=0;

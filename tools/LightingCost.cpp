@@ -76,6 +76,10 @@ float4 lensVS(uint id:SV_VertexID):SV_Position {
 #include "LitStereo.h"
 #include "DynamicLevels.h"
 #include "OcclusionTrial.h"
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+#include "ShaderCache.h"
+#include "GazeLightCost.h"
+#endif
 #include <algorithm>
 #include <chrono>
 #include <cstdint>
@@ -127,6 +131,7 @@ struct Cost {
     const bool skyCheck=std::getenv("GW2VR_COST_SKY")!=nullptr;
     bool occlusion{},optics{};
 #ifdef GW2VR_TEST_SPARSE_LIGHT
+    gaze_cost::Comparison gaze;
     bool sparse{},sparseAuto{},sparseRecover{},sparseTaps{},residual{},queue{},partition{},sparseFailed{};
 #endif
     std::string save;
@@ -470,6 +475,9 @@ struct Cost {
             general=std::make_unique<LitStereo>();
             general->init(device.Get());
             general->useGeneralLighting=!skyCheck;
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+            if(gaze.active())general->useGeneralLighting=false;
+#endif
             if(skyCheck)general->serialSkyControl(device.Get());
         }
         const bool incident=std::getenv("GW2VR_COST_INCIDENT")!=nullptr;
@@ -520,6 +528,13 @@ struct Cost {
                                                 std::filesystem::exists(prefix+"refracted-depth.f32"))
             ?LitStereo::Layer::OpaqueBeforeRefraction:LitStereo::Layer::Combined;
         const unsigned choices=compare?2:1;
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+        if(gaze.active()) {
+            require(compare && interval && !occlusion && !scaled && !sparse && !residual && !allSky &&
+                    !skyCheck && !level && save.empty() && !nativeThen,"Gaze trial requires ordinary --gpu --compare");
+            gaze.prepare(device.Get(),candidate,layer==LitStereo::Layer::OpaqueBeforeRefraction);
+        }
+#endif
         if(allSky) {
             const auto game=s.camera;
             constexpr float looks[][2]={{0,0},{1.05f,0},{2.09f,0},{3.14f,0},{4.19f,0},{5.24f,0},{0,1.4f},{1.57f,1.4f},{0,-1.4f},{1.57f,-1.4f},
@@ -541,6 +556,12 @@ struct Cost {
             s.camera=game;s.capturedMs+=2000;
         }
         std::vector<uint32_t> colorControl,depthControl,skyControl;
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+        const bool verifyGaze=std::getenv("GW2VR_COST_GAZE_VERIFY")!=nullptr;
+        require(!verifyGaze || gaze.active(),"Gaze verification needs a gaze trial");
+        std::vector<uint32_t> firstColor,firstDepth;
+        if(verifyGaze) std::fprintf(stderr,"Checking both calls at every step. No timing samples.\n");
+#endif
         const auto parameter=[](const char* key,unsigned fallback) {
             const char* value=std::getenv(key);
             return value?unsigned(std::stoul(value)):fallback;
@@ -627,6 +648,9 @@ struct Cost {
             const scenery::SceneryLight::Request current{rate,beginTime+(repeat?age:0)};
             const bool control=compare && order==(i&1u);
             auto& light=control ? *general : candidate;
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+            if(gaze.active())gaze.bind(ctx.Get(),i);
+#endif
             // Outside the measured region. Never queue a run's worth of
             // eyes or spin the CPU between individual offline samples.
             if(spaced) Sleep(compare?250:2000);
@@ -667,6 +691,16 @@ struct Cost {
             if(interval) {
                 ctx->End(stamp[2].Get());
                 ctx->OMSetRenderTargets(0,nullptr,nullptr);
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+                if(verifyGaze) {
+                    auto c=image(rt.Get()),depths=image(z.Get());
+                    if(!order) {firstColor=std::move(c);firstDepth=std::move(depths);}
+                    else {
+                        require(depths==firstDepth,"Gaze trial changed first-call depth");
+                        gaze.check(eye,w,h,c,firstColor);
+                    }
+                }
+#endif
                 ctx->CopyResource(rt.Get(),native.Get());ctx->CopyResource(z.Get(),nz.Get());
                 ctx->End(stamp[4].Get()); // Exclude the tool's own two copies from the second eye.
                 light.selectCover(1,cover);
@@ -679,7 +713,11 @@ struct Cost {
             finish();
             double ms=std::chrono::duration<double,std::milli>(Clock::now()-start).count();
             if(compare) {
-                const bool expected=(!control || skyCheck) && layer==LitStereo::Layer::OpaqueBeforeRefraction;
+                const bool expected=(!control || skyCheck
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+                    || gaze.active()
+#endif
+                    ) && layer==LitStereo::Layer::OpaqueBeforeRefraction;
                 require(light.usedOpaqueLighting==expected,"unexpected lighting program");
                 if(skyCheck) {
                     std::vector<uint32_t> v;
@@ -712,7 +750,11 @@ struct Cost {
                         }
                     }
                 }
-                if(!i || i==count+1) {
+                if(!i || i==count+1
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+                   || verifyGaze
+#endif
+                ) {
                     auto c=image(rt.Get()),depths=image(z.Get());
                     if(scaled) {
                         auto displayPixels=image(eyeTarget.Get());
@@ -723,11 +765,20 @@ struct Cost {
                         const bool equal=c==colorControl && depths==depthControl;
                         std::fprintf(stderr,"pose %u, %u x %u, %s, %s, color %s, depth %s\n",
                             id,w,h,layer==LitStereo::Layer::OpaqueBeforeRefraction?"before refraction":"combined",
-                            i?"last":"first",c==colorControl?"equal":"different",depths==depthControl?"equal":"different");
-                        require(equal,"lighting comparison mismatch");
+                            !i?"first":i==count+1?"last":"intermediate",c==colorControl?"equal":"different",depths==depthControl?"equal":"different");
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+                        if(gaze.active()) {
+                            require(depths==depthControl,"Gaze trial changed depth");
+                            gaze.check(eye,w,h,c,colorControl);
+                        } else
+#endif
+                            require(equal,"lighting comparison mismatch");
                     }
                 }
             }
+#ifdef GW2VR_TEST_SPARSE_LIGHT
+            if(verifyGaze) continue;
+#endif
             if(i<2) continue;
             if(compare) std::printf("%s,%u,",control?"control":"candidate",unsigned(light.usedOpaqueLighting));
             if(!interval) {
