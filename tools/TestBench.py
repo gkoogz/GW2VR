@@ -10,14 +10,14 @@ from BenchLab import MAX_DATA, MIN_FREE, capacity, exclusive, sha, write_json
 from BenchPlan import design, validate, View, MODEL, START, END
 from BenchReport import compare, decide
 from BenchRun import Trial, checked_id, progress, request
-from BenchScore import display_jobs, motion_windows
+from BenchScore import display_jobs, motion_windows, trace_quality
 
 
 def sample(**extra):
     return dict(dict(scenesHz=24., pairsHz=26., gameHz=60., displayHz=89., first50=110.,
                      first95=130., hold99=70., calibrated=True, missedPct=1., gpuLatePct=3.,
                      posePct=99., split=0, pan95=.4, insidePct=.1, outsidePct=.3, skips=0,
-                     workload=[[300,185,500000] for _ in range(END-START)]), **extra)
+                     focusVerified=True, workload=[[300,185,500000] for _ in range(END-START)]), **extra)
 
 
 class PlanTests(unittest.TestCase):
@@ -74,6 +74,17 @@ class PlanTests(unittest.TestCase):
 
 
 class ReportTests(unittest.TestCase):
+    def test_missing_focus_is_not_a_verified_win(self):
+        for focus in (None,False):
+            pairs=[(sample(),sample(scenesHz=29.,focusVerified=focus),order) for order in ("AB","BA")]
+            self.assertEqual(compare(pairs,"one")["decision"],"INCONCLUSIVE")
+        quality=trace_quality([{"srOwnLoad":1,"srTraceUs":200.},{"srOwnLoad":0,"srTraceUs":220.}])
+        self.assertFalse(quality["focusVerified"])
+        self.assertEqual(quality["unfocused"],1)
+        self.assertEqual(quality["traceUs95"],219.)
+        with self.assertRaises(ValueError):
+            trace_quality([{"srOwnLoad":2,"srTraceUs":2.}])
+
     def test_no_credit_for_same_build_or_one_way_trial(self):
         p=[(sample(),sample(scenesHz=25.),"AB")]
         self.assertEqual(compare(p,"same")["decision"],"UNBALANCED")

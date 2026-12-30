@@ -4,6 +4,9 @@ The last player change in this build is `1851bc7`. Multiple local test
 packages share this version number. Check the installer and core SHA-256
 in the local build receipt to identify the package.
 
+For controlled developer comparisons, see [the local testing workflow](Iteration.md).
+It uses a separate simulator and restores the original player after the test.
+
 ## What to try
 
 Select **True VR Fixed** on the Start tab. Keep the usual graphics, zoom

@@ -84,6 +84,9 @@
 #endif
 #include <cstdio>
 #include <cstdint>
+#include <chrono>
+#include <memory>
+#include <new>
 
 namespace vr::audit::motion {
 // Only the XR worker writes. Start a second, explicitly claimed session
@@ -97,6 +100,9 @@ inline bool fenceClock{};
 inline unsigned deferredRefreshes{};
 inline bool depthTest{};
 inline FILE* stream{};
+// Formatting is on the display thread. Keep the bounded trace in memory
+// and pay for the file write only after the last measured frame.
+inline std::unique_ptr<char[]> traceBuffer;
 inline bool timedOut() noexcept {
     return seconds>=duration || (cameraTest && cameraObservation.failed());
 }
@@ -161,6 +167,7 @@ inline void close() noexcept {
 #endif
     cameraObservation.close();
     if(stream) {std::fclose(stream);stream=nullptr;}
+    traceBuffer.reset();
 }
 inline bool begin() noexcept {
     close();
@@ -168,6 +175,11 @@ inline bool begin() noexcept {
     if(!storage::reserve(TimingRig::paceBytes)) return false;
     const auto report=AuditName::table(GW2VR_AUDIT_DIR,"pace",++take);
     if(!report || fopen_s(&stream,report.path(),"wx") || !stream)return false;
+    traceBuffer.reset(new(std::nothrow) char[TimingRig::paceBytes]());
+    if(!traceBuffer || std::setvbuf(stream,traceBuffer.get(),_IOFBF,TimingRig::paceBytes)) {
+        close();
+        return false;
+    }
     Layers::requested=0;
     const auto marker=[](const char* what) {
         const auto probe=AuditName::control(GW2VR_AUDIT_DIR,what,take);
@@ -455,15 +467,16 @@ inline bool begin() noexcept {
     std::fputs(" dlGeneral dlOpaque dlStockGeneral dlStockOpaque",stream);
     std::fputs(" colEnabled colRequested colIssued",stream);
     std::fputs(" srSurplus srPhase srOpen srOffered srStarts srHigh srSustained srDisplay srSingleLead"
-               " srSlotBudget srFenceClock srDeferred srRig srGlance srHeadYaw\n",stream);
+               " srSlotBudget srFenceClock srDeferred srRig srGlance srHeadYaw srOwnLoad srTraceUs\n",stream);
     return true;
 }
 template<class W>
 inline void record(double submitted,const W& work,bool projected,bool staged,bool geometry,bool threaded,
                    unsigned scene,uint64_t source,uint64_t pair,double age,bool fresh,float warp,unsigned ease,
                    bool failed,unsigned w,unsigned h,double turn,double move,unsigned outside,unsigned interior,float lead,double dwell,
-                   const ActorDelta& actorDelta={}) noexcept {
+                   bool ownLoad,const ActorDelta& actorDelta={}) noexcept {
     if(!stream) return;
+    const auto rowStart=std::chrono::steady_clock::now();
 #ifdef GW2VR_TEST_WORLD_SPLIT
     worldSplit.update(seconds);
 #endif
@@ -608,6 +621,7 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
                  supplyOpen.load(),supplyEarly.load(),phaseStarts.load(),unsigned(highSupply.load()),
                  unsigned(sustainedSupply.load()),unsigned(displaySupply.load()),unsigned(singleLead.load()),
                  unsigned(slotBudget.load()),unsigned(fenceClock),deferredRefreshes,rig.id);
-    std::fprintf(stream," %u %.7f\n",unsigned(glance),fake::currentYaw());
+    const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-rowStart).count();
+    std::fprintf(stream," %u %.7f %u %.2f\n",unsigned(glance),fake::currentYaw(),unsigned(ownLoad),us);
 }
 } // namespace vr::audit::motion

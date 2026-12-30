@@ -11,6 +11,18 @@ from QueueTiming import metrics
 from SceneDelivery import SOURCE
 
 
+def trace_quality(rows):
+    if not rows:
+        raise ValueError("No rows for quality checks")
+    if "srOwnLoad" not in rows[0] and "srTraceUs" not in rows[0]:
+        return dict(focusVerified=None,unfocused=None,traceUs95=None)
+    if any(r.get("srOwnLoad") not in (0,1) or not r.get("srTraceUs",-1)>=0 for r in rows):
+        raise ValueError("Invalid scheduling evidence")
+    lost=sum(r["srOwnLoad"]==0 for r in rows)
+    return dict(focusVerified=not lost,unfocused=lost,
+                traceUs95=round(percentile([r["srTraceUs"] for r in rows],.95),2))
+
+
 def motion_windows(rows):
     """Separate deliberate turns, rest and recovery; measure rather than infer head velocity."""
     glance = bool(rows[0].get("srGlance"))
@@ -157,5 +169,5 @@ def measure(path, data, info):
         posePct=100*fmean(bool(r["pose"]) for r in fresh), split=sum(r["adPlayerSplit"]>0 for r in fresh),
         actors=fmean(r["adRendered"] for r in fresh), skips=skipped, pan95=float(standard[16]),
         outsidePct=uncovered, insidePct=inner, draws=fmean(r["calls"] for r in changes),
-        workload=workload, motion=motion_windows(rows), **display_jobs(rows, jobs))
+        workload=workload, motion=motion_windows(rows), **trace_quality(rows), **display_jobs(rows, jobs))
     return {key: round(val,4) if isinstance(val,float) else val for key,val in result.items()}

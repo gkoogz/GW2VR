@@ -45,6 +45,10 @@ def compare(pairs, variant):
             uncertain.add("workload")
         if not a["calibrated"] or not b["calibrated"]:
             uncertain.add("GPU clock unavailable")
+        if any(x.get("focusVerified") is False for x in (a,b)):
+            uncertain.add("foreground scheduling interrupted")
+        if any(x.get("focusVerified") is None for x in (a,b)):
+            notes.add("legacy trace without focus checks")
         if a.get("pauses",0) or a.get("blankSeconds",0):
             uncertain.add("control froze")
         if b.get("pauses",0) or b.get("blankSeconds",0):
@@ -142,6 +146,8 @@ def compare(pairs, variant):
         decision = "REVERSE"
     else:
         decision = "REVIEW" if up or faster else "NO CLEAR GAIN"
+    if decision=="REVIEW" and "legacy trace without focus checks" in notes:
+        decision="INCONCLUSIVE"
     return dict(result, decision=decision, flags=sorted(reasons|uncertain),
                 sceneFloorHz=round(hz_floor,3), ageFloorMs=round(age_floor,2))
 
@@ -235,6 +241,8 @@ def table(runs, *, motion=False):
                   f"{v['first50']:5.1f} {v['first95']:5.1f} {v['hold99']:6.1f} {v['missedPct']:6.2f} "
                   f"{late:>8} {v['pressurePct'][2]:6.1f} {v['pan95']:7.2f} {v['outsidePct']:7.3f} {v['split']:4}")
             if motion:
+                if v["focusVerified"] is not None:
+                    print(f"     scheduling interrupted for {v['unfocused']} samples, row formatting p95 {v['traceUs95']:.1f} us")
                 print("     phase     yaw max   scenes  age95  delta95  pan95  edge rays%  inner rays%   slow%")
                 for phase,m in v["motion"].items():
                     speed=m["peakYawDegPerSec"]

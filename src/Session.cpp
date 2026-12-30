@@ -2170,7 +2170,7 @@ void Session::run(LUID adapter) {
                 reader.frame.info.sequence,displayed?uint64_t(r.pair->requestMs*1.e3):0,displayed?submitted-r.pair->started:0.,
                 displayed?r.freshPair:projected,headState.warpMs,headState.ease,headState.failed,
                 r.projected[0].width,r.projected[0].height,r.sight.rotation,r.sight.displacement,r.sight.outside,r.sight.safety,displayed?r.pair->leadMs:0.f,
-                displayed?work.prediction-r.pair->requestMs:0.,displayed?r.pair->actorDelta:audit::ActorDelta{});
+                displayed?work.prediction-r.pair->requestMs:0.,ownLoad,displayed?r.pair->actorDelta:audit::ActorDelta{});
 #endif
             const bool report=stereoPacing.pair(window,submitted,
                 float(time.predictedDisplayPeriod)*1.e-6f,reader.frame.info.generation,
