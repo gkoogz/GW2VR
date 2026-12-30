@@ -26,7 +26,7 @@ namespace {
 using Microsoft::WRL::ComPtr;
 namespace fs=std::filesystem;
 constexpr const char* olderText="The older GW2VR add-on is still installed. Remove GW2VRLab.dll from the addons folder, or run the GW2VR installer.";
-constexpr const char* goodRenderHash="57a692230480ddcef854c6d232764f18018e23e5c359b1c6771d71a5b0ca78e5"; // 1.14.1
+constexpr const char* goodRenderHash=GW2VR_GOOD_RENDER_SHA256;
 
 struct Callback { ERenderType type; GUI_RENDER draw; int order; bool dead; };
 struct State {

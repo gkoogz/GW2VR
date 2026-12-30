@@ -48,7 +48,8 @@ function(gw2vr_setup name version standin defines)
             "-DBUILD_CONFIG=$<CONFIG>"
             "-DICON=${CMAKE_CURRENT_SOURCE_DIR}/setup.ico" "-DMANIFEST=${CMAKE_CURRENT_SOURCE_DIR}/setup.manifest"
             -P "${CMAKE_CURRENT_SOURCE_DIR}/Embed.cmake"
-        DEPENDS Embed.cmake setup.ico setup.manifest "${dir}/items.txt" ${files} ${arg_DEPENDS} VERBATIM)
+        DEPENDS Embed.cmake "${PROJECT_SOURCE_DIR}/src/host/GoodRenderRelease.cmake"
+            setup.ico setup.manifest "${dir}/items.txt" ${files} ${arg_DEPENDS} VERBATIM)
     add_executable(${name} WIN32 Main.cpp Payloads.cpp "${dir}/PayloadTable.h" "${dir}/Payload.rc")
     add_dependencies(${name} SetupLicences)
     target_include_directories(${name} PRIVATE "${dir}")
@@ -87,6 +88,10 @@ if(NOT standin)
 endif()
 
 if(BUILD_TESTING)
+    add_test(NAME Installer-render-pin COMMAND ${CMAKE_COMMAND}
+        "-DOUT=${CMAKE_CURRENT_BINARY_DIR}/render-pin-test" "-DRENDER=${GW2VR_GOOD_RENDER}"
+        -P "${PROJECT_SOURCE_DIR}/tests/EmbedTests.cmake")
+    set_tests_properties(Installer-render-pin PROPERTIES LABELS "installer;offline-vr" TIMEOUT 30)
     # Lookalikes with the version texts seen on real files. They hold no foreign code.
     gw2vr_stub(FakeNexus "Nexus" "Nexus" "Raidcore" 2026.12.8.1165)
     gw2vr_stub(FakeArc "" "arcdps" "" 1.0.0.0 "STUB_ADDON=nullptr")

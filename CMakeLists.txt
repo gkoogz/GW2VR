@@ -141,6 +141,9 @@ gw2vr_version(GW2VRProxy "GW2VR loader" dxgi.dll)
 add_library(minhook STATIC third_party/minhook/src/buffer.c third_party/minhook/src/hook.c
     third_party/minhook/src/trampoline.c third_party/minhook/src/hde/hde64.c)
 target_include_directories(minhook PUBLIC third_party/minhook/include)
+include(src/host/GoodRenderRelease.cmake)
+set_source_files_properties(src/host/Host.cpp PROPERTIES
+    COMPILE_DEFINITIONS "GW2VR_GOOD_RENDER_SHA256=\"${GW2VR_GOOD_RENDER_SHA256}\"")
 add_library(GW2VRHost OBJECT src/host/Host.cpp src/host/Present.cpp src/host/Window.cpp src/host/Hooks.cpp
     src/host/Log.cpp src/host/GrLoader.cpp ${IMGUI}/backends/imgui_impl_win32.cpp ${IMGUI}/backends/imgui_impl_dx11.cpp)
 target_compile_definitions(GW2VRHost PRIVATE IMGUI_IMPL_WIN32_DISABLE_GAMEPAD GW2VR_VERSION="${PROJECT_VERSION}")

@@ -90,7 +90,7 @@ cmake -S . -B build -G "Visual Studio 17 2022" -A x64 -DBUILD_TESTING=ON
 cmake --build build --config Release --target GW2VR-Setup HeadsetCheck
 ```
 
-The first configure downloads a pinned OpenXR SDK. `GW2VR-Setup.exe` contains the loader, GW2VR and Good Render. You can set `BUILD_TESTING=OFF` for a player-only build. Both configurations use the same standalone renderer. With tests enabled, a missing Good Render DLL leaves only a clearly named `GW2VR-Setup-Fixture` target for installer tests. Restore the bundled DLL or supply its path through `GW2VR_GOOD_RENDER` to build the player installer.
+The first configure downloads a pinned OpenXR SDK. `GW2VR-Setup.exe` contains the loader, GW2VR and Good Render. You can set `BUILD_TESTING=OFF` for a player-only build. Both configurations use the same standalone renderer. With tests enabled, a missing Good Render DLL leaves only a clearly named `GW2VR-Setup-Fixture` target for installer tests. Restore the bundled DLL or supply its path through `GW2VR_GOOD_RENDER` to build the player installer. Packaging checks the DLL against the same [Good Render release hash](src/host/GoodRenderRelease.cmake) the host uses at startup.
 
 `HeadsetCheck.exe` shows a standalone courtyard to check the headset without the game. With tests enabled, `GW2VRLab.dll` is available for players who already use another add-on loader. Use only one copy of the add-on.
 
