@@ -526,8 +526,13 @@ class DrawBatch {
             }
             auto& mat=p.material;
             if(!mat.data) continue;
-            if(p.shading.programs)
-                p.draw.authored=p.shading.resolve(vertices,pixels,p.draw.vs->projection,p.draw.cb);
+            if(p.shading.programs) {
+                using Wait=NormalMatch::Pending::Wait;
+                Wait wait;
+                p.draw.authored=p.shading.resolve(vertices,pixels,p.draw.vs->projection,p.draw.cb,&wait);
+                if(wait==Wait::Vertex) {++inputEvidence_.vertexWait;return false;}
+                if(wait==Wait::Pixel) {++inputEvidence_.pixelWait;return false;}
+            }
             for(size_t i=0;i<mat.buffers.size();++i) {
                 auto& data=mat.data->constants[i];
                 if(!mat.data->constant(i).empty() || (!mat.buffers[i] && !mat.ranges[i].page)) continue;

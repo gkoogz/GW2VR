@@ -280,6 +280,31 @@ void normalPrelude(ID3D11Device* device=nullptr) {
             expect(options.programs && options.alternatives && options.alternatives->size()==3,
                    "Did not retain alternative transforms");
             f.waitHost();
+            // Busy during candidate selection, and after selection when
+            // the second tree's pixel constants are still on the GPU.
+            for(unsigned delay:{1u,2u}) {
+                auto retry=options;
+                std::vector<uint8_t> cb(16*9);
+                a[5][3]=17;
+                std::memcpy(cb.data(),a[5],48);
+                std::memcpy(cb.data()+64,a,64);
+                vr::PoseReadbackTest reads{ctx,delay};
+                using Wait=vr::NormalMatch::Pending::Wait;
+                Wait wait;
+                const auto poll=[&] {
+                    vr::ConstantReadback::Reader<vr::PoseReadbackTest> vs(&reads),ps(&reads);
+                    return retry.resolve(vs,ps,scene.projection,cb,&wait);
+                };
+                expect(!poll() && !reads.delay && reads.mapped==reads.unmapped,"Mapped a busy normal page");
+                expect(wait==(delay==1?Wait::Vertex:Wait::Pixel),"Wrong busy signal for normal page");
+                expect(retry.programs && retry.alternatives,"Transient GPU delay discarded the normal candidates");
+                const auto solved=poll();
+                expect(solved && solved->ps.at(0)==43 && !retry.programs && wait==Wait::None && reads.mapped==reads.unmapped,
+                       "Retry lost or mismatched the second tree's shading");
+                retry=options;
+                retry.vertex.page=nullptr;
+                expect(!poll() && !retry.programs && wait==Wait::None,"Invalid normal page would delay the world forever");
+            }
             vr::ConstantReadback::Reader<ID3D11DeviceContext> vs(ctx),ps(ctx);
             auto solve=[&](float t,bool shift=false,bool shortBlock=false) {
                 auto choices=options;

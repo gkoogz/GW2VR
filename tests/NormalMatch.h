@@ -61,13 +61,15 @@ public:
         std::shared_ptr<std::vector<Binding>> alternatives;
         template<class R>
         bool choose(R& vertices,const ProjectionRows& normal,const ProjectionRows& color,
-                    const std::vector<uint8_t>& cb) noexcept {
+                    const std::vector<uint8_t>& cb,Binding& selected,HRESULT& status) const noexcept {
             if(!normal.placed() || !color.placed()) return !alternatives;
             if(cb.size()<16ull*color.count) return false;
             Binding match{};
             auto check=[&](Binding b) {
                 const uint8_t* data=nullptr;
-                if(b.vertex.bytes<16ull*normal.count || vertices.get(b.vertex,data)!=S_OK || !data) return false;
+                if(b.vertex.bytes<16ull*normal.count) return false;
+                status=vertices.get(b.vertex,data);
+                if(status!=S_OK || !data) return false;
                 if(std::memcmp(data+16*normal.object,cb.data()+16*color.object,48)) return true;
                 if(std::memcmp(data+16*normal.first,cb.data()+16*color.first,64)) return true;
                 if(match.vertex.page) return false; // two exact fits
@@ -77,22 +79,43 @@ public:
             if(!check({vertex,pixel})) return false;
             if(alternatives) for(const auto& b:*alternatives) if(!check(b)) return false;
             if(!match.vertex.page) return false;
-            vertex=match.vertex;pixel=match.pixel;
+            selected=match;
             return true;
         }
+        enum class Wait { None,Vertex,Pixel };
+        // Only a busy staging page can retry the row. Selection is local:
+        // replacing the original binding would duplicate the winner in
+        // alternatives on the next poll. A bad or ambiguous match remains
+        // optional and must never hold up the colour draw.
         template<class R>
         std::shared_ptr<NormalDraw> resolve(R& vertices,R& pixels,ProjectionRows color={},
-                                            const std::vector<uint8_t>& cb={}) noexcept {
+                                            const std::vector<uint8_t>& cb={},Wait* wait=nullptr) noexcept {
+            if(wait)*wait=Wait::None;
             auto p=std::move(programs);
             if(!p || maps || states) return {};
+            const auto failed=[&](HRESULT status,Wait stage)->std::shared_ptr<NormalDraw> {
+                if(status==DXGI_ERROR_WAS_STILL_DRAWING) {
+                    programs=std::move(p);
+                    if(wait)*wait=stage;
+                }
+                return {};
+            };
             try {
+                Binding selected{vertex,pixel};
+                HRESULT status=S_OK;
                 if(p->ordinary) {
-                    if(!p->vertex || !choose(vertices,p->vertex->projection,color,cb)) return {};
+                    if(!p->vertex || !choose(vertices,p->vertex->projection,color,cb,selected,status))
+                        return failed(status,Wait::Vertex);
                     // Two colour calls can select different ranges from
                     // the same set of matches. Never mutate a shared copy.
                     if(alternatives) p=std::make_shared<NormalDraw>(*p);
                 }
-                if(vertices.read(vertex,p->vs)!=S_OK || (pixel.page && pixels.read(pixel,p->ps)!=S_OK)) return {};
+                status=vertices.read(selected.vertex,p->vs);
+                if(status!=S_OK)return failed(status,Wait::Vertex);
+                if(selected.pixel.page) {
+                    status=pixels.read(selected.pixel,p->ps);
+                    if(status!=S_OK)return failed(status,Wait::Pixel);
+                }
                 return p;
             } catch(...) {return {};}
         }
