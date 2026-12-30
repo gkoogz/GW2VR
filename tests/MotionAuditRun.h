@@ -26,6 +26,7 @@
 #endif
 #ifdef GW2VR_TEST_WORLD_SPLIT
 #include "WorldSplit.h"
+#include "WorkerSlots.h"
 #endif
 #ifdef GW2VR_TEST_SCENE_JOB
 #include "ReferenceCounts.h"
@@ -216,6 +217,11 @@ inline bool begin() noexcept {
     capturePlan.publish({});
     delayedStarts=0;
     slotBudget=marker("slotbudget");
+    serviceMode=marker("workcost")?2u:marker("pairspan")?1u:0u;
+    serviceRuns=0;
+#ifdef GW2VR_TEST_WORLD_SPLIT
+    batchTotals.arm(marker("room2")?2u:marker("room3")?3u:0u);
+#endif
     fenceClock=marker("fenceclock");
     deferredRefreshes=0;
     pollPairs=marker("poll");
@@ -470,7 +476,8 @@ inline bool begin() noexcept {
     std::fputs(" dlGeneral dlOpaque dlStockGeneral dlStockOpaque",stream);
     std::fputs(" colEnabled colRequested colIssued",stream);
     std::fputs(" srSurplus srPhase srOpen srOffered srStarts srHigh srSustained srDisplay srSingleLead"
-               " srSlotBudget srFenceClock srDeferred srRig srDemand srDelayed srGlance srHeadYaw srOwnLoad srTraceUs\n",stream);
+               " srSlotBudget srFenceClock srDeferred srRig srDemand srDelayed srService srWorkSamples"
+               " srDepth srBatches srWaits srSleep srErrors srGlance srHeadYaw srOwnLoad srTraceUs\n",stream);
     return true;
 }
 template<class W>
@@ -625,6 +632,13 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
                  unsigned(sustainedSupply.load()),unsigned(displaySupply.load()),unsigned(singleLead.load()),
                  unsigned(slotBudget.load()),unsigned(fenceClock),deferredRefreshes,rig.id);
     std::fprintf(stream," %u %u",unsigned(onDemand.load()),delayedStarts.load());
+    std::fprintf(stream," %u %u",serviceMode.load(),serviceRuns.load());
+#ifdef GW2VR_TEST_WORLD_SPLIT
+    std::fprintf(stream," %u %u %u %u %u",batchTotals.depth.load(),batchTotals.pushed.load(),
+        batchTotals.waits.load(),batchTotals.micros.load(),batchTotals.errors.load());
+#else
+    std::fputs(" 0 0 0 0 0",stream);
+#endif
     const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-rowStart).count();
     std::fprintf(stream," %u %.7f %u %.2f\n",unsigned(glance),fake::currentYaw(),unsigned(ownLoad),us);
 }

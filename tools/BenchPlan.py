@@ -16,6 +16,8 @@ BASE = ("pan", "fixedpx", "actors", "copytime", "splitguard", "contactturn", "su
 # A reviewed change to this list needs a corresponding evidence check.
 DESKTOP_TESTS = {"flush": ("paceflush",1), "desktop60": ("pace60hz",17), "desktop30": ("pace30",30)}
 VARIANTS = {"same": (), "one": ("singlelead",), "slots": ("slotbudget",),
+            "span": ("pairspan",), "work": ("workcost",),
+            "room2": ("room2",), "work2": ("workcost","room2"), "work3": ("workcost","room3"),
             "demand": ("ondemand",), "demandSlots": ("ondemand","slotbudget"),
             "blank": ("hudblank",), "demandBlank": ("ondemand","hudblank"),
             "both": ("singlelead", "slotbudget"),

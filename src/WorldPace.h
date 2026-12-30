@@ -1,5 +1,6 @@
 #pragma once
 #include <algorithm>
+#include <array>
 #include <cmath>
 #include <cstdint>
 
@@ -73,6 +74,46 @@ public:
         const auto level=std::min(ease,2u);
         return std::min(interval(spanMs,refreshMs,level),
                         interval(spanMs,refreshMs,0)+float(level)*refreshMs);
+    }
+};
+
+// Compare the same instrumentation on every pair. The stage probes are
+// intentionally sparse. Recording many more queries on just those pairs
+// makes them a biased sample of the time between first and last draw.
+class PairService {
+    std::array<float,8> samples_{};
+    uint64_t generation_{},revision_{};
+    unsigned count_{},head_{};
+    double last_{};
+    float period_{};
+public:
+    // A late read, revision change or gap never authorizes earlier work.
+    float sample(double now,uint64_t generation,uint64_t revision,float period,float ms) noexcept {
+        if(!generation || !revision || !std::isfinite(now) || !(now>0) ||
+           !(period>=4 && period<=25) || !(ms>=.05f && ms<=500.f)) {
+            *this={};return 0;
+        }
+        if(generation_!=generation || revision_!=revision || std::abs(period-period_)>.05f ||
+           now<=last_ || now-last_>500) {
+            *this={};
+            generation_=generation;revision_=revision;period_=period;last_=now;
+            return 0;
+        }
+        last_=now;
+        samples_[head_]=ms;
+        head_=(head_+1)%samples_.size();
+        if(count_<samples_.size())++count_;
+        if(count_<samples_.size())return 0;
+        float sum=0;
+        for(const auto t:samples_)sum+=t;
+        return sum/float(samples_.size());
+    }
+    // The quiet-stage share estimates GPU service. Wall-clock time and
+    // actual service overlap. Reserve time for display recovery once,
+    // and never start two pairs on top of each other.
+    static float interval(float span,float refresh,unsigned ease,const WorldPace& pace) noexcept {
+        const float deadline=(2.f+float(std::min(2u,ease)))*refresh-1.5f;
+        return std::max(deadline,std::min(100.f,std::max(span,span*pace.own()/WorldPace::share)));
     }
 };
 

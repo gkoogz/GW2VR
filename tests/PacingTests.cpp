@@ -19,6 +19,31 @@
 #include <string>
 #include <iostream>
 namespace {
+bool serviceAccounting() {
+    vr::PairService work;
+    double now=100;
+    auto ask=[&](float ms=12.f,uint64_t gen=1,uint64_t rev=2,float refresh=10.f) {
+        now+=42;return work.sample(now,gen,rev,refresh,ms);
+    };
+    if(ask()!=0)return false;
+    for(unsigned i=0;i<7;++i)if(ask(i%4==3?20.f:12.f)!=0)return false;
+    if(ask(20)!=14.f || ask(20)!=15.f || ask(12,2) || ask(12,2,3))return false;
+    if(ask(0) || ask(NAN) || ask(12,0) || ask(12,1,0))return false;
+    for(unsigned i=0;i<9;++i)if(ask()!=(i==8?12:0))return false;
+    now+=999;
+    if(ask()!=0)return false;
+    vr::WorldPace pace;
+    vr::GpuParts stage{};
+    stage.pairs=stage.runs[0]=16;stage.ms[0]=32;stage.quiet[0]=16;
+    if(vr::PairService::interval(32,10,2,pace)!=64.f)return false;
+    for(unsigned i=0;i<10;++i)pace.window(stage);
+    for(const float period:{4.f,6.94f,8.33f,11.11f,12.5f,13.89f,16.67f,25.f})
+        for(unsigned ease=0;ease<3;++ease)for(float span:{5.f,14.f,23.f,32.f,42.f,68.f}) {
+            const float offer=vr::PairService::interval(span,period,ease,pace);
+            if(offer<span || offer<(2+ease)*period-1.5f || offer>pace.interval(span,period,ease)+.001f)return false;
+        }
+    return true;
+}
 bool sceneDemand() {
     using Demand=vr::SceneDemand;
     Demand::Source source;
@@ -1011,6 +1036,7 @@ static bool motionCosts() {
 }
 int main(int argc,char** argv) {
     if(!sceneDemand())return 75;
+    if(!serviceAccounting())return 76;
     // Offline replay of admitted requests, including captured serial jumps.
     // This reports only the source guard. GPU, image and display limits
     // can deny more starts. One trace per invocation, no game dependency.

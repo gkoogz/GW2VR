@@ -379,6 +379,7 @@ private:
         bool extended=false;
 #ifdef GW2VR_MOTION_AUDIT
         audit::PairRoom timing;
+        PairService pairService;
         bool shorter=false;
         bool waitScene=false;
         bool marginPending=false;
@@ -668,6 +669,9 @@ private:
                         if(started>0 && now-started<500)interval=interval?interval*.8f+float(now-started)*.2f:float(now-started);
                         started=now;flying=index;++drawn;
                         const float measured=gpu.take();
+#ifdef GW2VR_MOTION_AUDIT
+                        const auto issuedRevision=budget.revision();
+#endif
                         if(measured>0) {
                             cost=cost?cost*.7f+measured*.3f:measured;
                             measured_=measured;
@@ -684,6 +688,21 @@ private:
                         if(ease && audit::motion::slotBudget && live && lab::ownLoad && !lab::discard &&
                            !lab::failed && (!gpu.tag() || gpu.tag()==budget.revision()))
                             first=due=started+pace.slotInterval(cost,refresh,ease);
+                        if(const auto mode=audit::motion::serviceMode.load()) {
+                            const bool continuous=live && q.prepare && q.geometry && lab::ownLoad &&
+                                !lab::discard && !lab::failed && !commands.recenter && !commands.missing &&
+                                issuedRevision==budget.revision();
+                            const float span=pairService.sample(started,q.info.generation,issuedRevision,q.periodMs,
+                                continuous?gpu.lastSpan():0.f);
+                            if(span>0) {
+                                ++audit::motion::serviceRuns;
+                                cost=span;
+                                due=started+(mode==2 ? PairService::interval(span,refresh,ease,pace) :
+                                    pace.interval(span,refresh,ease));
+                                first=measured>0 ? started+pace.readyInterval(span,refresh,ease) : due;
+                                if(ease || first>due)first=due;
+                            }
+                        }
 #endif
                         // In the three unsampled gaps, keep the measured budget
                         // only with both spare source frames and a healthy display.

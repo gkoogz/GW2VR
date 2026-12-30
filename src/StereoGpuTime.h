@@ -4,6 +4,7 @@
 #include "WorldHandoff.h"
 #ifdef GW2VR_TEST_WORLD_SPLIT
 #include "WorldSplit.h"
+#include "WorkerSlots.h"
 #include <optional>
 #endif
 #include <d3d11.h>
@@ -117,6 +118,8 @@ private:
     inline static thread_local WorldHandoff::Pair group_;
 #ifdef GW2VR_TEST_WORLD_SPLIT
     inline static thread_local std::optional<audit::WorldSplit::Pair> splitSample_;
+    mutable audit::WorkerSlots queue_;
+    inline static thread_local audit::WorkerSlots* slots_{};
 #endif
     bool init(ID3D11DeviceContext* ctx) noexcept {
         Microsoft::WRL::ComPtr<ID3D11Device> dev;
@@ -185,8 +188,9 @@ public:
     void worldSamples() noexcept {spans_.channel=2;}
     void workerKind(unsigned kind) noexcept {spans_.workerKind(kind);}
 #endif
+    float lastSpan() const noexcept {return spans_.previous();}
     void start(ID3D11DeviceContext* ctx,uint64_t generation,uint64_t tag=0,uint64_t adaptiveMs=0) noexcept {
-        if(ctx && generation) spans_.begin(ctx);
+        if(ctx && generation) spans_.begin(ctx,generation,tag);
         if(!ctx || !generation || active_ || unavailable_) return;
         if(pending_) collect(ctx,generation);
         if(!interval_.begin(adaptiveMs,pending_ || unavailable_))return;
@@ -211,6 +215,7 @@ public:
         group_={};
 #ifdef GW2VR_TEST_WORLD_SPLIT
         splitSample_.reset(); // also discard an interrupted pair on shutdown
+        slots_=nullptr;
 #endif
         split_=ctx;
     }
@@ -222,6 +227,7 @@ public:
 #ifdef GW2VR_TEST_WORLD_SPLIT
         splitSample_.emplace(audit::worldSplit.mode.load(std::memory_order_relaxed),
                              ready,ease,&audit::worldSplit.beat);
+        if(queue_.begin(split_,live))slots_=&queue_;
 #endif
     }
 #ifdef GW2VR_TEST_WORLD_SPLIT
@@ -235,6 +241,13 @@ public:
         if(auto* t=current_) t->stamp(part);
         if(auto* c=split_) {
 #ifdef GW2VR_TEST_WORLD_SPLIT
+            if(slots_ && slots_->active()) {
+                if(slots_->send(part)) {
+                    CardStamps::handed();
+                    slots_->room();
+                }
+                return;
+            }
             if(splitSample_) {
                 if(splitSample_->level==audit::WorldSplit::Guarded && !group_.active())
                     splitSample_->backOff();

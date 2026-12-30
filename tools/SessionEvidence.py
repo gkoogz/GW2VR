@@ -153,6 +153,8 @@ def schedule(rows, markers, take):
     display = f"displayrate-{take:02}" in markers
     single = f"singlelead-{take:02}" in markers
     demand = f"ondemand-{take:02}" in markers
+    service = int(f"pairspan-{take:02}" in markers) + 2*int(f"workcost-{take:02}" in markers)
+    batches = 2*int(f"room2-{take:02}" in markers)+3*int(f"room3-{take:02}" in markers)
     slots = f"slotbudget-{take:02}" in markers
     fence = f"fenceclock-{take:02}" in markers
     glance = f"glance-{take:02}" in markers
@@ -161,9 +163,9 @@ def schedule(rows, markers, take):
     fields = ("srSurplus", "srPhase", "srOpen", "srOffered", "srStarts")
     if not rows:
         raise ValueError("No rows for scheduling check")
-    if not any((*want, single, demand, slots, fence, glance)) and not any(k.startswith("sr") for k in rows[0]):
+    if not any((*want, single, demand, service, batches, slots, fence, glance)) and not any(k.startswith("sr") for k in rows[0]):
         return {}  # An older recording without the counters.
-    deferred = delayed = 0
+    deferred = delayed = samples = 0
     previous = (0, 0, 0)
     for row in rows:
         if not all(k in row for k in fields):
@@ -172,6 +174,8 @@ def schedule(rows, markers, take):
                 row.get("srSustained", 0) != steady or row.get("srDisplay", 0) != display or
                 row.get("srSingleLead", 0) != single or row.get("srSlotBudget", 0) != slots or
                 row.get("srDemand",0) != demand or
+                row.get("srService",0) != service or
+                row.get("srDepth",0) != batches or row.get("srErrors",0) or
                 row.get("srGlance", 0) != glance or row.get("srFenceClock", 0) != fence):
             raise ValueError("Timing policy differs from the recorded trial")
         count = row.get("srDeferred", 0)
@@ -179,6 +183,10 @@ def schedule(rows, markers, take):
             raise ValueError("Invalid display deferral count")
         deferred = int(count)
         delays=row.get("srDelayed",0)
+        runs=row.get("srWorkSamples",0)
+        if runs<samples or runs!=int(runs) or (not service and runs):
+            raise ValueError("Invalid pair timing count")
+        samples=int(runs)
         if delays<delayed or delays!=int(delays) or (not demand and delays):
             raise ValueError("Invalid producer deferral count")
         delayed=int(delays)
@@ -190,7 +198,12 @@ def schedule(rows, markers, take):
         previous = counts
     # An armed option may spend the whole take below its safety threshold.
     # The counters label offers and scheduled deadlines, never completed frames.
+    if service and (service>2 or samples==rows[0].get("srWorkSamples",0)):
+        raise ValueError("No verified GPU timing samples")
+    if batches>3 or (rows[-1].get("srBatches",0)>rows[0].get("srBatches",0))!=bool(batches):
+        raise ValueError("Inconsistent GPU grouping")
     return dict(sourcePolicy=want[0], phasePolicy=want[1], highSupply=high, sustained=steady,
+                service=service, serviceRuns=samples,
                 displayPolicy=display, singleLead=single, sourceAllowed=int(previous[0]),
                 slotBudget=slots, fenceClock=fence, deferredRefreshes=deferred, glance=glance,
                 earlyOffers=int(previous[1]), phaseDeadlines=int(previous[2]))

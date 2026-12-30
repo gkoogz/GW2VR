@@ -330,6 +330,7 @@ class CardStamps {
         bool late{};
         double issued{},handed{},shift{};
         unsigned number{};
+        uint64_t generation{},revision{};
         bool out{};
 #ifdef GW2VR_TEST_COPY_TIME
         unsigned run{};
@@ -345,6 +346,7 @@ class CardStamps {
     unsigned number_{};
     const bool eyes_;
     bool broken_{};
+    float previous_{};
     inline static thread_local CardStamps* current_{};
 public:
     static double now() noexcept {
@@ -360,7 +362,7 @@ private:
         const D3D11_QUERY_DESC desc{kind,0};
         return q || SUCCEEDED(d->CreateQuery(&desc,&q));
     }
-    void collect(ID3D11DeviceContext* c) noexcept {
+    void collect(ID3D11DeviceContext* c,uint64_t generation,uint64_t revision) noexcept {
         constexpr UINT flags=D3D11_ASYNC_GETDATA_DONOTFLUSH;
         for(auto& s:sets_) if(s.out) {
             D3D11_QUERY_DATA_TIMESTAMP_DISJOINT f{};
@@ -375,6 +377,10 @@ private:
             if(hr!=S_OK || f.Disjoint || !f.Frequency || b<=a) {cardLedger.miss(eyes_);continue;}
             CardLedger::Span span;
             span.from=CardLedger::ms(a,f.Frequency);span.to=CardLedger::ms(b,f.Frequency);span.issued=s.issued;
+            // Results can arrive in ring order. Return only the preceding
+            // draw, once, for the same scene generation and render size.
+            if(generation && s.number+1u==number_ && s.generation==generation && s.revision==revision)
+                previous_=float(1000.*double(b-a)/double(f.Frequency));
             span.handed=s.handed;span.shift=s.shift;span.seen=now();span.number=s.number;span.device=device_;
             span.late=s.late;span.plain=!eyes_;
 #ifdef GW2VR_TEST_COPY_TIME
@@ -396,19 +402,22 @@ public:
     ~CardStamps() {if(current_==this) current_=nullptr;}
     void reset() noexcept {if(current_==this) current_=nullptr;sets_={};open_=nullptr;ctx_=nullptr;device_=nullptr;broken_=false;}
     bool open() const noexcept {return open_!=nullptr;}
-    void begin(ID3D11DeviceContext* c) noexcept {
+    float previous() const noexcept {return previous_;}
+    void begin(ID3D11DeviceContext* c,uint64_t generation=0,uint64_t revision=0) noexcept {
+        previous_=0;
         if(!c || open_ || !switches::cardTime.on()) return;
         Ptr<ID3D11Device> d;c->GetDevice(&d);
         if(d.Get()!=device_) {reset();device_=d.Get();clock_.attach(device_);}
         ++number_;
         if(broken_) return;
-        collect(c);
+        collect(c,generation,revision);
         const auto s=std::find_if(sets_.begin(),sets_.end(),[](const Set& x){return !x.out;});
         if(s==sets_.end()) {cardLedger.miss(eyes_);return;}
         if(!make(d.Get(),D3D11_QUERY_TIMESTAMP_DISJOINT,s->clock) || !make(d.Get(),D3D11_QUERY_TIMESTAMP,s->from) ||
            !make(d.Get(),D3D11_QUERY_TIMESTAMP,s->to)) {broken_=true;return;}
         s->images=0;s->late=lateOrder && lateOrder();
         s->shift=clock_.shift();s->number=number_;s->handed=0;
+        s->generation=generation;s->revision=revision;
         s->issued=now();
 #ifdef GW2VR_TEST_COPY_TIME
         s->run=audit::copyTimeline.active();

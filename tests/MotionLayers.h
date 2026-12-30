@@ -22,6 +22,7 @@ inline SceneDemand::Link capturePlan;
 inline std::atomic<bool> onDemand{};
 inline std::atomic<unsigned> delayedStarts{};
 inline std::atomic<bool> slotBudget{};
+inline std::atomic<unsigned> serviceMode{},serviceRuns{};
 inline std::atomic<bool> pollPairs{},freshPace{};
 inline std::atomic<bool> surplus{},phaseCapture{},highSupply{},sustainedSupply{},displaySupply{};
 inline std::atomic<unsigned> supplyOpen{},supplyEarly{},phaseStarts{};
