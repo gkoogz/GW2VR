@@ -41,29 +41,51 @@ static void menuCamera() {
     auto& io=ImGui::GetIO();
     io.IniFilename=nullptr;io.BackendPlatformName="test";io.WantCaptureMouse=true;
     window::attach(client);
+    window::frameInput();window::publishInput();
     auto& menu=hostlink::settings;
     NEED(window::current()==client && menu.widget);
     menu.owner=client;menu.hover=true;
     for(int i=0;i<2;++i) {
         const UINT down=i?WM_RBUTTONDOWN:WM_LBUTTONDOWN,up=i?WM_RBUTTONUP:WM_LBUTTONUP;
         NEED(menu.widget(client,down,0,0));
-        NEED(menu.buttons==(1u<<i) && io.MouseDown[i] && GetCapture()==before);
+        NEED(menu.buttons==(1u<<i) && !io.MouseDown[i] && GetCapture()==before);
         // The unrelated camera's down and up pass straight through.
         for(const UINT code:{WM_LBUTTONDOWN,WM_MOUSEMOVE,WM_LBUTTONUP}) {
             const MSG press{client,code,0,MAKELPARAM(7,8)};
             hostlink::cameraDispatch.mark(press);
             SendMessageW(client,code,press.wParam,press.lParam);
             NEED(!hostlink::cameraDispatch.window && menu.buttons==(1u<<i));
-            NEED(io.MouseDown[i] && (i==0 || !io.MouseDown[0]));
+            NEED(!io.MouseDown[i] && !io.MouseDown[0]);
         }
-        io.WantCaptureMouse=false;menu.hover=false;
+        io.WantCaptureMouse=false;menu.hover=false;window::publishInput();
         NEED(menu.widget(client,up,0,0));
         NEED(!menu.buttons && GetCapture()==before);
-        window::frameButtons();NEED(io.MouseDown[i]);
-        window::frameButtons();NEED(!io.MouseDown[i]);
+        window::frameInput();NEED(io.MouseDown[i]);
+        window::frameInput();NEED(!io.MouseDown[i]);
         NEED(!menu.widget(client,down,0,0));
-        io.WantCaptureMouse=true;menu.hover=true;
+        io.WantCaptureMouse=true;menu.hover=true;window::publishInput();
     }
+    for(int i=0;i<2;++i) {
+        NEED(menu.widget(client,WM_LBUTTONDOWN,0,0));
+        NEED(menu.widget(client,WM_LBUTTONUP,0,0));
+    }
+    for(int i=0;i<5;++i) {window::frameInput();NEED(io.MouseDown[0]==(i==0 || i==2));}
+    // A drag the game owns must not be interrupted when the overlay
+    // starts demanding wheel input during it.
+    io.WantCaptureMouse=false;window::publishInput();
+    SendMessageW(client,WM_RBUTTONDOWN,0,0);
+    io.WantCaptureMouse=true;window::publishInput();
+    NEED(!menu.widget(client,WM_MOUSEWHEEL,MAKEWPARAM(0,120),0));
+    NEED(!menu.widget(client,WM_RBUTTONUP,0,0));
+    SendMessageW(client,WM_RBUTTONUP,0,0);
+    window::frameInput();NEED(!io.MouseWheel && io.MouseDown[1]);
+    window::frameInput();NEED(!io.MouseDown[1] && GetCapture()==before);
+    // No delayed UTF-16 surrogate or pending click may cross a focus loss.
+    io.WantTextInput=true;window::publishInput();
+    SendMessageW(client,WM_CHAR,0xd800,0);window::frameInput();
+    NEED(io.InputQueueSurrogate && menu.widget(client,WM_LBUTTONDOWN,0,0));
+    SendMessageW(client,WM_KILLFOCUS,0,0);window::frameInput();
+    NEED(!io.InputQueueSurrogate && !io.MouseDown[0] && !menu.buttons);
     window::detach();
     NEED(!menu.active(client) && !menu.buttons && !menu.widget(client,WM_LBUTTONDOWN,0,0));
     io.BackendPlatformName=nullptr;

@@ -20,6 +20,18 @@ void render() {
     rendered=true;
     ++probe.render;
     probe.swap=api->SwapChain;
+    if(auto gate=probe.inputGate.load()) {
+        auto& io=ImGui::GetIO();
+        io.WantCaptureMouse=io.WantTextInput=true;
+        const auto inspect=[&] {
+            auto& q=io.InputQueueCharacters;
+            return HostProbe::Input{io.MouseWheel,io.MouseWheelH,q.Size,q.Size?int(q[0]):0,
+                                    io.KeysDown['M'],io.MouseDown[0],probe.escapeOpen};
+        };
+        probe.during=inspect();
+        gate(); // Deliver window messages while the menu is reading its input.
+        probe.after=inspect();
+    }
     if(probe.capture) ImGui::CaptureMouseFromApp(true);
     if(ImGui::IsMouseClicked(0)) ++probe.clicks;
     if(ImGui::IsMouseReleased(0)) ++probe.releases;

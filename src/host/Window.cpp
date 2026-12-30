@@ -2,23 +2,22 @@
 #include "MenuInput.h"
 #include "Log.h"
 #include <imgui.h>
-#include <backends/imgui_impl_win32.h>
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <cctype>
-#include <cstring>
+#include <mutex>
 #include <new>
 #include <string>
 #include <vector>
-extern IMGUI_IMPL_API LRESULT ImGui_ImplWin32_WndProcHandler(HWND,UINT,WPARAM,LPARAM);
 namespace gw2vr::window {
 void (*onClose)()=nullptr;
 void (*onDestroy)()=nullptr;
 namespace {
 struct Shortcut { std::string id; INPUTBINDS_PROCESS call; Chord chord; bool down{}; };
-struct Escape { std::string name; bool* open; };
+struct Escape { std::string name; bool* open; bool visible{},close{}; };
 std::mutex lists;  // callbacks, shortcuts and Escape. Never held during a call.
-std::mutex inputs; // ImGui's input fields
+std::mutex inputs; // the inbox and the last published capture decision
 std::vector<WNDPROC_CALLBACK> callbacks;
 std::vector<Shortcut> shortcuts;
 std::vector<Escape> escapes;
@@ -41,8 +40,37 @@ Place* find(HWND w) noexcept {
 }
 unsigned gameButtons{},ourButtons{}; // who received the press
 bool menuCapture{}; // only return a capture the menu actually took
-unsigned unseen{},released{}; // presses no frame has read yet, and those already over
-bool gameKeys[256]{};
+// Window messages may arrive while another thread draws the settings menu.
+// The window thread must never touch the current ImGui context or the
+// add-on's visibility flags. Keep ownership immediate, delivery per frame.
+struct Button {
+    bool down{},shown{};
+    unsigned changes{};
+    void set(bool held) noexcept {
+        if(down==held)return;
+        down=held;
+        // Allow two fast clicks, but never replay a long stale backlog.
+        if(++changes>4)changes-=2;
+    }
+    bool read() noexcept {
+        if(changes){--changes;shown=!shown;}
+        return shown;
+    }
+};
+struct Inbox {
+    using Characters=std::array<ImWchar16,512>;
+    bool mouse{},text{},reset{};
+    float wheel{},horizontal{};
+    Button buttons[5]{};
+    std::array<bool,256> keys{},gameKeys{};
+    Characters chars{};
+    size_t count{};
+} inbox;
+void clearInput() noexcept {
+    gameButtons=ourButtons=0;
+    hostlink::settings.buttons=0;
+    inbox={};inbox.reset=true;
+}
 bool escapeHeld{};
 std::atomic<int> calling{};
 std::atomic<DWORD> callingThread{};
@@ -84,15 +112,9 @@ void focusLost() {
     }
     { const Calling scope; for(auto& s:release) s.call(s.id.c_str(),true); }
     if(std::exchange(menuCapture,false) && GetCapture()==window.load()) ReleaseCapture();
-    gameButtons=ourButtons=0;
-    std::memset(gameKeys,0,sizeof gameKeys);
     escapeHeld=false;
     std::lock_guard guard(inputs);
-    unseen=released=0;
-    if(!ImGui::GetCurrentContext()) return;
-    auto& io=ImGui::GetIO();
-    std::fill(std::begin(io.KeysDown),std::end(io.KeysDown),false);
-    std::fill(std::begin(io.MouseDown),std::end(io.MouseDown),false);
+    clearInput();
 }
 // True when a press belongs to a shortcut of ours.
 bool shortcut(UINT m,LPARAM lp) {
@@ -127,8 +149,8 @@ bool escape(UINT m,WPARAM wp) {
     if(m!=WM_KEYDOWN) return false;
     if(escapeHeld) return true;
     std::lock_guard guard(lists);
-    for(auto e=escapes.rbegin();e!=escapes.rend();++e) if(e->open && *e->open) {
-        *e->open=false;
+    for(auto e=escapes.rbegin();e!=escapes.rend();++e) if(e->visible && !e->close) {
+        e->close=true;
         return escapeHeld=true;
     }
     return false;
@@ -139,63 +161,59 @@ bool escape(UINT m,WPARAM wp) {
 // "grab" asks the caller to take (1) or drop (-1) the capture for presses that
 // start on our windows. Windows sends a message for that, so not in here,
 // where the lock is held.
-bool feed(HWND w,UINT m,WPARAM wp,LPARAM lp,int& grab,bool widgetOnly=false) {
+bool feed(HWND w,UINT m,WPARAM wp,LPARAM,int& grab,bool widgetOnly=false) {
     std::lock_guard guard(inputs);
-    if(!ImGui::GetCurrentContext() || !ImGui::GetIO().BackendPlatformName) return false;
-    auto& io=ImGui::GetIO();
+    if(window.load()!=w)return false;
     bool down{};
     const int b=button(m,wp,down);
     if(b>=0) {
         const unsigned bit=1u<<b;
-        // ImGui reads the buttons once per frame. A quick click is over
-        // before that, so its release waits until the press was read.
-        const auto press=[&]{io.MouseDown[b]=true;unseen|=bit;released&=~bit;};
-        const auto release=[&]{if(unseen&bit) released|=bit;else io.MouseDown[b]=false;};
+        auto& button=inbox.buttons[b];
         if(down) {
-            if((io.WantCaptureMouse || ourButtons) && !gameButtons) {
+            if((inbox.mouse || ourButtons) && !gameButtons) {
                 ourButtons|=bit;
                 hostlink::settings.buttons=ourButtons;
-                press();
+                button.set(true);
                 if(!widgetOnly)grab=1;
                 return true;
             }
             if(widgetOnly)return false;
             gameButtons|=bit;
-            press();
+            button.set(true);
             return false;
         }
         // A release goes to whoever got the press.
         if(ourButtons&bit) {
             ourButtons&=~bit;
             hostlink::settings.buttons=ourButtons;
-            release();
-            if(!ourButtons) grab=-1;
+            button.set(false);
+            if(!ourButtons && !gameButtons) grab=-1;
             return true;
         }
         if(widgetOnly)return false;
         gameButtons&=~bit;
-        release();
+        button.set(false);
         return false;
     }
-    const bool overMenu=io.WantCaptureMouse && !gameButtons;
+    const bool overMenu=inbox.mouse && !gameButtons;
     switch(m) {
     case WM_MOUSEWHEEL: case WM_MOUSEHWHEEL:
         if(!overMenu) return false;
-        ImGui_ImplWin32_WndProcHandler(w,m,wp,lp);
+        (m==WM_MOUSEWHEEL?inbox.wheel:inbox.horizontal)+=float(GET_WHEEL_DELTA_WPARAM(wp))/WHEEL_DELTA;
         return true;
     case WM_MOUSEMOVE: return overMenu;
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
-        ImGui_ImplWin32_WndProcHandler(w,m,wp,lp);
-        if(io.WantTextInput && m==WM_KEYDOWN) return true; // Alt+F4 stays with the game
-        if(wp<256) gameKeys[wp]=true;
-        return false;
+        if(wp>=256)return false;
+        if(!inbox.keys[wp])inbox.gameKeys[wp]=!inbox.text || m==WM_SYSKEYDOWN;
+        inbox.keys[wp]=true;
+        return !inbox.gameKeys[wp]; // Alt+F4 stays with the game
     case WM_KEYUP: case WM_SYSKEYUP:
-        ImGui_ImplWin32_WndProcHandler(w,m,wp,lp);
-        if(wp<256 && std::exchange(gameKeys[wp],false)) return false;
-        return io.WantTextInput;
+        if(wp>=256 || !std::exchange(inbox.keys[wp],false))return false;
+        return !std::exchange(inbox.gameKeys[wp],false);
     case WM_CHAR:
-        ImGui_ImplWin32_WndProcHandler(w,m,wp,lp);
-        return io.WantTextInput;
+        if(!inbox.text)return false;
+        if(wp && wp<0x10000 && inbox.count<inbox.chars.size())inbox.chars[inbox.count++]=ImWchar16(wp);
+        return true;
     }
     return false;
 }
@@ -205,14 +223,14 @@ bool widget(HWND w,UINT m,WPARAM wp,LPARAM lp) {
     if(window.load()!=w)return false;
     int grab=0;
     const bool ours=feed(w,m,wp,lp,grab,true);
-    if(grab<0 && std::exchange(menuCapture,false) && !gameButtons && GetCapture()==w) ReleaseCapture();
+    if(grab<0 && std::exchange(menuCapture,false) && GetCapture()==w) ReleaseCapture();
     return ours;
 }
 bool menu(HWND w,UINT m,WPARAM wp,LPARAM lp) {
     int grab=0;
     const bool ours=feed(w,m,wp,lp,grab);
     if(grab>0 && !GetCapture()) {SetCapture(w);menuCapture=GetCapture()==w;}
-    if(grab<0 && std::exchange(menuCapture,false) && !gameButtons && GetCapture()==w) ReleaseCapture();
+    if(grab<0 && std::exchange(menuCapture,false) && GetCapture()==w) ReleaseCapture();
     return ours;
 }
 // Raw mouse input would zoom or turn the camera while the pointer is on our
@@ -220,7 +238,7 @@ bool menu(HWND w,UINT m,WPARAM wp,LPARAM lp) {
 bool rawOverMenu(LPARAM lp) {
     {
         std::lock_guard guard(inputs);
-        if(!ImGui::GetCurrentContext() || !ImGui::GetIO().WantCaptureMouse || gameButtons) return false;
+        if(!inbox.mouse || gameButtons) return false;
     }
     RAWINPUTHEADER head{};
     UINT size=sizeof head;
@@ -261,14 +279,39 @@ LRESULT CALLBACK procedure(HWND w,UINT m,WPARAM wp,LPARAM lp) {
     return pass(to,unicode,w,m,wp,lp);
 }
 }
-std::mutex& inputLock() noexcept { return inputs; }
-void frameButtons() noexcept {
-    // Presses the last frame has read may come up now. A click that is new to
-    // this frame stays down for all of it, or the menu would see it pressed
-    // and not held at the same time.
-    for(int b=0;b<5;++b) if(released&~unseen&(1u<<b)) ImGui::GetIO().MouseDown[b]=false;
-    released&=unseen;
-    unseen=0;
+void frameInput() noexcept {
+    {
+        std::lock_guard guard(lists);
+        for(auto& e:escapes)if(std::exchange(e.close,false)) {
+            *e.open=false;e.visible=false;
+        }
+    }
+    auto& io=ImGui::GetIO();
+    Inbox::Characters chars;
+    size_t count;
+    {
+        std::lock_guard guard(inputs);
+        for(int b=0;b<5;++b)io.MouseDown[b]=inbox.buttons[b].read();
+        std::copy(inbox.keys.begin(),inbox.keys.end(),io.KeysDown);
+        if(std::exchange(inbox.reset,false))io.InputQueueSurrogate=0;
+        io.MouseWheel+=std::exchange(inbox.wheel,0.f);
+        io.MouseWheelH+=std::exchange(inbox.horizontal,0.f);
+        count=std::exchange(inbox.count,0);
+        std::copy_n(inbox.chars.begin(),count,chars.begin());
+        std::fill_n(inbox.chars.begin(),count,ImWchar16{});
+    }
+    for(size_t i=0;i<count;++i)io.AddInputCharacterUTF16(chars[i]);
+}
+void publishInput() noexcept {
+    {
+        std::lock_guard guard(lists);
+        for(auto& e:escapes)e.visible=*e.open && !e.close;
+    }
+    const auto& io=ImGui::GetIO();
+    std::lock_guard guard(inputs);
+    if(inbox.reset)return; // Focus was lost while this frame was drawing.
+    inbox.mouse=io.WantCaptureMouse;
+    inbox.text=io.WantTextInput;
 }
 HWND current() noexcept { return window; }
 void attach(HWND w) noexcept {
@@ -318,8 +361,8 @@ void detach() noexcept {
         else if(unicode) SetWindowLongPtrW(w,GWLP_WNDPROC,before);
         else SetWindowLongPtrA(w,GWLP_WNDPROC,before);
     }
-    gameButtons=ourButtons=0;
-    std::memset(gameKeys,0,sizeof gameKeys);
+    std::lock_guard guard(inputs);
+    clearInput();
 }
 void clear() noexcept {
     std::lock_guard guard(lists);

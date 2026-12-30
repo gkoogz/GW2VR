@@ -204,8 +204,10 @@ void whole(const char* role) {
     keys[VK_CONTROL]=keys[VK_MENU]=0;
     SetKeyboardState(keys);
     p->escapeOpen=true;
+    g.frame();
     SendMessageW(g.window,WM_KEYDOWN,VK_ESCAPE,1);
     SendMessageW(g.window,WM_KEYUP,VK_ESCAPE,1);
+    g.frame();
     NEED(!p->escapeOpen && count(WM_KEYDOWN)==1 && count(WM_KEYUP)==1);
     SendMessageW(g.window,WM_KEYDOWN,VK_ESCAPE,1);
     NEED(count(WM_KEYDOWN)==2); // nothing of ours is open, so the game gets it
@@ -402,6 +404,55 @@ void letGo() {
     NEED(probe() && probe()->render==3);
     g.close();
 }
+// Only the hidden test window receives these messages. Block inside the
+// probe widget so a second thread cannot pass by winning a scheduling race.
+void splitInput(HWND window,HostProbe* p) {
+    static std::atomic<bool> inside{};
+    const auto hold=[] {
+        const auto end=GetTickCount64()+5000;
+        while(!inside) {
+            NEED(GetTickCount64()<end);
+            MSG msg;
+            while(PeekMessageW(&msg,nullptr,0,0,PM_REMOVE))DispatchMessageW(&msg);
+            Sleep(1);
+        }
+    };
+    const auto next=[&]{inside=false;hold();};
+    p->inputGate=[] {
+        inside=true;
+        const auto end=GetTickCount64()+5000;
+        while(inside) {NEED(GetTickCount64()<end);Sleep(1);}
+    };
+    hold();
+    p->escapeOpen=true;
+    next();
+    const auto send=[&](UINT m,WPARAM w) {SendMessageW(window,m,w,0);};
+    send(WM_MOUSEWHEEL,MAKEWPARAM(0,120));
+    send(WM_MOUSEHWHEEL,MAKEWPARAM(0,-60));
+    send(WM_KEYDOWN,'M');
+    send(WM_CHAR,'7');
+    send(WM_LBUTTONDOWN,0);
+    send(WM_LBUTTONUP,0);
+    send(WM_KEYDOWN,VK_ESCAPE);
+    send(WM_KEYUP,VK_ESCAPE);
+    next();
+    const auto clean=[](HostProbe::Input i) {
+        return !i.wheel && !i.horizontal && !i.chars && !i.left && !i.key;
+    };
+    NEED(clean(p->after) && p->after.open);
+    const auto& i=p->during;
+    NEED(i.wheel==1 && i.horizontal==-.5f && i.chars==1 && i.first=='7' && i.key && i.left && !i.open);
+    send(WM_KEYUP,'M');
+    next();
+    NEED(p->after.key && clean(i)); // a short click gets one press and one release
+    send(WM_KEYDOWN,'M');send(WM_CHAR,'1');
+    send(WM_MOUSEWHEEL,MAKEWPARAM(0,120));send(WM_LBUTTONDOWN,0);
+    send(WM_KILLFOCUS,0);
+    next();
+    NEED(clean(p->after) && clean(i));
+    p->inputGate=nullptr;
+    inside=false;
+}
 // The window lives on one thread and the picture on another.
 void twoThreads(bool drawing) {
     Game g;
@@ -415,6 +466,7 @@ void twoThreads(bool drawing) {
     while(!ready) { MSG m; while(PeekMessageW(&m,nullptr,0,0,PM_REMOVE)) DispatchMessageW(&m); Sleep(1); }
     auto* p=probe();
     NEED(p && p->loads==1 && p->thread==GetThreadId(render.native_handle()));
+    if(drawing)splitInput(g.window,p);
     if(!drawing) { pause=true; Sleep(400); }
     const auto start=GetTickCount64();
     DestroyWindow(g.window);

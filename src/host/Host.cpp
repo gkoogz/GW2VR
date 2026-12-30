@@ -270,7 +270,6 @@ void tearDown() noexcept {
     unloadAddon();
     window::detach();
     {
-        std::lock_guard guard(window::inputLock());
         ImGui::SetCurrentContext(static_cast<ImGuiContext*>(s->api.ImguiContext));
         ImGui_ImplDX11_Shutdown();
         ImGui_ImplWin32_Shutdown();
@@ -344,7 +343,6 @@ void drawFrame(IDXGISwapChain* swap,uint64_t now) {
     run(RT_PreRender);
     ImGui_ImplDX11_NewFrame();
     {
-        std::lock_guard guard(window::inputLock());
         ImGui_ImplWin32_NewFrame();
         auto& io=ImGui::GetIO();
         POINT hand{};
@@ -363,12 +361,13 @@ void drawFrame(IDXGISwapChain* swap,uint64_t now) {
         io.KeyCtrl=held(VK_CONTROL);
         io.KeyShift=held(VK_SHIFT);
         io.KeyAlt=held(VK_MENU);
-        window::frameButtons();
+        window::frameInput();
         ImGui::NewFrame();
     }
     run(RT_Render);
     showNotice(now);
     ImGui::Render();
+    window::publishInput();
     if(ImGui::GetDrawData()->TotalVtxCount>0) {
         ComPtr<ID3D11Texture2D> back;
         ComPtr<ID3D11RenderTargetView> target;

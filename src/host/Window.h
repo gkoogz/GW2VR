@@ -2,15 +2,13 @@
 // Sees every message of the game window before the game does. Order: our own
 // callbacks, Escape and shortcuts, our menu, then the game.
 #include "Abi.h"
-#include <mutex>
 namespace gw2vr::window {
 void attach(HWND) noexcept; // from the drawing thread, once ImGui is ready
 void detach() noexcept;     // puts the old procedure back if nobody followed us
 HWND current() noexcept;
-// Taken while ImGui reads its input at the start of a frame.
-std::mutex& inputLock() noexcept;
-// With the lock held, right before ImGui::NewFrame() reads the buttons.
-void frameButtons() noexcept;
+// Render thread only. Consume before NewFrame, publish after Render.
+void frameInput() noexcept;
+void publishInput() noexcept;
 // Called on the window's own thread.
 extern void (*onClose)();
 extern void (*onDestroy)();
