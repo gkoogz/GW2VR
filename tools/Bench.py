@@ -1,0 +1,120 @@
+"""On-demand GW2VR development checks. Never launches the game, moves input or changes a driver."""
+import argparse
+from pathlib import Path
+import subprocess
+import sys
+import time
+
+from BenchLab import Lab, exclusive, write_json
+from BenchPlan import design, describe, SUITES, VARIANTS
+from BenchReport import decide, summarize, table
+from BenchRun import ACTIVE, Trial
+
+
+def parse(argv):
+    parser = argparse.ArgumentParser(description=__doc__)
+    sub = parser.add_subparsers(dest="command",required=True)
+    for name, help_text in (
+            ("plan","Preview the exact conditions without writing files"),
+            ("check","Build and run the small offline C++ and Python suite"),
+            ("arm","Check and stage one pinned player-to-simulator swap with GW2 closed"),
+            ("run","Run the remaining takes in the current manual game launch"),
+            ("status","Show progress without issuing any request"),
+            ("finish","Restore the player, check storage and score a closed session"),
+            ("report","Recheck the raw evidence and compare compatible trials")):
+        cmd = sub.add_parser(name,help=help_text,description=help_text)
+        if name not in ("report","plan"):
+            cmd.add_argument("--lab",required=True,type=Path,help="Private lab containing the build subfolder")
+        if name in ("arm","plan"):
+            cmd.add_argument("--map",dest="target",type=int,required=True)
+            cmd.add_argument("--variant",choices=VARIANTS,default="same",help="B arm, default A/A")
+            mode=cmd.add_mutually_exclusive_group()
+            mode.add_argument("--suite",choices=SUITES,default="quick")
+            mode.add_argument("--view",action="append",help="Explicit rig:Hz:percent (repeat up to three)")
+            cmd.add_argument("--strict",action="store_true",help="One-slot display stress model")
+            cmd.add_argument("--repeat",action="store_true",help="Single view ABBA confirmation")
+            cmd.add_argument("--reverse",action="store_true",help="Reverse each pair")
+            cmd.add_argument("--orbit",action="store_true")
+        if name in ("check","arm"):
+            cmd.add_argument("--jobs",type=int,default=3)
+        if name=="check":
+            cmd.add_argument("--host",action="store_true",help="Include simulator and seal a local build receipt")
+        if name=="arm":
+            cmd.add_argument("name",help="Fresh ID for the private trial")
+            cmd.add_argument("--checked",action="store_true",
+                             help="Require unchanged sources and the last verified --host build")
+        if name=="run":
+            cmd.add_argument("--timeout",type=int,default=450)
+            cmd.add_argument("--restore-on-exit",type=int,default=0,metavar="SECONDS",
+                             help="Wait up to this long for a normal game exit, then restore and score")
+        if name=="finish":
+            cmd.add_argument("--partial",action="store_true",help="Recover player and preserve incomplete data")
+        if name=="report":
+            cmd.add_argument("directory",nargs="+",type=Path)
+            cmd.add_argument("--json",action="store_true",help="Machine-readable data to stdout")
+    return parser.parse_args(argv)
+
+
+def main(argv):
+    args = parse(argv)
+    cmd = args.command
+    if cmd in ("plan","arm"):
+        plan = design(args.target,args.variant,args.suite,args.view,repeat=args.repeat,
+                      reverse=args.reverse,strict=args.strict,orbit=args.orbit)
+        describe(plan)
+        if cmd=="plan":
+            return
+    if cmd=="report":
+        runs = [summarize(p) for p in args.directory]
+        if args.json:
+            import json
+            print(json.dumps(dict(runs=runs,comparison=decide(runs)),indent=2,allow_nan=False))
+        else:
+            table(runs)
+        return
+    lab = Lab(args.lab)
+    if cmd=="status":
+        if not (lab.lab/ACTIVE).exists():
+            print("No active trial in this lab.")
+        else:
+            Trial(lab).drive(inspect_only=True)
+        return
+    with exclusive(lab.root):
+        if (lab.lab/ACTIVE).exists() and cmd not in ("run","finish"):
+            raise ValueError("Unfinished trial. Use status, run or finish before doing more work")
+        command(lab, args, plan if cmd=="arm" else None)
+
+
+def command(lab, args, plan):
+    cmd=args.command
+    if cmd=="check":
+        lab.check(host=args.host,jobs=args.jobs)
+        return
+    trial = Trial(lab)
+    if cmd=="arm":
+        if not args.checked:
+            lab.check(host=True,jobs=args.jobs)
+        trial.arm(args.name,plan)
+        return
+    if cmd=="run":
+        if not 0 <= args.restore_on_exit <= 600:
+            raise ValueError("Use 0 to 600 seconds for normal exit")
+        trial.drive(args.timeout)
+        if not args.restore_on_exit:
+            return
+        trial.await_exit(args.restore_on_exit)
+    if cmd in ("run","finish"):
+        directory = trial.finish(partial=cmd=="finish" and args.partial)
+        if directory:
+            run = summarize(directory)
+            write_json(directory/"score.json",dict(runs=[run],comparison=decide([run])))
+            table([run])
+
+
+if __name__ == "__main__":
+    start = time.monotonic()
+    try:
+        main(sys.argv[1:])
+    except (ValueError, KeyError, TypeError, OSError, subprocess.CalledProcessError) as exc:
+        sys.exit(f"Stopped. {exc}\nIf a test host was staged, close GW2 and run finish --partial.")
+    print(f"Elapsed {time.monotonic()-start:.2f} s", file=sys.stderr)

@@ -1,0 +1,104 @@
+"""Finite, stationary, timing-only trials. No desktop or game actions."""
+from dataclasses import asdict, dataclass
+from MotionTiming import DISPLAY_RATES
+from SessionEvidence import RIGS
+
+MODEL = "timing-rig-1"
+# Ignore shader warmup and leave one second for trailing GPU timestamps.
+START, END = 4, 29
+RATE_TAG = {rate: tag for tag, rate in DISPLAY_RATES.items()}
+# Each trace reserves 20 MiB plus 4 MiB of copy events. Also reserve log
+# rollover, receipts, short reports and slack. Never reserve a media take.
+MIB = 1 << 20
+BASE = ("pan", "fixedpx", "actors", "copytime", "splitguard", "contactturn", "surplus",
+        "phasecapture", "tailmask", "demandpose", "residentjoints", "columns", "sustained",
+        "turnrest")
+# A reviewed change to this list needs a corresponding evidence check.
+VARIANTS = {"same": (), "one": ("singlelead",), "slots": ("slotbudget",),
+            "both": ("singlelead", "slotbudget")}
+SUITES = {
+    "quick": ("frame:90:60",),
+    "scale": ("frame:90:60", "frame:90:70", "frame:90:100"),
+    "range": ("compact:72:100", "tall:120:100", "frame:90:100"),
+    "refresh": ("frame:80:60", "frame:90:60", "frame:144:60"),
+}
+
+
+@dataclass(frozen=True)
+class View:
+    rig: str
+    hz: int
+    scale: int
+
+    @classmethod
+    def parse(cls, text):
+        try:
+            name, hz, scale = text.split(":")
+            item = cls(name, int(hz), int(scale))
+        except (ValueError, AttributeError) as error:
+            raise ValueError("Use rig:Hz:percent, for example frame:90:60") from error
+        if (name not in RIGS or item.hz not in RATE_TAG or item.scale not in range(50, 101, 5)
+                or str(item) != text):
+            raise ValueError(f"Unsupported view {text}")
+        return item
+
+    def __str__(self):
+        return f"{self.rig}:{self.hz}:{self.scale}"
+
+    def extent(self):
+        _, w, h = RIGS[self.rig]
+        return f"{w*self.scale//100}x{h*self.scale//100}"
+
+
+def design(target, variant="same", suite="quick", views=None, *, repeat=False, reverse=False,
+           strict=False, orbit=False):
+    if type(target) is not int or not 0 < target <= 0xffffffff:
+        raise ValueError("A nonzero numeric map ID is required")
+    if variant not in VARIANTS or suite not in SUITES:
+        raise ValueError("Unknown trial or suite")
+    if views is not None and (suite != "quick" or not 1 <= len(views) <= 3):
+        raise ValueError("Choose one suite or one to three explicit views")
+    specs = [View.parse(x) for x in (views if views is not None else SUITES[suite])]
+    if len(set(specs)) != len(specs) or (repeat and len(specs) != 1):
+        raise ValueError("Use a single view with --repeat for a reversed confirmation")
+    # Never mix clocks or eye scales *within* an A/B pair. Alternate which
+    # arm comes first. A second launch with --reverse balances a sweep.
+    pairs = specs * (2 if repeat else 1)
+    takes, markers = [], ["worker"] + (["orbit"] if orbit else [])
+    for index, view in enumerate(pairs):
+        for arm in ("BA" if bool(index % 2) != reverse else "AB"):
+            flags = list(BASE) + [RATE_TAG[view.hz], f"scale{view.scale}"]
+            if view.rig != "frame":
+                flags.append(view.rig)
+            if 60/.74 < view.hz <= 100:  # Match SourceRate::playerWindow.
+                flags.append("displayrate")
+            if strict:
+                flags.append("fenceclock")
+            if arm == "B":
+                flags.extend(VARIANTS[variant])
+            number = len(takes)+1
+            markers.extend(f"{tag}-{number:02}" for tag in flags)
+            takes.append(dict(arm=arm, pair=index+1, **asdict(view), extent=view.extent()))
+    return dict(model=MODEL, requestedMap=target, variant=variant, views=list(map(str, specs)),
+                repeat=repeat, reverse=reverse, strict=strict, orbit=orbit,
+                maxBytes=(64+len(takes)*24)*MIB, markers=markers, takes=takes,
+                scalePercent=[t["scale"] for t in takes])
+
+
+def validate(plan):
+    if plan.get("model") != MODEL:
+        raise ValueError("Incompatible measurement model")
+    flags = {key: plan[key] for key in ("repeat", "reverse", "strict", "orbit")}
+    if (not all(type(item) is bool for item in flags.values()) or
+            plan != design(plan["requestedMap"], plan["variant"], views=plan["views"], **flags)):
+        raise ValueError("Inconsistent trial plan")
+
+
+def describe(plan):
+    validate(plan)
+    print(f"{MODEL}  map {plan['requestedMap']}  {'Orbit' if plan['orbit'] else 'Fixed'}  "
+          f"{'one-slot' if plan['strict'] else 'ordinary'}  A stock / B {plan['variant']}")
+    for i, take in enumerate(plan["takes"], 1):
+        print(f"{i:02} {take['arm']}  {take['rig']:<8} {take['hz']:3} Hz  "
+              f"{take['scale']:3}%  {take['extent']} per eye")
+    print(f"At most {plan['maxBytes']//MIB} MiB reserved. {len(plan['takes'])*30} s of measurements.")

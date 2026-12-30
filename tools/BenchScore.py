@@ -1,0 +1,124 @@
+"""Measurement for a single guarded True VR worker take, without retaining images."""
+from collections import Counter
+import hashlib
+from statistics import fmean, median
+
+from BenchPlan import START, END
+from CopyTiming import read as read_jobs
+from MotionTiming import percentile, report
+from QueueTiming import metrics
+from SceneDelivery import SOURCE
+
+
+def display_jobs(rows, jobs):
+    """Each submitted warp must own exactly one display issue in its CPU interval.
+
+    The display timestamp ends before the compositor. Defer a GPU verdict if
+    an adapter has no valid clock calibration. Never infer a missing offset.
+    """
+    display = sorted((x for x in jobs if x["eye"] == 1 and
+                      rows[0]["submit"] < x["issued"] <= rows[-1]["submit"]),
+                     key=lambda x: x["issued"])
+    if len(display) != len(rows)-1:
+        raise ValueError("Display ledger does not cover the scoring interval")
+    errors, gaps, send = [], [], []
+    prev = None
+    calibrated = True
+    for a, b, job in zip(rows, rows[1:], display):
+        if (not a["submit"] < job["issued"] <= job["finished"] <= b["submit"]+.002 or
+                (prev is not None and job["id"] != prev + 1)):
+            raise ValueError("Ambiguous or discontinuous display timestamps")
+        prev = job["id"]
+        try:
+            metrics(job)
+        except ValueError:
+            calibrated = False
+        errors.append(job["end"]-job["shift"]-b["predict"])
+        gaps.append(job["start"]-job["shift"]-job["handed"])
+        send.append(job["handed"]-job["issued"])
+    return dict(calibrated=calibrated, displayIssue50=median(send),
+                gpuLatePct=100*fmean(x > 0 for x in errors) if calibrated else None,
+                gpuSlack05=-percentile(errors,.95) if calibrated else None,
+                gpuWait50=median(gaps) if calibrated else None,
+                gpuWait95=percentile(gaps,.95) if calibrated else None)
+
+
+def measure(path, data, info):
+    jobs_path = path.with_name(path.name.replace("pace-", "copytime-"))
+    jobs = read_jobs(jobs_path)
+    rows = [r for r in data if START <= r["s"] < END]
+    standard = report(data, START, END, pan=True, coverage=True)
+    if (standard[0] != "worker" or standard[4] or rows[0]["s"] > START+.1 or
+            rows[-1]["s"] < END-.1):
+        raise ValueError("Need a complete, continuously projected True VR worker trial")
+    if any(r["sdScene"] != r["scene"] or r["scene"] <= 0 or r["ease"] not in (0,1,2)
+           for r in rows):
+        raise ValueError("Missing scene identity or pressure level")
+    hz = info["requestedHz"]
+    period = 1000/hz
+    span = rows[-1]["submit"] - rows[0]["submit"]
+    rate = 1000/span
+    missed = freezes = 0
+    changes, fresh, steps, gaps = [], [], [], []
+    pressure = Counter()
+    skipped = 0
+    for a, b in zip(rows, rows[1:]):
+        dt = b["predict"] - a["predict"]
+        if dt <= 0 or b["s"] < a["s"] or b["scene"] < a["scene"] or b["source"] < a["source"]:
+            raise ValueError("Reversed display or scene clock")
+        # Keep a stall in the result even when HeadPace resets its history.
+        if b["submit"]-a["submit"] > 500 or dt > 500:
+            freezes += 1
+        elif dt > 1.5*period:
+            missed += min(20,int(dt/period-.5))
+        pressure[int(a["ease"])] += dt
+        steps.append(b["submit"]-a["submit"])
+        if b["fresh"]:
+            fresh.append(b)
+        if a["scene"] == b["scene"]:
+            if b["sdBegan"] != a["sdBegan"]:
+                raise ValueError("A held scene changed its start time")
+            continue
+        stamps = [b[k] for k in SOURCE]
+        if (not b["fresh"] or not 0 < stamps[0] <= stamps[-1] <= b["submit"]+.002 or
+                any(x > y+.002 for x,y in zip(stamps, stamps[1:]))):
+            raise ValueError("Unordered scene receipt or a new scene on an old pair")
+        skipped += int(b["scene"]-a["scene"]-1)
+        if changes:
+            gaps.append(b["submit"]-changes[-1]["submit"])
+        changes.append(b)
+    if not gaps:
+        raise ValueError("No complete scene intervals")
+    # Count held time in nominal display periods, even when the host itself missed a slot.
+    first = [r["submit"]-r["sdBegan"] for r in changes]
+    workload = []
+    for sec in range(START, END):
+        bucket = [r for r in changes if sec <= r["s"] < sec+1]
+        workload.append([round(fmean(r[k] for r in bucket), 3) for k in ("calls","eligible","tileBytes")]
+                        if bucket else None)
+    denom = sum(pressure.values())
+    source = sum(x["eye"]==0 and rows[0]["submit"] < x["issued"] <= rows[-1]["submit"] for x in jobs)
+    if not source:
+        raise ValueError("No game timestamps")
+    uncovered = 100*sum(r["outside"] for r in rows)/(len(rows)*2048)
+    inner = 100*sum(r["interior"] for r in rows)/(len(rows)*1568)
+    result = dict(
+        start=START, end=END, jobsSha256=hashlib.sha256(jobs_path.read_bytes()).hexdigest(),
+        displayHz=rate*len(steps), gameHz=rate*source, pairsHz=rate*len(fresh),
+        scenesHz=rate*len(changes), redrawHz=rate*(len(fresh)-len(changes)),
+        sceneAge50=median(r["sceneAge"] for r in rows),
+        predictedFirst50=median(r["predict"]-r["sdBegan"] for r in changes),
+        pauses=freezes, blankSeconds=workload.count(None),
+        first50=median(first), first90=percentile(first,.9), first95=percentile(first,.95),
+        interval99=percentile(steps,.99), hold99=percentile(gaps,.99),
+        holds8=sum(x >= 7.5*period for x in gaps), missed=missed,
+        missedPct=100*missed/(missed+len(steps)),
+        pressurePct=[round(100*pressure[i]/denom, 2) for i in range(3)],
+        slowPct=100*pressure[2]/denom,
+        readyQueue50=median(r["sdPicked"]-r["sdPublished"] for r in changes),
+        builtQueue50=median(r["sdJoined"]-r["sdBuilt"] for r in changes),
+        posePct=100*fmean(bool(r["pose"]) for r in fresh), split=sum(r["adPlayerSplit"]>0 for r in fresh),
+        actors=fmean(r["adRendered"] for r in fresh), skips=skipped, pan95=float(standard[16]),
+        outsidePct=uncovered, insidePct=inner, draws=fmean(r["calls"] for r in changes),
+        workload=workload, **display_jobs(rows, jobs))
+    return {key: round(val,4) if isinstance(val,float) else val for key,val in result.items()}

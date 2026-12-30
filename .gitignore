@@ -41,3 +41,6 @@ __pycache__/
 settings.txt
 observe-world.txt
 geometry.once
+bench.local.json
+bench-active.json
+bench-build.json

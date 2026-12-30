@@ -1,0 +1,229 @@
+"""Finite lab, recovery, provenance and regression checks without GW2 or GPU."""
+from copy import deepcopy
+from pathlib import Path
+from tempfile import TemporaryDirectory
+from types import SimpleNamespace
+import unittest
+from unittest.mock import patch
+
+from BenchLab import MAX_DATA, MIN_FREE, capacity, exclusive, sha, write_json
+from BenchPlan import design, validate, View, MODEL, START, END
+from BenchReport import compare, decide
+from BenchRun import Trial, checked_id, progress, request
+from BenchScore import display_jobs
+
+
+def sample(**extra):
+    return dict(dict(scenesHz=24., pairsHz=26., gameHz=60., displayHz=89., first50=110.,
+                     first95=130., hold99=70., calibrated=True, missedPct=1., gpuLatePct=3.,
+                     posePct=99., split=0, pan95=.4, insidePct=.1, outsidePct=.3, skips=0,
+                     workload=[[300,185,500000] for _ in range(END-START)]), **extra)
+
+
+class PlanTests(unittest.TestCase):
+    def test_strict_balanced(self):
+        trial=design(1043,"both","range",strict=True)
+        validate(trial)
+        self.assertEqual("".join(t["arm"] for t in trial["takes"]),"ABBAAB")
+        self.assertEqual({t["extent"] for t in trial["takes"]},{"1832x1920","2160x2400","3036x3036"})
+        self.assertEqual(trial["scalePercent"],[100]*6)
+        self.assertNotIn("displayrate-01",trial["markers"])
+        self.assertNotIn("displayrate-03",trial["markers"])
+        self.assertIn("displayrate-05",trial["markers"])
+        for i,t in enumerate(trial["takes"],1):
+            self.assertIn(f"fenceclock-{i:02}",trial["markers"])
+            self.assertEqual(f"singlelead-{i:02}" in trial["markers"],t["arm"]=="B")
+        self.assertEqual(View.parse("tall:144:75").extent(),"1620x1800")
+        self.assertEqual([t["arm"] for t in design(1,reverse=True,repeat=True)["takes"]],list("BAAB"))
+
+    def test_refuse_unbounded_or_unreviewed_conditions(self):
+        for kwargs in ({"views":["frame:90:200"]},{"views":["frame:80:61"]},
+                       {"views":["compact:80:60"]*2},{"suite":"range","repeat":True},
+                       {"variant":"depth"},{"views":["../gpu:80:60"]},{"views":["tall:85:55"]}):
+            with self.assertRaises(ValueError):
+                design(1,**kwargs)
+        m=design(1)
+        m["markers"].append("depth-01")
+        with self.assertRaises(ValueError):
+            validate(m)
+        for x in ("../escape","lab/foo",r"lab\x","Con","tmp","aux","build","con","z:bad","x.","lab-1/.."):
+            with self.assertRaises(ValueError):
+                checked_id(x)
+
+    def test_space_is_shared(self):
+        capacity(1,MIN_FREE+100,100)
+        for n,f,b in ((MAX_DATA-99,MIN_FREE+200,100),(1,MIN_FREE+99,100),(0,MIN_FREE,-1)):
+            with self.assertRaises(ValueError):
+                capacity(n,f,b)
+
+
+class ReportTests(unittest.TestCase):
+    def test_no_credit_for_same_build_or_one_way_trial(self):
+        p=[(sample(),sample(scenesHz=25.),"AB")]
+        self.assertEqual(compare(p,"same")["decision"],"UNBALANCED")
+        self.assertEqual(compare(p,"one")["decision"],"REVERSE")
+        p.append((sample(),sample(scenesHz=25.),"BA"))
+        self.assertEqual(compare(p,"one")["decision"],"REVIEW")
+        p[1]=(sample(scenesHz=21.),sample(scenesHz=23.),"BA")
+        self.assertEqual(compare(p,"one")["decision"],"NO CLEAR GAIN")
+
+    def test_stall_and_small_persistent_backoff_do_not_pass(self):
+        for condition in (dict(pauses=1),dict(blankSeconds=1),dict(missedPct=.9),dict(first50=122.),
+                          dict(overBudget=True),dict(slowPct=16.)):
+            pairs=[(sample(missedPct=.06,slowPct=0),sample(**dict(dict(scenesHz=27.,missedPct=.06),**condition)),order)
+                   for order in ("AB","BA")]
+            self.assertEqual(compare(pairs,"one")["decision"],"HOLD",condition)
+        pairs=[(sample(pairsHz=33.),sample(pairsHz=27.,scenesHz=26.),order) for order in ("AB","BA")]
+        self.assertEqual(compare(pairs,"one")["decision"],"REVIEW")
+
+    def test_no_credit_for_worse_tracking_or_unlike_load(self):
+        for key,val in (("gpuLatePct",8.),("gameHz",45.),("split",1),("missedPct",4.),
+                        ("pan95",1.),("posePct",86.),("outsidePct",.7)):
+            pairs=[(sample(),sample(scenesHz=33.,**{key:val}),order) for order in ("BA","AB")]
+            self.assertEqual(compare(pairs,"one")["decision"],"HOLD",key)
+        for item in (sample(workload=[[260,185,500000]]*(END-START)),sample(calibrated=False,gpuLatePct=None)):
+            self.assertEqual(compare([(sample(),item,"AB")],"one")["decision"],"INCONCLUSIVE")
+
+    def test_matching_requires_two_distinct_inputs(self):
+        run=dict(model=MODEL,variant="same",map=375,binary="abc",orbit=True,
+                 environment={"adapter":"gpu"},window=[4,29],takes=[
+                    dict(arm=arm,rig="frame",eyeSize="1821x1821",scalePercent=60,requestedHz=90,
+                         sourceAtStart="2560x1440",fenceClock=False,rendering="worker",
+                         sha256=arm,timing=sample()) for arm in ("A","B")])
+        self.assertEqual(decide([run])[0]["scatterHz"],0)
+        self.assertEqual(decide([dict(run,graphicsUnchanged=False)])[0]["decision"],"INCONCLUSIVE")
+        for other in (run,dict(run,model="legacy"),dict(run,environment={}),dict(run,map=701)):
+            with self.assertRaises(ValueError):
+                decide([run,other])
+        mixed=deepcopy(run)
+        mixed["takes"][0]["requestedHz"]=80
+        with self.assertRaises(ValueError):
+            decide([mixed])
+
+    def test_deadline_needs_a_complete_calibrated_ledger(self):
+        rows=[dict(submit=i*10.,predict=i*10.+8) for i in (1,2,3)]
+        jobs=[dict(eye=1,id=i,issued=i*10.+1,handed=i*10.+2,finished=i*10.+3,
+                   start=i*10.+12,end=i*10.+15,seen=i*10.+8,shift=9.) for i in (1,2)]
+        self.assertEqual(display_jobs(rows,jobs)["gpuWait50"],1.)
+        self.assertEqual(display_jobs(rows,jobs)["gpuLatePct"],0)
+        self.assertIsNone(display_jobs(rows,[dict(r,shift=0) for r in jobs])["gpuLatePct"])
+        with self.assertRaises(ValueError):
+            display_jobs(rows,jobs[:1])
+        with self.assertRaises(ValueError):
+            display_jobs(rows,[jobs[0],dict(jobs[1],id=4)])
+
+
+class RecoveryTests(unittest.TestCase):
+    def setUp(self):
+        tmp=TemporaryDirectory()
+        self.addCleanup(tmp.cleanup)
+        d=Path(tmp.name).resolve()
+        self.lab=SimpleNamespace(root=d,lab=d/"lab",audit=d/"frame-audit",dll=d/"timing.dll",
+                                 storage=lambda maximum:dict(reserved=maximum))
+        self.lab.checked_host=lambda:dict(simSha256=sha(self.lab.dll))
+        game=d/"game"
+        addon=game/"addons"/"GW2VR"
+        recovery=d/"rollback"
+        for path in (self.lab.lab,self.lab.audit,addon,recovery):
+            path.mkdir(parents=True)
+        for p in (game/"Gw2-64.exe",game/"dxgi.dll",addon/"GW2VR.dll",addon/"GW2VR.log",
+                  addon/"settings.ini",d/"graphics.xml",self.lab.dll):
+            p.write_text(p.name)
+        self.dll=addon/"GW2VR.dll"
+        self.settings=addon/"settings.ini"
+        write_json(self.lab.lab/"bench.local.json",dict(addon=str(addon),rollback=str(recovery),
+                   graphics=str(d/"graphics.xml"),playerSha256=sha(self.dll)))
+        self.session=Trial(self.lab)
+        self.closed=patch("BenchRun.stopped",return_value=True)
+        self.running=self.closed.start()
+        self.addCleanup(self.closed.stop)
+        fake=patch("BenchRun.host_info",return_value=[])
+        fake.start()
+        self.addCleanup(fake.stop)
+
+    def test_rollback_even_without_session_or_log(self):
+        self.session.arm("sample",design(1))
+        self.assertEqual(sha(self.dll),sha(self.lab.dll))
+        self.settings.write_text("changed after launch")
+        self.session.log.write_text("truncated")
+        with self.assertRaises(ValueError):
+            self.session.finish()
+        self.assertEqual(self.dll.read_text(),"GW2VR.dll")
+        self.assertEqual(self.settings.read_text(),"settings.ini")
+        self.assertEqual((self.session.rollback/"sample"/"post-settings.ini").read_text(),"changed after launch")
+        self.assertFalse(self.session.receipt.exists())
+        self.assertFalse(any(self.lab.audit.iterdir()))
+
+    def test_wrong_player_or_live_game_never_replaced(self):
+        self.running.return_value=False
+        with self.assertRaises(ValueError):
+            self.session.arm("sample",design(1))
+        self.running.return_value=True
+        self.session.arm("sample",design(1))
+        self.dll.write_text("foreign")
+        with self.assertRaises(ValueError):
+            self.session.finish(partial=True)
+        self.assertEqual(self.dll.read_text(),"foreign")
+        self.assertTrue(self.session.receipt.exists())
+
+    def test_no_launch_over_existing_data(self):
+        (self.lab.audit/"prior").touch()
+        with self.assertRaises(ValueError):
+            self.session.arm("sample",design(1))
+        self.assertTrue((self.lab.audit/"prior").exists())
+        self.assertEqual(self.dll.read_text(),"GW2VR.dll")
+
+    def test_recovery_after_interrupted_copy_lost_settings_and_failed_report(self):
+        self.session.arm("recover",design(1))
+        self.assertIn("finish",self.session.notice.read_text())
+        unknown=self.dll.with_name("GW2VR.dll.bench-swap")
+        unknown.write_bytes(b"short")
+        self.settings.unlink()
+        (self.lab.audit/"Run.json.new").write_bytes(b"{")
+        with patch("BenchRun.shutil.copyfileobj",side_effect=OSError("simulated interruption")):
+            with self.assertRaises(OSError):
+                self.session.finish(partial=True)
+        self.assertTrue(self.session.receipt.exists())
+        self.assertEqual(sha(self.dll),sha(self.lab.dll))
+        self.session.finish(partial=True)
+        self.assertFalse(self.session.notice.exists())
+        self.assertEqual(self.dll.read_text(),"GW2VR.dll")
+        self.assertEqual(self.settings.read_text(),"settings.ini")
+        self.assertEqual(unknown.read_bytes(),b"short")
+
+    def test_one_writer_and_explicit_game_exit(self):
+        with exclusive(self.lab.root):
+            with self.assertRaises(ValueError):
+                with exclusive(self.lab.root):
+                    self.fail("two writers")
+        with exclusive(self.lab.root):
+            self.running.return_value=False
+            with self.assertRaises(ValueError):
+                self.session.await_exit(0)
+            self.running.return_value=True
+            self.session.await_exit(0)
+
+    def test_only_after_a_fresh_complete_take(self):
+        self.session.arm("sample",design(1))
+        stamp,_,_=self.session.read()
+        folder=self.lab.audit
+        self.assertEqual(progress(folder,stamp,b""),("waiting",1))
+        with self.assertRaises(ValueError):
+            request(folder)
+        (folder/"run.once").rename(folder/"run-1.claimed")
+        text=(b" Game phase world, own link 1, map 1, cursor 1.\n"
+              b" Timing worker. Take 1, map 1, target 1, current 1.\n")
+        self.assertEqual(progress(folder,stamp,text),("measuring",1))
+        text+=b" VR capture stopped. Shaders 3, errors 0, captures 33, failed 0.\n"
+        self.assertEqual(progress(folder,stamp,text),("finishing",1))
+        for f in ("pace","copytime"):
+            (folder/(f+"-01.tsv")).write_text("data")
+        self.assertEqual(progress(folder,stamp,text),("next",1))
+        for bad in (text.replace(b"errors 0",b"errors 1"),text.replace(b"map 1,",b"map 2,")):
+            with self.assertRaises(ValueError):
+                progress(folder,stamp,bad)
+        self.session.finish(partial=True)
+
+
+if __name__ == "__main__":
+    unittest.main()
