@@ -27,9 +27,7 @@
 #include "CornerLight.h"
 #include "TwoPassLight.h"
 #include "SurfaceLight.h"
-#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
 #include "GainColumns.h"
-#endif
 #include "SceneryLight.h"
 #include "HiddenJoin.h"
 #include "SkyEdge.h"
@@ -319,9 +317,10 @@ private:
     bool cheapCorners_{}; // the far corners of this pair get the cheap light (CornerLight.h)
     ComPtr<ID3D11ShaderResourceView> materialSRV_,gainSRV_,ambientSRV_,receiverSRV_;
     ComPtr<ID3D11RenderTargetView> gainRT_,ambientRT_,receiverRT_;
-#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
     ComPtr<ID3D11ComputeShader> columnGain_;
     ComPtr<ID3D11UnorderedAccessView> columnWrites_[3];
+#ifdef GW2VR_TEST_GAIN_COST
+    bool measuredWithColumns_{};
 #endif
     ComPtr<ID3D11RenderTargetView> materialRT_;
     // The neutral reference can still be needed after both eye materials
@@ -4340,10 +4339,6 @@ public:
         if(!std::strncmp(name,"surface",7))
             return baked::surfaceTrial(name,target);
 #endif
-#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
-        if(!std::strcmp(name,"measureColumns"))
-            return baked::columnTrial(name,target);
-#endif
         return baked::lighting(name,target);
 #else
         ComPtr<ID3DBlob> code,err;
@@ -4680,12 +4675,16 @@ public:
                    makeField(ambient,ambientView,ambientTarget) &&
                    makeField(receiver,receiverView,receiverTarget);
         };
-#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
         // Try writable views on the same three fields. The ordinary pixel
         // draw can still use them. Never mix output views across resizes.
         ComPtr<ID3D11UnorderedAccessView> writes[3];
         bool made=false;
-        if(columnGain_) {
+#if defined(GW2VR_TEST_GAIN_COST) || defined(GW2VR_MOTION_AUDIT)
+        constexpr bool compare=true; // identical resources for the control and the trial
+#else
+        constexpr bool compare=false;
+#endif
+        if(columnGain_ && (compare || columns::prefer(w,h))) {
             d.BindFlags|=D3D11_BIND_UNORDERED_ACCESS;
             made=makeFields();
             d.BindFlags&=~D3D11_BIND_UNORDERED_ACCESS;
@@ -4701,9 +4700,6 @@ public:
         }
         if(!made && !makeFields())return false;
         for(unsigned i=0;i<3;++i)columnWrites_[i]=std::move(writes[i]);
-#else
-        if(!makeFields())return false;
-#endif
         materialCopy_=std::move(texture);materialSRV_=std::move(material);
         materialRT_=std::move(materialTarget);reference_={};neutralPair_={};
         gainRT_=std::move(target);gainSRV_=std::move(view);
@@ -4715,33 +4711,51 @@ public:
     bool measured(const Sample& frame) const {
         return reference_.matches(frame);
     }
-    void measure(ID3D11DeviceContext* ctx,UINT neutralSourceHeight=0
-#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
-                 ,const columns::Dispatch* work=nullptr
+    void measure(ID3D11DeviceContext* ctx,UINT neutralSourceHeight=0,
+                 const columns::Dispatch* work=nullptr) {
+        const auto pixels=[&] {
+            ID3D11RenderTargetView* targets[]={gainRT_.Get(),ambientRT_.Get(),receiverRT_.Get()};
+            ctx->OMSetRenderTargets(3,targets,nullptr);
+            const bool rows=rowGainPS_ && reuseGainRows(neutralSourceHeight,materialHeight_) && switches::gainRows.on();
+            const bool batched=neutralSourceHeight && neutralGainPS_ && switches::batchedGain.on();
+            ctx->PSSetShader(rows?rowGainPS_.Get():batched?neutralGainPS_.Get():gainPS_.Get(),nullptr,0);
+        };
+#ifdef GW2VR_TEST_GAIN_COST
+        // The offline comparison measures all programs, then verifies
+        // the fields the ordinary route below actually leaves behind.
+        pixels();
+        audit::probeGain(ctx,ordinarySource(),gainPS_.Get(),rowGainPS_.Get(),work);
+        ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        measuredWithColumns_=false;
 #endif
-                 ) {
+        if(neutralSourceHeight && work && columns::prefer(materialWidth_,materialHeight_)
 #ifdef GW2VR_MOTION_AUDIT
-        if(neutralSourceHeight && work && columns::selected()) {
+           && columns::selected()
+#endif
+        ) {
+#ifdef GW2VR_MOTION_AUDIT
             ++columns::requested;
+#endif
             if(work->valid()) {
                 work->issue(ctx);
+#ifdef GW2VR_MOTION_AUDIT
                 ++columns::issued;
+#endif
+#ifdef GW2VR_TEST_GAIN_COST
+                measuredWithColumns_=true;
+#endif
                 return;
             }
         }
-#endif
-        ID3D11RenderTargetView* targets[]={gainRT_.Get(),ambientRT_.Get(),receiverRT_.Get()};
-        ctx->OMSetRenderTargets(3,targets,nullptr);
-        const bool rows=rowGainPS_ && reuseGainRows(neutralSourceHeight,materialHeight_) && switches::gainRows.on();
-        const bool batched=neutralSourceHeight && neutralGainPS_ && switches::batchedGain.on();
-        ctx->PSSetShader(rows?rowGainPS_.Get():batched?neutralGainPS_.Get():gainPS_.Get(),nullptr,0);
-#ifdef GW2VR_TEST_GAIN_COST
-        audit::probeGain(ctx,ordinarySource(),gainPS_.Get(),rowGainPS_.Get(),work);
-#endif
+        pixels();
         ctx->Draw(3,0);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
     }
 public:
+#ifdef GW2VR_TEST_GAIN_COST
+    bool measuredWithColumns() const noexcept {return measuredWithColumns_;}
+    void omitAmbientWriteForTest() {columnWrites_[1].Reset();}
+#endif
     bool hasReference(const Sample& frame) const {return measured(frame);}
     // Uninitialised private storage for one eye. The late draw pass
     // populates it at the corresponding scene-colour version boundaries.
@@ -5462,7 +5476,6 @@ public:
         ctx->PSSetShaderResources(0,3,input);
         ctx->PSSetShaderResources(10,1,materialSRV_.GetAddressOf());
         ctx->PSSetShaderResources(47,1,&mixed);
-#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
         // Only this projection has the neutral geometry and the 64-ray
         // sampling grid. Per-eye fallback measurements have 16 rays.
         columns::Dispatch work{
@@ -5476,9 +5489,6 @@ public:
              lamps?(sourceDirections?sample.normals:observed.normals):nullptr},
             lamps && true_.patterns?linear_.Get():nullptr,lamps?true_.compare.Get():nullptr};
         measure(ctx,info.height,&work);
-#else
-        measure(ctx,info.height);
-#endif
         ctx->PSSetShaderResources(47,1,none);
         if(lamps) {
             bindTrueLight(ctx,false);
@@ -5629,13 +5639,11 @@ public:
             auto rows=compile("measureRowGain","ps_5_0");
             if(rows)device->CreatePixelShader(rows->GetBufferPointer(),rows->GetBufferSize(),nullptr,&rowGainPS_);
         } catch(...) {rowGainPS_.Reset();}
-#if defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_GAIN_COST)
         columnGain_.Reset();
         try {
             auto code=compile("measureColumns","cs_5_0");
             if(code)device->CreateComputeShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&columnGain_);
         } catch(...) {columnGain_.Reset();}
-#endif
         auto response=compile("finishEye","ps_5_0");
         check(device->CreatePixelShader(response->GetBufferPointer(),response->GetBufferSize(),nullptr,&responsePS_),"Eye display response");
         auto point=compile("pointerVS","vs_5_0"),ink=compile("pointerPS","ps_5_0");

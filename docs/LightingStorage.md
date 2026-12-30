@@ -179,3 +179,44 @@ The regular display and game settings were restored after the run.
 
 The [follow-up pacing comparison](PairOverlap.md#when-the-worker-catches-up-to-the-game)
 tests how much of the recovered GPU time can become fresh scenes.
+
+## Player candidate and reversed confirmation
+
+Repeating the test with the order reversed (BAABBA) compared the prior
+player lighting and guard with parallel lighting **and** the sustained
+guard. Hunter's Hearth, 60%, 80 Hz, 2,560 × 1,440 native source, same turn.
+46 of 48 seconds matched across three pairs of takes. All 2,538 eligible
+measurements in the test used the new path.
+
+| Matched turn | Prior | Combined |
+|---|---:|---:|
+| Fresh stereo pairs/s | 50.59 | 53.86 |
+| Distinct scenes/s | 49.18 | 52.80 |
+| Mean of median scene ages, ms | 62.73 | 55.14 |
+| Mean of 95th percentile scene ages, ms | 84.27 | 74.81 |
+| Mean of 95th percentile new scene gaps, ms | 30.60 | 28.40 |
+
+Using entire scored turns instead of the matched seconds gave 49.25
+and 52.16 distinct scenes/s. Tagged pose advances rose from 45.41 to
+46.49/s. The average GPU span fell from 11.09 to 9.50 ms. Across the
+three turns, skipped scene IDs rose from 17 to 36. No missed refreshes,
+long display gaps, interior ray misses, split actor groups or scene
+rewinds were recorded. This is a stationary simulator result in a light
+scene. A high player count and physical headset refresh timing can
+change both the available headroom and the tradeoff.
+
+The player candidate selects the parallel shader for a neutral receiver
+between 1,024 and 4,096 inclusive on **both axes**. It retains the
+previous pixel draw outside that range or when shader creation, writable
+views or resources are missing. The cost fixture first compares individual
+programs, overwrites every field with a sentinel, lets the renderer take
+its own path, then compares every half-float word in all three outputs
+with the general pixel shader. Ten saved views on the Radeon and on WARP
+matched exactly after this final draw.
+
+The resize fixture uses one renderer across 1,024, 1,023, 1,025 and
+1,024 pixels per side. It drops the ambient writable view at 1,025 in
+one run and retains it in another. Both runs on the Radeon match all
+three reference outputs through fallback and re-entry. The software
+test also covers the dropped view. The comparison uses a separate
+reference draw on each adapter.

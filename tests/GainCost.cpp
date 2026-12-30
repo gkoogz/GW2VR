@@ -39,6 +39,9 @@ Programs compile(ID3D11Device* device,bool focus,bool cooperative) {
     static_assert(!LitStereo::reuseGainRows(1440,2699));
     static_assert(LitStereo::reuseGainRows(1440,2700));
     static_assert(!LitStereo::reuseGainRows(2160,3036));
+    static_assert(!columns::prefer(0,1821) && !columns::prefer(1023,1024));
+    static_assert(columns::prefer(1024,1024) && columns::prefer(1821,1821));
+    static_assert(columns::prefer(4096,4096) && !columns::prefer(4096,4097));
     require(LiveSwitch::set("batched-gain",false),"Missing gain path selector");
     require(switches::gainRows.on(),"Missing production row selector");
     Programs shaders;
@@ -65,7 +68,7 @@ Programs compile(ID3D11Device* device,bool focus,bool cooperative) {
         if(device)check(device->CreatePixelShader(code->GetBufferPointer(),code->GetBufferSize(),nullptr,&shaders.back().ps),"gain PS");
     }
     if(cooperative) {
-        const auto code=baked::columnTrial("measureColumns","cs_5_0");
+        const auto code=baked::lighting("measureColumns","cs_5_0");
         ComPtr<ID3D11ShaderReflection> info;
         check(D3DReflect(code->GetBufferPointer(),code->GetBufferSize(),IID_PPV_ARGS(&info)),"column reflection");
         UINT cols{},rows{},slices{};
@@ -93,6 +96,7 @@ struct Pilot {
     ComPtr<ID3D11Texture2D> source[3],stage[3];
     ID3D11RenderTargetView* targets[3]{};
     using Words=std::array<std::vector<uint16_t>,3>;
+    Words expected;
     Pilot(ID3D11Device* d,ID3D11DeviceContext* c,const Programs& ps,unsigned n,bool gpu,bool lit,unsigned id)
        :dev(d),ctx(c),shaders(ps),rounds(n),hardware(gpu),incident(lit),pose(id){}
     void inspect() {
@@ -169,6 +173,11 @@ struct Pilot {
         for(auto* target:targets)ctx->ClearRenderTargetView(target,clear);
         draw(k);
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
+        auto data=fields();
+        ctx->OMSetRenderTargets(3,targets,nullptr);
+        return data;
+    }
+    Words fields() {
         for(int i=0;i<3;++i)ctx->CopyResource(stage[i].Get(),source[i].Get());
         Words data;
         for(int i=0;i<3;++i) {
@@ -179,7 +188,6 @@ struct Pilot {
                 static_cast<const uint8_t*>(m.pData)+size_t(y)*m.RowPitch,size_t(width)*8);
             ctx->Unmap(stage[i].Get(),0);
         }
-        ctx->OMSetRenderTargets(3,targets,nullptr);
         return data;
     }
     using Query=ComPtr<ID3D11Query>;
@@ -231,7 +239,8 @@ struct Pilot {
     void run() {
         require(!called,"unexpected second gain draw");called=true;
         inspect();
-        const auto baseline=read(0);
+        expected=read(0);
+        const auto& baseline=expected;
         unsigned active=0;
         for(size_t j=3;j<baseline[0].size();j+=4)if(baseline[0][j]&0x7fff)++active;
         require(active>0,"no valid gain receivers");
@@ -278,7 +287,11 @@ struct Pilot {
                 ++r;
             }
         }
-        ctx->PSSetShader(selected.Get(),nullptr,0); // original draw immediately follows
+        // A no-op or partly written final draw must not pass by leaving
+        // the result of the last timed program on the three attachments.
+        const float sentinel[]{-12,12,-12,12};
+        for(auto* target:targets)ctx->ClearRenderTargetView(target,sentinel);
+        ctx->PSSetShader(selected.Get(),nullptr,0);
         for(size_t k=0;k<used;++k) {
             auto& t=times[k];
             std::sort(t.begin(),t.end());
@@ -331,7 +344,7 @@ std::vector<T> pointGrid(const std::vector<T>& input,UINT w,UINT h,UINT side) {
 
 // Same archived inputs as LightingCost in GW2VR_COST_INCIDENT mode.
 // Lighting history and live geometry are not inputs to this one pass.
-void replay(Pilot& trial,bool fixture=false) {
+void replay(Pilot& trial,LitStereo& light,bool fixture=false,bool noAmbientWrite=false) {
     auto* dev=trial.dev;
     auto* ctx=trial.ctx;
     const auto id=trial.pose;
@@ -347,8 +360,6 @@ void replay(Pilot& trial,bool fixture=false) {
     for(int k=0;k<3;++k)b>>f.camera.up[k];
     b>>f.camera.position[0]>>f.camera.position[2]>>f.capturedMs;
     require(a && b && f.width && f.height && f.sequence && f.capturedMs,"incomplete pose");
-    LitStereo light;
-    light.init(dev);
     const auto texture=[&](UINT w,UINT h,DXGI_FORMAT format,UINT flags,const void* pixels=nullptr) {
         D3D11_TEXTURE2D_DESC d{};
         d.Width=w;d.Height=h;d.Format=format;d.MipLevels=d.ArraySize=d.SampleDesc.Count=1;
@@ -420,6 +431,7 @@ void replay(Pilot& trial,bool fixture=false) {
     }
     current=&trial;
     const bool measured=light.measureReference(ctx,target.Get(),w,h,scene,[&](auto* rt,const auto&){
+        if(noAmbientWrite)light.omitAmbientWriteForTest();
         ComPtr<ID3D11Resource> r;
         rt->GetResource(&r);
         ctx->CopyResource(r.Get(),reference.Get());
@@ -427,6 +439,8 @@ void replay(Pilot& trial,bool fixture=false) {
     },input);
     current=nullptr;
     require(measured && trial.called && light.usesTrueLight()==trial.incident,"gain replay did not exercise requested lighting");
+    require(light.measuredWithColumns()==(!noAmbientWrite && columns::prefer(w,h)),"wrong neutral measurement path");
+    require(trial.fields()==trial.expected,"selected path changed a final field");
     ctx->ClearState();
 }
 } // namespace
@@ -474,12 +488,16 @@ int main(int argc,char** argv) try {
     std::puts("pose,variant,grid_w,grid_h,active,gain_words_changed,ambient_words_changed,surface_words_changed,rounds,median_us,p90_us");
     bool failed=false;
     for(int i=start+1;i<argc;++i) {
+        LitStereo light;
+        light.init(dev.Get());
         if(!std::strcmp(argv[i],"fixture")) {
             require(!receiver,"fixture already varies receiver dimensions");
-            for(UINT side:{269u,270u,271u,382u}) {
+            // Reuse one renderer through both size boundaries. Drop one
+            // UAV only in the pixel-only benchmark, then resize again.
+            for(UINT side:{269u,270u,271u,382u,1024u,1023u,1025u,1024u}) {
                 Pilot trial(dev.Get(),ctx.Get(),shaders,rounds,hardware,false,side);
                 trial.receiver=side;
-                replay(trial,true);
+                replay(trial,light,true,!cooperative && side==1025);
                 failed|=trial.failed;
             }
             continue;
@@ -488,7 +506,7 @@ int main(int argc,char** argv) try {
         require(pose<100,"invalid pose");
         Pilot trial(dev.Get(),ctx.Get(),shaders,rounds,hardware,!plain,pose);
         trial.receiver=receiver;
-        replay(trial);
+        replay(trial,light);
         failed|=trial.failed;
     }
     return failed?2:0;

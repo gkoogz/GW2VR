@@ -5,6 +5,13 @@
 #endif
 
 namespace vr::columns {
+// One 256-thread group covers 32 complete or partial lighting cells.
+// Small reference images do not provide enough groups to pay for the
+// dispatch. Keep the previous pixel draw outside the measured range.
+inline constexpr bool prefer(UINT width,UINT height) noexcept {
+    return width>=1024 && height>=1024 && width<=4096 && height<=4096;
+}
+
 // Prepared and consumed immediately by the private eye context. Borrow
 // the very same input views as the neutral pixel draw, including the
 // normals at t49, projected lamp sampling at s0 and shadow sampler s11.
