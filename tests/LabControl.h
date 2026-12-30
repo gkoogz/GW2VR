@@ -264,8 +264,12 @@ struct Control {
         mapPaused=mapReady=feedGap=parked=retryAfterMap=learnNext=pendingStart=false;
         completeWorld=mountChanged=false;
         continuity={};
-        retired=false;
-        closed=discard=true;
+        {
+            std::lock_guard guard(batchMutex);
+            retired=false;
+            closed=discard=true;
+        }
+        batchChanged.notify_all();
         request=waiting=false;
         reason=why;
         drawsurvey::stop(false);

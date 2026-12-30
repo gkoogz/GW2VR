@@ -9,6 +9,7 @@
 #include "PairWake.h"
 #include "StereoGpuTime.h"
 #include "WorldBudget.h"
+#include "WorldInbox.h"
 #include "WorldStereo.h"
 #include "WorldPace.h"
 #ifdef GW2VR_TEST_PAIR_TIMELINE
@@ -119,8 +120,7 @@ public:
         thread_=std::thread(&WorldThread::run,this);
     }
     ~WorldThread() {
-        stop_=true;
-        batchChanged.notify_all();
+        inbox_.stop();
         if(thread_.joinable())thread_.join();
     }
     WorldThread(const WorldThread&)=delete;
@@ -130,22 +130,12 @@ public:
 #ifdef GW2VR_TEST_PAIR_TIMELINE
         request.postedAt=CameraTrack::now();
 #endif
-        auto next=std::make_shared<const WorldRequest>(std::move(request));
-        {
-            std::lock_guard guard(lock_);
-            request_=std::move(next);
-        }
-        batchChanged.notify_all();
+        inbox_.post(std::move(request));
     }
-    void recenter() {
-        std::lock_guard guard(lock_);
-        commands_.recenter=true;
-    }
+    void recenter() {inbox_.recenter();}
     // Pairs drawn before this moment are not live any more.
     uint64_t missingProjection(bool screen,bool lockHeading) {
-        std::lock_guard guard(lock_);
-        commands_.missing=true;commands_.screen=screen;commands_.lock=lockHeading;
-        return ++serial_;
+        return inbox_.missingProjection(screen,lockHeading);
     }
     Status status() const {
         std::lock_guard guard(lock_);
@@ -184,8 +174,7 @@ public:
             std::lock_guard guard(lock_);
             if(reason_.empty())reason_=why;
         }
-        stop_=true;
-        batchChanged.notify_all();
+        inbox_.stop();
     }
     bool failed() const {std::lock_guard guard(lock_);return !reason_.empty();}
     std::string reason() const {std::lock_guard guard(lock_);return reason_;}
@@ -248,19 +237,18 @@ private:
         }
     };
 #endif
-    struct Commands {bool recenter{},missing{},screen{},lock{};} commands_;
     Bridge& bridge_;
     Ptr<IDXGIAdapter> adapter_;
     mutable std::mutex lock_;
-    std::shared_ptr<const WorldRequest> request_=std::make_shared<const WorldRequest>();
+    WorldInbox<WorldRequest> inbox_{batchMutex,batchChanged};
     Status status_{};
     std::string reason_;
     std::vector<StereoPacing::Work::Import> imports_;
-    uint64_t serial_{},revision_{};
+    uint64_t revision_{};
     std::atomic<float> measured_{};
     std::atomic<unsigned> ease_{};
     WorldHandoff handoffs_;
-    std::atomic<bool> stop_{},ended_{};
+    std::atomic<bool> ended_{};
 #ifdef GW2VR_TEST_PAIR_TIMELINE
     audit::PairTimeline timeline_;
     uint64_t leftTicket_{};
@@ -403,21 +391,18 @@ private:
         uint64_t used=0;
         float cost=0,latency=0,interval=0;
         unsigned drawn=0;
-        while(!stop_) {
-            if(lab::discard.load()) {
+        while(!inbox_.stopping()) {
+            const bool closingScene=lab::discard.load();
+            if(closingScene) {
                 if(!lab::retired) {
                     std::lock_guard guard(lock_);
                     ++status_.visit;status_.live=status_.canHold=false;
                 }
                 eyes.retireIfClosed();
             }
-            std::shared_ptr<const WorldRequest> latest;
-            Commands commands;uint64_t serial;
-            {
-                std::lock_guard guard(lock_);
-                latest=request_;commands=std::exchange(commands_,{});serial=serial_;
-            }
-            const auto& q=*latest;
+            WorldInbox<WorldRequest>::Commands commands;
+            const auto& q=inbox_.take(commands);
+            const auto serial=commands.serial;
             if(commands.recenter)eyes.recenter();
             if(commands.missing)eyes.missingProjection(commands.screen,commands.lock);
 #ifdef GW2VR_MOTION_AUDIT
@@ -692,7 +677,7 @@ private:
             // between looking for it and going to sleep. Upload outside
             // the lock, then poll immediately: the GPU can finish during it.
             std::unique_lock guard(batchMutex);
-            if(stop_)break;
+            if(inbox_.stopping())break;
             if(q.prepare && q.geometry && std::atomic_load(&queuedBatch) && eyes.acceptsEarlyPacket()) {
                 guard.unlock();
                 eyes.afterProjection(device.Get(),ctx.Get());
@@ -712,7 +697,11 @@ private:
 #endif
                 continue;
             }
-            const double nap=flying>=0?1.:std::clamp(first-now,1.,4.);
+            // The headset may have posted while this pair was being
+            // issued. Both the check and the wait use the posting lock.
+            if(inbox_.pendingLocked() || (!closingScene && lab::discard))continue;
+            const double nap=inbox_.napMs(flying>=0,closingScene && !lab::retired,
+                                          wanted && used!=q.tick,first-now);
             batchChanged.wait_for(guard,std::chrono::duration<double,std::milli>(nap));
         }
     }
@@ -772,7 +761,7 @@ private:
                 check(timeline_.status(),"Prepared-pair timeline");
                 return done>=priorTicket;
             },[&] {
-                if(stop_ || lab::discard || !priorWake->armed())return false;
+                if(inbox_.stopping() || lab::discard || !priorWake->armed())return false;
                 if(priorWake->wait())++audit::motion::eventWakes;
                 return true;
             });

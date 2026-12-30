@@ -2,6 +2,9 @@
 #include "HeadPace.h"
 #include "DisplayRetirement.h"
 #include "PairExchange.h"
+#include "WorldInbox.h"
+#include <chrono>
+#include <thread>
 #include <cmath>
 #include <cstdio>
 #include <filesystem>
@@ -79,7 +82,76 @@ void retire() {
     require(poll(2105)==Result::Timeout && released==2,"stuck event released or waited forever");
     require(poll(2106,Result::Failed)==Result::Failed && released==2,"query failure counted as a completion");
 }
+void worldInbox() {
+    struct Request { unsigned tick{},check{}; };
+    using Inbox=vr::WorldInbox<Request>;
+    std::mutex lock;
+    std::condition_variable wake;
+    Inbox inbox(lock,wake);
+    Inbox::Commands commands;
+    const auto& opening=inbox.take(commands);
+    require(!opening.tick && !commands.serial,"spurious first frame");
+    // Between taking the old pose and acquiring the publication lock to sleep.
+    inbox.post({1,1});
+    inbox.post({2,2});
+    inbox.recenter();
+    require(inbox.missingProjection(true,false)==1 && inbox.missingProjection(false,true)==2,"lost visit");
+    {
+        std::unique_lock guard(lock);
+        require(inbox.pendingLocked() && !opening.tick,"missed wake or overwrote the active pose");
+    }
+    const auto& active=inbox.take(commands);
+    require(active.tick==2 && commands.serial==2 && commands.recenter && commands.missing &&
+            !commands.screen && commands.lock,"pose replacement lost a command");
+    require(&inbox.take(commands)==&active && !commands.recenter && !commands.missing &&
+            commands.serial==2,"replayed a command in the next poll");
+    // Prove that an actual sleeper gets a command even without a new pose.
+    const auto wakes=[&](auto send) {
+        std::unique_lock guard(lock);
+        require(!inbox.pendingLocked(),"unexpected work at idle");
+        std::thread sender(send);
+        const bool signalled=wake.wait_for(guard,std::chrono::seconds(2),[&]{return inbox.pendingLocked();});
+        guard.unlock();
+        sender.join();
+        return signalled;
+    };
+    require(wakes([&]{inbox.recenter();}) && inbox.take(commands).tick==2 &&
+            commands.recenter && !commands.missing,"recenter did not wake idle thread");
+    require(wakes([&]{inbox.post({3,3});}) && inbox.take(commands).tick==3,"new pose did not wake idle thread");
+    require(wakes([&]{inbox.missingProjection(true,true);}) && inbox.take(commands).tick==3 &&
+            commands.serial==3 && commands.missing,"lost transition without a new pose");
+    // Many replacements while the consumer retains an immutable stereo pair.
+    constexpr unsigned last=100003;
+    std::thread producer([&]{
+        for(unsigned i=4;i<=last;++i)inbox.post({i,i});
+        inbox.stop();
+    });
+    bool intact=true;
+    unsigned seen=3;
+    while(!inbox.stopping()) {
+        const auto& pose=inbox.take(commands);
+        const unsigned tick=pose.tick;
+        std::this_thread::yield();
+        intact= intact && tick>=seen && tick==pose.tick && tick==pose.check;
+        seen=tick;
+    }
+    producer.join();
+    require(intact && inbox.take(commands).tick==last,"pose torn or newest request lost");
+    Inbox second(lock,wake);
+    {
+        std::unique_lock guard(lock);
+        std::thread sender([&]{second.stop();});
+        const bool stopped=wake.wait_for(guard,std::chrono::seconds(2),[&]{return second.pendingLocked();});
+        guard.unlock();
+        sender.join();
+        require(stopped && second.stopping(),"stop failed to wake idle worker");
+    }
+    require(Inbox::napMs(false,false,false,0)==50 && Inbox::napMs(true,false,false,0)==1 &&
+            Inbox::napMs(false,true,false,0)==1 && Inbox::napMs(false,false,true,2.5)==2.5 &&
+            Inbox::napMs(false,false,true,-2)==1,"idle sleep leaked into a draw or drain");
+}
 void tests() {
+    worldInbox();
     retire();
     for(unsigned hz:{60u,72u,80u,90u,120u,144u}) {
         Stream once(hz);
