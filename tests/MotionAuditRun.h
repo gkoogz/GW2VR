@@ -3,6 +3,7 @@
 #error "Only in the storage-guarded motion host"
 #endif
 #include "MotionPose.h"
+#include "AuditName.h"
 #ifdef GW2VR_TEST_CONSTANT_STORAGE
 #include "ConstantStorageTrial.h"
 #endif
@@ -136,21 +137,21 @@ inline bool begin() noexcept {
     close();
     first=seconds=0;
     if(!storage::reserve(12*1024*1024)) return false;
-    char path[MAX_PATH]{};
-    if(sprintf_s(path,GW2VR_AUDIT_DIR "pace-%02u.tsv",++take)<0 ||
-       fopen_s(&stream,path,"wx") || !stream) return false;
+    const auto report=AuditName::table(GW2VR_AUDIT_DIR,"pace",++take);
+    if(!report || fopen_s(&stream,report.path(),"wx") || !stream)return false;
     Layers::requested=0;
-    const auto marker=[&](const char* what) {
-        return sprintf_s(path,GW2VR_AUDIT_DIR "%s-%02u",what,take)>0 && GetFileAttributesA(path)!=INVALID_FILE_ATTRIBUTES;
+    const auto marker=[](const char* what) {
+        const auto probe=AuditName::control(GW2VR_AUDIT_DIR,what,take);
+        return probe && GetFileAttributesA(probe.path())!=INVALID_FILE_ATTRIBUTES;
     };
 #ifdef GW2VR_TEST_SIBLING_AUDIT
     if(marker("sibling")) {
         const bool fixed=marker("freeze");
+        const auto file=AuditName::table(GW2VR_AUDIT_DIR,"sibling",take);
         if(GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES ||
            marker("camera") || marker("reference") || marker("sight") || marker("depth") ||
            !storage::reserve(12*1024*1024+SiblingLog::budget) ||
-           sprintf_s(path,GW2VR_AUDIT_DIR "sibling-%02u.tsv",take)<0 ||
-           !siblingLog.begin(path,take,fixed)) {close();return false;}
+           !file || !siblingLog.begin(file.path(),take,fixed)) {close();return false;}
     }
 #endif
     if(marker("camera")) {
@@ -174,7 +175,8 @@ inline bool begin() noexcept {
     actorProbe=marker("actors");
 #ifdef GW2VR_TEST_COPY_TIME
     if(marker("copytime") || marker("doublecb")) {
-        const bool twice=marker("doublecb");
+        const auto file=AuditName::table(GW2VR_AUDIT_DIR,"copytime",take);
+        const bool twice=marker("doublecb"),service=marker("pacepick");
         const bool low=marker("pace81"),mid=marker("pace53"),fast28=marker("pace28"),
                    fast30=marker("pace30"),flush=marker("paceflush");
         const auto rate=low?81u:mid?53u:fast28?28u:fast30?30u:flush?PictureDelay::flushOnly:0u;
@@ -183,8 +185,7 @@ inline bool begin() noexcept {
            GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES)) {close();return false;}
         if(marker("sight") || marker("sibling") || marker("depth") || marker("camera") ||
            !storage::reserve(12*1024*1024+CopyTimeline::budget) ||
-           sprintf_s(path,GW2VR_AUDIT_DIR "copytime-%02u.tsv",take)<0 ||
-           !copyTimeline.begin(path,take,twice,rate)) {close();return false;}
+           !file || !copyTimeline.begin(file.path(),take,twice,rate,service)) {close();return false;}
     }
 #endif
     legacyGroups=marker("oldgroups");

@@ -6,6 +6,7 @@
 #endif
 #include "MaterialCapture.h"
 #include "TestDevice.h"
+#include "AuditName.h"
 #include <algorithm>
 #include <cstdio>
 #include <stdexcept>
@@ -23,7 +24,26 @@ using Microsoft::WRL::ComPtr;
 
 void expect(bool test,const char* reason) {if(!test)throw std::runtime_error(reason);}
 void fixture(bool duplicate) {
+    const auto output=audit::AuditName::table("root/","copytime",3);
+    const auto switchName=audit::AuditName::control("root/","pacepick",3);
+    expect(output && switchName && !std::strcmp(output.path(),"root/copytime-03.tsv") &&
+           !std::strcmp(switchName.path(),"root/pacepick-03"),"control overwrote timeline path");
+    char tooLong[270];std::memset(tooLong,'x',269);tooLong[269]=0;
+    expect(!audit::AuditName::table(tooLong,"pace",3) && !audit::AuditName::control("","pace",2) &&
+           !audit::AuditName::table("root/","pace",0),"unscoped or truncated audit path");
     audit::PictureDelay delay;
+    double clock=3.;
+    unsigned slept=0,polled=0;
+    const auto time=[&]{return clock;};
+    const auto rest=[&](unsigned ms){clock+=ms;slept+=ms;};
+    delay.service(0,time,rest,[&]{++polled;});
+    expect(!slept && !polled,"zero budget ran work");
+    delay.service(5,time,rest,[&]{++polled;clock+=2.;});
+    expect(slept==2 && polled==2 && clock==9.,"pickup time did not consume idle budget");
+    delay.service(3,time,[&](unsigned){++slept;clock+=4.;},[&]{++polled;});
+    expect(slept==3 && polled==2,"expired budget still started work");
+    delay.service(4,time,[&](unsigned){++slept;},[&]{++polled;});
+    expect(slept==7 && polled==6,"stalled clock spun indefinitely");
     expect(!delay.wait(4,28,100.) && delay.wait(4,28,118.)==10 &&
            !delay.wait(4,30,121.) && delay.wait(4,30,149.7)==1 &&
            !delay.wait(4,30,155.) && !delay.wait(4,30,NAN) && !delay.wait(4,30,158.),

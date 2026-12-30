@@ -103,3 +103,53 @@ scene supply. Both 81 ms passes had 90th percentile display waits above
 24 ms and visible-pair rates below the controls. Retain independent
 measurements of issue time, display delays and new scenes for scheduling
 changes. A faster pair alone cannot validate the change.
+
+## How close should the game run to the scene rate?
+
+Two stationary live comparisons in the Wizard’s Tower used simulated
+head turns, Fixed Mode, 1,821 pixels square per eye and 80 Hz. Each
+recording lasted 30 seconds. The counters below cover seconds 10–26.
+The simulator issues a flush after the game stamp. During a pacing
+trial only, it then yields any time left until the next target post.
+The player DLL keeps its ordinary scheduling.
+
+| Run | Trial | Matched seconds | New pairs/s | New scenes/s | Pair age p50 ms | Scene age p50 ms | Scene gap p95 ms |
+|---|---|---:|---:|---:|---:|---:|---:|
+| 36 | Same features, ordinary | 15 | 33.87 | 28.91 | 43.98 | 107.07 | 53.61 |
+| 36 | Same features, 30 ms | 15 | 36.52 | 28.29 | 39.47 | 100.70 | 57.67 |
+| 37 | Ordinary | 18 | 34.34 | 29.59 | 42.93 | 103.24 | 54.23 |
+| 37 | Storage reuse, early HUD, 30 ms | 18 | 35.69 | 28.54 | 40.39 | 97.86 | 58.78 |
+
+The game can deliver slightly newer stereo pairs while the worst gaps
+between scene updates grow. Keep the distinction visible. Run 37
+changed several things together, including which other characters were
+present. Its fastest stretch reached 38.84 pairs/s, but only 2 of its
+16 seconds matched the controls. The flush alone in take 04 shared four
+comparable seconds with the controls. Neither observation justifies a
+default delay. Across all eleven usable takes no camera step was scored
+as stuck by the simulated turn check. No physical headset was measured.
+
+Use `tools/QueueBalance.py <folder>` with the matching timing tables,
+then `tools/CompareSceneTiming.py --start 10 --end 26 --tile-tolerance .15
+--pose-points 10 --adjacent-points 5` and one `--pair` per candidate with
+controls 02 and 05. A reference second may be reused. Both groups used
+`pan eighty worker fixedpx actors copytime`. Run 36 had `hudahead hudscan
+posepool rowpool` throughout. Pacing codes were 28, ordinary, 30, 30,
+ordinary, 28. Run 37 had the extra features on 01 and 06 (30 ms) and
+04 (flush only). Its 02 and 05 controls had none of these extras.
+
+Take 37/03 refused to create a file that already existed. A control
+probe had overwritten the timeline filename. The other five timeline
+tables were recovered under their proper names after verifying the
+headers and final dropped counts. The empty attempt is excluded. The
+recorder now constructs each path separately and still opens exclusively.
+The optional `pacepick` switch checks a signalled handoff during the
+28 or 30 ms wait. There was no successful take with that switch in
+these two sessions.
+
+The actor columns measure the first display of each distinct pair.
+They include the backward sample and 248.65 ms step error in 36/02.
+Two worker clock samples preceded publication by up to 0.014 ms. A
+publisher can finish between reading that clock and checking the inbox.
+The analysis reports these overlaps separately and does not shift the
+input times to make a hypothetical playout rule look better.

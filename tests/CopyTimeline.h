@@ -45,6 +45,22 @@ struct PictureDelay {
     }
     unsigned run{},period{};
     double last{};
+    // The current renderer polls only when a draw occurs. A waiting test
+    // can collect a signalled earlier scene. Bound both the number of
+    // calls and the wall interval, with no residual debt on the next post.
+    template<class Clock,class Rest,class Collect>
+    static void service(unsigned budget,Clock time,Rest rest,Collect collect) {
+        if(!budget)return;
+        const double begin=time(),until=begin+budget;
+        if(!std::isfinite(until))return;
+        for(unsigned tick=0;tick<budget;++tick) {
+            const auto left=until-time();
+            if(!(left>=.9 && left<=budget+.1))return;
+            rest(1u);
+            if(until-time()<.9)return;
+            collect();
+        }
+    }
     unsigned wait(unsigned id,unsigned ms,double now) noexcept {
         if(!std::isfinite(now)) {*this={};return 0;}
         if(!id || !supported(ms) || ms==flushOnly || id!=run || ms!=period || now<=last) {
@@ -77,19 +93,23 @@ class CopyTimeline {
     std::atomic<bool> twice_{};
     unsigned limit_{}; // display thread
     std::atomic<unsigned> period_{};
+    std::atomic<bool> service_{};
 public:
     static constexpr unsigned budget=3u<<20;
     unsigned active() const noexcept {return active_.load(std::memory_order_acquire);}
     bool twice() const noexcept {return active() && twice_.load(std::memory_order_relaxed);}
     unsigned period() const noexcept {return period_.load(std::memory_order_relaxed);}
+    bool service() const noexcept {return service_.load(std::memory_order_relaxed);}
     void pace(bool ready) noexcept {period_.store(ready?limit_:0,std::memory_order_relaxed);}
-    bool begin(const char* name,unsigned run,bool duplicate,unsigned delay=0) noexcept {
+    bool begin(const char* name,unsigned run,bool duplicate,unsigned delay=0,bool service=false) noexcept {
         const std::lock_guard guard(lock_);
         if(delay && (duplicate || !PictureDelay::supported(delay)))return false;
+        if(service && delay!=28 && delay!=30)return false;
         if(!run || file_ || !name || fopen_s(&file_,name,"wx") || !file_)return false;
         count_=dropped_=0;
         twice_=duplicate;
         limit_=delay;
+        service_=service;
         pace(false);
         active_.store(run,std::memory_order_release);
         return true;
@@ -105,6 +125,7 @@ public:
     void close() noexcept {
         pace(false);
         active_=0;
+        service_=false;
         const std::lock_guard guard(lock_);
         limit_=0;
         if(!file_)return;

@@ -61,6 +61,10 @@ def analyze(rows, start=10, end=26, details=False):
     # parent for direct comparison with the older recordings. Optional
     # breakdowns are reported separately and never charged twice.
     split = {}
+    if any("pc" + part + "Us" in first for part in ("PostService", "PostPickup")):
+        for child in ("PostService", "PostPickup"):
+            split[child] = delta("pc" + child + "Us") / (1000 * posts)
+            cost["Post"] += split[child]
     for parent, names in DETAILS.items():
         children = names.split()
         if any(("pc" + k + "Us") in first for k in children):

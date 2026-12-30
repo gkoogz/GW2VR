@@ -1,5 +1,5 @@
 import unittest
-from PoseArrivalTiming import analyze
+from PoseArrivalTiming import analyze, observed
 
 
 def sample(i):
@@ -10,6 +10,22 @@ def sample(i):
 
 
 class Timing(unittest.TestCase):
+    def test_observed_keeps_scene_changes_gaps_and_backwards_motion(self):
+        rows = [dict(sample(i), scene=1+(i>=2), adPublication=480+30*i) for i in (0,0,1,2,5)]
+        rows[3].update(adSample=481, adPose=439, adPublication=560.015)
+        r = observed(rows)
+        self.assertEqual((r["seenPairs"], r["seenSteps"], r["sampleReverse"],
+                          r["poseReverse"], r["poseRace"]), (4,3,1,1,1))
+        self.assertAlmostEqual(r["raceMax"], .015)
+        self.assertEqual(r["stepMax"], 31)
+        self.assertAlmostEqual(r["stepRms"], (2*31*31/3)**.5)
+        rows[3].update(adTime=0, adPose=0, adSample=0)
+        r = observed(rows)
+        self.assertEqual((r["missing"], r["seenSteps"], r["stepRms"]), (1,1,0))
+        rows[1]["adPose"] += 1
+        with self.assertRaisesRegex(ValueError, "held stereo"):
+            observed(rows)
+
     def test_uses_only_new_contiguous_pairs(self):
         rows = [sample(i) for i in (0, 0, 1, 2, 5, 5)]
         a = analyze(rows)

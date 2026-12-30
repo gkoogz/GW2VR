@@ -69,6 +69,19 @@ class PostTest(unittest.TestCase):
     def test_no_sample_is_not_zero_cost(self):
         self.assertNotIn("sampleCommandMs", analyze(observations()[:6], 0, 1))
 
+    def test_pending_pickup_scopes_sum_once(self):
+        rows = observations()
+        for i, row in enumerate(rows):
+            row.update(pcPostFlushUs=50*i, pcPostFlushN=i, pcPostYieldUs=100*i, pcPostYieldN=i,
+                       pcPostServiceUs=800*i, pcPostServiceN=i, pcPostPickupUs=100*i, pcPostPickupN=i//4)
+        sample = analyze(rows, 0, 1, True)
+        self.assertEqual((sample["PostServiceN"], sample["PostPickupN"]), (16, 4))
+        self.assertAlmostEqual(sample["PostMs"], 1.05)
+        self.assertAlmostEqual(analyze(rows, 0, 1)["scopedMs"], 5.05)
+        del rows[0]["pcPostServiceUs"]
+        with self.assertRaisesRegex(ValueError, "Missing producer counter"):
+            analyze(rows, 0, 1)
+
     def test_prepared_layout_is_not_another_charge(self):
         rows = observations()
         for i, r in enumerate(rows):

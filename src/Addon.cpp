@@ -2486,7 +2486,25 @@ void post() {
 #ifdef GW2VR_TEST_POST_COST
                 PostCost::Scope yieldCost(PostCost::PostYield);
 #endif
-                Sleep(wait);
+                if(!audit::copyTimeline.service())Sleep(wait);
+                else {
+#ifdef GW2VR_TEST_POST_COST
+                    PostCost::Scope serviceCost(PostCost::PostService);
+#endif
+                    try {
+                        audit::PictureDelay::service(wait,[]{return CardStamps::now();},
+                            [](unsigned ms){Sleep(ms);},[&]{
+                                if(drawsurvey::inDraw || ctx!=drawsurvey::arming.load() ||
+                                   GetCurrentThreadId()!=drawsurvey::renderThread ||
+                                   !drawsurvey::pickupWindow() || !drawsurvey::graphics().batch.ready())return;
+#ifdef GW2VR_TEST_POST_COST
+                                PostCost::Scope readyCost(PostCost::PostPickup);
+#endif
+                                drawsurvey::Drawing own;
+                                drawsurvey::graphics().batch.pickup(ctx);
+                            });
+                    } catch(...) {addon->fail("Cannot finish a pending VR capture");}
+                }
             }
             delay.last=CardStamps::now();
         } else delay={};

@@ -13,6 +13,7 @@ import CopyTiming
 import DriverCost
 from MotionTiming import read, percentile
 import PanGateTiming
+import PoseArrivalTiming
 import PostTiming
 import QueueTiming
 import SceneTiming
@@ -40,9 +41,14 @@ def balance(limit, groups, post, hz, seconds):
         attempts, sleeps = post["PostFlushN"], post["PostYieldN"]
         if not 0 <= sleeps <= attempts <= post["posts"] or bool(attempts) != bool(limit):
             raise ValueError("Missing or inconsistent paced posts")
-        if limit < 2 and (sleeps or post["PostYieldMs"]):
+        services, pickups = post.get("PostServiceN", 0), post.get("PostPickupN", 0)
+        if not 0 <= services <= sleeps or (pickups and not services):
+            raise ValueError("Pickup outside a serviced wait")
+        if limit < 2 and (sleeps or post["PostYieldMs"] or services or pickups):
             raise ValueError("Unintended game delay")
-        metrics.update(flushMs=post["PostFlushMs"], yieldMs=post["PostYieldMs"],
+        metrics.update(flushMs=post["PostFlushMs"],
+                       yieldMs=post["PostYieldMs"] + post.get("PostServiceMs", 0),
+                       serviceN=services, earlyN=pickups, pickupMs=post.get("PostPickupMs", 0),
                        sleepPct=100*sleeps/post["posts"])
     return metrics
 
@@ -77,6 +83,8 @@ def report(path, start=10, end=26):
                   tileMiB=scene["tileMiB"], posePct=scene["poseCoverage"], breaks=scene["sceneBreaks"],
                   hud=post["hudTotalMs"], inputs=post["MapInputsMs"], animate=post["AnimateMs"],
                   rowPct=post.get("vsReusePct"), poseReuse=post.get("psReusePct"))
+    if any(r.get("adTime", 0) > 0 for r in shown):
+        output.update(PoseArrivalTiming.observed(shown))
     return output
 
 

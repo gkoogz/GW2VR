@@ -7,6 +7,47 @@ from statistics import fmean, pstdev
 from MotionTiming import read, percentile
 
 
+def observed(shown):
+    """Score first display of every measured pair, including regressions.
+
+    adTime is sampled before choosing the goal. Its publisher can finish
+    a little later. Report the race, never adjust either endpoint or grant
+    credit in the counterfactual arrival model. Keep pauses and changes of
+    scene in the visible result. Never bridge an unobserved pair.
+    """
+    pairs = []
+    keys = ("adSample", "adPose", "adTime", "adPublication", "scene")
+    for r in shown:
+        if not r["projected"] or r["failed"] or not r["adTick"]:
+            raise ValueError("Need an uninterrupted displayed actor trace")
+        if pairs:
+            prev = pairs[-1]
+            if r["adTick"] == prev["adTick"]:
+                if any(r[k] != prev[k] for k in keys):
+                    raise ValueError("Actor changed on a held stereo pair")
+                continue
+            if r["adTick"] < prev["adTick"] or r["predict"] <= prev["predict"]:
+                raise ValueError("Display timeline reset")
+        pairs.append(r)
+    def measured(r):
+        return r["adPose"] > 0 and r["adSample"] > 0 and r["adTime"] > 0
+    have = [r for r in pairs if measured(r)]
+    if any(r["adPose"] > r["adSample"]+.002 or r["adPose"] > r["predict"] for r in have):
+        raise ValueError("Actor clock beyond available pose")
+    steps = [(a, b) for a, b in zip(pairs, pairs[1:]) if measured(a) and measured(b)]
+    if not steps:
+        raise ValueError("No consecutive observed poses")
+    changes = [b["adPose"]-a["adPose"] for a,b in steps]
+    errors = [abs(delta-(b["predict"]-a["predict"])) for delta,(a,b) in zip(changes,steps)]
+    skew = [r["adPublication"]-r["adTime"] for r in have if r["adPublication"] > r["adTime"]]
+    return dict(seenPairs=len(pairs), missing=len(pairs)-len(have), seenSteps=len(steps),
+                agePose50=percentile([r["predict"]-r["adPose"] for r in have], .5),
+                stepRms=sqrt(fmean(v*v for v in errors)), step95=percentile(errors, .95),
+                stepMax=max(errors), poseReverse=sum(x < -.002 for x in changes),
+                sampleReverse=sum(b["adSample"] < a["adSample"]-.002 for a,b in steps),
+                poseRace=len(skew), raceMax=max(skew, default=0.))
+
+
 def analyze(data, start=10., end=26.):
     shown = [r for r in data if start <= r["s"] < end]
     if len(shown) < 2 or any(r["failed"] or not r["projected"] for r in shown):

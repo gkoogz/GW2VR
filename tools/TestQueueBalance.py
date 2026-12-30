@@ -26,6 +26,17 @@ class QueueBalanceTest(unittest.TestCase):
             with self.subTest(args=args), self.assertRaises(ValueError):
                 balance(*trial(*args))
 
+    def test_waiting_clock_does_not_charge_pickup(self):
+        args = trial()
+        args[2].update(PostServiceN=6, PostServiceMs=.4, PostPickupN=3, PostPickupMs=.02)
+        result = balance(*args)
+        self.assertEqual((result["serviceN"], result["earlyN"], result["pickupMs"]), (6, 3, .02))
+        self.assertAlmostEqual(result["yieldMs"], .76)
+        for invalid in (0, 7):
+            args[2]["PostServiceN"] = invalid
+            with self.assertRaisesRegex(ValueError, "serviced wait"):
+                balance(*args)
+
     def test_no_false_display_rate(self):
         for failure in ("empty", "gap", "repeat"):
             args = trial()
