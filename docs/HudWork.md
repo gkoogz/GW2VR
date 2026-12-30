@@ -151,3 +151,38 @@ is plausible. These runs cannot separate GPU contention from a change
 in how often the game and stereo worker overlap. Keep the current player
 path. Retest with a controlled source rate before assigning the savings
 to either mode.
+
+## Faster HUD collection and game timing
+
+We tried to turn the saved CPU time into more evenly spaced game frames.
+The test host could flush at the end of a post and, at most, give up 4 ms
+of an early frame toward a 60 Hz interval. The display and stereo worker
+kept running. The test did not change the game's graphics settings.
+
+Two six-take comparisons used 1,821 pixels per eye dimension, the same
+80 Hz simulated turn and the same position in Hunter's Hearth. Each row
+combines two 16-second turns, seconds 10 through 26. The orders were
+ACBBCA and CBAABC, with a different middle treatment in each set.
+
+| Set and treatment | Fresh scenes/s | Pose advances/s | Median displayed age, ms | 4+ refresh holds | Redraws |
+|---|---:|---:|---:|---:|---:|
+| 77 A ordinary | 52.69 | 46.84 | 55.95 | 13 | 34 |
+| 77 C faster HUD and paced | 53.34 | 49.56 | 50.69 | 17 | 41 |
+| 78 A ordinary | 53.35 | 46.57 | 54.70 | 7 | 28 |
+| 78 B paced only | 53.17 | 47.57 | 53.31 | 9 | 21 |
+| 78 C faster HUD and paced | 52.52 | 48.67 | 52.14 | 10 | 44 |
+
+Rates use whole turns. Age is the mean of one-second medians from
+matched windows. The flush-only variant with faster HUD in set 77
+averaged 51.58 new scenes/s and 45.70 pose advances/s. Pacing reduced
+queue time and improved typical age in both sets. It did not consistently
+increase the number of new scenes. A long hold here means one scene
+persisted across at least four consecutive display submissions. These
+counts are small and fluctuate between takes.
+
+In set 78 the game supplied 64.7, 57.4 and 60.5 posts/s. Even the
+60 Hz target can deliver less than 60 because a long game frame pushes
+the next deadline back. The additional wait averaged 1.88 and 2.85 ms
+per post. These runs measured submission times, not the delay between a
+real mouse movement and the response on a headset. Neither the timing
+change nor the new HUD path is enabled in the player build.

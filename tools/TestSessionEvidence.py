@@ -1,7 +1,8 @@
 import hashlib
 import unittest
 
-from SessionEvidence import actor_check, column_check, coverage, display_plan, intake_check, isolate, schedule, source_sizes, starts
+from SessionEvidence import (actor_check, build_check, column_check, coverage, display_plan,
+                             intake_check, isolate, launch_log, schedule, source_sizes, starts)
 from IntakeTiming import keys
 
 WORLD = b"Game phase world, was loading. Tick age 0 ms, own link 1, world drawn 1, interface drawn 1, map 375, cursor 1.\n"
@@ -121,6 +122,30 @@ class SessionEvidenceTest(unittest.TestCase):
         with self.assertRaises(ValueError):
             schedule([row, dict(row, srSustained=0)], arm, 2)
 
+    def test_worker_options_measured_per_take(self):
+        plan = ["turnrest-01", "nearbuild-01", "fitbuild-01", "widebuild-02", "fitbuild-02"]
+        row = dict(inSettleMs=500, marginMs=5, fitBuild=1)
+        self.assertEqual(build_check([row], plan, 1), row)
+        other = dict(row, inSettleMs=250, marginMs=7)
+        self.assertEqual(build_check([other], plan, 2), other)
+        for bad in [dict(row, marginMs=7), dict(row, inSettleMs=250),
+                    dict(row, fitBuild=0), dict(inSettleMs=500, marginMs=5), {}]:
+            with self.subTest(row=bad), self.assertRaises(ValueError):
+                build_check([row, bad], plan, 1)
+        for invalid in (plan[1:], plan[:2], plan+["closebuild-01"], ["fitbuild-01"],
+                        ["widebuild-01"]):
+            with self.assertRaises(ValueError):
+                build_check([row], invalid, 1)
+
+    def test_worker_controls_distinguish_old_hosts(self):
+        self.assertEqual(build_check([{}], [], 1), {})
+        row = dict(inSettleMs=250, marginMs=0)
+        self.assertEqual(build_check([row], [], 1), row)
+        with self.assertRaises(ValueError):
+            build_check([row, {}], [], 1)
+        with self.assertRaises(ValueError):
+            build_check([{}], ["turnrest-01"], 1)
+
     def test_old_launch_cannot_supply_map(self):
         prefix = WORLD + TAKE
         meta = dict(previousLogBytes=len(prefix), previousLogSha256=hashlib.sha256(prefix).hexdigest().upper())
@@ -133,6 +158,19 @@ class SessionEvidenceTest(unittest.TestCase):
         for s in (b"he", b"HELLO" + WORLD + TAKE):
             with self.assertRaises(ValueError):
                 isolate(s, meta)
+
+    def test_single_rollover_preserves_launch_boundary(self):
+        prefix = b"." * (5 * 1024 * 1024)
+        m = dict(previousLogBytes=len(prefix), previousLogSha256=hashlib.sha256(prefix).hexdigest())
+        prev = prefix + WORLD + TAKE
+        next_line = TAKE.replace(b"00:43", b"00:44")
+        self.assertEqual(launch_log(next_line, m, prev), WORLD + TAKE + next_line)
+        self.assertEqual(launch_log(prev, m), WORLD + TAKE)
+        for a, b in ((prev[:-1], next_line), (prev, b""), (prev, b"old"),
+                     (prev, TAKE.replace(b"00:43", b"00:42")), (b"a" + prev, next_line),
+                     (TAKE, next_line)):
+            with self.assertRaises(ValueError):
+                launch_log(b, m, a)
 
     def test_transit(self):
         transit = WORLD.replace(b"375", b"1509")

@@ -31,6 +31,21 @@ def isolate(data, meta):
     return data[size:]
 
 
+def launch_log(data, meta, previous=None):
+    """Accept one saved rollover only with the original pre-launch prefix."""
+    if previous is None:
+        return isolate(data, meta)
+    # host/Log.cpp rotates between complete batches above 5 MiB.
+    if (len(previous) <= 5 * 1024 * 1024 or not meta["previousLogBytes"]
+            or not previous.endswith(b"\n") or not data):
+        raise ValueError("Incomplete log rotation")
+    last = previous.rstrip(b"\r\n").rsplit(b"\n", 1)[-1]
+    stamp = rb"\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3}"
+    if not re.match(stamp, last) or not re.match(stamp, data) or last[:23] > data[:23]:
+        raise ValueError("Ambiguous log rotation order")
+    return isolate(previous, meta) + data
+
+
 def starts(data, target):
     ready = None
     result = []
@@ -151,6 +166,34 @@ def intake_check(rows, markers, take):
                 busyStarts=n["inBusy"])
 
 
+def build_check(rows, markers, take):
+    """Confirm the turn pause and worker budget actually used by this take."""
+    def flag(name):
+        return f"{name}-{take:02}" in markers
+
+    fit = flag("fitbuild")
+    budgets = [ms for mark, ms in (("closebuild", 3), ("nearbuild", 5), ("widebuild", 7))
+               if flag(mark)]
+    if (len(budgets) > 1 or (fit and budgets not in ([5], [7])) or
+            (not fit and budgets == [7])):
+        raise ValueError("Invalid worker budget plan")
+    required = {"inSettleMs": 500 if flag("turnrest") else 250,
+                "marginMs": budgets[0] if budgets else 0}
+    if not rows:
+        raise ValueError("No rows for worker timing check")
+    # Preserve old captures that predate these diagnostics. Neither missing
+    # telemetry nor a missing marker can substantiate a treatment.
+    if not (budgets or flag("turnrest") or
+            any(k in r for r in rows for k in (*required, "fitBuild"))):
+        return {}
+    if fit or any("fitBuild" in r for r in rows):
+        required["fitBuild"] = int(fit)
+    for row in rows:
+        if any(row.get(k) != v for k, v in required.items()):
+            raise ValueError("Worker timing differs from the recorded trial")
+    return required
+
+
 def actor_check(rows):
     """Animation inputs seen in both eyes and missing combined-mesh timestamps.
 
@@ -180,7 +223,9 @@ def verify(directory, requested_sizes=None):
     target = meta["requestedMap"]
     if not target or int((directory / "target-map.txt").read_text()) != target:
         raise ValueError("Missing or mismatched destination")
-    tail = isolate((directory / "GW2VR.log").read_bytes(), meta)
+    rolled = directory / "GW2VR.1.log"
+    tail = launch_log((directory / "GW2VR.log").read_bytes(), meta,
+                      rolled.read_bytes() if rolled.is_file() else None)
     if tail != (directory / "ThisSession.log").read_bytes():
         raise ValueError("Session log differs from the recorded suffix")
     times = starts(tail, target)
@@ -234,7 +279,8 @@ def verify(directory, requested_sizes=None):
                             turnSamples=len(turns), moving=summary[-6], held=summary[-5],
                             panStep=float(summary[-4]), panP95=float(summary[-3]),
                             panError=float(summary[-2]), **coverage(rows), **schedule(rows, marks, i),
-                            **column_check(rows, marks, i), **intake_check(rows, marks, i), **actor_check(rows)))
+                            **column_check(rows, marks, i), **intake_check(rows, marks, i),
+                            **build_check(rows, marks, i), **actor_check(rows)))
     return dict(revision=meta["revision"], binary=meta["simSha256"],
                 map=target, takes=results)
 

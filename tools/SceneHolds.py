@@ -37,7 +37,15 @@ def measure(rows, jobs, start=10, end=26):
     if not steps or not pairs:
         raise ValueError("Need two changes of scene and pair")
     gaps = [v[b]["submit"] - v[a]["submit"] for a, b in steps]
+    # A repeated submit of the same ID has a larger age. Report the
+    # first observed submit of each complete interval separately.
+    scene_first = [v[a]["submit"] - v[a]["sdBegan"] for a, _ in steps]
+    pair_first = [v[a]["submit"] - v[a]["adBegan"] for a, _ in pairs]
+    if min(scene_first) < 0 or min(pair_first) < 0:
+        raise ValueError("Future work reached the display")
     result = dict(refresh=ms, gaps=sum(s > ms*1.5 for s in spans),
+                  sceneFirst50=median(scene_first), sceneFirst95=percentile(scene_first,.95),
+                  pairFirst50=median(pair_first), pairFirst95=percentile(pair_first,.95),
                   scenes4=sum(b-a>=4 for a, b in steps),
                   pairs4=sum(b-a>=4 for a, b in pairs),
                   scenes3=sum(b-a>=3 for a, b in steps),
@@ -55,10 +63,12 @@ def measure(rows, jobs, start=10, end=26):
                 raise ValueError("Reset counter " + k)
             result[k] = int(v[-1][k] - v[0][k])
     for k in ("inSettleMs", "marginMs", "fitBuild"):
-        if k in v[0]:
-            if any(row.get(k) != v[0][k] for row in v):
+        if any(k in r for r in v):
+            value = v[0].get(k)
+            if (value is None or value < 0 or value != int(value)
+                    or any(row.get(k) != value for row in v)):
                 raise ValueError("Policy changed in the middle of a turn")
-            result[k] = int(v[0][k])
+            result[k] = int(value)
     if "marginTried" in result:
         if abs(result["marginTried"] - result["marginNew"] - result["marginOld"]) > 2:
             raise ValueError("Unbalanced margin attempts")

@@ -34,6 +34,10 @@ class TestSceneHolds(unittest.TestCase):
         self.assertEqual(result["scenes4"], 1)
         self.assertEqual(result["pairs4"], 0)
         self.assertEqual(result["maxSceneMs"], 40)
+        self.assertEqual(result["sceneFirst50"], 69)
+        self.assertEqual(result["sceneFirst95"], 69)
+        self.assertEqual(result["pairFirst50"], 19)
+        self.assertEqual(result["pairFirst95"], 19)
         self.assertEqual(result["scene4DuringQuiet"], 1)
         self.assertEqual(result["inQuiet"], 1)
         self.assertEqual(result["redraws"], 1)
@@ -62,6 +66,16 @@ class TestSceneHolds(unittest.TestCase):
             rows, jobs = trial()
             rows[-1][k] = value
             with self.subTest(k=k), self.assertRaises(ValueError):
+                measure(rows, jobs, 9.98, 10.06)
+
+    def test_missing_or_fractional_policy(self):
+        for changed in (False, True):
+            rows, jobs = trial()
+            for row in rows:
+                row["fitBuild"] = .5 if changed else 0
+            if not changed:
+                del rows[0]["fitBuild"]
+            with self.assertRaises(ValueError):
                 measure(rows, jobs, 9.98, 10.06)
 
     def test_no_complete_scene(self):

@@ -577,3 +577,79 @@ would add latency. The 80 Hz simulator recorded no missed refreshes,
 long display gaps, interior ray misses, reversed scenes or split actor
 groups. This test did not inspect one-frame effects. Check the two
 changes together against the ordinary player path before adoption.
+
+## Head turns and unfinished builds
+
+During turn reversal the previous 250 ms pause before reducing
+scenery updates was too short. Six repeated turns showed deferrals
+near 19 seconds. In comparison 75 the two original turns had 27 such
+deferrals in total. Four turns with a 500 ms pause had none, as did
+six more in comparison 76. The player now waits for 500 ms of quiet
+before slowing scenery updates. This does not block input or add
+a fixed delay to a scene.
+
+We also tested letting the stereo worker briefly wait for a scene
+that had already uploaded. A first 5 ms limit reduced long holds in
+sets 75 and 76 but lost some pose updates in the repeat. Set 79 used
+the most recently completed build to predict which of these waits
+might fit before a fixed deadline. The arms ran in BACCAB order at
+80 Hz and 1,821 pixels per eye dimension. Only the worker could wait.
+
+| Turn result | Ordinary A | Up to 5 ms B | Up to 7 ms C |
+|---|---:|---:|---:|
+| New scene on a granted wait | n/a | 23 of 24 | 30 of 30 |
+| Observed redraws | 27 | 16 | 9 |
+| Three or more refreshes with one scene | 51 | 43 | 36 |
+| Four or more | 10 | 11 | 7 |
+| Distinct scenes/s | 53.35 | 53.58 | 53.13 |
+| Median displayed age, ms | 55.38 | 55.22 | 54.27 |
+| 95th percentile displayed age, ms | 73.52 | 74.33 | 74.03 |
+
+Counts cover two turns per arm. Rates and age use 32 out of 32
+matched seconds, averaging one-second statistics. Neither trial
+consistently improved scene delivery or the older frames. Both
+worker waits remain confined to the test host.
+
+## Refresh rate and ready scenes
+
+When the game supplies at least one frame for each stereo render, the
+sustained policy can qualify on the 60 Hz scene clock. At 90 Hz, requiring
+74% of display refreshes still required 66.6 game posts/s to enter. At
+80 Hz this threshold is 59.2/s. The player now uses the clock comparison
+when 74% would exceed 60/s and the display period is supported. This
+preserves the measured 80 Hz behavior. In the faster range the initial
+requirement is 58 posts/s and the continuing requirement is the lower
+of 54 posts/s and 66% of refreshes. The GPU budget, stale request check,
+minimum sample count, handoff checks and display health protections
+still apply. A test-only option for fewer samples at 60 Hz stays out.
+
+Comparison 80 used 90 Hz simulated turns with the 1,821 × 1,821 eye
+size, native 2,560 × 1,440 game source, parallel lighting and the
+500 ms scenery rule. The order was BAABBA and all 48 scored seconds
+matched. A used the sustained rule. B used the new refresh rule.
+
+| Seconds 10 to 26 | A | B |
+|---|---:|---:|
+| Fresh stereo pairs/s | 54.39 | 55.07 |
+| Distinct scenes/s | 51.95 | 52.56 |
+| Mean of median displayed scene ages, ms | 57.34 | 55.34 |
+| Mean of 95th percentile displayed scene ages, ms | 77.42 | 74.68 |
+| Mean of median ages at first submission, ms | 54.48 | 52.86 |
+| Mean of 95th percentile ages at first submission, ms | 69.92 | 68.43 |
+| Observed redraws | 118 | 121 |
+| Four or more refreshes with one scene | 44 | 45 |
+
+The first four rows average matched one-second statistics. The next
+two average one result per turn for complete scene intervals. The
+last two are totals. The rates overlap across runs. The useful
+difference is slightly earlier delivery. Long holds remain an issue.
+No display gaps over 1.5 periods, missed refreshes, scene rewinds,
+interior ray misses or split actor groups were recorded. No real
+headset was measured. At full resolution the lighting pass may consume
+the available time before this scheduling rule can start extra work.
+
+For the next 90 Hz comparison, check repeats against the time remaining
+on the following scene. Of 239 observed redraws, 225 began during the
+build of the next visible scene. Several of those scenes could finish
+within one short wait. The 80 Hz experiment above is a reason to test
+older frames, pose continuity and input response before adopting a wait.
