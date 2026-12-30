@@ -1,6 +1,5 @@
 #include "Delivery.h"
-#include <windows.h>
-#include <winhttp.h>
+#include "HttpTransfer.h"
 #include <algorithm>
 #include <array>
 #include <utility>
@@ -44,18 +43,18 @@ struct Network final:delivery::Source {
     bool get(const std::wstring& host,const std::wstring& path,delivery::Response& out) override {
         if(stopped(stop))return false;
         const auto end=GetTickCount64()+transferMs;
-        Http session(WinHttpOpen(L"GW2VR-Updater/1",WINHTTP_ACCESS_TYPE_NO_PROXY,
-                                 WINHTTP_NO_PROXY_NAME,WINHTTP_NO_PROXY_BYPASS,0));
+        delivery::HttpTransfer transfer(stop,end);
+        const auto session=transfer.session();
         DWORD tls=WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2;
 #ifdef WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3
         tls|=WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_3;
 #endif
-        if(!session.h || !WinHttpSetTimeouts(session.h,4000,5000,5000,8000) ||
-           !session.option(WINHTTP_OPTION_CONNECT_RETRIES,1) ||
-           (!session.option(WINHTTP_OPTION_SECURE_PROTOCOLS,tls) &&
-            !session.option(WINHTTP_OPTION_SECURE_PROTOCOLS,WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2)))return false;
+        if(!session || !WinHttpSetTimeouts(session,4000,5000,5000,8000) ||
+           !transfer.option(WINHTTP_OPTION_CONNECT_RETRIES,1) ||
+           (!transfer.option(WINHTTP_OPTION_SECURE_PROTOCOLS,tls) &&
+            !transfer.option(WINHTTP_OPTION_SECURE_PROTOCOLS,WINHTTP_FLAG_SECURE_PROTOCOL_TLS1_2)))return false;
         if(stopped(stop))return false;
-        Http connection(WinHttpConnect(session.h,host.c_str(),INTERNET_DEFAULT_HTTPS_PORT,0));
+        Http connection(WinHttpConnect(session,host.c_str(),INTERNET_DEFAULT_HTTPS_PORT,0));
         if(!connection.h)return false;
         Http request(WinHttpOpenRequest(connection.h,L"GET",path.c_str(),nullptr,WINHTTP_NO_REFERER,
                        WINHTTP_DEFAULT_ACCEPT_TYPES,WINHTTP_FLAG_SECURE|WINHTTP_FLAG_ESCAPE_DISABLE_QUERY));
@@ -63,8 +62,7 @@ struct Network final:delivery::Source {
            !request.option(WINHTTP_OPTION_DISABLE_FEATURE,
               WINHTTP_DISABLE_COOKIES|WINHTTP_DISABLE_REDIRECTS|WINHTTP_DISABLE_AUTHENTICATION) ||
            !request.option(WINHTTP_OPTION_MAX_RESPONSE_HEADER_SIZE,32768) ||
-           stopped(stop) || !WinHttpSendRequest(request.h,WINHTTP_NO_ADDITIONAL_HEADERS,0,WINHTTP_NO_REQUEST_DATA,0,0,0) ||
-           stopped(stop) || !WinHttpReceiveResponse(request.h,nullptr) || stopped(stop))return false;
+           !transfer.send(request.h) || !transfer.headers(request.h))return false;
         DWORD status{},bytes=sizeof(status);
         if(!WinHttpQueryHeaders(request.h,WINHTTP_QUERY_STATUS_CODE|WINHTTP_QUERY_FLAG_NUMBER,
                                 WINHTTP_HEADER_NAME_BY_INDEX,&status,&bytes,WINHTTP_NO_HEADER_INDEX))return false;
@@ -78,13 +76,12 @@ struct Network final:delivery::Source {
             return true;
         }
         if(status!=200)return false;
-        std::array<char,16384> block;
         while(!stopped(stop) && GetTickCount64()<end) {
             DWORD count{};
-            const auto wanted=std::min<size_t>(block.size(),out.remaining()+1);
-            if(!WinHttpReadData(request.h,block.data(),DWORD(wanted),&count))return false;
+            const auto wanted=std::min<size_t>(transfer.block.size(),out.remaining()+1);
+            if(!transfer.read(request.h,DWORD(wanted),count))return false;
             if(!count)return true;
-            if(!out.append({block.data(),count}))return false;
+            if(!out.append({transfer.block.data(),count}))return false;
         }
         return false;
     }
