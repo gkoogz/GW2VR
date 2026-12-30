@@ -12,7 +12,7 @@ from BenchLab import call, directory, fingerprint, load_json, plain, sha, write_
 from BenchPlan import MIB
 from BenchRun import checked_id, host_info, now, require_closed
 
-MODEL = "single-eye-1"
+MODEL = "single-eye-2"
 FIXTURE_FILES = {
     "optics": ("world.ppm", "before.ppm", "after.ppm", "depth.f32", "composed.ppm"),
     "lighting": ("clean.ppm", "depth.f32", "native.ppm", "native-depth.f32",
@@ -83,8 +83,8 @@ def parse_result(out, err, kind, poses, count, side=None):
     adapters = set(re.findall(ADAPTER,err,re.M))
     if len(adapters)!=1:
         raise ValueError("Missing or changing D3D adapter")
-    hashes = re.findall(r"^hash pose (\d+) color ([a-f0-9]{16}) depth (none|[a-f0-9]{16})$",err,re.M)
-    if [int(h[0]) for h in hashes]!=poses:
+    hashes = re.findall(r"^(first|hash) pose (\d+) color ([a-f0-9]{16}) depth (none|[a-f0-9]{16})$",err,re.M)
+    if [(h[0],int(h[1])) for h in hashes]!=[(tag,p) for p in poses for tag in ("first","hash")]:
         raise ValueError("Missing or out of sequence picture hash")
     if kind=="incident" and err.count("incident inputs, lamps ")!=len(poses):
         raise ValueError("No recorded lighting confirmation")
@@ -92,8 +92,9 @@ def parse_result(out, err, kind, poses, count, side=None):
     if len(rows)!=count*len(poses):
         raise ValueError("Incorrect number of replay measurements")
     result = []
-    for i,(at,color,depth) in enumerate(hashes):
-        if (depth=="none")!=(kind=="optics"):
+    for i,(_,at,color,depth) in enumerate(hashes[1::2]):
+        _,_,first_color,first_depth = hashes[2*i]
+        if any((d=="none")!=(kind=="optics") for d in (first_depth,depth)):
             raise ValueError("Depth verification does not match this pass")
         timing, size = [], None
         for j,row in enumerate(rows[i*count:(i+1)*count]):
@@ -109,6 +110,7 @@ def parse_result(out, err, kind, poses, count, side=None):
             timing.append(measured)
         totals = [sum(x) for x in timing]
         result.append(dict(pose=int(at), size=size, color=color, depth=depth,
+                           firstColor=first_color, firstDepth=first_depth,
                            ms=round(median(totals),4), mad=round(median(abs(t-median(totals)) for t in totals),4),
                            stages=list(map(median,zip(*timing))),raw=timing))
     return adapters.pop(), result
@@ -124,7 +126,7 @@ def compare(old, new):
     for a,b in zip(old["results"],new["results"]):
         if any(a[k]!=b[k] for k in ("key","kind","pose","inputSha256","size")):
             raise ValueError("Saved views, attachment bytes or sizes changed")
-        change = [k for k in ("color","depth") if a[k]!=b[k]]
+        change = [k for k in ("firstColor","firstDepth","color","depth") if a[k]!=b[k]]
         findings.append(dict(key=b["key"], pose=b["pose"], changed=change,
                              deltaMs=round(b["ms"]-a["ms"],4)))
     return findings

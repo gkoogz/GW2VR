@@ -12,7 +12,7 @@
 // geometry and optional live coverage lists. Never treat it as a pair
 // of images observed in the headset.
 // Environment: GW2VR_SWITCH_OFF=<live switch> runs with that switch off,
-// GW2VR_COST_HASH=1 prints a hash of the last lit eye on stderr,
+// GW2VR_COST_HASH=1 prints hashes of the first and last lit eyes on stderr,
 // GW2VR_COST_DUMP=<file> also writes its pixels.
 // GW2VR_COST_PIXELS=1 counts the pixel programs the card ran for one eye,
 // GW2VR_COST_COMBINED=1 lights with the general program (no water or glass).
@@ -317,6 +317,9 @@ struct Cost {
                     candidate.resolveWorld(ctx.Get(),target.Get(),w,h,previous.Get(),w,h,frame.displayCurve.Get(),
                                            frame.displayBloom.Get(),eye,s.lens);
                     if(interval) ctx->End(stamp[2+j].Get());
+                    if(!step && !j && std::getenv("GW2VR_COST_HASH"))
+                        std::fprintf(stderr,"first pose %u color %016llx depth none\n",id,
+                                     static_cast<unsigned long long>(pixelHash(image(output.Get()))));
                 }
                 if(interval) ctx->End(interval.Get());
                 finish();
@@ -336,7 +339,7 @@ struct Cost {
                     std::printf("%u,%u,%u,%u,%.4f,%.4f,%.4f\n",id,w,h,step-2,(t[1]-t[0])*k,(t[2]-t[1])*k,(t[3]-t[2])*k);
                 }
             }
-            // Like the lighting hash, this readback is outside every timed interval.
+            // Only the first warm-up and the end of the run use readback.
             if(std::getenv("GW2VR_COST_HASH"))
                 std::fprintf(stderr,"hash pose %u color %016llx depth none\n",id,
                              static_cast<unsigned long long>(pixelHash(image(output.Get()))));
@@ -711,6 +714,13 @@ struct Cost {
             if(interval) {
                 ctx->End(stamp[2].Get());
                 ctx->OMSetRenderTargets(0,nullptr,nullptr);
+                // Fresh caches, before any other view or history has been used
+                // for this input. The second warm-up and all samples stay free
+                // of CPU readback. Both views use the same recorded pose.
+                if(!step && !compare && std::getenv("GW2VR_COST_HASH"))
+                    std::fprintf(stderr,"first pose %u color %016llx depth %016llx\n",id,
+                        static_cast<unsigned long long>(pixelHash(image(rt.Get()))),
+                        static_cast<unsigned long long>(pixelHash(image(z.Get()))));
 #ifdef GW2VR_TEST_SPARSE_LIGHT
                 if(verifyGaze) {
                     auto c=image(rt.Get()),depths=image(z.Get());

@@ -9,7 +9,7 @@ competing for GPU time. Do not check in captures, setup paths or raw logs.
 | --- | --- | --- |
 | Did pacing, test sizing, recovery or analysis break? | `Bench.py check` | C++ tests, Python tests and JUnit inventory |
 | Will these switches and displays be used? | `Bench.py plan` | Exact conditions, ordering, planned duration and trace budget, no writes |
-| Did my shader change the same pixels? | `Bench.py replay` | Matching archived inputs and hashes for the final output of a particular pass on the same adapter |
+| Did my shader change the same pixels? | `Bench.py replay` | Matching archived inputs and hashes for the first and final results on the same adapter |
 | Did new worlds really reach the eyes more often? | `Bench.py arm`, `run`, `finish` | An explicitly authorized, finite run in the real game with a simulated OpenXR display |
 | Where is the tradeoff? | `Bench.py report --motion` | First submission time, repeated worlds, display misses, angular coverage and measured workload for each condition |
 | Will it feel better to a player? | [Headset playtest](Playtest5126.md) | Real compositor, hardware, movement, crowds and controls. Still required before accepting a change |
@@ -84,7 +84,11 @@ for the child, checks storage and runs locally. There is no image dump.
 Each fixture uses `eyes.tsv`, `camera.tsv` and the attachments listed in
 `BenchReplay.py`. The program hashes the selected attachments before and
 after, records device and driver, verifies the sequence of GPU timestamps
-and records output fingerprints after timing. It rejects missing input,
+and records output fingerprints on the first warm-up draw and after timing.
+One further warm-up and all measured draws run without hash readback.
+The two fingerprints are each compared to the corresponding draw of the
+reference. They can differ from each other. Record a fresh baseline if
+your saved reference predates this check. It rejects missing input,
 changed fixtures, unlike devices, skipped rows, unsupported scales and
 changed output. Use `--record` to preserve the summary of changed output for
 investigation. One optional `--baseline` compares against a named local run.
@@ -96,10 +100,10 @@ absolute deviation. A single timing change is a lead to investigate.
   Having a lamp history file alone does not replay the lamps.
 * Incident uses recorded lighting including available lamp, normal, history
   and direction inputs. Keep the original dimensions.
-* Optics checks separation and two resolves of the same eye. Only the final
-  color is comparable. It does not reconstruct world geometry.
+* Optics checks separation and two resolves of the same eye. Only color
+  is comparable. It does not reconstruct world geometry.
 * Resampling plain lighting is a cost probe only. A hash match covers the
-  captured view, pass and final repeat. It cannot certify unseen surfaces,
+  captured view, pass and sampled draws. It cannot certify unseen surfaces,
   stereo alignment, moving characters or every pixel of a complete frame.
 
 ## Live trials and restoration

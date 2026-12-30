@@ -31,10 +31,15 @@ class EyeChecks(unittest.TestCase):
     def test_complete_and_ordered(self):
         out=("pose,width,height,repeat,reference_gpu_ms,eye_gpu_ms,second_eye_gpu_ms\n"
              "3,720,720,0,.125,1,1.1\n3,720,720,1,.125,1.2,1.1\n")
-        err="adapter 1234:abcd memory 4000 level c100\nhash pose 3 color 0000000000000001 depth 0123456789abcdef\n"
+        err=("adapter 1234:abcd memory 4000 level c100\n"
+             "first pose 3 color 0000000000000000 depth 0123456789abcdef\n"
+             "hash pose 3 color 0000000000000001 depth 0123456789abcdef\n")
         _,samples=parse_result(out,err,"lighting",[3],2,720)
+        self.assertNotEqual(samples[0]["firstColor"],samples[0]["color"])
         self.assertEqual(samples[0]["ms"],2.325)
         for badout,baderr in ((out,err+err),(out,err.replace("pose 3","pose 0")),
+                              (out,err.replace("first pose","bad pose")),
+                              (out,err.replace("0123456789abcdef","none",1)),
                               (out,err.replace("adapter","unknown")),(out.replace(".125","inf"),err),
                               (out.replace("1.2","-1"),err),(out.replace("720","719"),err),
                               (out.replace(",1,.125",",0,.125"),err)):
@@ -42,10 +47,12 @@ class EyeChecks(unittest.TestCase):
                 parse_result(badout,baderr,"lighting",[3],2,720)
 
     def test_compare_only_same_input(self):
-        image=dict(key="check",kind="lighting",pose=3,inputSha256="input",size=(720,720),color="0",depth="1",ms=4.)
+        image=dict(key="check",kind="lighting",pose=3,inputSha256="input",size=(720,720),color="0",depth="1",
+                   firstColor="2",firstDepth="3",ms=4.)
         a=dict(model="test",adapter="gpu",system="driver",samples=12,resample=None,results=[image])
         self.assertFalse(compare(a,a)[0]["changed"])
         self.assertEqual(compare(a,dict(a,results=[dict(image,depth="changed")]))[0]["changed"],["depth"])
+        self.assertEqual(compare(a,dict(a,results=[dict(image,firstColor="changed")]))[0]["changed"],["firstColor"])
         for b in (dict(a,adapter="other"),dict(a,system="other"),dict(a,results=[dict(image,inputSha256="other")])):
             with self.assertRaises(ValueError):
                 compare(a,b)
