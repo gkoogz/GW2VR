@@ -11,6 +11,20 @@ def record(step, smooth):
 
 
 class PoseBreak(unittest.TestCase):
+    def test_missing_cloth_must_be_the_draw_that_stopped_interpolation(self):
+        miss = dict(record(0, 0), adGapSlot=1, adStreamGap=2, adSourceBase=0, adBaseRows=0,
+                    adSourceRows=0, adPlayerSplit=0, adReason=1, adStreamed=1, adBefore=1, adPresent=1,
+                    adBaseCause=9, adSiblingCause=2, adRelation=1)
+        other = dict(miss, adTick=2, adGapSlot=2)
+        pose = dict(miss, adTick=3, adGapSlot=0, adStreamGap=0, adCapture=0, adSourceBase=1,
+                    adSourceRows=3, adBaseRows=3, adSliding=1, adJoined=2, adGlides=2, adBlocker=0)
+        stats, _, _ = summarize([miss, miss, other, pose])
+        self.assertEqual((stats["unselectedSibling"], stats["unselectedSubmitted"],
+                          stats["sourceGoals"], stats["sourceJoined"]), (1, 1, 1, 1))
+        for bad in (dict(miss, adGapSlot=0), dict(pose, adSourceBase=0), dict(pose, adCapture=1)):
+            with self.assertRaises(ValueError):
+                summarize([bad])
+
     def test_repeats_and_reversal(self):
         a, b, c = record(0, 1), record(1, 0), record(2, 1)
         stats, cases, timing = summarize([a, dict(a, predict=172), b, b, c])

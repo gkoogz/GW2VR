@@ -92,6 +92,10 @@ inline bool timedOut() noexcept {
     return seconds>=duration || (cameraTest && cameraObservation.failed());
 }
 inline void close() noexcept {
+#ifdef GW2VR_TEST_LOCAL_BASE
+    AnimationFeed::supplyLocal=false;
+    AnimationFeed::supplySource=false;
+#endif
 #ifdef GW2VR_TEST_COPY_TIME
     copyTimeline.close();
 #endif
@@ -191,7 +195,10 @@ inline bool begin() noexcept {
     legacyGroups=marker("oldgroups");
     legacyView=marker("oldview");
 #ifdef GW2VR_TEST_LOCAL_BASE
-    AnimationFeed::supplyLocal=marker("localbase");
+    const bool local=marker("localbase"),source=marker("sourcebase");
+    if(local && source) {close();return false;}
+    AnimationFeed::supplyLocal=local;
+    AnimationFeed::supplySource=source;
 #endif
 #ifdef GW2VR_TEST_MAT_CACHE
     matCache.arm(marker("matcache"),marker("matsplit"),marker("matverify"));

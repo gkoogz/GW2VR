@@ -327,6 +327,9 @@ public:
 #ifdef GW2VR_TEST_LOCAL_BASE
         out.completeBase=feed.localBase!=nullptr;
         out.useBase=feed.localBase==goal_;
+        out.sourceBase=AnimationFeed::supplySource.load(std::memory_order_relaxed);
+        out.repaired=feed.base?feed.base->recoveredRows:0;
+        out.sourceRows=goal_->recoveredRows;
 #endif
         std::array<uint8_t,slots> presence{};
         out.time=now;
@@ -994,18 +997,8 @@ private:
             } else {
                 p.lately=uint8_t(was.bytes ? Size : Fresh);++report_.why[p.lately];
 #ifdef GW2VR_MOTION_AUDIT
-                if(!was.bytes && row.vertexBytes && !sourceReport_.gap) {
-                    auto& a=sourceReport_;
-                    a.gap=rides?2:1;
-                    a.prior=1+unsigned(before->capture);
-                    const auto slot=before->scene==feed.scene ? i : before->scene==feed.scene+1 ?
-                        unsigned(before->fromPrevious[i]) : before->scene+1==feed.scene ? unsigned(feed.toPrevious[i]) : 0u;
-                    a.relation=before->scene==feed.scene?1:before->scene>feed.scene?2:3;
-                    if(slot && slot<slots) {
-                        a.cause=before->baseCause[slot];
-                        a.sibling=before->baseSibling[slot];
-                    } else a.cause=10;
-                }
+                if(!was.bytes && row.vertexBytes && !sourceReport_.gap)
+                    missingStream(feed,*before,i,rides);
 #endif
             }
             p.blend=blend;
@@ -1040,6 +1033,11 @@ private:
             for(unsigned i=1;i<slots;++i) report_.alone+=member(i) && parts_[i].alone;
         }
         group(feed,f);
+#ifdef GW2VR_MOTION_AUDIT
+        if(joined && blocker_ && blocker_<slots && source(f,feed.scene,blocker_).vertexBytes &&
+           !shownRow(*before,feed,blocker_).bytes)
+            missingStream(feed,*before,blocker_,feed.sorted ? feed.member[blocker_]!=0 : travels(feed,blocker_));
+#endif
         from_.swap(next_);vertices_.swap(nextVertices_);
         goal_=frame;scene_=feed.scene;
         player_=feet;goalClock_=content;
@@ -1100,6 +1098,18 @@ private:
             p.at=at;p.shifted=at-moved;p.placed=true;
         }
     }
+#ifdef GW2VR_MOTION_AUDIT
+    // The first missing row need not be the one that vetoed the body.
+    void missingStream(const AnimationFeed& feed,const AnimationFrame& before,unsigned i,bool rides) noexcept {
+        auto& a=sourceReport_;
+        a.gapSlot=i;a.gap=rides?2:1;a.prior=1+unsigned(before.capture);
+        const auto slot=before.scene==feed.scene ? i : before.scene==feed.scene+1 ?
+            unsigned(before.fromPrevious[i]) : before.scene+1==feed.scene ? unsigned(feed.toPrevious[i]) : 0u;
+        a.relation=before.scene==feed.scene?1:before.scene>feed.scene?2:3;
+        a.cause=slot && slot<slots ? before.baseCause[slot] : 10;
+        a.sibling=slot && slot<slots ? before.baseSibling[slot] : 0;
+    }
+#endif
     // The previous packet may belong to the scene before this one.
     static const Slice& shownRow(const AnimationFrame& f,const AnimationFeed& feed,unsigned slot) noexcept {
         unsigned id=0;

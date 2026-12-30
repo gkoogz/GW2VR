@@ -11,6 +11,7 @@ namespace vr::audit {
 struct JointSurvey {
     unsigned slot{},first{},count{},clip{},transpose{},touch{},nearFeet{},perspective{};
     unsigned farRaw{},farShown{},turn{},stationary{},nearOld{},seated{},samePlace{};
+    unsigned oldFirst{},oldCount{};
     static constexpr float distanceLimit=68.f;
     static JointSurvey make(unsigned slot,const uint8_t* now,const uint8_t* old,
                      const PoseLandmarks& current,const PoseLandmarks& prior,const PoseLandmarks& shown,
@@ -18,6 +19,7 @@ struct JointSurvey {
                      const PartAnchor& here,const PartAnchor& before,
                      const scenery::Rigid& oldView,const scenery::Rigid& newView) noexcept {
         JointSurvey r{};
+        r.oldFirst=prior.first;r.oldCount=prior.count;
         r.slot=slot;r.first=current.first;r.count=current.count;r.clip=start+1;r.transpose=columns;
         const unsigned rows=bytes/16;
         for(unsigned j=0;j<current.count;++j) {

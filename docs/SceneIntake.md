@@ -327,3 +327,55 @@ the worst 195.65 ms error untouched in the corrected arm. Before a live
 trial, validate all parts needed by **either** eye, including held rows,
 against both endpoints before choosing a time. Verify actual submission
 afterwards. No pose scheduling change is enabled by this study.
+
+## Preserve a complete clothing group at a scene boundary
+
+A new scene can arrive while the previous one still supplies the list of
+parts to update. A coat may use both skinned and streamed draws. When a
+linked sibling was outside the *old* selection, the all-or-none test
+correctly dropped the group, even when all its bytes were already present
+in the current game draw. Losing a streamed row can then stop the body.
+
+The timing host has two alternatives. `localbase` tries after selection,
+and only at the new scene. `sourcebase` tries while the **original**
+mapped data from the game are still valid, after normal camera registration.
+Every member must be linked in both directions and recorded in the
+same draw. There must be a verified skin near the current player and a
+previously selected streamed part with matching geometry. An incomplete
+group, changed link or exceeded budget leaves the ordinary packet in
+place. Newly recovered, previously unselected rows must never reach the
+earlier scene. Do not pool rows from different times or use these rows
+to vote on the camera.
+
+Delta38 used the same live location and simulated head turns as the
+pacing study. Each take had `pan eighty worker fixedpx actors copytime
+hudahead hudscan posepool rowpool`. At 1,821 pixels per eye, use
+`python -B tools/BodyTiming.py <folder>` on the first display of each
+pair in seconds 10–26. Pool the squared step errors within takes only.
+
+| Measure | Ordinary 02/05 | After selection 03/04 | At source 01/06 |
+|---|---:|---:|---:|
+| New pairs | 1,079 | 1,086 | 1,090 |
+| At least one interpolated part submitted to both eyes | 773 | 876 | 896 |
+| Stops in interpolation | 182 | 132 | 104 |
+| Missing stream veto from unselected sibling | 22 | 0 | 0 |
+| Pairs using supplemented destination | 0 | 41 | 456 |
+| Split player clothing groups | 0 | 0 | 0 |
+| Partly interpolated across all submitted groups | 173 | 155 | 185 |
+| RMS clock step error | 23.90 ms | 21.04 ms | 19.14 ms |
+| Absolute step errors above 20 ms | 406 | 306 | 257 |
+| Median pose age at first display, two takes | 117 / 113 ms | 122 / 123 ms | 125 / 114 ms |
+
+369 of the 456 supplemented destinations had a submitted interpolated
+part. There were no backward pose steps. The remaining vetoes often
+involve joint motion. Of 160 surveyed joint blockers in the source arm,
+143 kept the same palette start and count. Those alone are insufficient
+to establish which joints the vertex program actually used.
+
+The 22 diagnosed cases do not explain all 78 fewer stops. Other players
+and submitted pieces varied between passes. Of 32 one-second source
+windows, only 16 matched the controls by the pacing study's criteria,
+15 from the final take. Those 16 averaged 33.28 vs 33.86 fresh pairs/s
+and 29.93 vs 29.43 scenes/s. Neither a frame-rate win nor a general
+latency win is established. Test the exact joint inputs, the player in
+motion, and actual stereo alignment before enabling either path for play.

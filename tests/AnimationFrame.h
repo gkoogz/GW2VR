@@ -75,6 +75,7 @@ struct AnimationFrame {
     enum BaseCause : uint8_t { Unseen, Unlinked, Unselected, NoConstants, NoInput,
                                NotAccepted, ShortInput, Full, Supplied, GroupDropped };
     std::array<uint8_t,maxSlots+1> baseCause{},baseSibling{};
+    unsigned recoveredRows{};
 #endif
     Capture capture{Capture::Base};
     unsigned scene{},ordinal{},count{},repeated{},matched{};
@@ -229,6 +230,7 @@ struct AnimationFeed {
     }
 #ifdef GW2VR_TEST_LOCAL_BASE
     static inline std::atomic<bool> supplyLocal{};
+    static inline std::atomic<bool> supplySource{};
 #endif
     // Once the capture worker knows which objects were stationary, omit
     // their constants as well. A fast frame may already be in flight.
@@ -639,7 +641,111 @@ struct AnimationFeed {
         }
         return stats;
     }
-    void publish(std::shared_ptr<AnimationFrame> frame,const DrawCamera::Ticket& view={}) {
+#ifdef GW2VR_TEST_LOCAL_BASE
+    // A base is packed for the previous scene before the incoming one
+    // knows its roster. One linked but previously unselected piece can
+    // make cohere() remove a whole, otherwise complete garment. Retry
+    // only from this draw's mapped inputs, AFTER registering the camera
+    // and reserving all ordinary rows. Never change camera witnesses.
+    bool completeSource(AnimationFrame& f,const AnimationFeed& old,const std::vector<Snapshot>& draws,
+                        const PlayerGeometry::Inputs& inputs) const {
+        using Frame=AnimationFrame;
+        if(!f.registered || f.conflict || f.capture!=Capture::Base || f.ordinal!=1 || !origin ||
+           f.scene!=scene || f.instant!=scene || f.time!=origin || !f.player.valid || !reference.valid() ||
+           old.scene+1!=scene || !old.ready.load(std::memory_order_acquire) || ready.load() || pieces.empty())return false;
+        // Only a piece that was selected before can justify another read.
+        // Both numbering tables have to agree on its physical binding.
+        std::bitset<Frame::maxSlots+1> wanted;
+        for(const auto& p:pieces) {
+            const auto i=p.slot;
+            if(!i || i>=cohort.size() || f.rows[i].bytes || !cohort[i] || cohort[i]>=cohort.size())continue;
+            const auto priorSlot=toPrevious[i];
+            if(!priorSlot || priorSlot>=old.selected.size() || fromPrevious[priorSlot]!=i ||
+               !old.selected[priorSlot] || !old.cohort[priorSlot] || !old.streamed[priorSlot])continue;
+            wanted[cohort[i]]=true;
+        }
+        if(wanted.none())return false;
+        std::array<const Snapshot*,Frame::maxSlots+1> records{};
+        for(const auto& d:draws) {
+            const auto i=d.animationSlot;
+            if(!i || i>=cohort.size())continue;
+            const auto c=cohort[i];
+            if(c>=wanted.size() || !wanted[c])continue;
+            if(records[i])wanted[c]=false;
+            records[i]=&d;
+        }
+        std::bitset<Frame::maxSlots+1> omitted,skin;
+        for(unsigned i=1;i<cohort.size();++i) {
+            const auto c=cohort[i];
+            if(c>=wanted.size() || !wanted[c])continue;
+            const auto prev=toPrevious[i];
+            const auto* d=records[i];
+            if(!prev || prev>=old.selected.size() || fromPrevious[prev]!=i || !priority[i] ||
+               !d || f.rows[i].bytes || d->cb.empty() || d->cb.size()%16 || d->cb.size()>65536 ||
+               bool(streamed[i])!=d->transientGeometry || bool(streamed[i])!=bool(old.streamed[prev])) {
+                wanted[c]=false;continue;
+            }
+            if(!old.selected[prev])omitted[c]=true;
+            if(!streamed[i]) {
+                if(!eligible(*d,0) || !scenery::skinned(*d) ||
+                   !PlayerGeometry::nearBody(*d,reference,f.camera,f.player))wanted[c]=false;
+                else skin[c]=true;
+                continue;
+            }
+            const auto* part=piece(i);
+            const auto* before=old.piece(prev);
+            const auto* in=inputs.find(i);
+            if(!in || !part || !before || !before->same(*part) || !part->vertexBytes ||
+               part->vertexBytes%4 || part->vertexBytes>PlayerGeometry::maxPiece ||
+               d->stride!=part->stride || PlayerGeometry::position(*d)!=part->offset ||
+               d->animatedVertices!=part->vertexBytes ||
+               !part->matches(d->cb.data(),UINT(d->cb.size()),in->indices,in->indexBytes,
+                              in->vertices,in->available,reference,f.camera,f.player))wanted[c]=false;
+        }
+        wanted&=omitted;
+        wanted&=skin;
+        if(wanted.none())return false;
+        // Preflight every byte. Even an allocation failure leaves the
+        // original packet, its row numbers and predecessor links usable.
+        size_t bytes=f.data.size(),vertices=f.vertices.size();
+        unsigned count=f.count;
+        for(unsigned i=1;i<cohort.size();++i)if(cohort[i]<wanted.size() && wanted[cohort[i]]) {
+            bytes+=Frame::rounded(UINT(records[i]->cb.size()));
+            if(streamed[i])vertices+=records[i]->animatedVertices;
+            if(++count>Frame::maxRows || bytes>Frame::maxBytes || vertices>PlayerGeometry::maxBytes)return false;
+        }
+        f.data.reserve(bytes);f.vertices.reserve(vertices);
+        const auto original=f.count;
+        const auto cb=f.data.size(),vb=f.vertices.size();
+        for(unsigned i=1;i<cohort.size();++i)if(cohort[i]<wanted.size() && wanted[cohort[i]]) {
+            const auto& d=*records[i];
+            const auto* in=streamed[i]?inputs.find(i):nullptr;
+            if(!f.place(i,d.cb.data(),UINT(d.cb.size()),in?in->vertices:nullptr,in?d.animatedVertices:0)) {
+                for(unsigned j=1;j<i;++j)if(cohort[j]<wanted.size() && wanted[cohort[j]])f.rows[j]={};
+                f.data.resize(cb);f.vertices.resize(vb);f.count=original;
+                return false;
+            }
+        }
+        for(unsigned i=1;i<cohort.size();++i)if(cohort[i]<wanted.size() && wanted[cohort[i]]) {
+            // Unselected siblings only belong to the new table. They
+            // cannot be forwarded to the first or second predecessor.
+            const auto prev=toPrevious[i];
+            f.fromPrevious[prev]=old.selected[prev]?uint16_t(i):0;
+#ifdef GW2VR_MOTION_AUDIT
+            f.baseCause[i]=Frame::Supplied;
+            f.baseSibling[i]=0;
+            ++f.recoveredRows;
+#endif
+        }
+        old.cohere(f,true);
+        return true;
+    }
+#endif
+    void publish(std::shared_ptr<AnimationFrame> frame,const DrawCamera::Ticket& view={}
+#ifdef GW2VR_TEST_LOCAL_BASE
+                 ,const std::vector<Snapshot>* originals=nullptr,const PlayerGeometry::Inputs* raw=nullptr
+#endif
+                 ) {
         if(!frame || !frame->count) return;
         frame->fromPrevious=fromPrevious;
         const auto submitted=frame->count;
@@ -678,6 +784,12 @@ struct AnimationFeed {
             withheld.fetch_add(1,std::memory_order_relaxed);
             return; // Leave both mailboxes and any latched pair intact.
         }
+#ifdef GW2VR_TEST_LOCAL_BASE
+        if(originals && raw && front && supplySource.load(std::memory_order_relaxed)) {
+            try {completeSource(*frame,*front,*originals,*raw);}
+            catch(const std::bad_alloc&) {} // Normal packet remains valid.
+        }
+#endif
         // One immutable timestamp shared by both inboxes. The measured
         // age and motion still use the time of the original game draw.
         frame->offeredAt=GetTickCount64();
@@ -818,7 +930,11 @@ struct AnimationFeed {
         posePack.finish();
         PostCost::Scope posePublish(PostCost::PosePublish);
 #endif
-        publish(std::move(f),view);
+        publish(std::move(f),view
+#ifdef GW2VR_TEST_LOCAL_BASE
+                ,&draws,inputs
+#endif
+                );
     }
 #ifdef GW2VR_TEST_LOCAL_BASE
     // At refreshPrior the old roster is known, the new one is not. A

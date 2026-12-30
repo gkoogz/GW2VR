@@ -15,6 +15,7 @@ struct ActorSource {
     JointSurvey joint{};
     unsigned streamsChecked{},streamsMoved{},streamsRescued{},streamsLost{},streamsUsed{},legacyViewRows{};
     unsigned gap{},cause{},sibling{},prior{},relation{},first{},count{},priorFirst{},priorCount{},beyond{};
+    unsigned gapSlot{};
     unsigned raw{},held{},live{},split{},mixed{},playerSplit{};
 };
 // Immutable with the world pair. A slot is a draw input, not a distinct
@@ -29,6 +30,7 @@ struct ActorDelta : ActorSource {
     double advance{},began{},issued{},completed{};
     unsigned actual{},outside{},stream{};
     unsigned completeBase{},useBase{};
+    unsigned sourceBase{},repaired{},sourceRows{};
     unsigned sliding{};
     unsigned action{},capture{},linked{},members{},glides{},rendered{},joined{},stopped{},alone{},halt{};
     unsigned blocker{},reason{},failures{},cohort{},present{},size{},streamed{},hasLink{},wasGliding{};
@@ -49,6 +51,7 @@ struct ActorDelta : ActorSource {
         std::fputs(" adJSlot adJFirst adJN adJClip adJTranspose adJTouch adJNear adJProjection"
                    " adJRaw adJShown adJView adJStill adJPrior adJSeated adJLocal",f);
         std::fputs(" adViewTrials adViewProof adViewSaved adViewLost adViewAccepted adOldView",f);
+        std::fputs(" adGapSlot adSourceBase adBaseRows adSourceRows adJOldFirst adJOldN",f);
     }
     void record(FILE* f) const noexcept {
         std::fprintf(f," %llu %u %u %u %u %u %u %u %u %u %u",
@@ -71,6 +74,7 @@ struct ActorDelta : ActorSource {
                      joint.seated,joint.samePlace);
         std::fprintf(f," %u %u %u %u %u %u",streamsChecked,streamsMoved,streamsRescued,streamsLost,
                      streamsUsed,legacyViewRows);
+        std::fprintf(f," %u %u %u %u %u %u",gapSlot,sourceBase,repaired,sourceRows,joint.oldFirst,joint.oldCount);
     }
 };
 } // namespace vr::audit

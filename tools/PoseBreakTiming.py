@@ -57,6 +57,24 @@ def summarize(rows, start=10., end=26.):
             result["block"] += 1
             result["visibleCandidate"] += bool(b["adPresent"])
             result["interrupted"] += b["adInterrupted"] > 0
+        if "adGapSlot" in b:
+            # Mark a cause only on the exact slot that vetoed the body.
+            # A matching count across two different draws proves nothing.
+            if bool(b["adGapSlot"]) != bool(b["adStreamGap"]):
+                raise ValueError("Missing or unbound stream evidence")
+            if b["adSourceRows"] and (not b["adSourceBase"] or b["adCapture"] != 0):
+                raise ValueError("Supplemented non-base pose")
+            result["sourcePairs"] += bool(b["adBaseRows"])
+            result["sourceGoals"] += bool(b["adSourceRows"])
+            result["sourceJoined"] += bool(b["adSourceRows"] and b["adJoined"])
+            result["playerSplits"] += bool(b["adPlayerSplit"])
+            if (not b["adSliding"] and b["adGapSlot"] and b["adBlocker"] == b["adGapSlot"]
+                    and b["adReason"] == 1 and b["adStreamed"]):
+                result["freshStream"] += 1
+                if b["adBefore"] == 1 and b["adBaseCause"] == 9 and b["adSiblingCause"] == 2:
+                    result["unselectedSibling"] += 1
+                    result["unselectedSubmitted"] += bool(b["adPresent"])
+                    result["unselectedOnCurrent"] += b["adRelation"] == 1
         if "adViewTrials" in b:
             tried, proven, saved, lost, accepted = (b["adView"+key] for key in
                                                      ("Trials", "Proof", "Saved", "Lost", "Accepted"))
@@ -75,6 +93,8 @@ def summarize(rows, start=10., end=26.):
             if b["adJSlot"] != b["adBlocker"]:
                 raise ValueError("Survey is about a different slot")
             result["surveyed"] += 1
+            if "adJOldN" in b:
+                result["sameRange"] += b["adJN"] == b["adJOldN"] and b["adJFirst"] == b["adJOldFirst"]
             result["streamViewBlocker"] += bool(b["adStreamed"] and b["adJN"] == 3 and b["adJTouch"] == 1 and
                                                 b["adJProjection"] == 1 and b["adJView"] == 4 and b["adJShown"] == 4)
         if not i or pairs[i-1]["adTime"] <= 0:

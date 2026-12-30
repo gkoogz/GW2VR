@@ -1183,6 +1183,77 @@ static void localCohort() {
                "Changed sample, link, skin or cloth bytes");
         const auto later=std::make_shared<AnimationFrame>(*sent);
         expect(feed->local(later)==later,"A different packet was silently replaced");
+        if(!failure) {
+            // A new scene has a complete skin and coat. The old display
+            // selected only two of three slots, so its packet lost both.
+            const auto old=std::make_shared<AnimationFeed>();
+            old->scene=4;old->ready=true;
+            old->selected[3]=old->selected[4]=1;
+            old->streamed[4]=1;old->cohort[3]=old->cohort[4]=old->cohort[5]=7;
+            old->pieces.push_back(p);old->pieces.back().slot=4;
+            feed->priority[1]=feed->priority[2]=feed->priority[3]=1;
+            feed->cohort[3]=1;feed->link(3,5);feed->ready=false;
+            auto raw=draws;
+            raw.push_back(raw[0]);raw.back().animationSlot=3;
+            const auto packed=std::make_shared<AnimationFrame>(*sent);
+            packed->fromPrevious=feed->fromPrevious;
+            expect(packed->place(1,body.data(),UINT(body.size())) &&
+                   packed->place(2,coat.cb.data(),UINT(coat.cb.size()),coat.vb.data(),sizeof xyz),
+                   "Control rows for prior table");
+            feed->cohere(*packed);
+            packed->repack();old->cohere(*packed,true);
+            expect(packed->count==1 && !packed->rows[2].bytes && !packed->fromPrevious[4],
+                   "Prior selection did not reproduce garment rejection");
+            for(unsigned bad=0;bad<=19;++bad) {
+                auto trial=std::make_shared<AnimationFrame>(*packed);
+                auto batch=raw;
+                auto input=data;
+                PlayerGeometry::Inputs inputs;
+                switch(bad) {
+                case 1: old->ready=false;break;
+                case 2: ++trial->time;break;
+                case 3: trial->registered=false;break;
+                case 4: trial->conflict=true;break;
+                case 5: trial->capture=AnimationFrame::Capture::Early;break;
+                case 6: trial->count=AnimationFrame::maxRows-2;break;
+                case 7: batch.pop_back();break;
+                case 8: feed->fromPrevious[5]=1;break;
+                case 9: old->selected[5]=1;break;
+                case 10: input.available-=4;break;
+                case 11: old->pieces.back().indices[0]=1;break;
+                case 12: batch.push_back(raw[1]);break;
+                case 13: batch[2].cb.pop_back();break;
+                case 14: feed->ready=true;break;
+                case 15: old->scene=3;break;
+                case 16: trial->vertices.resize(PlayerGeometry::maxBytes);break;
+                case 17: trial->data.resize(AnimationFrame::maxBytes);break;
+                case 18: old->selected[4]=0;break;
+                case 19: batch[2].cb=constants({at({20,0,0}),0,2,false},view);break;
+                }
+                inputs.add(input);
+                const auto count=trial->count;
+                const auto vb=trial->vertices,cb=trial->data;
+                const auto links=trial->fromPrevious;
+                const auto good=feed->completeSource(*trial,*old,batch,inputs);
+                old->ready=true;old->scene=4;old->selected[5]=0;old->selected[4]=1;
+                old->pieces.back().indices[0]=0;feed->ready=false;feed->fromPrevious[5]=3;
+                expect(good==!bad,"Incorrect source selection");
+                if(bad) {
+                    expect(trial->count==count && trial->vertices==vb && trial->data==cb &&
+                           trial->fromPrevious==links && !trial->rows[1].bytes && !trial->rows[2].bytes &&
+                           !trial->rows[3].bytes,"Failed repair changed an immutable packet");
+                    continue;
+                }
+                expect(trial->count==4 && trial->fromPrevious[3]==1 && trial->fromPrevious[4]==2 &&
+                       !trial->fromPrevious[5] && trial->rows[3].bytes==body.size() &&
+                       old->joined(*trial) && trial->vertices==coat.vb &&
+                       !std::memcmp(trial->data.data()+trial->rows[3].first,body.data(),body.size()) &&
+                       std::equal(cb.begin(),cb.end(),trial->data.begin()),"Garment was torn or exposed an unselected link");
+                feed->selected[3]=feed->ready=true;
+                expect(feed->joined(*trial),"Recovered pose is incomplete in its own scene");
+                feed->selected[3]=0;feed->ready=false;
+            }
+        }
     }
 }
 #endif
