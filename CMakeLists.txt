@@ -711,10 +711,13 @@ if(BUILD_TESTING)
     set_tests_properties(Ux PROPERTIES LABELS "offline-vr" TIMEOUT 60)
     # Draws every page of the menu into PNG files, without a game or headset.
     add_executable(MenuShots tools/MenuShots.cpp)
-    target_link_libraries(MenuShots PRIVATE ux d3dcompiler windowscodecs ole32)
+    target_link_libraries(MenuShots PRIVATE PlayerMenu d3dcompiler windowscodecs ole32)
+    target_compile_definitions(MenuShots PRIVATE
+        "GW2VR_PREVIEW_VERSION=${PROJECT_VERSION_MAJOR},${PROJECT_VERSION_MINOR},${PROJECT_VERSION_PATCH},${PROJECT_VERSION_TWEAK}")
     target_compile_options(MenuShots PRIVATE /W4)
     add_test(NAME MenuShots COMMAND MenuShots "${CMAKE_CURRENT_BINARY_DIR}/shots")
-    set_tests_properties(MenuShots PROPERTIES LABELS "offline-vr" TIMEOUT 60)
+    add_test(NAME MenuDisplaySizes COMMAND MenuShots "${CMAKE_CURRENT_BINARY_DIR}/shots/displays" --displays)
+    set_tests_properties(MenuShots MenuDisplaySizes PROPERTIES LABELS "offline-vr" TIMEOUT 60)
     # Map, loading pictures and Nexus windows on the curved sheet.
     add_executable(StageTests tests/StageTests.cpp src/MenuCapture.cpp src/FlatNotice.cpp)
     target_link_libraries(StageTests PRIVATE imgui video)

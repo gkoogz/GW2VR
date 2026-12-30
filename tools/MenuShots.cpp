@@ -1,6 +1,7 @@
 // Draws every page of the menu, the icon, the quick menu and the small
 // performance display into PNG files. Software graphics only.
 #include "VrMenu.h"
+#include "WorldBudget.h"
 #include "host/MenuFonts.h"
 #include "panes/InputThread.h"
 #include "imgui.h"
@@ -145,6 +146,21 @@ struct Scene {
     bool open=true,quick=false,monitor=false;
     ImVec2 mouse{-1,-1};
 };
+// Apply the selected quality rule to the sample timings after the page
+// has set its mode. The preview used to hard-code 40% even for Light,
+// Medium and the fixed-resolution option.
+void previewSize(Scene& x) {
+    auto& v=x.v;
+    if(!v.perf.valid || !v.perf.trueVr)return;
+    WorldBudget budget;
+    budget.configure(v.state.submitted,v.state.eyeLimits,x.s.adaptiveWorld,1,0,x.s.leastWorld(),x.s.level().share);
+    for(unsigned t=50;t<=4000;t+=50)
+        budget.sample(t,v.perf.budgetMs,v.perf.gpuMs,budget.revision());
+    v.state.worldSize=budget.world();
+    v.perf.world=v.state.worldSize.eye[0].width;
+    if(v.perf.share()<x.s.level().least || v.perf.share()>100)
+        throw std::runtime_error("World resolution outside the selected range");
+}
 // The game's own icons and the other host's bar, drawn from measured places.
 void desk(bool bar) {
     auto& d=*ImGui::GetBackgroundDrawList();
@@ -208,6 +224,9 @@ int wmain(int argc,wchar_t** argv) try {
             for(int i=0;i<4;++i) frame(x,bar);
             if(only) {
                 const auto* w=find(only);
+                if(w->Pos.x<0 || w->Pos.y<0 || w->Pos.x+w->Size.x>io.DisplaySize.x+1 ||
+                   w->Pos.y+w->Size.y>io.DisplaySize.y+1)
+                    throw std::runtime_error("Menu escaped the viewport");
                 // Nothing may be cut off on either side.
                 if(w->ContentSize.x>w->SizeFull.x-2*w->WindowPadding.x+1.f)
                     std::printf("Too wide: %ls%ls, %.0f of %.0f\n",name.c_str(),suffix.c_str(),w->ContentSize.x,w->SizeFull.x-2*w->WindowPadding.x),++wide;
@@ -222,12 +241,11 @@ int wmain(int argc,wchar_t** argv) try {
             v.busy=v.served=true;v.running=1;v.title="True VR Orbit is on";v.text="Right-drag to turn. Ctrl+Alt+B shows the whole game screen.";
             v.state.projected=v.state.worldReady=true;v.state.width=v.state.height=3036;v.state.presented=32165;
             v.state.headset="Test headset";
-            v.state.worldSize={{{1214,1214},{1214,1214}}};
             v.state.submitted={{{3036,3036},{3036,3036}}};
             v.state.eyeLimits.recommended[0]=v.state.eyeLimits.recommended[1]={3036,3036};
             v.state.eyeLimits.maximum[0]=v.state.eyeLimits.maximum[1]={8192,8192};
             v.canRebuild=v.canLearn=true;v.copied=11111;v.drift=.02f;
-            v.perf={true,true,true,true,30.1f,80,8.7f,31,17.5f,12.5f,173,1214,3036,PerfView::Hint::Heavy};
+            v.perf={true,true,true,true,30.1f,80,8.7f,31,17.5f,12.5f,173,0,v.state.width,PerfView::Hint::Heavy};
         };
         // Values the owner uses today.
         const auto owner=[](Settings& s) {
@@ -237,16 +255,22 @@ int wmain(int argc,wchar_t** argv) try {
         const auto page=[&](const char* tab,const std::wstring& name,const std::function<void(Scene&)>& prepare,const std::function<void()>& before={}) {
             Scene x;
             owner(x.s);
+            x.v.pro.preview=true;
+            x.v.pro.installed={GW2VR_PREVIEW_VERSION};
             x.v.title="Ready";x.v.text="Choose a mode to start VR.";
             if(prepare) prepare(x);
+            previewSize(x);
             for(int i=0;i<2;++i) frame(x,false);
             auto* w=find("GW2 VR");
             auto* bar=ImGui::GetCurrentContext()->TabBars.GetByKey(ImHashStr("##Tabs",0,w->ID));
             if(!bar) throw std::runtime_error("No tabs");
-            bar->NextSelectedTabId=ImHashStr(tab,0,bar->ID);
+            const auto requested=ImHashStr(tab,0,bar->ID);
+            bar->NextSelectedTabId=requested;
             w->DC.StateStorage->Clear();
             if(before) before();
             shoot(x,name,"GW2 VR",1,false);
+            bar=ImGui::GetCurrentContext()->TabBars.GetByKey(ImHashStr("##Tabs",0,w->ID));
+            if(!bar || bar->VisibleTabId!=requested)throw std::runtime_error(std::string("Missing tab ")+tab);
         };
         if(displays) {
             // Select the production fonts and visit the pages as the same
@@ -267,6 +291,7 @@ int wmain(int argc,wchar_t** argv) try {
                 };
                 page("Interface",prefix+L"-interface",prepare);
                 page("Picture",prefix+L"-picture",prepare);
+                page("Update / Pro Mode",prefix+L"-update",prepare);
             }
             ImGui::DestroyContext();
             break;
@@ -308,10 +333,11 @@ int wmain(int argc,wchar_t** argv) try {
         page("Advanced",L"6-other",[&](Scene& x){
             playing(x); x.s.headThread=x.s.sceneSlots=true;
         },[&]{unfold("Other experiments");});
-        page("Advanced",L"6-advanced-open",playing,[&]{unfold("Picture details");unfold("Flat game screen");unfold("Help with problems");});
+        page("Advanced",L"6-advanced-open",playing,[&]{unfold("Picture details");unfold("Flat game screen");unfold("Rendering");});
+        page("Update / Pro Mode",L"7-update",playing);
         {
             Scene x;
-            x.open=false;x.monitor=true;playing(x);
+            x.open=false;x.monitor=true;playing(x);previewSize(x);
             shoot(x,L"7-icon-monitor",nullptr,2);
             x.monitor=false;x.v.busy=false;
             shoot(x,L"7-icon",nullptr,2);
