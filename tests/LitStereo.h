@@ -378,7 +378,11 @@ private:
     ComPtr<ID3D11DepthStencilState> surfaceDepth_;
     ComPtr<ID3D11RasterizerState> surfaceRaster_,recoveryRaster_;
     bool attemptedRecovery_{};
-    ComPtr<ID3D11ComputeShader> coverageCS_;
+    ComPtr<ID3D11ComputeShader> coverageCS_,effectScatter_;
+#ifdef GW2VR_TEST_EFFECT_ROUTE
+    ComPtr<ID3D11PixelShader> effectResolve_;
+    unsigned effectRoute_{1};
+#endif
     ComPtr<ID3D11ComputeShader> separateCS_,fitCS_,responseCS_;
     ComPtr<ID3D11ShaderResourceView> responseTable_;
     ComPtr<ID3D11UnorderedAccessView> responseSum_;
@@ -466,7 +470,12 @@ cbuffer Params:register(b0) {
     float4 tangents;
     float2 lens, targetSize;
     uint2 sourceSize;
+#ifdef EFFECT_ONLY
+    uint effectOptions, mode;
+#define flags (32u | (effectOptions & 256u))
+#else
     uint flags, mode;
+#endif
     float3 worldUp;
     float pad;
     float4 axisX,axisY,axisZ;
@@ -1881,6 +1890,25 @@ void scatter(uint3 index:SV_DispatchThreadID) {
             if(any(at!=centre) && all(abs(e)<=1+.15*edge)) propose(at,key,w,p,z,keepEdge);
         }
 }
+// Effect samples are flat sprites. Eye visibility, source occlusion
+// and the winning source index have already been resolved in scatter.
+float4 resolvedEffect(float3 rgb,float a) {
+    float weight=max(a,max(rgb.r,max(rgb.g,rgb.b)));
+    return (flags&256u)!=0 ? float4(linearColor(rgb),a) : float4(linearColor(rgb/max(weight,1e-6))*weight,a);
+}
+#ifdef EFFECT_ONLY
+// No depth target is bound for this composite. There are no joined
+// surface neighbours and no new coverage decisions in the pixel shader.
+float4 resolveCoverage(float4 pixel:SV_Position):SV_Target {
+    uint key=winners.Load(int3(int2(pixel.xy),0));
+    if(!key) discard;
+    uint id=key&((1u<<addressBits())-1u);
+    uint2 p=uint2(id%sourceSize.x,id/sourceSize.x);
+    float4 c=world.Load(int3(p,0));
+    if(!all(isfinite(c.rgb)))discard;
+    return resolvedEffect(c.rgb,c.a);
+}
+#else
 struct Filled {float4 rgb:SV_Target;float depth:SV_Depth;};
 Filled resolveCoverage(float4 pixel:SV_Position) {
     uint key=winners.Load(int3(int2(pixel.xy),0));
@@ -1922,11 +1950,11 @@ Filled resolveCoverage(float4 pixel:SV_Position) {
     o.rgb=float4(displayColor(colour),1);
     if((flags&32u)!=0) {
         float a=world.Load(int3(p,0)).a;
-        float weight=max(a,max(rgb.r,max(rgb.g,rgb.b)));
-        o.rgb=(flags&256u)!=0 ? float4(linearColor(rgb),a) : float4(linearColor(rgb/max(weight,1e-6))*weight,a);
+        o.rgb=resolvedEffect(rgb,a);
     }
     return o;
 }
+#endif
 )hlsl"
 R"hlsl(
 // Directly project a sparse grid of the current source depth into each
@@ -4202,6 +4230,10 @@ public:
 #endif
     static ComPtr<ID3DBlob> compile(const char* name,const char* target) {
 #ifdef GW2VR_FIXED_SHADERS
+#ifdef GW2VR_TEST_EFFECT_ROUTE
+        if(!std::strcmp(name,"effectResolve"))
+            return baked::effectTrial(name,target);
+#endif
         return baked::lighting(name,target);
 #else
         ComPtr<ID3DBlob> code,err;
@@ -4217,8 +4249,10 @@ public:
         const bool half=std::strcmp(name,"opaqueHalfPS")==0,generalHalf=std::strcmp(name,"halfPS")==0;
         const bool first=std::strcmp(name,"opaqueFirstPS")==0,generalFirst=std::strcmp(name,"firstPS")==0;
         const bool before=first || std::strcmp(name,"opaquePS")==0;
-        const HRESULT hr=D3DCompile(ordinarySource(),std::strlen(ordinarySource()),"LitStereo",perRow?rows:neutral?batched:half?halves:generalHalf?generalHalves:first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
-                                   neutral?"measureGain":before || generalFirst || half || generalHalf?"ps":name,target,
+        const D3D_SHADER_MACRO effect[]={{"EFFECT_ONLY","1"},{nullptr,nullptr}};
+        const bool scatterFx=std::strcmp(name,"effectScatter")==0,resolveFx=std::strcmp(name,"effectResolve")==0;
+        const HRESULT hr=D3DCompile(ordinarySource(),std::strlen(ordinarySource()),"LitStereo",scatterFx || resolveFx?effect:perRow?rows:neutral?batched:half?halves:generalHalf?generalHalves:first?leading:generalFirst?generalLeading:before?opaque:nullptr,nullptr,
+                                   scatterFx?"scatter":resolveFx?"resolveCoverage":neutral?"measureGain":before || generalFirst || half || generalHalf?"ps":name,target,
                                    D3DCOMPILE_ENABLE_STRICTNESS|D3DCOMPILE_OPTIMIZATION_LEVEL3,0,&code,&err);
         if(FAILED(hr)) throw std::runtime_error(err?static_cast<const char*>(err->GetBufferPointer()):
                                                 "Compile stereo lighting");
@@ -6027,6 +6061,13 @@ public:
                 check(device_->CreateComputeShader(cs->GetBufferPointer(),cs->GetBufferSize(),nullptr,&coverageCS_),"Coverage CS");
                 check(device_->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&coveragePS_),"Coverage PS");
             } catch(...) {return false;}
+            // Same source and ownership test. Specialize the fixed effect
+            // flags once. A driver can decline this optional variant without
+            // losing the ordinary particle or gap-fill path.
+            try {
+                auto cs=compile("effectScatter","cs_5_0");
+                check(device_->CreateComputeShader(cs->GetBufferPointer(),cs->GetBufferSize(),nullptr,&effectScatter_),"Effect CS");
+            } catch(...) {effectScatter_.Reset();}
         }
         if(!coverageCS_ || !coveragePS_) return false;
         if(w==candidateW_ && h==candidateH_) return candidates_ && candidateView_;
@@ -6042,6 +6083,16 @@ public:
                SUCCEEDED(device_->CreateShaderResourceView(tex.Get(),nullptr,&candidateView_));
     }
     int effectCount(unsigned eye) const {return eye<2?effectCounters_[eye].count:-1;}
+#ifdef GW2VR_TEST_EFFECT_ROUTE
+    ID3D11ShaderResourceView* effectWinners() const noexcept {return candidateView_.Get();}
+    void testEffectRoute(unsigned mode) {
+        if((mode&2) && !effectResolve_) {
+            auto ps=compile("effectResolve","ps_5_0");
+            check(device_->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&effectResolve_),"Effect resolve");
+        }
+        effectRoute_=mode;
+    }
+#endif
     bool denseActive() const {return dense_;}
 #if defined(GW2VR_TEST_MIRROR_INPUTS) || defined(GW2VR_MOTION_AUDIT)
     // Test only. Replay can associate a proposed gap fill with the
@@ -6329,7 +6380,14 @@ public:
         ID3D11ShaderResourceView* empty[6]{};
         constexpr UINT clear[4]{};
         ctx->ClearUnorderedAccessViewUint(candidates_.Get(),clear);
-        ctx->CSSetShader(coverageCS_.Get(),nullptr,0);
+        auto* scatter=effectScatter_?effectScatter_.Get():coverageCS_.Get();
+        auto* resolve=coveragePS_.Get();
+#ifdef GW2VR_TEST_EFFECT_ROUTE
+        if(!(effectRoute_&1))scatter=coverageCS_.Get();
+        else if(!effectScatter_)throw std::runtime_error("Missing effect specialization");
+        if(effectRoute_&2)resolve=effectResolve_.Get();
+#endif
+        ctx->CSSetShader(scatter,nullptr,0);
         ctx->CSSetConstantBuffers(0,1,constants_.GetAddressOf());
         ctx->CSSetShaderResources(0,6,input);
         ctx->CSSetSamplers(0,1,linear_.GetAddressOf());
@@ -6352,7 +6410,7 @@ public:
         ctx->PSSetConstantBuffers(0,1,constants_.GetAddressOf());
         ctx->PSSetShaderResources(0,2,input);
         ctx->PSSetShaderResources(4,1,candidateView_.GetAddressOf());
-        ctx->PSSetShader(coveragePS_.Get(),nullptr,0);
+        ctx->PSSetShader(resolve,nullptr,0);
         auto* count=measure(ctx,eyeIndex,w*h,true);
         if(count) ctx->Begin(count);
         shadeEye(ctx);

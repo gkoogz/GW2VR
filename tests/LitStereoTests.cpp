@@ -75,7 +75,9 @@ void playerCrop() {
     auto eye=pose();
     expect(!Trace::center(c,feet,&eye,{},p),"Recorded behind the player");
 }
+struct EffectResult;
 struct Fixture {
+    EffectResult* effectStudy{};
     ComPtr<ID3D11Device> device;
     ComPtr<ID3D11DeviceContext> ctx;
     LitStereo lit;
@@ -223,6 +225,9 @@ struct Fixture {
 
 #include "ReflectionMotionTests.inl"
 #include "HudSweep.inl"
+#ifdef GW2VR_TEST_EFFECT_ROUTE
+#include "EffectRouteTests.inl"
+#endif
 
 void screenInputs(Fixture& f) {
     constexpr auto color=DXGI_FORMAT_R8G8B8A8_UNORM_SRGB;
@@ -6081,6 +6086,7 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
              bool opaqueOnly=false,bool arc=false,std::pair<size_t,size_t>* bank=nullptr,
              std::filesystem::path destination={},bool withReaders=false,bool pair=false,bool reflection=false,
              bool responseOnly=false,bool withLight=false,bool rays=false,bool incident=false,bool repairs=false) {
+    auto* study=f.effectStudy;
     expect(!tag.empty() && tag.find_first_not_of("abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789_")==std::string::npos,
            "Use an alphanumeric replay tag");
     expect(!id.empty() && id.size()<=2 && id.find_first_not_of("0123456789")==std::string::npos,"Bad pose number");
@@ -6132,7 +6138,7 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
     // The illumination transfer has no camera transform. Older captures
     // that lack camera.tsv can exercise this stage alone. Never fabricate
     // a camera for a geometric replay.
-    if(!responseOnly) {
+    if(!responseOnly && !study) {
         auto b=row("camera.tsv",false);
         b>>v.camera.position[1];
         for(unsigned i=0;i<3;++i) b>>v.camera.front[i];
@@ -6150,12 +6156,16 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
         skyRays(f,prefix,product+"-",eye,right,pair);
         return;
     }
-    auto pixels=[&](std::string name,unsigned& w,unsigned& h,unsigned side=0) {
+    auto header=[&](std::string name,unsigned& w,unsigned& h,unsigned side) {
         std::ifstream file(eyeFile(side)+name+".ppm",std::ios::binary);
         std::string magic;
         unsigned max=0;
         file>>magic>>w>>h>>max;
         expect(file && file.get()=='\n' && magic=="P6" && max==255 && w && h && w<=8192 && h<=8192,"Invalid RGB input");
+        return file;
+    };
+    auto pixels=[&](std::string name,unsigned& w,unsigned& h,unsigned side=0) {
+        auto file=header(name,w,h,side);
         std::vector<unsigned char> raw(size_t(w)*h*3);
         expect(bool(file.read(reinterpret_cast<char*>(raw.data()),raw.size())),"Short RGB input");
         std::vector<uint32_t> rgba(size_t(w)*h);
@@ -6279,6 +6289,25 @@ void recheck(Fixture& f,const std::string& tag,const std::string& id,bool respli
         }
         expect(f.lit.separate(f.ctx.Get(),f.frame,coverage.Get(),slope,offset,accepted.Get(),readers.Get(),coverageEnd),
                "Could not resplit this frame");
+#ifdef GW2VR_TEST_EFFECT_ROUTE
+        if(study) {
+            // The old capture format has no post-glass depth in its right
+            // eye. Use a real pre-glass depth for both sides in that case.
+            // Avoid borrowing depth or orientation from the other eye.
+            const bool refracted=std::filesystem::exists(prefix+"refracted-depth.f32") &&
+                (!pair || std::filesystem::exists(eyeFile(1)+"refracted-depth.f32"));
+            for(unsigned side=0;side<=(pair?1u:0u);++side) {
+                header("native",w,h,side);
+                expect(w && h && w<=4096 && h<=4096,"Bad recorded effect target");
+                auto values=depth(refracted?"refracted-depth":"native-depth",w,h,side);
+                auto view=f.input(DXGI_FORMAT_R32_FLOAT,values.data(),w,h);
+                study->compare(f,w,h,DXGI_FORMAT_R8G8B8A8_UNORM_SRGB,view.Get(),side?right:eye,index,
+                               side?1.f:-1.f,-1,study->timeOnGPU);
+            }
+            std::printf("Pose %02u used %u %s depth images.\n",index,pair?2u:1u,refracted?"post-glass":"native");
+            return;
+        }
+#endif
         // Keep ownership evidence separate from the subsequent stereo
         // splat. A clean-looking eye image can still hide a second copy
         // on a more distant receiver when the viewer starts moving.
@@ -6538,6 +6567,26 @@ int main(int argc,char** argv) try {
     }
     const bool gpu=command.rfind("--gpu-",0)==0;
     if(gpu) command.erase(2,4);
+#ifdef GW2VR_TEST_EFFECT_ROUTE
+    if(command=="--effect-route") {effectRoute(gpu);return 0;}
+    if(command=="--effect-recording" || command=="--effect-cost") {
+        const bool timing=command=="--effect-cost";
+        expect(argc>=3 && (!timing || gpu),"Supply saved pose numbers. GPU timing requires --gpu-effect-cost");
+        Fixture f(gpu);
+        EffectResult results;
+        f.effectStudy=&results;
+        results.timeOnGPU=timing;
+        for(int i=2;i<argc;++i) {
+            const std::string id=argv[i];
+            expect(!id.empty() && id.size()<=2 && id.find_first_not_of("0123456789")==std::string::npos,"Bad pose number");
+            const bool both=std::filesystem::exists((id.size()==1?"0":"")+id+"-1-native-depth.f32");
+            recheck(f,"effectcheck",id,true,false,false,false,nullptr,{},false,both);
+        }
+        expect(results.pictures && results.changed,"No effects in the saved poses");
+        results.show();
+        return 0;
+    }
+#endif
     if(command=="--check-storage") {
         expect(argc==4,"--check-storage output-folder bytes");
         startExport(argv[2]);
