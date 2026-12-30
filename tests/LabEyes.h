@@ -239,6 +239,9 @@ class Eyes {
     friend struct vr::TargetOutlineTest;
     RetiredBatch retiredBatch_,withheldBatch_;
     std::atomic<float> buildMs_{}; // the last builder's own time; declared before pending_ to outlive the builder
+#ifdef GW2VR_MOTION_AUDIT
+    audit::SceneDelivery intakeClock_{},displayClock_{};
+#endif
 #ifdef GW2VR_EYE_AUDIT
     std::atomic<ULONGLONG> auditFinished_{}; // must outlive the builder
 #endif
@@ -461,6 +464,9 @@ class Eyes {
 #endif
         building_=batch->sequence;
         const auto received=receivedAt_=monotonicMs();
+#ifdef GW2VR_MOTION_AUDIT
+        intakeClock_={building_,batch->began,batch->sealedAt,batch->readAt,batch->publishedAt,received};
+#endif
         lastImport_.evidence=batch->evidence;
         if(batch->sealedAt>0 && batch->sealedAt<=batch->readAt &&
            batch->readAt<=batch->publishedAt && batch->publishedAt<=received) {
@@ -620,6 +626,9 @@ class Eyes {
             }
             stage(12);
             lastImport_.upload=float(monotonicMs()-received);
+#ifdef GW2VR_MOTION_AUDIT
+            intakeClock_.uploaded=received+lastImport_.upload;
+#endif
             Microsoft::WRL::ComPtr<ID3D11Device> dev=device;
             const bool incomplete=(lights.ticket && !lights.vb) ||
                                   (lights.comparison && !lights.comparisonView);
@@ -835,6 +844,9 @@ public:
         observer_={};player_={};nextPlayer_={};offset_={};
         sequence_=building_=retiredOnMap_=0;liveTime_=nextTime_=menuThrough_=0;held_={};
         deferredToEnd_=false;lastImport_={};gate_.reset();playerPresentation_={};
+#ifdef GW2VR_MOTION_AUDIT
+        intakeClock_={};displayClock_={};
+#endif
         menuActive_=refreshing_=false;pairDeskYaw_=DeskTurn::unset;
         draws=shown=ageMs=angles=historyViews=historyDraws=surveyViews=0;hasLighting=false;
         surfaceReport.store({});
@@ -845,8 +857,11 @@ public:
     StereoPacing::Work::Import takeImport() noexcept {return std::exchange(lastImport_,{});}
 #ifdef GW2VR_MOTION_AUDIT
     audit::ActorDelta actorDelta(double period) const noexcept {
-        return live_ ? live_->actorDelta(actorSlots_[0]&actorSlots_[1],period,actorDrawn_[0]&actorDrawn_[1],
-                                         actorHeld_[0]&actorHeld_[1]) : audit::ActorDelta{};
+        if(!live_)return {};
+        auto out=live_->actorDelta(actorSlots_[0]&actorSlots_[1],period,actorDrawn_[0]&actorDrawn_[1],
+                                   actorHeld_[0]&actorHeld_[1]);
+        if(displayClock_.sequence==sequence_)out.delivery=displayClock_;
+        return out;
     }
 #endif
     bool boomContact() const noexcept {return boomContact_;}
@@ -1134,7 +1149,10 @@ public:
                         lastImport_.build=buildMs_.load(std::memory_order_relaxed);
 #ifdef GW2VR_MOTION_AUDIT
                         audit::motion::costs.sample(*live_);
-                        audit::motion::costs.waiting=float(pickingUp-audit::motion::costs.finished.load());
+                        displayClock_=intakeClock_;
+                        displayClock_.built=audit::motion::costs.finished.load();
+                        displayClock_.joined=pickingUp;
+                        audit::motion::costs.waiting=float(pickingUp-displayClock_.built);
                         audit::motion::costs.joining=float(monotonicMs()-pickingUp);
 #endif
 #ifdef GW2VR_EYE_AUDIT

@@ -10,6 +10,24 @@
 
 namespace vr::audit {
 inline std::atomic<bool> actorProbe{};
+// Timing host only. Keep source receipt and scheduling decisions with
+// the actual published pair, including multiple displays of one pair.
+// All values use the steady CPU clock in milliseconds.
+inline std::atomic<bool> shorterFloor{};
+struct SceneDelivery {
+    unsigned sequence{};
+    double began{},sealed{},read{},published{},picked{},uploaded{},built{},joined{};
+    double request{},first{},due{};
+    unsigned shortened{};
+    static void header(FILE* f) noexcept {
+        std::fputs(" sdScene sdBegan sdSealed sdRead sdPublished sdPicked sdUploaded sdBuilt sdJoined"
+                   " sdRequest sdFirst sdDue sdShort",f);
+    }
+    void record(FILE* f) const noexcept {
+        std::fprintf(f," %u %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %.3f %u",
+                     sequence,began,sealed,read,published,picked,uploaded,built,joined,request,first,due,shortened);
+    }
+};
 inline std::atomic<bool> legacyGroups{};
 inline std::atomic<bool> legacyView{};
 inline std::atomic<bool> legacyMix{};
@@ -50,6 +68,7 @@ struct ActorSource {
 // used for this pair to one display interval later, then that to two later.
 // NonClip and XYZ are overlapping subsets of Player + Other.
 struct ActorDelta : ActorSource {
+    SceneDelivery delivery{};
     TwinResult twin{};
     SkinSurvey skin{};
     uint64_t tick{};
@@ -85,6 +104,7 @@ struct ActorDelta : ActorSource {
         std::fputs(" adAffine adFailure",f);
         TwinResult::header(f);
         std::fputs(" adJointEligible adJointRejected adJointRestored",f);
+        SceneDelivery::header(f);
     }
     void record(FILE* f) const noexcept {
         std::fprintf(f," %llu %u %u %u %u %u %u %u %u %u %u",
@@ -114,6 +134,7 @@ struct ActorDelta : ActorSource {
         std::fprintf(f," %u %u",affine,failure);
         twin.record(f);
         std::fprintf(f," %u %u %u",jointEligible,jointRejected,jointRestored);
+        delivery.record(f);
     }
 };
 } // namespace vr::audit

@@ -66,6 +66,14 @@ bool worldPace() {
        pace.readyInterval(10,refresh,0)<1.25f*refresh ||
        pace.readyInterval(0,refresh,0)!=pace.interval(0,refresh,0) ||
        pace.readyInterval(10,refresh,1)!=pace.interval(10,refresh,1))return false;
+    // The one-refresh experiment never borrows from the GPU budget,
+    // startup or display recovery. The player keeps the standard floor.
+    if(pace.readyInterval(10,refresh,0,true)!=refresh ||
+       pace.readyInterval(10,refresh,0)!=1.25f*refresh ||
+       pace.readyInterval(25.2f,refresh,0,true)!=after ||
+       pace.readyInterval(0,refresh,0,true)!=pace.interval(0,refresh,0) ||
+       pace.readyInterval(10,refresh,1,true)!=pace.interval(10,refresh,1) ||
+       vr::WorldPace{}.readyInterval(8,refresh,0,true)!=vr::WorldPace{}.interval(8,refresh,0))return false;
     // While the headset thread misses refreshes the old interval holds, and
     // half of the room comes back with half of the easing.
     if(std::abs(pace.interval(25.2f,refresh,2)-50.4f)>.5f)return false;

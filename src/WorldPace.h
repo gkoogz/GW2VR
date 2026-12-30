@@ -36,10 +36,11 @@ public:
     // If a complete scene is waiting, let it use spare time at the end
     // of this interval. Charge the same GPU budget. Startup, missing
     // timing samples and any missed display deadlines keep the full gap.
-    float readyInterval(float spanMs,float refreshMs,unsigned ease) const noexcept {
+    float readyInterval(float spanMs,float refreshMs,unsigned ease,bool oneRefresh=false) const noexcept {
         const float ordinary=interval(spanMs,refreshMs,ease);
         if(ease || !(spanMs>0) || own_>=1)return ordinary;
-        return std::min(ordinary,std::max(1.25f*refreshMs,spanMs*own_/share));
+        const float floor=oneRefresh ? refreshMs : 1.25f*refreshMs;
+        return std::min(ordinary,std::max(floor,spanMs*own_/share));
     }
     // A waking builder is a reason to check the request and GPU again,
     // never permission to draw. The ordinary deadline still wins even

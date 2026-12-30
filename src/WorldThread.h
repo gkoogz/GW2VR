@@ -37,7 +37,7 @@ struct HeadRoom {
 };
 struct WorldRequest {
     uint64_t tick{};      // one per refresh, 0 for none
-#ifdef GW2VR_TEST_PAIR_TIMELINE
+#if defined(GW2VR_TEST_PAIR_TIMELINE) || defined(GW2VR_MOTION_AUDIT)
     double postedAt{};    // arrival on the CPU clock, independent of XR clock
 #endif
     double requestMs{};   // display time of the refresh that posted this request
@@ -127,7 +127,7 @@ public:
     WorldThread& operator=(const WorldThread&)=delete;
 
     void post(WorldRequest request) {
-#ifdef GW2VR_TEST_PAIR_TIMELINE
+#if defined(GW2VR_TEST_PAIR_TIMELINE) || defined(GW2VR_MOTION_AUDIT)
         request.postedAt=CameraTrack::now();
 #endif
         inbox_.post(std::move(request));
@@ -379,6 +379,7 @@ private:
         bool extended=false;
 #ifdef GW2VR_MOTION_AUDIT
         audit::PairRoom timing;
+        bool shorter=false;
         bool waitScene=false;
         audit::RedrawWindow lastDraw;
 #endif
@@ -607,6 +608,11 @@ private:
 #ifdef GW2VR_MOTION_AUDIT
                         audit::issuing[audit::PairIssue::Flushed]=submitted;
                         pairs[unsigned(index)].actorDelta.issued=submitted;
+                        auto& delivery=pairs[unsigned(index)].actorDelta.delivery;
+                        delivery.request=q.postedAt;
+                        delivery.first=first;
+                        delivery.due=due;
+                        delivery.shortened=shorter && extended;
                         if(live && !lab::failed) {
                             audit::pairTotals.issue.finish(audit::issuing,eyes.pictureSequence()!=previous);
                             audit::pairTotals.prep.finish(audit::preparing,eyes.pictureSequence()!=previous);
@@ -655,7 +661,7 @@ private:
                             !lab::failed && (!gpu.tag() || gpu.tag()==budget.revision());
                         const bool carry=fresh.carry(started,q.info.generation,q.periodMs,
                             gpu.counts().submitted,measured,valid);
-                        const double potential=carry ? started+pace.readyInterval(cost,refresh,ease) : first;
+                        double potential=carry ? started+pace.readyInterval(cost,refresh,ease) : first;
 #ifdef GW2VR_TEST_PAIR_TIMELINE
                         earnest=potential;
 #endif
@@ -666,6 +672,18 @@ private:
 #ifdef GW2VR_MOTION_AUDIT
                         if(plenty)++audit::motion::supplyOpen;
                         if(!guardSupply)extended=carry && bool(audit::motion::freshPace);
+                        // The trial changes only the refresh floor for an
+                        // already eligible pair. The same display, source,
+                        // GPU, packet-ready and single-flight checks apply.
+                        shorter=false;
+                        if(guardSupply && spare && audit::shorterFloor && (carry || measured>0) &&
+                           fresh.valid(started,q.info.generation,q.periodMs)) {
+                            const double sooner=started+pace.readyInterval(cost,refresh,ease,true);
+                            if(sooner<potential) {
+                                potential=sooner;
+                                shorter=extended=true;
+                            }
+                        }
                         if(extended && potential<due)++audit::motion::supplyEarly;
                         timing.begin(started,submitted,potential,due,q.info.generation,q.periodMs,
                             q.stereo.eyes[0],valid);

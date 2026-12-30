@@ -105,6 +105,7 @@ inline void close() noexcept {
     jointSamples=0;
     residentJoints=false;restoredJoints=0;
     surface_light::arm(false);
+    shorterFloor=false;
     twinMode=Twin::Off;
     intake.arm(false,false);
 #ifdef GW2VR_TEST_LOCAL_BASE
@@ -197,6 +198,7 @@ inline bool begin() noexcept {
     freshPace=marker("ready") || pairTotals.head;
     surplus=marker("surplus");
     highSupply=surplus && marker("highsupply");
+    shorterFloor=surplus && marker("shortfloor");
     phaseCapture=marker("phasecapture");
     supplyOpen=0;supplyEarly=0;phaseStarts=0;
     actorProbe=marker("actors");
