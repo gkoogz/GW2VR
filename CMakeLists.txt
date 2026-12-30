@@ -151,6 +151,41 @@ foreach(t GW2VRHost video vr GW2VR HeadsetCheck DesktopPreview)
     target_compile_options(${t} PRIVATE /W4)
 endforeach()
 
+# Player and lab share the renderer, never each other's test flags, menus,
+# loader or runtime. The installer must also work with BUILD_TESTING=OFF.
+set(GW2VR_CAPTURE_ROOT "" CACHE PATH "Dedicated recording data folder on a non-system volume")
+add_executable(BakeStereo tools/BakeStereo.cpp)
+target_include_directories(BakeStereo PRIVATE tests)
+target_link_libraries(BakeStereo PRIVATE video)
+target_compile_definitions(BakeStereo PRIVATE GW2VR_BAKE_SHADERS)
+set(fixed_dir "${CMAKE_CURRENT_BINARY_DIR}/fixed/$<CONFIG>")
+add_custom_command(OUTPUT "${fixed_dir}/FixedStereoShaders.h"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${fixed_dir}"
+    COMMAND BakeStereo "${fixed_dir}/FixedStereoShaders.tmp"
+    COMMAND ${CMAKE_COMMAND} -E rename "${fixed_dir}/FixedStereoShaders.tmp" "${fixed_dir}/FixedStereoShaders.h"
+    DEPENDS BakeStereo tests/EyeBloom.h tests/EyeBloom.hlsli src/SceneryLight.h src/SceneryLight.hlsli tests/TargetOutline.h tests/HistoryBounds.h tests/LitStereo.h src/SkyTiles.h tests/PoseCoverage.h tests/PoseStreams.h tests/PoseLighting.hlsli tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/LightMemory.hlsli tests/SurfaceGuide.hlsli tests/SteadyPicture.hlsli tests/MixedPixels.hlsli tests/OpticalHalo.hlsli tests/OpticalEdge.hlsli tests/TrueLight.hlsli src/LightMemory.h tests/Specular.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli src/GoldRay.hlsli
+    VERBATIM)
+add_custom_target(FixedStereoShaders DEPENDS "${fixed_dir}/FixedStereoShaders.h")
+
+function(gw2vr_renderer target)
+    target_sources(${target} PRIVATE src/Addon.cpp src/MenuCapture.cpp src/Session.cpp tests/WarpReplay.cpp)
+    target_include_directories(${target} PRIVATE tests "${fixed_dir}")
+    target_compile_definitions(${target} PRIVATE GW2VR_LAB GW2VR_FIXED_SHADERS)
+    target_compile_options(${target} PRIVATE /W4)
+    add_dependencies(${target} FixedStereoShaders)
+endfunction()
+
+gw2vr_menu(PlayerMenu)
+target_compile_definitions(PlayerMenu PRIVATE GW2VR_PLAYER_RELEASE)
+add_library(GW2VRCore SHARED "${CMAKE_CURRENT_BINARY_DIR}/version/BuildRelease.cpp")
+gw2vr_renderer(GW2VRCore)
+target_compile_definitions(GW2VRCore PRIVATE GW2VR_PLAYER_RELEASE GW2VR_DISTRIBUTION GW2VR_STANDALONE)
+target_link_libraries(GW2VRCore PRIVATE PlayerMenu distribution GW2VRHost imgui video OpenXR::openxr_loader)
+gw2vr_version(GW2VRCore "GW2VR" GW2VR.dll)
+set_target_properties(GW2VRCore PROPERTIES OUTPUT_NAME GW2VR
+    RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/standalone"
+    ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/standalone")
+
 include(CTest)
 if(BUILD_TESTING)
     add_executable(ReplayCamera EXCLUDE_FROM_ALL tools/ReplayCamera.cpp)
@@ -624,15 +659,13 @@ if(BUILD_TESTING)
     option(GW2VR_SIM_EYE_PAIRS "Save simulator eye images under GW2VR_CAPTURE_ROOT" OFF)
     target_link_libraries(GW2VRSim PRIVATE video imgui)
     # The add-on for players who still use another add-on loader.
-    add_library(GW2VRLab SHARED src/Addon.cpp src/MenuCapture.cpp src/Session.cpp tests/WarpReplay.cpp)
+    add_library(GW2VRLab SHARED)
+    gw2vr_renderer(GW2VRLab)
     gw2vr_version(GW2VRLab "GW2VR add-on" GW2VRLab.dll)
-    target_include_directories(GW2VRLab PRIVATE tests)
-    target_compile_definitions(GW2VRLab PRIVATE GW2VR_LAB)
     option(GW2VR_DEVELOPER "Add a window with every renderer option beside the menu" OFF)
     if(GW2VR_DEVELOPER)
         target_compile_definitions(GW2VRLab PRIVATE GW2VR_DEVELOPER)
     endif()
-    target_compile_options(GW2VRLab PRIVATE /W4)
     target_link_libraries(GW2VRLab PRIVATE imgui video ux OpenXR::openxr_loader)
     add_executable(ManifestTests tests/ManifestTests.cpp)
     target_link_libraries(ManifestTests PRIVATE distribution)
@@ -827,18 +860,6 @@ if(BUILD_TESTING)
     set_tests_properties(SkySteadySoftware PROPERTIES TIMEOUT 1500)
     set_tests_properties(ShorelineSoftware PROPERTIES TIMEOUT 40)
     set_tests_properties(DrawBatch PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 90)
-    add_executable(BakeStereo tools/BakeStereo.cpp)
-    target_include_directories(BakeStereo PRIVATE tests)
-    target_link_libraries(BakeStereo PRIVATE video)
-    target_compile_definitions(BakeStereo PRIVATE GW2VR_BAKE_SHADERS)
-    set(fixed_dir "${CMAKE_CURRENT_BINARY_DIR}/fixed/$<CONFIG>")
-    add_custom_command(OUTPUT "${fixed_dir}/FixedStereoShaders.h"
-        COMMAND ${CMAKE_COMMAND} -E make_directory "${fixed_dir}"
-        COMMAND BakeStereo "${fixed_dir}/FixedStereoShaders.tmp"
-        COMMAND ${CMAKE_COMMAND} -E rename "${fixed_dir}/FixedStereoShaders.tmp" "${fixed_dir}/FixedStereoShaders.h"
-        DEPENDS BakeStereo tests/EyeBloom.h tests/EyeBloom.hlsli src/SceneryLight.h src/SceneryLight.hlsli tests/TargetOutline.h tests/HistoryBounds.h tests/LitStereo.h src/SkyTiles.h tests/PoseCoverage.h tests/PoseStreams.h tests/PoseLighting.hlsli tests/PlanarReflection.hlsli tests/PlaneLight.hlsli tests/LightMemory.hlsli tests/SurfaceGuide.hlsli tests/SteadyPicture.hlsli tests/MixedPixels.hlsli tests/OpticalHalo.hlsli tests/OpticalEdge.hlsli tests/TrueLight.hlsli src/LightMemory.h tests/Specular.hlsli tests/LightingHistory.h tests/LightArchive.h tests/PanoramaStereo.h tests/WorldParity.h tests/FieldCheck.hlsli src/Wedge.hlsli src/GoldRay.hlsli
-        VERBATIM)
-    add_custom_target(FixedStereoShaders DEPENDS "${fixed_dir}/FixedStereoShaders.h")
     add_executable(LightingCost EXCLUDE_FROM_ALL tools/LightingCost.cpp)
     add_executable(GainCost tests/GainCost.cpp)
     target_include_directories(GainCost PRIVATE tests)
@@ -851,14 +872,13 @@ if(BUILD_TESTING)
     target_include_directories(SparseLightCost PRIVATE tests)
     target_compile_definitions(SparseLightCost PRIVATE GW2VR_TEST_SPARSE_LIGHT)
     target_link_libraries(SparseLightCost PRIVATE video)
-    foreach(t GW2VRLab LabTests HistoryBoundsTests LitStereoTests MaterialTests InstanceTests WorldTransitionTests LightingCost SparseLightCost GainCost PaneSessionTests)
+    foreach(t LabTests HistoryBoundsTests LitStereoTests MaterialTests InstanceTests WorldTransitionTests LightingCost SparseLightCost GainCost PaneSessionTests)
         add_dependencies(${t} FixedStereoShaders)
         target_include_directories(${t} PRIVATE "${fixed_dir}")
         target_compile_definitions(${t} PRIVATE GW2VR_FIXED_SHADERS)
     endforeach()
     # Full diagnostic recordings never belong in a build tree. With no
     # explicitly configured data volume an audit DLL is inert.
-    set(GW2VR_CAPTURE_ROOT "" CACHE PATH "Dedicated recording data folder on a non-system volume")
     set(gw2vr_data "${GW2VR_CAPTURE_ROOT}")
     if(gw2vr_data)
         cmake_path(NORMAL_PATH gw2vr_data)
@@ -1091,32 +1111,10 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     add_test(NAME Reproject COMMAND ReprojectTests)
     add_test(NAME Desktop COMMAND DesktopPreview --smoke)
     set_tests_properties(Scene Survey Reproject Desktop PROPERTIES TIMEOUT 20)
-    # Use the same renderer, with a separate player menu and no developer
-    # entry points. Even a developer build must produce a clean installer.
-    foreach(p SOURCES COMPILE_DEFINITIONS INCLUDE_DIRECTORIES LINK_LIBRARIES)
-        get_target_property(lab_${p} GW2VRLab ${p})
-    endforeach()
-    list(FILTER lab_SOURCES EXCLUDE REGEX "\\.rc$")
-    list(REMOVE_ITEM lab_COMPILE_DEFINITIONS GW2VR_DEVELOPER)
-    list(REMOVE_ITEM lab_LINK_LIBRARIES ux)
-    gw2vr_menu(PlayerMenu)
-    target_compile_definitions(PlayerMenu PRIVATE GW2VR_PLAYER_RELEASE)
-    add_library(GW2VRCore SHARED ${lab_SOURCES})
-    target_compile_definitions(GW2VRCore PRIVATE GW2VR_PLAYER_RELEASE GW2VR_DISTRIBUTION)
-    target_sources(GW2VRCore PRIVATE "${CMAKE_CURRENT_BINARY_DIR}/version/BuildRelease.cpp")
-    target_link_libraries(GW2VRCore PRIVATE PlayerMenu distribution)
-    target_compile_definitions(GW2VRCore PRIVATE ${lab_COMPILE_DEFINITIONS} GW2VR_STANDALONE)
-    target_include_directories(GW2VRCore PRIVATE ${lab_INCLUDE_DIRECTORIES})
-    target_compile_options(GW2VRCore PRIVATE /W4)
-    target_link_libraries(GW2VRCore PRIVATE GW2VRHost ${lab_LINK_LIBRARIES})
-    add_dependencies(GW2VRCore FixedStereoShaders)
-    gw2vr_version(GW2VRCore "GW2VR" GW2VR.dll)
-    set_target_properties(GW2VRCore PROPERTIES OUTPUT_NAME GW2VR
-        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/standalone"
-        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/standalone")
     # Explicitly armed 90 Hz display with the player renderer
     # (including the world worker). Never a dependency of the installer.
-    add_library(GW2VRMotionHost SHARED EXCLUDE_FROM_ALL ${lab_SOURCES} tests/FakeXR.cpp tests/TextureWrites.cpp)
+    add_library(GW2VRMotionHost SHARED EXCLUDE_FROM_ALL tests/FakeXR.cpp tests/TextureWrites.cpp)
+    gw2vr_renderer(GW2VRMotionHost)
     # Keep experimental light shaders out of the release table and build.
     # Changes to the common shader tree also invalidate this table.
     add_custom_command(OUTPUT "${fixed_dir}/MotionCarryShaders.h"
@@ -1126,8 +1124,7 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
         DEPENDS BakeStereo "${fixed_dir}/FixedStereoShaders.h"
         VERBATIM)
     add_custom_target(MotionCarryShaders DEPENDS "${fixed_dir}/MotionCarryShaders.h")
-    add_dependencies(GW2VRMotionHost FixedStereoShaders MotionCarryShaders)
-    target_include_directories(GW2VRMotionHost PRIVATE "${fixed_dir}")
+    add_dependencies(GW2VRMotionHost MotionCarryShaders)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_LIGHT_CARRY)
     # Keep producer clocks private to this host. Compile its Present and
     # extraction callbacks with the same clocks without touching player objects.
@@ -1156,13 +1153,12 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_MATERIAL_TIMING GW2VR_TEST_INPUT_BATCH GW2VR_TEST_WORLD_SPLIT)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_LAYOUT_SHARE GW2VR_TEST_PAIR_TIMELINE)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_SCENE_JOB)
-    target_include_directories(GW2VRMotionHost PRIVATE ${lab_INCLUDE_DIRECTORIES} ${openxr_SOURCE_DIR}/include)
-    target_compile_definitions(GW2VRMotionHost PRIVATE ${lab_COMPILE_DEFINITIONS} GW2VR_STANDALONE
+    target_include_directories(GW2VRMotionHost PRIVATE ${openxr_SOURCE_DIR}/include)
+    target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_STANDALONE
         GW2VR_PLAYER_RELEASE GW2VR_MOTION_AUDIT GW2VR_TEST_LOCAL_BASE GW2VR_TEST_BLOCK_DELTA GW2VR_TEST_INDEX_PAGES
         GW2VR_TEST_WRITES GW2VR_TEST_SOURCE_VERSIONS GW2VR_TEST_PIXEL_DELTA GW2VR_TEST_BOUND_RUNS
         GW2VR_TEST_DRAW_BINDINGS GW2VR_TEST_SIBLING_AUDIT GW2VR_TEST_SHADE_POOL)
     gw2vr_capture_storage(GW2VRMotionHost frame-audit)
-    target_compile_options(GW2VRMotionHost PRIVATE /W4)
     target_link_libraries(GW2VRMotionHost PRIVATE MotionTimingHost PlayerMenu imgui video)
     gw2vr_version(GW2VRMotionHost "Motion timing test" GW2VRMotionHost.dll)
     # Our own loader and host, outside the game and without a headset.
@@ -1200,7 +1196,7 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     set_tests_properties(HostUnit PROPERTIES LABELS "offline-vr" TIMEOUT 30)
 endif()
 
-# Keep this last. It packs GW2VRProxy and GW2VRCore when they exist above.
+# Keep this last. It packs GW2VRProxy and GW2VRCore.
 add_subdirectory(installer)
 if(TARGET DeliveryTests AND TARGET SetupTestB)
     add_dependencies(DeliveryTests SetupTestB)
