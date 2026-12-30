@@ -186,6 +186,41 @@ void segmentBounds() {
     t.position(125,first);t.record(120,b,b,true);t.position(125,repeat);
     check(first[0]==repeat[0] && first[0]>0 && first[0]<b[0],"duplicate timestamp restarted feet");
 }
+// Sweep into and out of the short-step braking region. The flight path
+// at a fixed time should vary continuously with nearby reported positions,
+// even when the next tick arrives just as the previous glide has ended.
+void turnContinuity() {
+    float worst=0;
+    for(float scale:{.15f,.35f,1.f,1.5f})for(int gap:{19,20,40,57,60,64,68})
+    for(int another:{0,3,16}) {
+        vr::FootTrack base;
+        for(int n=0;n<=4;++n) {
+            const float p[]{.28f*n,0,0};
+            base.record(1000+(n==4?120+gap:40*n),p,p,n>0);
+        }
+        float prev[7][3]{};
+        for(int n=0;n<=1800;++n) {
+            auto track=base;
+            const float angle=n*(3.14159265f/1800);
+            float p[]{1.12f+.28f*scale*std::cos(angle),0,.28f*scale*std::sin(angle)};
+            track.record(1200,p,p,true);
+            if(another) {
+                p[0]+=.28f*scale;
+                track.record(1200+another,p,p,true);
+            }
+            int i=0;
+            for(int offset:{4,8,14,20,28,40,100}) {
+                float a[3];
+                track.position(1200+another+offset,a);
+                if(n)worst=std::max(worst,std::hypot(a[0]-prev[i][0],a[2]-prev[i][2]));
+                if(offset==100)check(std::hypot(a[0]-p[0],a[2]-p[2])<.00001f,"turn never settled");
+                std::copy_n(a,3,prev[i++]);
+            }
+        }
+    }
+    std::printf("Neighbouring turn paths, 0.1 degree, maximum separation %.6f m.\n",worst);
+    check(worst<.002f,"tiny angle change moved the observer");
+}
 void heldSeat() {
     vr::SeatPose seat;
     vr::TrackedView v{};
@@ -206,7 +241,7 @@ void heldSeat() {
     check(seat.desk==1.2f,"regressing late sample changed heading");
 }
 void run() {
-    heldSeat();segmentBounds();cuts();reversals();
+    heldSeat();segmentBounds();cuts();reversals();turnContinuity();
     for(auto hz:{30u,48u,60u,80u,120u}) {
         Stats s;
         for(unsigned pattern:{0u,1u,2u})for(int phase=0;phase<40;phase+=3)

@@ -31,7 +31,15 @@ class FootTrack {
         float dot=0;
         for(int i=0;i<3;++i)dot+=(feet[i]-goal_[i])*(goal_[i]-from_[i]);
         const float prior=segment_.distance();
-        const bool continuing=prior>0 && dt<=110 && dot>.4f*prior*step;
+        // A strafe change turns the path, not the movement clock. A late
+        // report followed by an early one must not squeeze two steps into
+        // the last short interval just because the headings differ.
+        const bool continuing=period_>0 && dt<=110;
+        // Retain speed only in proportion to the forward component of the
+        // previous leg. Perpendicular and reverse inputs start at their
+        // own rate. The scalar pacing statistics contain no direction.
+        const auto norm=prior*step;
+        const float carry=norm>0 ? std::clamp(dot/norm,0.f,1.f) : 0.f;
         std::copy_n(shown,3,from_);
         const float length=gap(shown,feet);
         float rate;
@@ -59,7 +67,11 @@ class FootTrack {
             pace_+=(step-float(dt)*pace_)/(float(dt)+210);
             rate=std::max(length/maxCruiseMs,instant+blend*.80f*(pace_-instant));
         }
-        const float initial=speed>0 ? rate+blend*(speed-rate) : rate;
+        // A sample crossing the last fraction of the braking ramp should
+        // start like a sample just after it. Weight a fading velocity by
+        // the fraction of cruise speed still present. A stopped foot starts
+        // at the new rate without an extra dead interval.
+        const float initial=rate+carry*blend*std::min(1.f,speed/rate)*(speed-rate);
         const float rise=std::min(20.f,blend*.5f*budget);
         segment_=MotionSegment::paced(length,initial,rate,rise,blend*.30f*budget);
     }

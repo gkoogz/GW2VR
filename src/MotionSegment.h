@@ -42,9 +42,15 @@ public:
     // cruise duration. A small final step can be shorter than the ramps.
     static MotionSegment paced(float length,float initial,float speed,float rise,float brake) noexcept {
         if(!(length>0 && initial>=0 && speed>0 && rise>=0 && brake>=0))return {};
-        const auto tail=length-.5f*(initial+speed)*rise-.5f*speed*brake;
-        if(tail<0)return {length,speed,speed,0,0,2*length/speed};
-        return {length,initial,speed,rise,tail/speed,brake};
+        const auto ramps=.5f*(initial+speed)*rise+.5f*speed*brake;
+        if(length<ramps) {
+            // Keep the same end speeds and compress both ramps together.
+            // Replacing the curve with a long brake here used to turn a
+            // sub-millimetre change in the endpoint into a visible jump.
+            const float scale=length/ramps;
+            return {length,initial,speed,rise*scale,0,brake*scale};
+        }
+        return {length,initial,speed,rise,(length-ramps)/speed,brake};
     }
 };
 } // namespace vr

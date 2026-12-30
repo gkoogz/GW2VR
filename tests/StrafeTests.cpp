@@ -36,6 +36,9 @@ struct State {
     double sourceSeconds{1.};
     bool right{},left{},focus{true},hidden{},look{},reject{},escape{},a{},d{};
     bool physicalArrow{};
+    bool w{},s{},quantized{};
+    float walkX{},walkZ{};
+    unsigned physicalLeft{};
     int key{},downs{},ups{},moves{},tries{},aChanges{},dChanges{},received{},attempted{};
     int lastX{},lastY{},vert{};
     unsigned rightDown{},rightUp{};
@@ -51,6 +54,7 @@ static uint64_t millis() {return g.time;}
 static HWND focus() {return g.focus?window:nullptr;}
 static SHORT key(int k) {
     const bool down=(k==VK_RBUTTON && g.right) || (k==VK_LBUTTON && g.left) ||
+        (k=='W' && g.w) || (k=='S' && g.s) ||
         (k=='A' && g.a) || (k=='D' && g.d) || (k==VK_ESCAPE && g.escape) ||
         (k==VK_CONTROL && io.KeyCtrl) || (k==VK_SHIFT && io.KeyShift) || (k==VK_LEFT && g.physicalArrow);
     return down?SHORT(-32768):SHORT(0);
@@ -167,6 +171,7 @@ static MSG dispatch(MSG m) {
     if(m.message==WM_RBUTTONUP)++g.rightUp;
     if(m.message==WM_LBUTTONDOWN) {
         check(!g.look && (!g.left || !ax::orbitWindow),"duplicate camera capture");
+        if(g.left)++g.physicalLeft;
         ++g.tries;g.look=true;
     }
     if(m.message==WM_MOUSEMOVE && g.look && !g.reject) g.hidden=true;
@@ -331,9 +336,12 @@ struct Rig {
                 (ticks(nextTime)-ticks(previousTime))*c.bodyStepMs*.001f : dt;
             body+=intent*c.turnRate*seconds;
         }
-        g.nexus.IsMoving=g.d!=g.a;
-        const float side=(int(g.d)-int(g.a))*dt*5.f;
-        x+=std::cos(body*rad)*side;z+=std::sin(body*rad)*side;
+        g.nexus.IsMoving=g.d!=g.a || g.w!=g.s;
+        if(g.quantized) {x=g.walkX;z=g.walkZ;}
+        else {
+            const float side=(int(g.d)-int(g.a))*dt*5.f;
+            x+=std::cos(body*rad)*side;z+=std::sin(body*rad)*side;
+        }
         delayed.push_back({-g.lastX*c.gain,-g.lastY*c.gain});g.lastX=g.lastY=0;
         const auto counts=delayed.front();delayed.pop_front();
         waitX+=counts[0];waitY+=counts[1];
@@ -1216,7 +1224,12 @@ static void run() {
 #include "LeftDragTests.inl"
 #include "MouseResponse.inl"
 #include "MovingPanTests.inl"
+#include "CornerMotion.inl"
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="--corner") {
+        replay::corner::run();
+        return replay::failures?1:0;
+    }
     if(argc==2 && std::string(argv[1])=="--input-grip") {
         replay::shortGripAudit();
         return replay::failures?1:0;
