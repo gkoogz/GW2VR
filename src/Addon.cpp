@@ -637,6 +637,8 @@ struct Addon {
 #ifdef GW2VR_MOTION_AUDIT
     unsigned samples{};
     audit::TimingMap destination;
+    WalkAvatar stagingOrigin{};
+    float stagedMeters{-1};
     ULONGLONG nextCheck{},inGame{};
     // Count actual posts at the same place with and without stereo work.
     // No headset activity, draws, or simulated input in the idle arm.
@@ -668,7 +670,30 @@ struct Addon {
         destination.read(GW2VR_AUDIT_DIR);
         const auto game=GameLink::read(api->DataLink_Get ? api->DataLink_Get(DL_MUMBLE_LINK) : nullptr);
         const bool current=game.pid==GetCurrentProcessId() && phase.playing() && phase.tickAge()<=300;
-        if(!destination.allows(game.map,current)) {inGame=0;return;}
+        if(!destination.allows(game.map,current)) {
+            inGame=0;stagingOrigin={};stagedMeters=-1;return;
+        }
+        // Permit manual positioning in a private instance before warming
+        // up the timing host. Never record coordinates or issue input.
+        if(!samples && destination.target &&
+           (GetFileAttributesA(GW2VR_AUDIT_DIR "wait-position")!=INVALID_FILE_ATTRIBUTES)) {
+            inGame=0;
+            if(aimAvatar.valid) {
+                if(!stagingOrigin.valid) stagingOrigin=aimAvatar;
+                const auto& p=aimAvatar.position;
+                const auto& q=stagingOrigin.position;
+                const float distance=std::hypot(p[0]-q[0],p[2]-q[2]);
+                if(std::abs(distance-stagedMeters)>=.05f) {
+                    stagedMeters=distance;
+                    if(api->Log) {
+                        char line[100];
+                        snprintf(line,sizeof line,"Timing position. Map %u, moved %.2f m.",game.map,distance);
+                        api->Log(LOGL_INFO,title,line);
+                    }
+                }
+            }
+            return;
+        }
         if(!inGame) inGame=now;
         if(now-inGame<4500 || audit::storage::stopped() ||
            GetFileAttributesA(GW2VR_AUDIT_DIR "stop")!=INVALID_FILE_ATTRIBUTES) return;

@@ -272,3 +272,40 @@ from CPU issue of the first timestamp to the last GPU stamp, a repeat
 averaged 17.37 / 16.22 ms. A new scene averaged 25.99 / 25.82 ms. The
 display pass averaged 3.86 / 4.30 ms with p99 of 16.88 / 17.88 ms.
 Most of the lost time was before the first display GPU stamp.
+
+### Testing the same path in a quiet instance
+
+In the busier open map, six Orbit trials at 80 Hz gave 34.33 → 34.66
+fresh pairs/s and 27.82 → 28.47 distinct scenes/s. The p95 age of the
+displayed scene changed from 143.48 to 138.43 ms. Each opposite-order
+comparison was positive (+0.60, +0.03 and +0.36 pairs/s). Only eight
+of the twelve blocks passed the additional workload match. Two intervals
+exceeded 1.5 display periods in the six full 4–30 s windows, including
+intervals omitted by crossover scoring. The central windows alone cannot
+certify comfortable display timing.
+
+A separate series used Fixed Mode at the entrance of a private instance.
+The arm was shortened by geometry there. All twelve blocks passed the
+workload match. In the scored slots the reference and guarded groups
+gave 42.88 and 43.17 fresh pairs/s, 38.66 and 39.13 scenes/s, p95 scene
+age 96.29 and 88.61 ms, and 34.50 and 8.32 submissions per pair.
+No long display intervals were observed in the six settled windows.
+This does not isolate a difference between maps or between camera modes.
+
+More importantly, in all 7,200 presentation samples at 10–25 s the
+obstruction rule stopped the turn adjustment between completed pairs.
+Do not use this position to claim smooth steering on an unobstructed
+path. Report it separately as the contact case.
+
+### Keeping private-instance measurements separate
+
+The optional motion-host file `target-map.txt` accepts one positive
+decimal map ID. Prepare it before launch. A stale link, an unknown map
+or a different map resets warmup. Use `wait-position` to hold the first
+trial at the destination while an operator positions the character.
+The simulator logs horizontal displacement only. Rename the marker to
+`at-position` to begin the normal warmup. The operator controls the
+character throughout. Each subsequent trial still requires its own
+fresh request. Verify each timing start in the log against the intended
+map. Retain the binary hash, revision, configuration and exact marker
+list for each series. GW2VR.log can contain older sessions.
