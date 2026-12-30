@@ -42,6 +42,26 @@ bool order() {
     return true;
 }
 
+bool lateProof() {
+    Exchange e;
+    int old;
+    const auto first=e.begin(),second=e.begin();
+    NEED(e.sent(first) && e.sent(second) && e.ready(second));
+    NEED(e.take(old)==second && old<0);
+    NEED(e.ready(first) && e.take(old)==second && old<0 && e.state(first)==State::Free);
+    const auto late=e.begin(),drawing=e.begin();
+    NEED(e.sent(late) && e.retire()==second && e.rested(second));
+    NEED(e.sent(drawing) && e.ready(drawing) && e.ready(late) && e.take(old)<0);
+    const auto dropped=e.begin();
+    NEED(e.sent(dropped));
+    e.drop(dropped);
+    NEED(e.state(dropped)==State::Sent && e.ready(dropped) && e.state(dropped)==State::Free);
+    NEED(e.counts().skipped==4 && e.counts().shown==1);
+    const auto fresh=e.begin();
+    NEED(e.sent(fresh) && e.ready(fresh) && e.take(old)==fresh);
+    return true;
+}
+
 // Every order in which the steps of both threads and both GPUs can follow
 // each other, to a fixed depth. The model GPU finishes work in order at any
 // later moment, so a slot reused too early is always seen.
@@ -164,7 +184,7 @@ static bool threads() {
     return !bad && seen>100;
 }
 int main() {
-    if(!order())return 1;
+    if(!order() || !lateProof())return 1;
     if(!interleavings())return 2;
     if(!threads())return 3;
     std::printf("PASS: pair exchange.\n");

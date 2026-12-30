@@ -25,11 +25,11 @@ private:
     mutable std::mutex lock_;
     struct Slot {
         State state=State::Free;
+        bool cancelled{};
         uint64_t order{};
         Payload data{};
 #ifdef GW2VR_TEST_PAIR_TIMELINE
         uint64_t ticket{}; // fence values can include non-presentation milestones
-        bool cancelled{};
 #endif
     };
     std::array<Slot,Count> slots_;
@@ -37,7 +37,9 @@ private:
     Counts counts_{};
     bool open_=true;
 #ifdef GW2VR_TEST_PAIR_TIMELINE
-    uint64_t lastTicket_{},shownThrough_{};
+    uint64_t lastTicket_{};
+#endif
+    uint64_t shownThrough_{};
     // The GPU is done writing. A late proof cannot bring a superseded
     // picture back, even after the headset retired the shown slot.
     void complete(Slot& s) noexcept {
@@ -47,7 +49,6 @@ private:
             ++counts_.skipped;
         }
     }
-#endif
     bool move(unsigned i,State from,State to) noexcept {
         if(i>=Count || slots_[i].state!=from)return false;
         slots_[i].state=to;
@@ -59,9 +60,9 @@ public:
         std::lock_guard guard(lock_);
         if(!open_)return -1;
         for(unsigned i=0;i<Count;++i)if(move(i,State::Free,State::Drawing)) {
+            slots_[i].cancelled=false;
 #ifdef GW2VR_TEST_PAIR_TIMELINE
             slots_[i].ticket=0;
-            slots_[i].cancelled=false;
 #endif
             return int(i);
         }
@@ -77,14 +78,13 @@ public:
     }
     bool ready(unsigned i) noexcept {
         std::lock_guard guard(lock_);
+        if(i>=Count || slots_[i].state!=State::Sent)return false;
 #ifdef GW2VR_TEST_PAIR_TIMELINE
         // A query identified by slot alone is for the ordinary path.
-        if(i>=Count || slots_[i].state!=State::Sent || slots_[i].ticket)return false;
+        if(slots_[i].ticket)return false;
+#endif
         complete(slots_[i]);
         return true;
-#else
-        return move(i,State::Sent,open_?State::Ready:State::Free);
-#endif
     }
 #ifdef GW2VR_TEST_PAIR_TIMELINE
     bool sent(unsigned i,uint64_t ticket) noexcept {
@@ -119,13 +119,11 @@ public:
     // Drawing failed, or the pair must not be shown.
     void drop(unsigned i) noexcept {
         std::lock_guard guard(lock_);
-#ifdef GW2VR_TEST_PAIR_TIMELINE
-        if(i<Count && slots_[i].state==State::Sent && slots_[i].ticket) {
+        if(i<Count && slots_[i].state==State::Sent) {
             slots_[i].cancelled=true; // never overwrite work still on the GPU
             return;
         }
-#endif
-        if(i<Count && (slots_[i].state==State::Drawing || slots_[i].state==State::Sent))slots_[i].state=State::Free;
+        move(i,State::Drawing,State::Free);
     }
     // Headset thread. Moves to the newest finished pair, if there is a newer
     // one than what is shown. Pairs overtaken unseen are free at once.
@@ -146,16 +144,13 @@ public:
         }
         if(shown>=0) {slots_[shown].state=State::Resting;old=shown;}
         slots_[best].state=State::Shown;
-#ifdef GW2VR_TEST_PAIR_TIMELINE
         shownThrough_=slots_[best].order;
-#endif
         ++counts_.shown;
         return best;
     }
     // Nothing of the shown pair may appear again.
     int retire() noexcept {
         std::lock_guard guard(lock_);
-#ifdef GW2VR_TEST_PAIR_TIMELINE
         // A retirement cuts off all earlier work. Sent slots still need
         // GPU proof, including a draw interrupted before sent().
         shownThrough_=next_;
@@ -163,7 +158,6 @@ public:
             if(s.state==State::Drawing)s.cancelled=true;
             if(s.state==State::Ready) {s.state=State::Free;++counts_.skipped;}
         }
-#endif
         for(unsigned i=0;i<Count;++i)if(move(i,State::Shown,State::Resting))return int(i);
         return -1;
     }
