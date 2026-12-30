@@ -1225,7 +1225,12 @@ static void run() {
 #include "MouseResponse.inl"
 #include "MovingPanTests.inl"
 #include "CornerMotion.inl"
+#include "PanBoundary.inl"
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="--pan-boundary") {
+        replay::pan_boundary::run();
+        return replay::failures?1:0;
+    }
     if(argc==2 && std::string(argv[1])=="--corner") {
         replay::corner::run();
         return replay::failures?1:0;

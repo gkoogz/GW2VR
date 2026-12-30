@@ -131,6 +131,11 @@ class CameraTrack {
     struct Pan {
         MotionSegment segment{};
         float start{},velocity{},silence{};
+        // Ease from rest over the final sixteenth of requested motion.
+        // Both arguments have the same units and demand is positive.
+        static float movingFraction(float remaining,float demand) noexcept {
+            return std::min(1.f,16.f*remaining/demand);
+        }
         float angle(float t) const noexcept {return start+segment.at(t).offset;}
         void begin(float from,float to,double dt,double period,bool warm,float delta,bool steering) noexcept {
             float speed=warm?segment.at(float(dt)).speed:0;
@@ -158,15 +163,25 @@ class CameraTrack {
                 // A single mouse count should move the next eye image
                 // even at low frame rates. Limit the faster start to
                 // short strokes from rest. Longer turns keep their ramp.
-                if(!speed && delta!=0) {
-                    const float initialTime=std::abs(delta)*16.f/degree;
-                    rise=std::min(rise,std::max(4.f,initialTime));
+                if(delta!=0) {
+                    // A tiny count can arrive while several degrees of an
+                    // earlier forecast are outstanding. Size the correction
+                    // for the larger of the stroke and the distance due.
+                    // Ease into the fast start as the prior curve stops.
+                    const float arc=std::max(std::abs(delta),std::abs(distance));
+                    const float quick=std::clamp(arc*16.f/degree,4.f,rise);
+                    const float moving=movingFraction(std::abs(speed)*rise,arc);
+                    rise=quick+(rise-quick)*moving;
                 }
                 // At uniform speed the segment covers rise + cruise + brake/2.
                 // Keep 7 ms of that interval in reserve for a correction
                 // and never forecast further than a game movement tick.
                 const float horizon=std::min(40.f,rise*(1.f+cruiseRatio+.5f*brakeRatio)-7.f);
-                if(silence<30.f)distance+=std::clamp(velocity*horizon,-5.3f*degree,5.3f*degree);
+                // Fade the final 8 ms of the 30 ms coast. A delayed zero
+                // count on either side of the old deadline used to remove
+                // the entire forecast in one step.
+                const float trust=std::clamp((30.f-silence)/8.f,0.f,1.f);
+                distance+=trust*std::clamp(velocity*horizon,-5.3f*degree,5.3f*degree);
                 cruise=rise*cruiseRatio;
             }
             if(speed*distance<=0) speed=0;
@@ -177,9 +192,9 @@ class CameraTrack {
             // area under the velocity curve must match the whole segment.
             const float rate=distance/(rise+cruise+.5f*brake);
             float blend=.4f*speed+.6f*rate;
-            if(steering) {
-                const float first=rise<12.f ? distance/rise:rate;
-                blend=speed ? .92f*speed+.08f*rate : first;
+            if(steering && rate!=0) {
+                const float moving=movingFraction(std::abs(speed),std::abs(rate));
+                blend=rate+.92f*moving*(speed-rate);
             }
             segment=MotionSegment::timed(distance,blend,rise,cruise,brake);
         }
@@ -220,17 +235,20 @@ public:
             std::hypot(arm.reach-old.arm.reach,arm.rise-old.arm.rise,arm.side-old.arm.side)<.5f) : nearby;
         // A held drag can bridge a slow frame while the previous heading
         // is still eligible for display. Never join unrelated camera cuts.
-        const bool adjacent=generation_==generation && dt>0 && dt<=(mousePan ? 100:65) &&
-            std::isfinite(old.desk) && std::isfinite(desk) &&
-            std::abs(std::remainder(desk-old.desk,6.28318530718f))<.55f && joined;
+        const float turn=std::remainder(desk-old.desk,6.28318530718f);
+        const bool sameView=generation_==generation && dt>0 && dt<=100 && joined && std::abs(turn)<.55f;
+        const bool adjacent=sameView && (mousePan || dt<=65);
         // A packet can arrive early, while the displayed view is still
         // travelling. Begin at the point already reached, without a jump
         // to the previous packet or a visible correction on arrival.
         const bool warm=previous_.view.valid;
-        previous_=adjacent ? Key{current_.time,at(generation,ms)} : Key{};
-        interval_=adjacent ? (interval_?interval_+.12*(dt-interval_):dt) : 0;
-        if(adjacent) pan_.begin(previous_.view.desk,desk,dt,std::min(interval_,34.),warm,
-                                std::remainder(desk-old.desk,6.28318530718f),mousePan);
+        // A late release revokes input authority immediately. Let only the
+        // already displayed yaw settle onto an unchanged, verified heading.
+        // Neither pose interpolation nor a turn lease crosses the gap.
+        const bool settle=sameView && !adjacent && warm && old.turn.dragging && turn==0;
+        previous_=(adjacent || settle) ? Key{current_.time,at(generation,ms)} : Key{};
+        interval_=(adjacent || settle) ? (interval_?interval_+.12*(dt-interval_):dt) : 0;
+        if(adjacent || settle)pan_.begin(previous_.view.desk,desk,dt,std::min(interval_,34.),warm,turn,mousePan);
         else pan_={};
         feet_.record(ms,p,feet,generation_==generation && dt>0 && dt<=100);
         const double clock=adjacent?old.turn.clock:ms;
