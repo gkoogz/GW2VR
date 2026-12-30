@@ -406,6 +406,39 @@ and 29.93 vs 29.43 scenes/s. Neither a frame-rate win nor a general
 latency win is established. Test the exact joint inputs, the player in
 motion, and actual stereo alignment before enabling either path for play.
 
+## Cost of updating a confirmed pose
+
+The same interpolation is used when applying a new pose to the previous
+one, writing constants for a draw and rejoining an attachment. The x64
+path processes four words at a time using SSE2. It keeps the original
+64-byte equality boundary and the exact range test for each word. Packed
+colours, flags, infinities and NaN payloads keep the newer bits. No change
+to the animation clock, which parts qualify, or how eyes share the pose.
+
+`PoseConstantsTests` compares against the scalar implementation across
+unaligned starts, in-place updates, signed zeros, packed words, random
+bytes and the numeric cutoffs, with denormal flushing both on and off.
+The regular pose suite also checks actual constant buffers on a software
+device. The motion host alone accepts `oldmix` to repeat the scalar path.
+
+Run `PoseConstantsTests --cost` in Release. The following values are the
+median of five run medians in microseconds per 24 synthetic rows. The
+changed fraction applies to 64-byte chunks. Each measurement alternates
+the two versions on the same data and includes 16 iterations per sample.
+This measures a single operation. The samples do not establish the actual
+mix of characters, the rate of new pictures or the size of a frame saving.
+
+| Bytes per row | Changed | Scalar | SSE2 |
+|---|---:|---:|---:|
+| 400 | 0% | 1.18 | 0.69 |
+| 400 | 10% | 2.01 | 0.81 |
+| 400 | 50% | 3.38 | 0.92 |
+| 400 | 100% | 4.88 | 1.11 |
+| 16,656 | 0% | 37.67 | 24.11 |
+| 16,656 | 10% | 73.73 | 30.00 |
+| 16,656 | 50% | 209.23 | 44.82 |
+| 16,656 | 100% | 239.91 | 47.81 |
+
 ## Checking the bones that actually drive the mesh
 
 The optional `skinaudit` pass in the motion host follows one blocking

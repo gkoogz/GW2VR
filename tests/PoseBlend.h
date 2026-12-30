@@ -2,10 +2,12 @@
 #include "PartAnchor.h"
 #include "Stride.h"
 #include "PoseContinuity.h"
+#include "PoseConstants.h"
 #include "LiveSwitch.h"
 #ifdef GW2VR_MOTION_AUDIT
 #include "ActorDelta.h"
 #include "PoseArrival.h"
+#include "ScalarPose.h"
 #endif
 #include <bitset>
 #include <cmath>
@@ -201,21 +203,11 @@ private:
         return true;
     }
     static void mix(uint8_t* out,const uint8_t* a,const uint8_t* b,size_t bytes,float t) noexcept {
-        constexpr size_t block=64;
-        for(size_t i=0;i<bytes;i+=block) {
-            const size_t n=std::min(block,bytes-i);
-            if(!std::memcmp(a+i,b+i,n)) {std::memcpy(out+i,b+i,n);continue;}
-            float x[16],y[16],z[16];
-            std::memcpy(x,a+i,n);std::memcpy(y,b+i,n);
-            for(size_t j=0;j<n/4;++j) {
-                // Packed colours, indices and flags look like tiny, huge or
-                // invalid numbers. Those always come from the newest pose.
-                const float p=std::abs(x[j]),q=std::abs(y[j]);
-                const bool number=(p==0 || p>1.e-20f) && (q==0 || q>1.e-20f) && p<1.e9f && q<1.e9f;
-                z[j]=number ? x[j]+(y[j]-x[j])*t : y[j];
-            }
-            std::memcpy(out+i,z,n);
-        }
+#ifdef GW2VR_MOTION_AUDIT
+        if(audit::legacyMix.load(std::memory_order_relaxed))
+            return pose_constants::original(out,a,b,bytes,t);
+#endif
+        pose_constants::interpolate(out,a,b,bytes,t);
     }
     float progress(double clock) const noexcept {
         return span_>0 && clock<begun_+span_ ? std::clamp(float((clock-begun_)/span_),0.f,1.f) : 1.f;

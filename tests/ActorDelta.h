@@ -12,6 +12,7 @@ namespace vr::audit {
 inline std::atomic<bool> actorProbe{};
 inline std::atomic<bool> legacyGroups{};
 inline std::atomic<bool> legacyView{};
+inline std::atomic<bool> legacyMix{};
 struct ActorSource {
     JointSurvey joint{};
     unsigned streamsChecked{},streamsMoved{},streamsRescued{},streamsLost{},streamsUsed{},legacyViewRows{};

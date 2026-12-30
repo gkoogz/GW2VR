@@ -217,6 +217,7 @@ inline bool begin() noexcept {
 #endif
     legacyGroups=marker("oldgroups");
     legacyView=marker("oldview");
+    legacyMix=marker("oldmix");
 #ifdef GW2VR_TEST_LOCAL_BASE
     const bool local=marker("localbase"),source=marker("sourcebase");
     if(local && source) {close();return false;}
