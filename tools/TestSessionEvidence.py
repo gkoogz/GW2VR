@@ -1,7 +1,7 @@
 import hashlib
 import unittest
 
-from SessionEvidence import actor_check, column_check, coverage, intake_check, isolate, schedule, source_sizes, starts
+from SessionEvidence import actor_check, column_check, coverage, display_plan, intake_check, isolate, schedule, source_sizes, starts
 from IntakeTiming import keys
 
 WORLD = b"Game phase world, was loading. Tick age 0 ms, own link 1, world drawn 1, interface drawn 1, map 375, cursor 1.\n"
@@ -9,6 +9,15 @@ TAKE = b"2026-12-30 00:43:00.100 [INFO] Timing worker. Take 1, map 375, target 3
 
 
 class SessionEvidenceTest(unittest.TestCase):
+    def test_each_take_requires_an_unambiguous_clock(self):
+        self.assertEqual(display_plan(["worker", "eighty-02", "eighty-01"]), {1:80, 2:80})
+        self.assertEqual(display_plan(["sixty-01", "seventytwo-02", "ninety-03", "hundred-04"]),
+                         {1:60, 2:72, 3:90, 4:100})
+        for marks in ([], ["worker"], ["sixty-01", "eighty-01"], ["ninety-01"]*2,
+                      ["ninety-02"], ["sixty-1"], ["eighty-01", "eighty-07"]):
+            with self.assertRaises(ValueError):
+                display_plan(marks)
+
     def test_column_dispatches_are_observed(self):
         base = dict(s=10, colEnabled=1, colRequested=4, colIssued=3)
         end = dict(base, s=25.9, colRequested=10, colIssued=10)

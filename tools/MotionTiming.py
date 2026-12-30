@@ -4,6 +4,8 @@ import math
 from pathlib import Path
 from statistics import fmean, median
 
+DISPLAY_RATES = {"sixty": 60, "seventytwo": 72, "eighty": 80, "ninety": 90, "hundred": 100}
+
 
 def percentile(values, q):
     ordered = sorted(values)
@@ -64,7 +66,7 @@ def report(data, start, end, *, pan=False, coverage=False):
     geometry, worker, w, h = next(iter(modes))
     mode = "depth" if not geometry else "worker" if worker else "direct"
     rates = {r.get("requestedHz", 90) for r in shown}
-    if len(rates) != 1 or not rates.issubset({80, 90}):
+    if len(rates) != 1 or not rates.issubset(DISPLAY_RATES.values()):
         raise ValueError("Mixed or unknown headset periods")
     target = int(rates.pop())
     frames = list(zip(shown, shown[1:]))

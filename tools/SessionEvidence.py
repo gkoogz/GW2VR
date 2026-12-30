@@ -5,7 +5,21 @@ import json
 from pathlib import Path
 import re
 from IntakeTiming import admissions
-from MotionTiming import read, report
+from MotionTiming import DISPLAY_RATES, read, report
+
+
+def display_plan(marks):
+    plan = {}
+    for mark in marks:
+        key, _, number = mark.partition("-")
+        if key not in DISPLAY_RATES:
+            continue
+        if not re.fullmatch(r"0[1-6]", number) or int(number) in plan:
+            raise ValueError("Invalid or conflicting headset clock marker")
+        plan[int(number)] = DISPLAY_RATES[key]
+    if not plan or sorted(plan) != list(range(1, len(plan)+1)):
+        raise ValueError("Missing or out-of-sequence headset clock")
+    return plan
 
 
 def isolate(data, meta):
@@ -176,10 +190,11 @@ def verify(directory, requested_sizes=None):
         item = "at-position" if name == "wait-position" else name
         if not re.fullmatch(r"[a-z][a-z0-9-]*", item) or not (directory / item).is_file():
             raise ValueError("Missing marker")
-    expected = sum(m.startswith("eighty-") for m in marks)
+    plan = display_plan(marks)
+    expected = len(plan)
     paths = sorted(directory.glob("pace-*.tsv"))
     if not 1 <= expected <= 6 or expected != len(paths) or expected != len(times):
-        raise ValueError("Timing file and start counts do not match the 80 Hz plan")
+        raise ValueError("Timing file and start counts do not match the headset clock plan")
     results = []
     seen = set()
     for i, (path, at) in enumerate(zip(paths, times), 1):
@@ -192,7 +207,7 @@ def verify(directory, requested_sizes=None):
         summary = report(data, 4, 30, pan=True)
         if rows[0]["s"] > 4.1 or rows[-1]["s"] < 29.9:
             raise ValueError("The settled window is incomplete")
-        if summary[:3] != ("worker", "1821x1821", 80) or meta["scalePercent"] != 60:
+        if summary[:3] != ("worker", "1821x1821", plan[i]) or meta["scalePercent"] != 60:
             raise ValueError("Wrong mode, resolution or display rate")
         for order, code in (("crossa", 1), ("crossb", 2)):
             if f"{order}-{i:02}" in marks and any(r["sfCross"] != code for r in rows):
@@ -208,7 +223,7 @@ def verify(directory, requested_sizes=None):
         if any(step < 0 for step in steps):
             raise ValueError("Source sequence moved backward")
         results.append(dict(file=path.name, started=at, sha256=digest, sourceAtStart=sources[i-1],
-                            displayHz=float(summary[5]), long=summary[7],
+                            requestedHz=plan[i], displayHz=float(summary[5]), long=summary[7],
                             missed=summary[4], observedSourceHz=float(summary[8]),
                             advancedSourceHz=round(sum(steps)/seconds, 2),
                             pairsHz=float(summary[9]), scenesHz=float(summary[10]),

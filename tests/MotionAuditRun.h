@@ -350,7 +350,17 @@ inline bool begin() noexcept {
 #endif
     eventPairs=0;eventWakes=0;freshStarts=0;
     fast=marker("fast");
-    hertz=marker("eighty")?80:90;
+    // Keep the default 90 Hz for old sessions. Mixed-rate experiments
+    // must carry exactly one explicit clock per take.
+    constexpr struct {const char* tag; unsigned rate;} clocks[]{
+        {"sixty",60},{"seventytwo",72},{"eighty",80},{"ninety",90},{"hundred",100}};
+    unsigned requested{};
+    for(const auto& clock:clocks) {
+        if(!marker(clock.tag))continue;
+        if(requested){close();return false;}
+        requested=clock.rate;
+    }
+    hertz=requested?requested:90;
     depthTest=marker("depth") && storage::reserve(Layers::budget);
     std::fprintf(stream,"s submit predict projected stage geometry thread scene source pair pairAge "
                         "sceneAge fresh gpu warp wait begin prepare eyes flush acquire end ease failed w h turnDeg moveMM outside interior lead dwell pose joints reversals mixed "
