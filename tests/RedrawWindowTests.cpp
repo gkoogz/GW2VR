@@ -13,6 +13,14 @@ int main() {
        grant(123.5,116,12.5f,18,6) || grant(123.5,116,12.5f,18,3)!=126.5 ||
        grant(125.1,116,12.5f,18,5,125.1) || grant(118.5,116,10,18,5,118.5)!=122.5 ||
        grant(std::numeric_limits<double>::quiet_NaN()))return 20;
+    using M=vr::audit::BuildMargin;
+    if(grant(123.5,116,12.5f,18,7)!=130.5 || grant(130.5,116,12.5f,18,7) ||
+       grant(118.5,116,10,18,7,118.5)!=124.1 || grant(123.5,116,12.5f,18,8) ||
+       !M::fits(123,128,122,100,106) || M::fits(123,128,122,100,106.01) ||
+       M::fits(123,130,123.1,100,105) || M::fits(123,130,121,119,122) ||
+       M::fits(123,130,121,120,120) || M::fits(123,130,121,120,119) ||
+       M::fits(123,130,121,0,0) || M::fits(601,608,600,100,105) ||
+       M::fits(123,130,std::numeric_limits<double>::quiet_NaN(),100,105))return 21;
     vr::audit::RedrawWindow a;
     a.generation=1;a.tracked=true;
     const auto wait=[&](const auto& b,double age=24.,double late=.5f,float period=12.5f,bool building=true) {

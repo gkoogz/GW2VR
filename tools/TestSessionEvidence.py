@@ -100,6 +100,17 @@ class SessionEvidenceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 schedule(data, markers, 2)
 
+    def test_display_supply_needs_explicit_policy(self):
+        arm = ["surplus-02", "sustained-02", "displayrate-02"]
+        row = dict(srSurplus=1, srPhase=0, srSustained=1, srDisplay=1,
+                   srOpen=3, srOffered=1, srStarts=0)
+        self.assertTrue(schedule([row], arm, 2)["displayPolicy"])
+        for marks in (arm[:2], arm[1:], arm[::2], arm+["highsupply-02"]):
+            with self.assertRaises(ValueError):
+                schedule([row], marks, 2)
+        with self.assertRaises(ValueError):
+            schedule([row, dict(row, srDisplay=0)], arm, 2)
+
     def test_sustained_supply_is_distinct_from_low_ratio(self):
         arm = ["surplus-02", "sustained-02"]
         row = dict(srSurplus=1, srPhase=0, srHigh=0, srSustained=1, srOpen=3, srOffered=1, srStarts=0)

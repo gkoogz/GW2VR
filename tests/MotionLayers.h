@@ -17,7 +17,7 @@ namespace vr::audit::motion {
 inline std::atomic<int> reference{-1};
 inline std::atomic<bool> wide{},swivel{},spaced{},overlap{};
 inline std::atomic<bool> pollPairs{},freshPace{};
-inline std::atomic<bool> surplus{},phaseCapture{},highSupply{},sustainedSupply{};
+inline std::atomic<bool> surplus{},phaseCapture{},highSupply{},sustainedSupply{},displaySupply{};
 inline std::atomic<unsigned> supplyOpen{},supplyEarly{},phaseStarts{};
 inline std::atomic<unsigned> eventPairs{},eventWakes{},freshStarts{};
 inline std::atomic<bool> prebuildStreams{};
@@ -31,6 +31,8 @@ inline std::atomic<bool> fixedPixels{},halfPixels{},onArrival{},captureAlone{},m
 inline std::atomic<bool> independentPace{};
 inline std::atomic<bool> quietWait{};
 inline std::atomic<unsigned> marginMs{},marginTried{},marginNew{},marginOld{};
+inline std::atomic<bool> fitBuild{};
+inline std::atomic<unsigned> fitRefused{};
 inline std::atomic<unsigned> sampledSize{},suppressed{},fallbackRedraws{},emptyEyes{};
 #ifdef GW2VR_TEST_LIGHT_CARRY
 inline std::atomic<bool> carryLightPilot{};

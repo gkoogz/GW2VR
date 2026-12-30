@@ -12,11 +12,19 @@ namespace vr::audit {
 struct BuildMargin {
     static double until(double now,double start,double due,double requested,float period,
                         float spacing,unsigned ms) noexcept {
-        if(!(ms>0 && ms<=5 && period>=10 && period<=17 && spacing>0 && spacing<=22 &&
+        if(!(ms>0 && (ms<=5 || ms==7) && period>=10 && period<=17 && spacing>0 && spacing<=22 &&
              start>0 && due>start && due-start<=2*period && now>=due &&
              requested>0 && now>=requested && now-requested<=period*1.5))return 0;
-        const double end=due+std::min(double(ms),period*.4);
+        const double end=due+std::min(double(ms),period*(ms==7?.56:.4));
         return now<end ? end : 0;
+    }
+    // Test only a candidate already past upload at the normal deadline.
+    // Use the last completed upload-to-ready duration, including launch
+    // and scheduling costs. Never read the running job's partial result.
+    static bool fits(double due,double end,double uploaded,double priorUpload,double priorBuilt) noexcept {
+        return priorUpload>0 && priorBuilt>priorUpload && priorBuilt<=uploaded &&
+            uploaded<=due && due<end && due-priorBuilt<=180. &&
+            uploaded+(priorBuilt-priorUpload)<=end;
     }
 };
 struct RedrawWindow {

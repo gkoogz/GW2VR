@@ -201,6 +201,8 @@ inline bool begin() noexcept {
     surplus=marker("surplus");
     highSupply=surplus && marker("highsupply");
     sustainedSupply=surplus && !highSupply && marker("sustained");
+    displaySupply=sustainedSupply && marker("displayrate");
+    if(marker("displayrate") && !displaySupply){close();return false;}
     shorterFloor=surplus && marker("shortfloor");
     phaseCapture=marker("phasecapture");
     supplyOpen=0;supplyEarly=0;phaseStarts=0;
@@ -329,7 +331,11 @@ inline bool begin() noexcept {
     independentPace=marker("freepair");
     quietWait=marker("quietwait");
     intake.settleMs=marker("turnrest")?500u:250u;
-    marginMs=marker("nearbuild")?5u:marker("closebuild")?3u:0u;
+    const bool wide=marker("widebuild"),nearby=marker("nearbuild"),brief=marker("closebuild");
+    fitBuild=marker("fitbuild");
+    if(wide+nearby+brief>1 || (wide && !fitBuild) || (fitBuild && !(wide || nearby))) {close();return false;}
+    marginMs=wide?7u:nearby?5u:brief?3u:0u;
+    fitRefused=0;
     marginTried=0;marginNew=0;marginOld=0;
     captureAlone=marker("captureonly");
     fixedPixels=marker("fixedpx") || halfPixels || onArrival || captureAlone;
@@ -430,7 +436,7 @@ inline bool begin() noexcept {
 #endif
     std::fputs(" prepStarted prepCompleted prepAborted prepUs prepHiddenUs",stream);
     std::fputs(" workerWidth heldStarts redraws emptyEyes sameView fixedPixels halfPixels newOnly captureOnly freePair quietWait",stream);
-    std::fputs(" marginMs marginTried marginNew marginOld",stream);
+    std::fputs(" marginMs marginTried marginNew marginOld fitBuild fitRefused",stream);
 #ifdef GW2VR_TEST_LIGHT_CARRY
     std::fputs(" clEligible clGeneral clOpaque clFallback clFailed clBytes",stream);
 #endif
@@ -447,7 +453,7 @@ inline bool begin() noexcept {
 #endif
     std::fputs(" dlGeneral dlOpaque dlStockGeneral dlStockOpaque",stream);
     std::fputs(" colEnabled colRequested colIssued",stream);
-    std::fputs(" srSurplus srPhase srOpen srOffered srStarts srHigh srSustained\n",stream);
+    std::fputs(" srSurplus srPhase srOpen srOffered srStarts srHigh srSustained srDisplay\n",stream);
     return true;
 }
 template<class W>
@@ -571,6 +577,7 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
                  unsigned(halfPixels.load()),unsigned(onArrival.load()),unsigned(captureAlone.load()));
     std::fprintf(stream," %u %u",unsigned(independentPace.load()),unsigned(quietWait.load()));
     std::fprintf(stream," %u %u %u %u",marginMs.load(),marginTried.load(),marginNew.load(),marginOld.load());
+    std::fprintf(stream," %u %u",unsigned(fitBuild.load()),fitRefused.load());
 #ifdef GW2VR_TEST_LIGHT_CARRY
     std::fprintf(stream," %u %u %u %u %u %u",carryEligible.load(),carryGeneral.load(),carryOpaque.load(),
                  carryFallback.load(),carryFailed.load(),carryBytes.load());
@@ -595,8 +602,8 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
     // a display sample, but a completed job always had an offer.
     const auto sentColumns=columns::issued.load();
     std::fprintf(stream," %u %u %u",unsigned(columns::selected()),columns::requested.load(),sentColumns);
-    std::fprintf(stream," %u %u %u %u %u %u %u\n",unsigned(surplus.load()),unsigned(phaseCapture.load()),
+    std::fprintf(stream," %u %u %u %u %u %u %u %u\n",unsigned(surplus.load()),unsigned(phaseCapture.load()),
                  supplyOpen.load(),supplyEarly.load(),phaseStarts.load(),unsigned(highSupply.load()),
-                 unsigned(sustainedSupply.load()));
+                 unsigned(sustainedSupply.load()),unsigned(displaySupply.load()));
 }
 } // namespace vr::audit::motion

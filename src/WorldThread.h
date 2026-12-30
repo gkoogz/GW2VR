@@ -479,7 +479,8 @@ private:
             const bool early=q.prepare && q.geometry && !ease_.load() && lab::ownLoad && !lab::discard;
 #ifdef GW2VR_MOTION_AUDIT
             const bool guardSupply=audit::motion::surplus;
-            const auto window=guardSupply && audit::motion::sustainedSupply ?
+            const auto window=guardSupply && audit::motion::displaySupply ?
+                SourceRate::Window::Display : guardSupply && audit::motion::sustainedSupply ?
                 SourceRate::Window::Sustained : guardSupply && audit::motion::highSupply ?
                 SourceRate::Window::HighSupply : SourceRate::Window::Standard;
             bool shifted=false;
@@ -532,9 +533,13 @@ private:
                eyes.buildingPacket() && !eyes.packetReady()) {
                 if(const auto end=audit::BuildMargin::until(now,started,due,q.postedAt,q.periodMs,
                                                             interval,audit::motion::marginMs)) {
-                    if(!marginPending)++audit::motion::marginTried;
-                    marginPending=true;builderUntil=end;
-                    turn=WorldPace::Turn::Builder;
+                    if(audit::motion::fitBuild && !eyes.fitsBuild<audit::BuildMargin>(due,end)) {
+                        ++audit::motion::fitRefused;
+                    } else {
+                        if(!marginPending)++audit::motion::marginTried;
+                        marginPending=true;builderUntil=end;
+                        turn=WorldPace::Turn::Builder;
+                    }
                 }
             }
             // Measure the value of re-drawing a scene between imports.

@@ -47,6 +47,15 @@ class TestSceneHolds(unittest.TestCase):
                 row["inQuietMs"] = when
             self.assertEqual(measure(rows, jobs, 9.98, 10.06)["scene4DuringQuiet"], 0)
 
+    def test_no_deferral_clock_is_unknown(self):
+        rows, jobs = trial()
+        del rows[-1]["inQuietMs"]
+        with self.assertRaises(ValueError):
+            measure(rows, jobs, 9.98, 10.06)
+        for row in rows[:-1]:
+            del row["inQuietMs"]
+        self.assertNotIn("scene4DuringQuiet", measure(rows, jobs, 9.98, 10.06))
+
     def test_invalid_windows(self):
         for k, value in (("inQuiet", 0), ("inQuietLate", .3), ("submit", 1019),
                          ("marginMs", 5), ("marginOld", 4)):

@@ -885,6 +885,12 @@ public:
     }
 #ifdef GW2VR_MOTION_AUDIT
     bool buildingPacket() const noexcept {return pending_.valid();}
+    template<class Margin>
+    bool fitsBuild(double due,double end) const noexcept {
+        return displayClock_.sequence && displayClock_.sequence==sequence_ &&
+            intakeClock_.sequence==building_ && building_>sequence_ &&
+            Margin::fits(due,end,intakeClock_.uploaded,displayClock_.uploaded,displayClock_.built);
+    }
 #endif
     bool packetReady() const {
         return pending_.valid() && pending_.wait_for(std::chrono::seconds(0))==std::future_status::ready;

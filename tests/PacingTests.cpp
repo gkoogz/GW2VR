@@ -272,6 +272,39 @@ bool sustainedSupply() {
        post(0,66.,16.f))return false;
     return !window(18,18,20.,16.f);
 }
+bool displaySupply() {
+    using Rate=vr::SourceRate;
+    using Window=Rate::Window;
+    for(unsigned hz:{60u,72u,80u,90u,100u}) {
+        const float period=1000.f/hz;
+        Rate rate;
+        double at=1000.;
+        uint64_t serial=1;
+        auto post=[&]{return rate.observe(at,1,period,serial,true,Window::Display);};
+        if(post())return false;
+        // A window slightly over 360 ms, sampled close to the ordinary
+        // two-refresh cadence. Some starts see the same source serial.
+        const auto count=unsigned(std::ceil(365./(period*2-1.5)));
+        auto window=[&](unsigned frames,unsigned samples) {
+            for(unsigned i=0;i<samples;++i) {
+                serial+=(i+1)*frames/samples-i*frames/samples;
+                at+=365./samples;
+                post();
+            }
+            return rate.ready(at,1,period);
+        };
+        const unsigned enter=unsigned(std::ceil(std::min(hz*.74,58.)*.365));
+        const unsigned stay=unsigned(std::ceil(std::min(hz*.66,54.)*.365));
+        if(window(enter-1,count) || !window(enter,count) || !window(stay,count) ||
+           window(stay-1,count) || !window(enter,count) || window(enter,enter+1))return false;
+        // A low pair rate or an old request cannot earn credit merely
+        // by encountering a producer burst.
+        if(window(24,9) || !window(enter,count))return false;
+        at+=4*period+1;
+        if(post() || rate.ready(at,1,period))return false;
+    }
+    return true;
+}
 bool phaseClock() {
     vr::CaptureDeadline clock;
     if(clock.active(1000.) || clock.due(1000.))return false;
@@ -946,6 +979,7 @@ int main(int argc,char** argv) {
     if(!enoughSources())return 81;
     if(!highSupply())return 87;
     if(!sustainedSupply())return 88;
+    if(!displaySupply())return 89;
     if(!phaseClock())return 82;
     if(!viewPrediction())return 78;
     if(!importTiming())return 31;

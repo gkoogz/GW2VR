@@ -45,7 +45,7 @@ def measure(rows, jobs, start=10, end=26):
                   pairAge95=percentile([r["pairAge"] for r in v],.95))
     # Cumulative producer counters are independent of the scene. The
     # latest timestamp may collapse several deferrals onto one sample.
-    for keys in (("inQuiet", "inQuietLate"), ("marginTried", "marginNew", "marginOld")):
+    for keys in (("inQuiet", "inQuietLate"), ("marginTried", "marginNew", "marginOld"), ("fitRefused",)):
         if not any(k in v[0] for k in keys):
             continue
         for k in keys:
@@ -54,7 +54,7 @@ def measure(rows, jobs, start=10, end=26):
             if any(y[k] < x[k] for x, y in zip(v, v[1:])):
                 raise ValueError("Reset counter " + k)
             result[k] = int(v[-1][k] - v[0][k])
-    for k in ("inSettleMs", "marginMs"):
+    for k in ("inSettleMs", "marginMs", "fitBuild"):
         if k in v[0]:
             if any(row.get(k) != v[0][k] for row in v):
                 raise ValueError("Policy changed in the middle of a turn")
@@ -62,7 +62,11 @@ def measure(rows, jobs, start=10, end=26):
     if "marginTried" in result:
         if abs(result["marginTried"] - result["marginNew"] - result["marginOld"]) > 2:
             raise ValueError("Unbalanced margin attempts")
-    times = sorted({r["inQuietMs"] for r in v if r.get("inQuietMs", 0) > 0})
+    stamps = [r["inQuietMs"] for r in v if "inQuietMs" in r]
+    if stamps and (len(stamps) != len(v) or stamps[0] < 0 or
+                   any(b < a for a, b in zip(stamps, stamps[1:]))):
+        raise ValueError("Invalid deferral clock")
+    times = sorted({stamp for stamp in stamps if stamp > 0})
     delayed = busy = redraws = 0
     late = []
     for a, b in steps:
@@ -79,8 +83,9 @@ def measure(rows, jobs, start=10, end=26):
         late.extend(inside)
         if b-a >= 4 and inside:
             busy += 1
-    result.update(redraws=redraws, duringBuild=len(late),
-                  scene4DuringBuild=busy, scene4DuringQuiet=delayed)
+    result.update(redraws=redraws, duringBuild=len(late), scene4DuringBuild=busy)
+    if stamps:
+        result["scene4DuringQuiet"] = delayed
     if late:
         result["remaining50"] = median(late)
     return result

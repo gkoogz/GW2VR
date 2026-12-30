@@ -79,7 +79,7 @@ class SourceRate {
     unsigned pairs_{},posts_{};
     bool plenty_{};
 public:
-    enum class Window { Standard, HighSupply, Sustained };
+    enum class Window { Standard, HighSupply, Sustained, Display };
     void reset() noexcept {*this={};}
     bool ready(double now,uint64_t gen,float period) const noexcept {
         return plenty_ && gen==generation_ && std::abs(period-period_)<=.05f &&
@@ -119,9 +119,19 @@ public:
             // posts/pair ratio precisely because a faster shader worked.
             // Test that clock directly. Still demand a post for each pair,
             // the refresh share and the ordinary ready-packet test.
-            const bool sustained=policy==Window::Sustained && posts_>=pairs_ &&
-                1000.*posts_>=(plenty_ ? 54. : 58.)*elapsed;
-            plenty_=pairs_>=12 && (sustained || posts_>=minRatio*pairs_) && posts_*period>=minDuty*elapsed;
+            const bool clock=1000.*posts_>=(plenty_ ? 54. : 58.)*elapsed;
+            const bool duty=posts_*period>=minDuty*elapsed;
+            if(policy==Window::Display) {
+                // A high refresh cannot raise the 60/s scene clock. At
+                // low refresh the ordinary two-tick interval may only
+                // produce 11 pairs in 360 ms. Keep a full observation
+                // window with at least 90% of that many samples, up to 12.
+                const unsigned count=std::min(12u,unsigned(.9*360./(2*period-1.5)));
+                plenty_=pairs_>=count && posts_>=pairs_ && (duty || clock);
+            } else {
+                const bool sustained=policy==Window::Sustained && posts_>=pairs_ && clock;
+                plenty_=pairs_>=12 && (sustained || posts_>=minRatio*pairs_) && duty;
+            }
             posts_=pairs_=0;first_=now;
         }
         return plenty_;
