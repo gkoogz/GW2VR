@@ -52,9 +52,9 @@ def requested(rows, start=4., end=30.):
     return trace
 
 
-def replay(binary, trace):
+def replay(binary, trace, high=False):
     data = "".join("%.4f %d %.6f %d\n" % row for row in trace)
-    run = subprocess.run([str(binary.resolve(strict=True)), "--supply-trace"],
+    run = subprocess.run([str(binary.resolve(strict=True)), "--supply-high" if high else "--supply-trace"],
                          input=data, text=True, capture_output=True, check=True, timeout=15)
     allowed, count = map(int, run.stdout.split())
     if count != len(trace) or not 0 <= allowed <= count:
@@ -64,9 +64,10 @@ def replay(binary, trace):
 
 if __name__ == "__main__":
     p = argparse.ArgumentParser(description=__doc__)
+    p.add_argument("--high", action="store_true", help="use the high-supply timing experiment")
     p.add_argument("pacing_tests", type=Path)
     p.add_argument("takes", nargs="+", type=Path)
     args = p.parse_args()
     for path in args.takes:
-        permission, total = replay(args.pacing_tests, requested(read(path)))
+        permission, total = replay(args.pacing_tests, requested(read(path)), high=args.high)
         print(path.name, permission, total, "%.1f%%" % (100*permission/total))

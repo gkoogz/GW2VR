@@ -477,9 +477,12 @@ private:
             const bool early=q.prepare && q.geometry && !ease_.load() && lab::ownLoad && !lab::discard;
 #ifdef GW2VR_MOTION_AUDIT
             const bool guardSupply=audit::motion::surplus;
+            const auto window=guardSupply && audit::motion::highSupply ?
+                SourceRate::Window::HighSupply : SourceRate::Window::Standard;
             bool shifted=false;
 #else
             constexpr bool guardSupply=true;
+            constexpr auto window=SourceRate::Window::Standard;
 #endif
             // Recheck on every wake, including pressure or a zone change
             // between scheduling a pair and the builder finishing it.
@@ -654,7 +657,7 @@ private:
                         earnest=potential;
 #endif
                         const bool plenty=supply.observe(started,q.info.generation,q.periodMs,q.info.sequence,
-                            valid && !commands.missing && !commands.recenter && withinLimit);
+                            valid && !commands.missing && !commands.recenter && withinLimit,window);
                         const bool spare=plenty && handoffs_.allowed(q.info.generation);
                         extended=carry && spare;
 #ifdef GW2VR_MOTION_AUDIT

@@ -17,7 +17,7 @@ namespace vr::audit::motion {
 inline std::atomic<int> reference{-1};
 inline std::atomic<bool> wide{},swivel{},spaced{},overlap{};
 inline std::atomic<bool> pollPairs{},freshPace{};
-inline std::atomic<bool> surplus{},phaseCapture{};
+inline std::atomic<bool> surplus{},phaseCapture{},highSupply{};
 inline std::atomic<unsigned> supplyOpen{},supplyEarly{},phaseStarts{};
 inline std::atomic<unsigned> eventPairs{},eventWakes{},freshStarts{};
 inline std::atomic<bool> prebuildStreams{};

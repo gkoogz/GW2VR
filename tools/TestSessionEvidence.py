@@ -62,6 +62,16 @@ class SessionEvidenceTest(unittest.TestCase):
             with self.assertRaises(ValueError):
                 schedule(rows, arm, take)
 
+    def test_high_supply_needs_both_guard_and_telemetry(self):
+        arm = ["surplus-02", "highsupply-02"]
+        row = dict(srSurplus=1, srPhase=0, srHigh=1, srOpen=3, srOffered=1, srStarts=0)
+        self.assertTrue(schedule([row], arm, 2)["highSupply"])
+        for data, markers in (([row], arm[1:]), ([row], arm[:1]),
+                              ([row, dict(row, srHigh=0)], arm),
+                              ([{k: v for k, v in row.items() if k != "srHigh"}], arm)):
+            with self.assertRaises(ValueError):
+                schedule(data, markers, 2)
+
     def test_old_launch_cannot_supply_map(self):
         prefix = WORLD + TAKE
         meta = dict(previousLogBytes=len(prefix), previousLogSha256=hashlib.sha256(prefix).hexdigest().upper())

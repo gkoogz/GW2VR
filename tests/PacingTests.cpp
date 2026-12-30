@@ -218,6 +218,28 @@ bool enoughSources() {
     for(unsigned i=0;i<90;++i) if(update((i%12) ? 1:7,25.))return false;
     return true;
 }
+bool highSupply() {
+    using Rate=vr::SourceRate;
+    Rate normal,trial;
+    double time=1000;
+    uint64_t serial=1;
+    auto post=[&](double milliseconds,unsigned step){
+        time+=milliseconds;serial+=step;
+        normal.observe(time,1,12.5f,serial,true);
+        trial.observe(time,1,12.5f,serial,true,Rate::Window::HighSupply);
+    };
+    auto window=[&](unsigned count,double ms,unsigned extra,bool open,bool high){
+        for(unsigned i=0;i<count;++i)post(ms,1+((i+1)*extra/count-i*extra/count));
+        return normal.ready(time,1,12.5f)==open && trial.ready(time,1,12.5f)==high;
+    };
+    post(0,0);
+    if(!window(16,22.5,6,false,true) || !window(20,18.,2,false,true) ||
+       !window(22,17.,0,false,false))return false;
+    if(!window(16,23.,6,false,false) || !window(18,20.,9,true,true) ||
+       !window(20,18.,2,false,true))return false;
+    post(51,1);
+    return !trial.ready(time,1,12.5f) && window(18,20.,0,false,false);
+}
 bool phaseClock() {
     vr::CaptureDeadline clock;
     if(clock.active(1000.) || clock.due(1000.))return false;
@@ -864,8 +886,10 @@ int main(int argc,char** argv) {
     // Offline replay of admitted requests, including captured serial jumps.
     // This reports only the source guard. GPU, image and display limits
     // can deny more starts. One trace per invocation, no game dependency.
-    if(argc==2 && !std::strcmp(argv[1],"--supply-trace")) {
+    if(argc==2 && (!std::strcmp(argv[1],"--supply-trace") || !std::strcmp(argv[1],"--supply-high"))) {
         vr::SourceRate rate;
+        const auto window=!std::strcmp(argv[1],"--supply-high") ?
+            vr::SourceRate::Window::HighSupply : vr::SourceRate::Window::Standard;
         uint64_t source=0,generation=0;
         unsigned total=0,active=0;
         double time;
@@ -873,7 +897,7 @@ int main(int argc,char** argv) {
         while(std::cin>>time) {
             if(!(std::cin>>generation>>period>>source))return 84;
             ++total;
-            if(rate.observe(time,generation,period,source,true))++active;
+            if(rate.observe(time,generation,period,source,true,window))++active;
         }
         if(!std::cin.eof() || !total)return 85;
         std::cout<<active<<' '<<total<<'\n';
@@ -886,6 +910,7 @@ int main(int argc,char** argv) {
     if(!worldWakes())return 79;
     if(!freshPace())return 80;
     if(!enoughSources())return 81;
+    if(!highSupply())return 87;
     if(!phaseClock())return 82;
     if(!viewPrediction())return 78;
     if(!importTiming())return 31;

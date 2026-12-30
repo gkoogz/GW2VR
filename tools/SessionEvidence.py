@@ -67,16 +67,19 @@ def coverage(rows):
 def schedule(rows, markers, take):
     """Reject a take timed with the wrong options, even if its marker exists."""
     want = [f"{flag}-{take:02}" in markers for flag in ("surplus", "phasecapture")]
+    high = f"highsupply-{take:02}" in markers
+    if high and not want[0]:
+        raise ValueError("High supply requires the ordinary source guard")
     fields = ("srSurplus", "srPhase", "srOpen", "srOffered", "srStarts")
     if not rows:
         raise ValueError("No rows for scheduling check")
-    if not any(want) and not any(k in rows[0] for k in fields):
+    if not any(want) and "srHigh" not in rows[0] and not any(k in rows[0] for k in fields):
         return {}  # An older recording without the counters.
     previous = (0, 0, 0)
     for row in rows:
         if not all(k in row for k in fields):
             raise ValueError("Missing schedule counters")
-        if [row[f] for f in fields[:2]] != want:
+        if [row[f] for f in fields[:2]] != want or row.get("srHigh", 0) != high:
             raise ValueError("Timing policy differs from the recorded trial")
         counts = tuple(row[f] for f in fields[2:])
         if any(x != int(x) or x < prev for x, prev in zip(counts, previous)):
@@ -86,7 +89,7 @@ def schedule(rows, markers, take):
         previous = counts
     # An armed option may spend the whole take below its safety threshold.
     # The counters label offers and scheduled deadlines, never completed frames.
-    return dict(sourcePolicy=want[0], phasePolicy=want[1], sourceAllowed=int(previous[0]),
+    return dict(sourcePolicy=want[0], phasePolicy=want[1], highSupply=high, sourceAllowed=int(previous[0]),
                 earlyOffers=int(previous[1]), phaseDeadlines=int(previous[2]))
 
 

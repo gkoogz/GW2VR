@@ -78,12 +78,14 @@ class SourceRate {
     unsigned pairs_{},posts_{};
     bool plenty_{};
 public:
+    enum class Window { Standard, HighSupply };
     void reset() noexcept {*this={};}
     bool ready(double now,uint64_t gen,float period) const noexcept {
         return plenty_ && gen==generation_ && std::abs(period-period_)<=.05f &&
             now>=last_ && now-last_<=4*period && now-changed_<=4*period;
     }
-    bool observe(double now,uint64_t gen,float period,uint64_t source,bool live) noexcept {
+    bool observe(double now,uint64_t gen,float period,uint64_t source,bool live,
+                 Window policy=Window::Standard) noexcept {
         if(!live || !gen || !source || !(now>0 && std::isfinite(now)) || !(period>=10 && period<=17)) {
             reset();
             return false;
@@ -106,7 +108,11 @@ public:
             // Begin with at least 1.4 posts per pair and enough source
             // frames to fill 74% of this headset's refreshes. Keep a
             // smaller margin once the extra pairs start arriving.
-            const double minRatio=plenty_ ? 1.16 : 1.40;
+            // A faster worker reduces posts per pair even when the source
+            // stays fast. Compare that feedback policy in the timing host
+            // only when supply fills at least three of four refreshes.
+            const bool high=policy==Window::HighSupply && posts_*period>=.75*elapsed;
+            const double minRatio=high?(plenty_ ? 1.05 : 1.30):(plenty_ ? 1.16 : 1.40);
             const double minDuty=plenty_ ? .66 : .74;
             plenty_=pairs_>=12 && posts_>=minRatio*pairs_ && posts_*period>=minDuty*elapsed;
             posts_=pairs_=0;first_=now;
