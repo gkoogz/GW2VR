@@ -45,11 +45,11 @@ bool menuCapture{}; // only return a capture the menu actually took
 // add-on's visibility flags. Keep ownership immediate, delivery per frame.
 struct Button {
     bool down{},shown{};
-    unsigned changes{};
+    unsigned char changes{};
     void set(bool held) noexcept {
         if(down==held)return;
         down=held;
-        // Allow two fast clicks, but never replay a long stale backlog.
+        // Allow two fast clicks or taps, but never replay a long stale backlog.
         if(++changes>4)changes-=2;
     }
     bool read() noexcept {
@@ -57,12 +57,32 @@ struct Button {
         return shown;
     }
 };
+struct Key {
+    Button state{};
+    bool game{};
+    bool press(bool menu) noexcept {
+        if(!state.down) {
+            game=!menu;
+            // Only queue edges the text field owns. Gameplay and system
+            // keys keep their immediate state, even across focus changes.
+            if(game)state={true,true,0};
+            else state.set(true);
+        }
+        return !game;
+    }
+    bool release() noexcept {
+        if(!state.down)return false;
+        if(game)state={};
+        else state.set(false);
+        return !game;
+    }
+};
 struct Inbox {
     using Characters=std::array<ImWchar16,512>;
     bool mouse{},text{},reset{};
     float wheel{},horizontal{};
     Button buttons[5]{};
-    std::array<bool,256> keys{},gameKeys{};
+    std::array<Key,256> keys{};
     Characters chars{};
     size_t count{};
 } inbox;
@@ -203,13 +223,9 @@ bool feed(HWND w,UINT m,WPARAM wp,LPARAM,int& grab,bool widgetOnly=false) {
         return true;
     case WM_MOUSEMOVE: return overMenu;
     case WM_KEYDOWN: case WM_SYSKEYDOWN:
-        if(wp>=256)return false;
-        if(!inbox.keys[wp])inbox.gameKeys[wp]=!inbox.text || m==WM_SYSKEYDOWN;
-        inbox.keys[wp]=true;
-        return !inbox.gameKeys[wp]; // Alt+F4 stays with the game
+        return wp<inbox.keys.size() && inbox.keys[wp].press(inbox.text && m!=WM_SYSKEYDOWN);
     case WM_KEYUP: case WM_SYSKEYUP:
-        if(wp>=256 || !std::exchange(inbox.keys[wp],false))return false;
-        return !std::exchange(inbox.gameKeys[wp],false);
+        return wp<inbox.keys.size() && inbox.keys[wp].release();
     case WM_CHAR:
         if(!inbox.text)return false;
         if(wp && wp<0x10000 && inbox.count<inbox.chars.size())inbox.chars[inbox.count++]=ImWchar16(wp);
@@ -292,7 +308,7 @@ void frameInput() noexcept {
     {
         std::lock_guard guard(inputs);
         for(int b=0;b<5;++b)io.MouseDown[b]=inbox.buttons[b].read();
-        std::copy(inbox.keys.begin(),inbox.keys.end(),io.KeysDown);
+        for(size_t k=0;k<inbox.keys.size();++k)io.KeysDown[k]=inbox.keys[k].state.read();
         if(std::exchange(inbox.reset,false))io.InputQueueSurrogate=0;
         io.MouseWheel+=std::exchange(inbox.wheel,0.f);
         io.MouseWheelH+=std::exchange(inbox.horizontal,0.f);

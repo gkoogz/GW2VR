@@ -80,11 +80,31 @@ static void menuCamera() {
     SendMessageW(client,WM_RBUTTONUP,0,0);
     window::frameInput();NEED(!io.MouseWheel && io.MouseDown[1]);
     window::frameInput();NEED(!io.MouseDown[1] && GetCapture()==before);
-    // No delayed UTF-16 surrogate or pending click may cross a focus loss.
+    // A manual resolution edit can be confirmed or corrected entirely
+    // between two render ticks. Auto-repeat is not another physical tap.
     io.WantTextInput=true;window::publishInput();
+    const auto tap=[&](WPARAM key) {
+        SendMessageW(client,WM_KEYDOWN,key,1);
+        SendMessageW(client,WM_KEYDOWN,key,(1L<<30)|1);
+        SendMessageW(client,WM_KEYUP,key,(3LL<<30)|1);
+    };
+    tap(VK_RETURN);
+    NEED(!io.KeysDown[VK_RETURN]);
+    window::frameInput();NEED(io.KeysDown[VK_RETURN]);
+    window::frameInput();NEED(!io.KeysDown[VK_RETURN]);
+    tap(VK_BACK);tap(VK_BACK);
+    for(int i=0;i<5;++i) {window::frameInput();NEED(io.KeysDown[VK_BACK]==(i==0 || i==2));}
+    io.WantTextInput=false;window::publishInput();
+    tap('A'); // A complete game tap must not reappear in the menu.
+    io.WantTextInput=true;window::publishInput();
+    window::frameInput();NEED(!io.KeysDown['A']);
+    // No delayed UTF-16 surrogate, keyboard tap or pending click may cross a focus loss.
+    tap(VK_DELETE);
     SendMessageW(client,WM_CHAR,0xd800,0);window::frameInput();
-    NEED(io.InputQueueSurrogate && menu.widget(client,WM_LBUTTONDOWN,0,0));
+    NEED(io.KeysDown[VK_DELETE] && io.InputQueueSurrogate && menu.widget(client,WM_LBUTTONDOWN,0,0));
+    tap(VK_RETURN);
     SendMessageW(client,WM_KILLFOCUS,0,0);window::frameInput();
+    NEED(!io.KeysDown[VK_RETURN] && !io.KeysDown[VK_DELETE]);
     NEED(!io.InputQueueSurrogate && !io.MouseDown[0] && !menu.buttons);
     window::detach();
     NEED(!menu.active(client) && !menu.buttons && !menu.widget(client,WM_LBUTTONDOWN,0,0));
