@@ -638,6 +638,8 @@ struct Addon {
     audit::TimingMap destination;
     WalkAvatar stagingOrigin{};
     float stagedMeters{-1};
+    uint64_t avatarSerial{},stagingSerial{};
+    bool stagingStarted{};
     ULONGLONG nextCheck{},inGame{};
     // Count actual posts at the same place with and without stereo work.
     // No headset activity, draws, or simulated input in the idle arm.
@@ -665,18 +667,25 @@ struct Addon {
         if(xr.active() || cleanup || samples>=6 || now<nextCheck) return;
         nextCheck=now+250;
         const auto* data=api->DataLink_Get ? static_cast<NexusLinkData_t*>(api->DataLink_Get(DL_NEXUS_LINK)) : nullptr;
-        if(!data || !data->IsGameplay || !labControl.lastWorld) {inGame=0;return;}
+        if(!data || !data->IsGameplay || !labControl.lastWorld) {
+            inGame=0;stagingStarted=false;stagingOrigin={};stagedMeters=-1;return;
+        }
         destination.read(GW2VR_AUDIT_DIR);
         const auto game=GameLink::read(api->DataLink_Get ? api->DataLink_Get(DL_MUMBLE_LINK) : nullptr);
         const bool current=game.pid==GetCurrentProcessId() && phase.playing() && phase.tickAge()<=300;
         if(!destination.allows(game.map,current)) {
-            inGame=0;stagingOrigin={};stagedMeters=-1;return;
+            inGame=0;stagingStarted=false;stagingOrigin={};stagedMeters=-1;return;
         }
         // Permit manual positioning in a private instance before warming
         // up the timing host. Never record coordinates or issue input.
         if(!samples && destination.target &&
            (GetFileAttributesA(GW2VR_AUDIT_DIR "wait-position")!=INVALID_FILE_ATTRIBUTES)) {
             inGame=0;
+            // A map signal can precede the first world-finished callback.
+            // Never take the previous character sample as this map's origin.
+            if(!stagingStarted) {stagingSerial=avatarSerial;stagingStarted=true;return;}
+            if(stagingSerial==avatarSerial)return;
+            stagingSerial=avatarSerial;
             if(aimAvatar.valid) {
                 if(!stagingOrigin.valid) stagingOrigin=aimAvatar;
                 const auto& p=aimAvatar.position;
@@ -2436,7 +2445,12 @@ void world(const good_render::Moment* moment) {
         observeClock.finish();
 #endif
         a.measureDrag(*moment);
-        if(moment->moment==good_render::MOMENT_WORLD_FINISHED) a.aimAvatar=WalkAvatar::read(*moment);
+        if(moment->moment==good_render::MOMENT_WORLD_FINISHED) {
+            a.aimAvatar=WalkAvatar::read(*moment);
+#ifdef GW2VR_MOTION_AUDIT
+            ++a.avatarSerial;
+#endif
+        }
 #endif
 #ifndef GW2VR_PLAYER_RELEASE
         if (a.watch.active()) a.watch.observe(*moment);
