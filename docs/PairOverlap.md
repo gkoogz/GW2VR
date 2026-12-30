@@ -478,3 +478,53 @@ cannot show whether skipping an intermediate scene hid a brief effect.
 Keep the current player rule. The extra scene rate was small, with
 more skipped IDs, lower game supply and no consistent improvement in
 the longest waits. The variant remains confined to the timing host.
+
+### Time between GPU completion and the next stereo pair
+
+At `6106f45`, the diagnostic host kept the same low-load instance,
+80 Hz simulated headset, 1,821-square eyes and native 2,560 × 1,440
+game image. The player permits a ready scene after 1.25 refreshes
+when the other limits allow it. The `shortfloor` test tried one
+refresh under the same conditions. All six 30-second turns used
+`pan eighty worker fixedpx actors copytime splitguard contactturn
+surplus phasecapture tailmask demandpose residentjoints`. Only 02, 03
+and 06 used the shorter interval.
+
+All 48 one-second windows in seconds 10–26 matched in
+[`CompareSceneTiming.py`](../tools/CompareSceneTiming.py). The first
+four rows below use its window estimates. Tagged poses use three
+whole-take rates per condition over the same interval.
+
+| Metric | Regular | Shorter |
+|---|---:|---:|
+| Fresh stereo pairs/s | 49.89 | 50.04 |
+| Distinct scenes/s | 48.43 | 48.74 |
+| 95th percentile scene age, ms | 84.33 | 84.38 |
+| 95th percentile gap between new scenes, ms | 31.26 | 29.60 |
+| Tagged player pose advances/s | 45.13 | 43.91 |
+| Skipped scene identifiers, total | 10 | 10 |
+
+[`SceneDelivery.py`](../tools/SceneDelivery.py) joins the first
+display of each pair with its actual source, builder and worker
+timestamps. It excludes 29 discontinuities between 4,773 usable
+intervals. It charges any overlapping wait to the earliest allowed
+start first, then to a pending scene until the ordinary deadline
+permits a redraw. The builder time is a lower bound on readiness
+because a future can become ready slightly after the final stamp.
+Numbers below are means in milliseconds.
+
+| Pair timing | Regular | Shorter |
+|---|---:|---:|
+| Complete to next start | 2.70 | 2.22 |
+| Of that, waiting for earliest start | 2.04 | 1.62 |
+| Of that, pending scene or redraw | 0.25 | 0.32 |
+| Of that, remaining time | 0.41 | 0.29 |
+| Start to start | 19.91 | 19.80 |
+| New scene built before preceding GPU completion | 3.77 | 3.98 |
+
+1,449 of 2,389 trial intervals had an earlier opportunity. Much of
+the recovered time moved into GPU queueing and rendering. No missed
+refreshes, backwards scenes, split player groups or missing interior
+rays were recorded. Keep the regular floor. A gain of 0.15 pairs/s
+with fewer tagged pose advances does not justify changing the pacing
+policy. These stationary tests do not establish performance in combat.
