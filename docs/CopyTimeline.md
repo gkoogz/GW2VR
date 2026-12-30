@@ -153,3 +153,50 @@ Two worker clock samples preceded publication by up to 0.014 ms. A
 publisher can finish between reading that clock and checking the inbox.
 The analysis reports these overlaps separately and does not shift the
 input times to make a hypothetical playout rule look better.
+
+## Picking up completed scenes while yielding
+
+Run 39 repeated the camera path with the early HUD and buffer pools,
+`sourcebase` in all arms and no change to the eye resolution. The two
+ordinary controls were 02 and 05. Takes 03 and 04 only used `pace30`.
+Takes 01 and 06 additionally used `pacepick`. All six kept the steering
+response during the scored interval, with one display gap over 18.75 ms
+in 02. The simulator refreshed at 80 Hz including repeated pairs.
+
+| Matched recordings | Seconds | Game posts/s | Pairs/s | Scenes/s | Scene age p50 / p95 ms | Pair gap p95 ms |
+|---|---:|---:|---:|---:|---:|---:|
+| Ordinary for both changes | 32 | 39.41 | 33.08 | 27.81 | 110.36 / 155.95 | 42.09 |
+| Paced with pickup | 32 | 32.86 | 35.52 | 28.11 | 100.50 / 139.21 | 38.55 |
+| Ordinary for pacing | 20 | 38.93 | 32.80 | 28.17 | 108.53 / 151.06 | 42.97 |
+| Paced | 20 | 32.30 | 36.15 | 28.34 | 98.67 / 129.16 | 38.14 |
+| Paced for pickup | 26 | 32.43 | 35.37 | 28.55 | 99.72 / 129.41 | 38.12 |
+| Paced with pickup | 26 | 33.24 | 34.93 | 28.26 | 101.19 / 135.77 | 38.59 |
+
+Service happened on 421 and 428 waits in the active intervals. It found
+103 and 117 opportunities for pickup. Delay after the GPU fence fell to
+1.69 and 1.26 ms vs 2.65 and 2.92 ms without service. **Pickup did not
+improve the delivered result.** The 38.62 pairs/s in 04 coincided with
+only 825 draws vs 934 in 03. Compare each arm using its own matched
+seconds. No fixed pacing is enabled for play. The gain in pairs
+and the shorter median age do not resolve the risk of slower game
+updates. In the 32 matched seconds, p95 gaps between scene updates also
+rose from 55.77 to 57.60 ms.
+
+## Waiting for an occupied capture slot
+
+Run 40 kept the same common switches as 39, without any pacing. In 03
+and 04 only, the `offer` trial looked for an ordinary admission that was
+due but blocked specifically by a busy preceding scene. It yielded in
+one-millisecond slices, up to five, watching for the existing acknowledgement.
+It never touches draw buffers, releases resources or commands the GPU
+during a wait. Oversleep by more than two milliseconds disables the trial.
+The two ordinary controls were 02 and 05. Discard the two mesh inspection
+passes for timing. They changed the staging path.
+
+Of 238 waits covering 999 ms of the 32 measured seconds, 75 ended with
+an available lane. In 25 matched seconds, stereo pairs/s went from 35.09
+to 34.89. Fresh scenes/s increased from 28.79 to 29.87, p95 scene gaps
+fell from 55.89 to 53.08 ms and queue time rose from 9.06 to 10.20 ms.
+Median scene age was 103.73 vs 103.92 ms. A long display gap occurred
+in one trial. Extra admissions did not improve stereo delivery or median
+age. Keep the wait out of the player.

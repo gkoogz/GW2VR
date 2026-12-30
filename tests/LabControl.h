@@ -510,6 +510,34 @@ struct Control {
         // one is still on its way. Only in plain walking mode, never around
         // a map, a learning scan or shadow recovery.
         const bool due=sceneDue(now);
+#if defined(GW2VR_TEST_COPY_TIME) && defined(GW2VR_MOTION_AUDIT)
+        // Test only, before committing to a light intervening picture.
+        // A post-Present delay cannot change this admission decision.
+        auto& timing=audit::motion::intake;
+        const auto offer=timing.offerMs.load(std::memory_order_relaxed);
+        if(offer && waiting && due && captures>=24 && walking() && autoRefresh && show && shown &&
+           sourceReady && !parked && !learnNext && !shadowScenery && !scanning() && !mapPaused &&
+           !overlayThisPost && !merge && !walkPacket && !liveFront && !request && !retryAfterMap &&
+           !drawsurvey::inDraw && GetCurrentThreadId()==drawsurvey::renderThread && !worldId.inCombat &&
+           audit::copyTimeline.active()) {
+            auto& ring=drawsurvey::graphics().batch;
+            const double at=monotonicMs();
+            const auto slices=audit::PictureDelay::offer(offer,[]{return monotonicMs();},
+                [](unsigned ms){Sleep(ms);},[&] {
+                    return !changes.load() && !failed && !canRecapture(captures) &&
+                        ring.admission()==CaptureRing::Admission::Busy;
+                });
+            if(slices) {
+                const double span=monotonicMs()-at;
+                ++timing.offers;
+                if(span>=0 && span<1000)timing.micros+=static_cast<unsigned long long>(span*1000+.5);
+                if(!(span>=0 && span<=offer+2.)) {++timing.over;timing.offerMs=0;}
+                if(canRecapture(captures))waiting=false;
+                if(!waiting || ring.canOverlap())++timing.woken;
+                now=GetTickCount64();
+            }
+        }
+#endif
         const bool overlap=waiting && walking() && show && sourceReady && !parked && !learnNext && !shadowScenery &&
             !scanning() && due && drawsurvey::graphics().batch.canOverlap();
 #ifdef GW2VR_MOTION_AUDIT

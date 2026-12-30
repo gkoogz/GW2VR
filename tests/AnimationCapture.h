@@ -471,6 +471,27 @@ public:
     bool reserveInspection(UINT& prefix,UINT whole,size_t spare) noexcept {
         return source_ && inspection_.reserve(prefix,whole,spare);
     }
+#ifdef GW2VR_MOTION_AUDIT
+    bool observeSkin(const Snapshot& s,ID3D11Buffer* vb,ID3D11Buffer* ib,
+                     ID3D11VertexShader* vs,ID3D11InputLayout* input,UINT vo,UINT io,
+                     UINT count,UINT first,INT base,DXGI_FORMAT fmt,UINT bytes) const noexcept {
+        const Mesh key{vb,ib,vs,input,s.stride,vo,io,count,first,base,fmt};
+        if(!previousFeed_)return false;
+        const auto it=previous_.find(key);
+        if(it==previous_.end())return false;
+        const auto& e=it->second;
+        if(!e.immutable || !e.skin || e.bytes!=bytes)return false;
+        // This preference changes staging only. No worker-owned flags
+        // may be read while it is still choosing its player parts.
+        if(!previousFeed_->ready.load(std::memory_order_acquire))return true;
+        for(unsigned j=0;j<e.members.count;++j) {
+            const auto i=e.members.slot[j];
+            if(i && i<previousFeed_->selected.size() && previousFeed_->selected[i] &&
+               previousFeed_->his(i))return true;
+        }
+        return false;
+    }
+#endif
     void remember(ID3D11DeviceContext* c,Snapshot& s,ID3D11Buffer* vb,ID3D11Buffer* ib,
                   ID3D11VertexShader* vs,ID3D11InputLayout* input,UINT vo,UINT io,
                   UINT count,UINT first,INT base,DXGI_FORMAT fmt,UINT bytes,bool immutable,bool streamed=false,uint64_t began=0,double clock=0) noexcept {

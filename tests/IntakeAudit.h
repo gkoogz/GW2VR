@@ -11,21 +11,25 @@ namespace vr::audit::motion {
 struct IntakeAudit {
     using Count=std::atomic<unsigned long long>;
     std::atomic<bool> credit{}, retry{};
+    std::atomic<unsigned> offerMs{};
+    Count offers{},woken{},micros{},over{};
     Count posts{}, due{}, early{}, dual{}, limited{}, busy{}, other{}, released{},
           marker{}, candidate{}, late{}, extra{}, refused{};
-    void arm(bool countEach,bool secondChance) noexcept {
+    void arm(bool countEach,bool secondChance,unsigned hold=0) noexcept {
         credit=countEach;
         retry=secondChance;
+        offerMs=hold;
     }
     static void header(FILE* f) noexcept {
         std::fputs(" inPosts inDue inPrimary inDual inSpaced inBusy inOther inRetired"
-                   " inMarker inPossible inLate inExtra inRefused",f);
+                   " inMarker inPossible inLate inExtra inRefused inOffers inWoken inOfferUs inOver",f);
     }
     void record(FILE* f) const noexcept {
         std::fprintf(f," %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu %llu",
                      posts.load(),due.load(),early.load(),dual.load(),limited.load(),busy.load(),
                      other.load(),released.load(),marker.load(),candidate.load(),late.load(),
                      extra.load(),refused.load());
+        std::fprintf(f," %llu %llu %llu %llu",offers.load(),woken.load(),micros.load(),over.load());
     }
 };
 inline IntakeAudit intake;

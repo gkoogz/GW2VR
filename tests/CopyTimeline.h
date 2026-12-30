@@ -37,6 +37,22 @@ inline thread_local Bindings copyBindings;
 // Controller belongs to the simulator only. Work out one bounded sleep
 // AFTER the game submitted its work. No debt across a late frame or a pause.
 struct PictureDelay {
+    // One test at the actual admission decision. Observe only existing
+    // acknowledgements. Never map, drive another lane or wait on a lock.
+    // Stop at the first opportunity, a changed state or the slice limit.
+    template<class Clock,class Rest,class Blocked>
+    static unsigned offer(unsigned budget,Clock time,Rest rest,Blocked blocked) {
+        if(!budget || budget>5 || !blocked())return 0;
+        const double start=time();
+        if(!std::isfinite(start))return 0;
+        unsigned slept=0;
+        for(;slept<budget && blocked();++slept) {
+            const double elapsed=time()-start;
+            if(!(elapsed>=0 && elapsed<=budget-.9))break;
+            rest(1u);
+        }
+        return slept;
+    }
     // Keep an independent flush control. A one millisecond *code* always
     // returns zero, even for two callbacks inside the same millisecond.
     static constexpr unsigned flushOnly=1;
@@ -99,6 +115,7 @@ public:
     unsigned active() const noexcept {return active_.load(std::memory_order_acquire);}
     bool twice() const noexcept {return active() && twice_.load(std::memory_order_relaxed);}
     unsigned period() const noexcept {return period_.load(std::memory_order_relaxed);}
+    unsigned configured() const noexcept {return limit_;} // display thread only, including before warmup
     bool service() const noexcept {return service_.load(std::memory_order_relaxed);}
     void pace(bool ready) noexcept {period_.store(ready?limit_:0,std::memory_order_relaxed);}
     bool begin(const char* name,unsigned run,bool duplicate,unsigned delay=0,bool service=false) noexcept {

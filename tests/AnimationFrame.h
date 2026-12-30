@@ -17,6 +17,7 @@
 #include <memory>
 #ifdef GW2VR_MOTION_AUDIT
 #include <chrono>
+#include "SkinSurvey.h"
 #endif
 
 namespace vr {
@@ -266,6 +267,9 @@ struct AnimationFeed {
     // scheduling information, never an independent source of geometry.
     std::array<uint8_t,AnimationFrame::maxSlots+1> priority{},streamed{};
     std::array<uint16_t,AnimationFrame::maxSlots+1> cohort{};
+#ifdef GW2VR_MOTION_AUDIT
+    std::unique_ptr<std::array<audit::SkinSurvey,AnimationFrame::maxSlots+1>> skinSurveyRows;
+#endif
     // What moves with the player. Written by PlayerParts before ready.
     std::array<uint8_t,AnimationFrame::maxSlots+1> member{};
     bool sorted{};
@@ -1024,6 +1028,14 @@ struct AnimationFeed {
             const auto& d=draws[part.draw];
             if(eligible(d,stable.tag(part.draw))) selected[d.animationSlot]=1;
         }
+#ifdef GW2VR_MOTION_AUDIT
+        if(audit::skinSurvey.load(std::memory_order_relaxed))try {
+            skinSurveyRows=std::make_unique<std::array<audit::SkinSurvey,AnimationFrame::maxSlots+1>>();
+            for(const auto& d:draws)if(d.animationSlot && d.animationSlot<skinSurveyRows->size() &&
+                selected[d.animationSlot] && his(d.animationSlot) && scenery::skinned(d))
+                (*skinSurveyRows)[d.animationSlot]=audit::SkinSurvey::collect(d);
+        } catch(const std::bad_alloc&) {skinSurveyRows.reset();}
+#endif
 #ifdef GW2VR_TEST_LOCAL_BASE
         if(supplyLocal.load(std::memory_order_relaxed)) try {completeLocal(draws);}
         catch(const std::bad_alloc&) {} // The producer's packet is intact.

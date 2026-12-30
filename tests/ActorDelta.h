@@ -6,6 +6,7 @@
 #include <cstdio>
 #include <atomic>
 #include "JointSurvey.h"
+#include "SkinSurvey.h"
 
 namespace vr::audit {
 inline std::atomic<bool> actorProbe{};
@@ -24,6 +25,7 @@ struct ActorSource {
 // used for this pair to one display interval later, then that to two later.
 // NonClip and XYZ are overlapping subsets of Player + Other.
 struct ActorDelta : ActorSource {
+    SkinSurvey skin{};
     uint64_t tick{};
     unsigned bound{},gliding{};
     double time{},pose{},sample{},offered{},shadow{},credit{};
@@ -52,6 +54,7 @@ struct ActorDelta : ActorSource {
                    " adJRaw adJShown adJView adJStill adJPrior adJSeated adJLocal",f);
         std::fputs(" adViewTrials adViewProof adViewSaved adViewLost adViewAccepted adOldView",f);
         std::fputs(" adGapSlot adSourceBase adBaseRows adSourceRows adJOldFirst adJOldN",f);
+        SkinSurvey::header(f);
     }
     void record(FILE* f) const noexcept {
         std::fprintf(f," %llu %u %u %u %u %u %u %u %u %u %u",
@@ -75,6 +78,7 @@ struct ActorDelta : ActorSource {
         std::fprintf(f," %u %u %u %u %u %u",streamsChecked,streamsMoved,streamsRescued,streamsLost,
                      streamsUsed,legacyViewRows);
         std::fprintf(f," %u %u %u %u %u %u",gapSlot,sourceBase,repaired,sourceRows,joint.oldFirst,joint.oldCount);
+        skin.record(f);
     }
 };
 } // namespace vr::audit

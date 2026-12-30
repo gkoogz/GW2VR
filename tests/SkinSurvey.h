@@ -1,0 +1,158 @@
+#pragma once
+#include "Snapshot.h"
+#include "JointAddress.h"
+#include <d3dcompiler.h>
+#include <wrl/client.h>
+#include <array>
+#include <atomic>
+#include <charconv>
+#include <cstdio>
+#include <cstring>
+#include <mutex>
+#include <string_view>
+
+namespace vr::audit {
+// Diagnostic only. Describe addressing patterns and the union of indices
+// in a draw. A common stride or an empty slot is NOT an access proof.
+inline std::atomic<bool> skinSurvey{};
+
+struct SkinAccess {
+    JointAddress address{};
+    JointAddress::Issue issue=JointAddress::Issue::Signature;
+    unsigned declared{},fixedLast{},dynamic{},first{},last{},shape{},ops{},indirect{},input{};
+    static SkinAccess parse(std::string_view text) noexcept {
+        using S=std::string_view;
+        SkinAccess r{};
+        auto number=[](S& s,unsigned& v) {
+            auto n=std::from_chars(s.data(),s.data()+s.size(),v);
+            if(n.ec!=std::errc{} || v>4096)return false;
+            s.remove_prefix(size_t(n.ptr-s.data()));return true;
+        };
+        auto eat=[](S& s,S prefix) {
+            if(s.substr(0,prefix.size())!=prefix)return false;
+            s.remove_prefix(prefix.size());return true;
+        };
+        while(!text.empty()) {
+            const size_t end=text.find('\n');
+            auto line=text.substr(0,end);
+            text.remove_prefix(end==S::npos ? text.size() : end+1);
+            while(eat(line," ") || eat(line,"\t")) {}
+            if(line.empty() || eat(line,"//"))continue;
+            if(eat(line,"dcl_constantbuffer CB0[") || eat(line,"dcl_constantbuffer cb0[")) {
+                if(!number(line,r.declared) || !eat(line,"]"))return {};
+                continue;
+            }
+            auto op=line.substr(0,line.find(' '));
+            if(op=="ishl")r.ops|=1;
+            if(op=="ftou")r.ops|=2;
+            if(op=="ftoi")r.ops|=4;
+            if(op=="imad" || op=="imul" || op=="umad" || op=="umul")r.ops|=8;
+            if(op=="itof" || op=="utof")r.ops|=16;
+            if(op=="ubfe" || op=="ibfe" || op=="ushr")r.ops|=32;
+            if(op=="loop" || op=="if_nz" || op=="if_z")r.ops|=64;
+            if(line.find("0x437f0000")!=S::npos)r.ops|=128; // 255
+            if(line.find("0x447f0000")!=S::npos)r.ops|=256; // 1020
+            if(line.find("0x00000002")!=S::npos && op=="ishl")r.ops|=512;
+            for(;;) {
+                const auto at=line.find("cb0[");
+                if(at==S::npos)break;
+                line.remove_prefix(at+4);
+                auto stop=line.find(']');
+                if(stop==S::npos)return {};
+                auto index=line.substr(0,stop);
+                line.remove_prefix(stop+1);
+                unsigned n{};
+                if(number(index,n) && index.empty()) {
+                    r.fixedLast=std::max(r.fixedLast,n+1); continue;
+                }
+                const bool temp=eat(index,"r"),input=!temp && eat(index,"v");
+                unsigned reg{};
+                if((!input && !temp) || !number(index,reg) || !eat(index,".") ||
+                   index.empty() || S("xyzw").find(index.front())==S::npos) {
+                    ++r.indirect;continue;
+                }
+                index.remove_prefix(1);
+                if(!index.empty() && (!eat(index," + ") || !number(index,n) || !index.empty())) {
+                    ++r.indirect;continue;
+                }
+                if(input)r.input=reg+1;
+                if(!r.dynamic || n<r.first)r.first=n;
+                r.last=std::max(r.last,n);
+                r.shape|=1u<<(n%4);
+                ++r.dynamic;
+            }
+        }
+        return r;
+    }
+    static SkinAccess inspect(const std::shared_ptr<Program>& program) noexcept {
+        if(!program || program->code.empty() || program->code.size()>256u*1024)return {};
+        // At most one disassembly per resident vertex program in this
+        // small cache. An expired address is never treated as a hit.
+        struct Entry {std::weak_ptr<Program> program; SkinAccess access;};
+        static std::array<Entry,64> recent{};
+        static unsigned next{};
+        static std::mutex lock;
+        std::lock_guard guard(lock);
+        for(auto& e:recent)if(e.program.lock()==program)return e.access;
+        Microsoft::WRL::ComPtr<ID3DBlob> text;
+        SkinAccess x{};
+        if(SUCCEEDED(D3DDisassemble(program->code.data(),program->code.size(),
+           D3D_DISASM_PRINT_HEX_LITERALS,nullptr,&text)) && text) {
+            const std::string_view view{static_cast<const char*>(text->GetBufferPointer()),text->GetBufferSize()};
+            x=parse(view);
+            x.address=JointAddress::inspect(program->code.data(),program->code.size(),view,x.issue);
+        }
+        recent[next++%recent.size()]={program,x};
+        return x;
+    }
+};
+
+struct SkinSurvey {
+    SkinAccess access{};
+    unsigned mode{},format{},weights{},stride{},offset{},influences{},mask{},limit{},first{},prefix{};
+    static SkinSurvey collect(const Snapshot& s,bool program=true) noexcept {
+        SkinSurvey r{};
+        if(program)r.access=SkinAccess::inspect(s.vs);
+        r.mode=s.reuseMesh?1:s.streamedVB?2:s.vb.empty()?3:4;
+        r.stride=s.stride;
+        for(const auto& a:s.layout) {
+            if(!_strnicmp(a.semantic.c_str(),"BLENDWEIGHT",11))r.weights=unsigned(a.format);
+            if(_strnicmp(a.semantic.c_str(),"BLENDIND",8))continue;
+            ++r.influences;r.offset=a.offset;r.format=unsigned(a.format);
+            if(a.step || a.slot || a.index)r.influences+=256;
+        }
+        if(r.mode!=4 || r.influences!=1 || !r.stride || s.vb.size()%r.stride ||
+           s.triangles().empty() || s.triangles().size()%3 || s.triangles().size()>262144 ||
+           (r.format!=DXGI_FORMAT_R8G8B8A8_UINT && r.format!=DXGI_FORMAT_R8G8B8A8_UNORM &&
+            r.format!=DXGI_FORMAT_R8G8B8A8_SNORM && r.format!=DXGI_FORMAT_R8G8B8A8_SINT) ||
+           r.offset>=r.stride || r.stride-r.offset<4)return r;
+        unsigned mask{},min=255,max{},lanes{};
+        const size_t count=s.vb.size()/r.stride;
+        for(unsigned v:s.triangles()) {
+            if(v>=count)return r;
+            const auto* p=&s.vb[size_t(v)*r.stride+r.offset];
+            for(unsigned i=0;i<4;++i) {
+                const unsigned n=p[i];
+                min=std::min(min,n);max=std::max(max,n);
+                if(n<32)mask|=1u<<n;
+                if(n)lanes|=1u<<i;
+            }
+        }
+        r.first=min;r.mask=mask;r.limit=max+1;r.prefix=lanes;r.mode=5;
+        return r;
+    }
+    static void header(FILE* f) noexcept {
+        std::fputs(" adSkinStorage adSkinFormat adSkinWeight adSkinStride adSkinAt adSkinFields"
+                   " adSkinMask adSkinMin adSkinEnd adSkinLanes adSkinRows adSkinStaticEnd adSkinAccess"
+                   " adSkinFirst adSkinLast adSkinMod adSkinOps adSkinUnclear adSkinInput"
+                   " adSkinIssue adSkinProven",f);
+    }
+    void record(FILE* f) const noexcept {
+        std::fprintf(f," %u %u %u %u %u %u %u %u %u %u",mode,format,weights,stride,offset,influences,
+                     mask,first,limit,prefix);
+        std::fprintf(f," %u %u %u %u %u %u %u %u %u",access.declared,access.fixedLast,access.dynamic,
+                     access.first,access.last,access.shape,access.ops,access.indirect,access.input);
+        std::fprintf(f," %u %u",unsigned(access.issue),access.address.first);
+    }
+};
+} // namespace vr::audit

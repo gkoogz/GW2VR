@@ -3,6 +3,7 @@
 // would be sent to the GPU and check that motion is even, that the body stays
 // with the seat and that nothing which stands still is moved.
 #include "AnimationPair.h"
+#include "SkinSurvey.h"
 #include "TestDevice.h"
 #include <cstdio>
 #include <stdexcept>
@@ -1257,7 +1258,58 @@ static void localCohort() {
     }
 }
 #endif
+static void indexedJoints() {
+    using namespace vr::audit;
+    const std::string header="vs_5_0\ndcl_constantbuffer CB0[1040], dynamicIndexed\ndcl_input v2.xyzw\n";
+    const std::string select="ishl r1.xyzw, v2.xyzw, l(0x00000002, 0x00000002, 0x00000002, 0x00000002)\n";
+    std::string reads;
+    for(char lane:std::string("xyzw"))for(int n:{21,22,23})
+        reads+=std::string("mul r0.xyzw, cb0[r1.")+lane+" + "+std::to_string(n)+"].xyzw, v2.xxxx\n";
+    const std::string good=header+select+reads+"ret\n";
+    JointAddress::Issue issue{};
+    auto ok=JointAddress::recognize(good,2,issue);
+    expect(ok && ok.first==21 && ok.rows==1040 && issue==JointAddress::Issue::None,"Missing indexed-joint proof");
+    expect(!JointAddress::recognize(good,3,issue) && !JointAddress::recognize(good,32,issue),"Unrelated signature");
+    for(const auto extra:{"mov r1.x, v0.y\n","mov r2.y, cb0[21].z\n","mad r4.xy, cb1[0].xyxx, v0.xyxx, v1.xyxx\n",
+                         "mov r0.xyzw, cb0[r3.x + 21].xyzw\n","if_nz r0.x\n","ret\n"})
+        expect(!JointAddress::recognize(header+select+extra+reads+"ret\n",2,issue),"Unproven bone address accepted");
+    expect(!JointAddress::recognize(header+select+reads,2,issue),"Control flow missing a return");
+    auto access=SkinAccess::parse(
+        "// implicit cb0[96]\nvs_5_0\ndcl_constantbuffer CB0[1041], dynamicIndexed\r\n"
+        "ishl r0.xyzw, v1.xyzw, l(0x00000002, 0x00000002, 0x00000002, 0x00000002)\n"
+        "dp4 r1.y, cb0[r0.y + 20].xyzw, v0.xyzw\n"
+        "mad r1.y, cb0[r0.z + 19].xyzw, v0.xyzw, cb0[9].xyzw\n"
+        "mov o0.xyzw, cb0[r0.x + 21].xyzw\n");
+    expect(access.declared==1041 && access.fixedLast==10 && access.dynamic==3 &&
+           access.first==19 && access.last==21 && access.ops==513 &&
+           access.shape==11 && !access.indirect,"Palette addressing shape");
+    access=SkinAccess::parse("mov r0, cb0[r1.x - 5]\nmov r1, cb0[x3.x + 1]\nmov r2, cb0[v2.w]");
+    expect(access.indirect==2 && access.input==3 && access.dynamic==1 && !access.first,
+           "Collect uncertain addressing separately");
+    Snapshot d;
+    d.stride=8;
+    d.layout.push_back({"BLENDINDICES",0,DXGI_FORMAT_R8G8B8A8_UINT,4,0,0});
+    d.vb={0,0,0,0,1,0,0,0, 0,0,0,0,31,10,10,10, 0,0,0,0,3,9,0,0};
+    d.indices={0,2,2};
+    auto a=SkinSurvey::collect(d);
+    expect(a.mode==5 && a.limit==10 && a.mask==523 && a.prefix==3,
+           "Unused vertices contaminated active joint estimate");
+    d.indices[1]=3;
+    a=SkinSurvey::collect(d);
+    expect(a.mode==4 && !a.limit && !a.mask,"Invalid index suggested usable joints");
+    d.indices[1]=2;
+    d.layout[0].offset=UINT_MAX;
+    expect(SkinSurvey::collect(d).mode==4,"Implicit offset counted as an explicit element");
+    d.layout[0].offset=5;
+    expect(SkinSurvey::collect(d).mode==4,"Read past vertex row");
+    d.layout[0].offset=4;
+    d.layout.push_back({"BLENDINDICES",1,DXGI_FORMAT_R8G8B8A8_UINT,0,0,0});
+    expect(SkinSurvey::collect(d).mode==4,"Duplicate stream suggested usable joints");
+    d.reuseMesh=true;
+    expect(SkinSurvey::collect(d).mode==1,"Misreported a resident mesh");
+}
 int main() try {
+    indexedJoints();
 #ifdef GW2VR_TEST_LOCAL_BASE
     localCohort();
 #endif

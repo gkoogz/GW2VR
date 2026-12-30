@@ -379,3 +379,45 @@ windows, only 16 matched the controls by the pacing study's criteria,
 and 29.93 vs 29.43 scenes/s. Neither a frame-rate win nor a general
 latency win is established. Test the exact joint inputs, the player in
 motion, and actual stereo alignment before enabling either path for play.
+
+## Checking the bones that actually drive the mesh
+
+The optional `skinaudit` pass in the motion host follows one blocking
+player part per confirmed adoption. It does not use a shader name, item
+name or hard-coded bone offset. A strict check of the vertex program must
+establish a uint4 input and twelve dynamic CB0 reads, each addressed by a
+lane shifted left two bits, plus a register within the same affine
+transform. Any write to the address register invalidates the written
+lanes. An unknown instruction, branch, ambiguous input, overlap with a
+direct constant read or unaccounted access fails the check.
+
+The survey temporarily stages up to 4 MiB of immutable mesh data on a
+full scene. It considers all four lanes of every referenced vertex, even
+those with zero weight. Only counts, types, register offsets and masks
+are written to the local timing table. The aggregate result can identify
+a false transition veto. This mode changes staging cost, so its timings
+are excluded from the rate comparisons.
+
+Run 41 used the previous source supplement in 01 and 06. At 10–26 s,
+61 and 124 joint vetoes were observed. The program passed the address
+check in 61 and 121. Complete index sets were available in 58 and 102.
+In 45 and 76 the only addressed joint was zero. In 45 and 40 of those,
+the old test found the actual palette start at both endpoints and a
+stationary first joint. Its 68-inch motion limit was exceeded solely by
+unused entries. In other cases the inferred palette started at an
+entirely different row. These observations justify testing the real input
+range alongside all normal identity, camera and body checks.
+
+## Combined cost check
+
+During the same run, 02 and 05 were the ordinary candidate at 60% and
+80 Hz with actor and copy counters. In 03 and 04 we enabled `hudahead
+hudscan posepool rowpool layout shade gain4 witnessplain` together. There
+was no wait inserted. The same pan matched 22 of 32 one-second windows
+at 10–26 s using 10% draw count, 15% tile volume, 10 points of pose
+coverage and 5 points of overlap tolerance. Fresh stereo pairs/s changed
+from 32.81 to 33.07, game frames/s from 37.84 to 39.47 and scenes/s from
+28.25 to 27.77. Median scene age was 111.02 vs 112.02 ms. One control
+failed adapter clock calibration, so do not infer queue improvements from
+this run. The delivery counts and scene times use the host clock.
+This result does not justify shipping the bundle as a frame rate fix.

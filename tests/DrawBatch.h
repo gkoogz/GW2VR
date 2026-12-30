@@ -182,6 +182,9 @@ class DrawBatch {
 #endif
 #endif
     UINT constantBytes_{};
+#ifdef GW2VR_MOTION_AUDIT
+    UINT skinInspected_{};
+#endif
     scenery::InputEvidence inputEvidence_{};
     UINT instanceCalls_{},instancedVS_{},instancedLayouts_{},instancedCaptured_{},expanded_{};
     // Only the first camera establishes the refresh shader map. Appended
@@ -1768,6 +1771,9 @@ private:
         pages_.reset();
         pages_.enableGpu(!recalibrate_ && streamTransferEnabled);
         constantBytes_=0;
+#ifdef GW2VR_MOTION_AUDIT
+        skinInspected_=0;
+#endif
         instanceCalls_=instancedVS_=instancedLayouts_=instancedCaptured_=expanded_=0;
         geometry_={};
 #ifdef GW2VR_LAB
@@ -2448,9 +2454,22 @@ public:
         Ptr<ID3D11Device> device;
         c->GetDevice(&device);
         ledger::mark(ledger::Allocation);
+        bool readSkin=false;
 #ifdef GW2VR_LAB
         const bool refreshInstances=copies && explicitInstances && instanceBytes;
-        if(!interval && !surfaceOnly && !p.draw.vertexSample && !shape.shift && !shape.direct && !shape.strip)
+#ifdef GW2VR_MOTION_AUDIT
+        // Observation must not change immutable draws into streamed
+        // cloth. It only changes how a bounded vertex range is staged.
+        if(!interval && !surfaceOnly && !copies && !shape.direct && !shape.strip && !p.draw.vertexSample &&
+           !p.draw.transientGeometry && b.ByteWidth>=16384 && v.Usage==D3D11_USAGE_IMMUTABLE &&
+           i.Usage==D3D11_USAGE_IMMUTABLE && vbSize<=(4u<<20)-skinInspected_ &&
+           overlay==OverlayBlend::None && audit::skinSurvey.load(std::memory_order_relaxed) &&
+           scenery::skinned(p.draw) && animation_.observeSkin(p.draw,vb.Get(),ib.Get(),vs,input.Get(),
+               vo,io,n,first,base,fmt,b.ByteWidth)) {
+            skinInspected_+=vbSize;readSkin=true;
+        }
+#endif
+        if(!readSkin && !interval && !surfaceOnly && !p.draw.vertexSample && !shape.shift && !shape.direct && !shape.strip)
             residency_.acquire(p.draw,vb.Get(),v,UINT(startV),vbSize,ib.Get(),i,UINT(startI),indexSize,n,refreshInstances);
 #endif
         const UINT available=interval?BetweenFrame::geometryBytes:192u*1024*1024-constantBytes_-b.ByteWidth;
@@ -2458,7 +2477,7 @@ public:
         if(p.draw.reuseMesh) {
             if(instanceBytes && !pages.stageInstances(c,staging,available,placements,p.slice)) return;
         } else if(!pages.stage(c,staging,available,{ib.Get(),UINT(startI),ibSize},indexSize,
-                               {vb.Get(),UINT(startV),vbSize},placements,p.slice,shape,inspectVertices)) return;
+                               {vb.Get(),UINT(startV),vbSize},placements,p.slice,shape,inspectVertices || readSkin)) return;
         // Intervening effects have independent lifetimes and keep
         // their private buffers. A full scene has one pair of readers.
         if(interval || !vertexReadback_.copy(device.Get(),c,cb.Get(),b.ByteWidth,p.vertex)) {

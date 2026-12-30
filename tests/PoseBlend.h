@@ -323,6 +323,8 @@ public:
                  const ActorSlots& drawn,const ActorSlots& held,double period) const noexcept {
         if(!goal_)return;
         static_cast<audit::ActorSource&>(out)=sourceReport_;
+        if(out.joint.slot && feed.skinSurveyRows && out.joint.slot<feed.skinSurveyRows->size() && decision_==1)
+            out.skin=(*feed.skinSurveyRows)[out.joint.slot];
         out.legacyViewRows=audit::legacyView.load(std::memory_order_relaxed);
 #ifdef GW2VR_TEST_LOCAL_BASE
         out.completeBase=feed.localBase!=nullptr;

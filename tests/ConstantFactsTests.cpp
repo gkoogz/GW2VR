@@ -36,6 +36,15 @@ void fixture(bool duplicate) {
     unsigned slept=0,polled=0;
     const auto time=[&]{return clock;};
     const auto rest=[&](unsigned ms){clock+=ms;slept+=ms;};
+    const auto busy=[] {return true;};
+    expect(!delay.offer(5,time,rest,[]{return false;}) && !delay.offer(6,time,rest,busy) &&
+           !delay.offer(0,time,rest,busy) && !slept,"offered a delay on available input or outside budget");
+    expect(delay.offer(5,time,rest,[&]{return clock<5.;})==2 && slept==2,
+           "did not stop on the first available lane");
+    expect(delay.offer(5,time,[&](unsigned){clock+=6.;},busy)==1,"continued past oversleep");
+    expect(delay.offer(3,time,[](unsigned){},busy)==3,"stalled timer loop");
+    expect(!delay.offer(5,[]{return NAN;},rest,busy),"invalid clock permitted a delay");
+    clock=3.;slept=0;
     delay.service(0,time,rest,[&]{++polled;});
     expect(!slept && !polled,"zero budget ran work");
     delay.service(5,time,rest,[&]{++polled;clock+=2.;});

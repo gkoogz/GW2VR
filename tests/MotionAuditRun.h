@@ -92,6 +92,8 @@ inline bool timedOut() noexcept {
     return seconds>=duration || (cameraTest && cameraObservation.failed());
 }
 inline void close() noexcept {
+    skinSurvey=false;
+    intake.arm(false,false);
 #ifdef GW2VR_TEST_LOCAL_BASE
     AnimationFeed::supplyLocal=false;
     AnimationFeed::supplySource=false;
@@ -177,6 +179,7 @@ inline bool begin() noexcept {
     pairTotals.head=marker("eager");
     freshPace=marker("ready") || pairTotals.head;
     actorProbe=marker("actors");
+    skinSurvey=actorProbe.load() && marker("skinaudit");
 #ifdef GW2VR_TEST_COPY_TIME
     if(marker("copytime") || marker("doublecb")) {
         const auto file=AuditName::table(GW2VR_AUDIT_DIR,"copytime",take);
@@ -264,7 +267,13 @@ inline bool begin() noexcept {
     widerSupply=marker("supply");
     prepareLate=marker("prep");
     prepareAhead=prepareLate.load() || marker("preplite");
-    intake.arm(marker("credit"),marker("second"));
+    const bool hold=marker("offer");
+#ifdef GW2VR_TEST_COPY_TIME
+    if(hold && (!copyTimeline.active() || copyTimeline.configured() || !marker("fixedpx") || marker("second") ||
+        marker("skinaudit") || marker("captureonly") || marker("halfpx") ||
+        GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES)) {close();return false;}
+#endif
+    intake.arm(marker("credit"),marker("second"),hold?5u:0u);
     halfPixels=marker("halfpx");
     onArrival=marker("newonly");
     independentPace=marker("freepair");
