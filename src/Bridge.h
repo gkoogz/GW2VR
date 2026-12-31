@@ -38,6 +38,7 @@ struct ViewMotion {
     float panelOpen=1; // the game's own map animation, 0 closed to 1 open
     PanelLayers layers{};
     ID3D11Texture2D* panelAtlas{}; // borrowed only through publish()
+    const float* theaterFeet{}; // this picture only, independent of walk/steering history
 };
 
 struct FrameInfo {
@@ -62,6 +63,7 @@ struct FrameInfo {
     PointerRect pointerTile{};
     uint32_t map{}; // GW2 map number, 0 if this path does not know it
     PanelLayers layers{};
+    float theaterFeet[4]{}; // camera-relative metres in map axes, w = valid
 };
 
 struct SharedFrames;

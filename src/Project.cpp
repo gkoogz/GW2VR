@@ -1,5 +1,6 @@
 #include "Project.h"
 #include "Theater.h"
+#include "TheaterRoom.h"
 #include "HudPrograms.h"
 #include "HudProjection.h"
 #include "GoldPointer.h"
@@ -211,7 +212,8 @@ void Project::init(ID3D11Device* d) {
 
 void Project::draw(ID3D11DeviceContext* c, ID3D11RenderTargetView* target, unsigned width, unsigned height,
                    const Eye& eye, const Sample& src, bool hud, bool cursor, bool overHistory,
-                   Lens aperture,float scale,const float* headCenter,const HudPlacement* panel,bool cursorOnly) {
+                   Lens aperture,float scale,const float* headCenter,const HudPlacement* panel,bool cursorOnly,
+                   const TheaterRoom* room) {
     auto& f = src.info;
     if (!f.lens.valid() || !f.height || !src.depth || !src.color || !src.world)
         throw std::runtime_error("Incomplete projection source");
@@ -236,11 +238,11 @@ void Project::draw(ID3D11DeviceContext* c, ID3D11RenderTargetView* target, unsig
             vertices=6;
         }
         c->UpdateSubresource(sheet_.Get(),0,nullptr,&placement,0,0);
-        c->VSSetConstantBuffers(0,1,sheet_.GetAddressOf());
-        if(!cursorOnly){
+        if(!cursorOnly && !(room && room->draw(c,target,width,height,eye,surface,sheet_.Get()))){
             const float outside[]{.002f,.003f,.005f,1};
             c->ClearRenderTargetView(target,outside);
         }
+        c->VSSetConstantBuffers(0,1,sheet_.GetAddressOf());
     }
     const Lens lens=theater?aperture:f.lens;
     const Constants k{{q[0],q[1],q[2],q[3]}, {p[0],p[1],p[2]}, f.zFar,

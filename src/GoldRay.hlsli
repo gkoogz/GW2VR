@@ -92,7 +92,8 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
 #ifdef GW2VR_THEATER_RAY
     bool surface=true,registered=true;
     float z=1;
-    float4 clip=theaterRayClip(mouseUV,farPlane,spare,v.uncertain);
+    float range2;
+    float4 clip=theaterRayClip(mouseUV,farPlane,spare,v.uncertain,range2);
 #else
     float4 clip=mul(tip,clickToEye);
     [branch] if(ui && spare>0) {
@@ -123,6 +124,17 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
               float2(-along.y,along.x)*halfWidth*v.offset.y;
         v.border=-1;
     } else if(part==2){
+        // Project the SAME contact. Size it by squared binocular distance
+        // in metres, not just forward Z (which changes with head turns).
+#ifndef GW2VR_THEATER_RAY
+        float3 hit=float3((to-optical)/focal,1)*(clip.w*unitsToMetres);
+        hit.x+=eyeOffset;
+        if(ui)hit*=heldDepth; // undo normalization of a floating pane
+        float range2=surface?dot(hit,hit):1.e8;
+#endif
+        // Neutral at 6 m. A soft limit in both directions keeps the
+        // centre readable at infinity and fine controls visible up close.
+        r=max(2.6,r*(.78+.44*36/(36+range2)));
         // Draw the contact last, including when looking along the beam.
         v.offset=(2*corner-1)*(r+2.5);
         pixel=to+v.offset;

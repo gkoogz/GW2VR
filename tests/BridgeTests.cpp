@@ -825,10 +825,16 @@ int main(int argc,char** argv) try {
         const auto whole=other.read(xr.frame.color.Get());
         for(unsigned i=0;i<3;++i){
             ui.hud.layout=i==2?nullptr:hud;
+            const float foot[3]{m.camera->position[0]+1,m.camera->position[1]-2,m.camera->position[2]+6};
+            ui.theaterFeet=i==1?foot:nullptr;
             hud->time=GetTickCount64();
             cameraFeed.onWorld(m);
             expect(cameraFeed.publish(color.Get(),x,y,DeskDrag::Disabled,false,{},ui),"Theater transfer");
+            ui.theaterFeet=nullptr;
             take();
+            const auto& offset=xr.frame.info.theaterFeet;
+            expect(i==1 ? (offset[3]==1 && offset[0]==1 && offset[1]==-2 && offset[2]==6):
+                   (offset[3]==0),"Theater lighting retained an old avatar or changed basis");
             expect(!xr.frame.info.cameraOnly && other.read(xr.frame.color.Get())==whole &&
                 other.read(xr.frame.world.Get())==shade && other.read(xr.frame.depth.Get())==0x3f000000u,
                 "A theater UI upload replaced the world, game or depth plane");

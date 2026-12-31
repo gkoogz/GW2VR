@@ -1133,9 +1133,12 @@ void testRoom(Gpu& gpu) {
 
 struct Gui {
     ComPtr<ID3D11ShaderResourceView> font;
+    ImGuiContext* prior=ImGui::GetCurrentContext();
+    ImGuiContext* own=nullptr;
     explicit Gui(Gpu& gpu,float w,float h,const char* face=nullptr) {
         IMGUI_CHECKVERSION();
-        ImGui::CreateContext();
+        own=ImGui::CreateContext();
+        ImGui::SetCurrentContext(own);
         auto& io=ImGui::GetIO();
         io.IniFilename=nullptr;io.DisplaySize={w,h};io.DeltaTime=1.f/60;
         if(face && std::ifstream(face).good()) io.Fonts->AddFontFromFileTTF(face,17.f);
@@ -1145,8 +1148,9 @@ struct Gui {
         expect(SUCCEEDED(gpu.device->CreateShaderResourceView(atlas.Get(),nullptr,&font)),"Font");
         io.Fonts->SetTexID(font.Get());
     }
-    ~Gui() {ImGui::DestroyContext();}
+    ~Gui() {ImGui::DestroyContext(own);ImGui::SetCurrentContext(prior);}
     template<class Draw> ImDrawData* frame(Draw draw) {
+        ImGui::SetCurrentContext(own);
         ImGui::NewFrame();draw();ImGui::Render();
         return ImGui::GetDrawData();
     }
@@ -1212,6 +1216,43 @@ void testMenuOwner(Gpu& game,Gpu& headset) {
     std::puts("PASS: Menu resize and restart kept game releases on the producer.");
 }
 
+// The standalone host and an independently hosted overlay can share a
+// swap chain without sharing any ImGui draw lists. Use synthetic producers
+// to distinguish source ownership from a failure of the cross-device copy.
+void testMenuSources(Gpu& game,Gpu& headset) {
+    constexpr unsigned w=960,h=540;
+    Gui host(game,float(w),float(h)),other(game,float(w),float(h));
+    struct Source {
+        MenuCapture paint;
+        MenuFeed feed;
+        MenuFeed::Reader reader;
+        CurvedScreen::Sheet sheet;
+    } local,external;
+    bool open=true;
+    uint64_t now=5000;
+    auto show=[&](Source& s,ImDrawData* data) {
+        auto* owner=ImGui::GetCurrentContext();
+        s.paint.update(game.device.Get(),game.ctx.Get(),data,w,h,s.feed,now+=35);
+        s.reader.update(s.feed,headset.device.Get(),headset.ctx.Get());
+        expect(owner==ImGui::GetCurrentContext(),"Menu capture changed ImGui owner");
+        s.sheet={};return s.reader.sheet(s.sheet);
+    };
+    other.frame([&]{window(open,"External options");});
+    host.frame([]{});
+    expect(host.own!=other.own && !show(local,ImGui::GetDrawData()) && !local.paint.updates(),
+           "An independent window was present in the standalone frame");
+    expect(show(external,other.frame([&]{window(open,"External options");})),
+           "Explicit independent source never reached the second device");
+    expect(external.sheet.transparent && external.sheet.bounds[0]>.19f &&
+           external.sheet.bounds[2]<.61f && external.sheet.bounds[2]>.57f,
+           "Independent menu lost its native window bounds");
+    expect(show(local,host.frame([&]{window(open,"Player settings");})) &&
+           local.sheet.image!=external.sheet.image,"Second source overwrote the first");
+    expect(!show(external,other.frame([]{})) && !external.reader.sheet(external.sheet),
+           "A closed external menu kept drawing");
+    expect(local.reader.sheet(local.sheet),"Closing one producer hid another");
+    std::puts("PASS: distinct contexts need distinct sources. Explicit overlay reached the second device.");
+}
 void testMenus(Gpu& game,Gpu& headset) {
     constexpr unsigned w=1280,h=720;
     Gui gui(game,float(w),float(h));
@@ -1293,7 +1334,7 @@ void testMenus(Gpu& game,Gpu& headset) {
     feed.reset();
     reader.update(feed,headset.device.Get(),headset.ctx.Get());
     expect(!reader.sheet(sheet),"A reset feed kept its last window");
-    std::printf("PASS: Nexus window crosses to the headset with exact coverage, %u copies, game state intact.\n",capture.updates());
+    std::printf("PASS: supplied menu reaches the headset with exact coverage, %u copies, game state intact.\n",capture.updates());
 }
 void picture(Gpu& gpu,Gpu& headset,const char* path) {
     // Optional, for a person to look at. Synthetic content only.
@@ -1390,6 +1431,7 @@ int main(int argc,char** argv) try {
     testPlacement(headset);
     testRoom(headset);
     testMenus(game,headset);
+    testMenuSources(game,headset);
     testMenuOwner(game,headset);
     return 0;
 } catch(const std::exception& e) {

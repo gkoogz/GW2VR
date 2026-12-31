@@ -5,13 +5,14 @@
 #include "TheaterRay.h"
 
 namespace vr {
+class TheaterRoom;
 class Project {
 public:
     void init(ID3D11Device*);
     void draw(ID3D11DeviceContext*, ID3D11RenderTargetView*, unsigned w, unsigned h,
               const Eye&, const Sample&, bool hud, bool cursor, bool overHistory=false,
               Lens aperture={},float scale=1,const float* headCenter=nullptr,
-              const HudPlacement* panel=nullptr,bool cursorOnly=false);
+              const HudPlacement* panel=nullptr,bool cursorOnly=false,const TheaterRoom* room=nullptr);
     bool rayReady() const noexcept {return rayVs_ && rayPs_ && rayParams_;}
     bool drawRay(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,
                  const Eye&,const Sample&,const Theater&,const TheaterRay&,

@@ -46,6 +46,7 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("depth.lift",&s.depthLayout.lift); at("depth.bulge",&s.depthLayout.bulge);
     at("depth.forward",&s.depthLayout.forward); at("depth.curve",&s.depthLayout.curve);
     at("depth.nameSize",&s.depthLayout.nameSize); at("depth.worldLabels",&s.depthLayout.worldLabels);
+    at("depth.room",&s.depthLayout.room);
     at("worldCursor",&s.worldCursor); at("cursorSpeed",&s.cursorSpeed);
     at("arrowTurn",&s.arrowTurn); at("turnSensitivity",&s.turnSensitivity);
     at("orbitSensitivity",&s.orbitSensitivity); at("depth.orbitSensitivity",&s.depthOrbitSensitivity);

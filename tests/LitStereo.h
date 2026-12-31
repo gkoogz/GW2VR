@@ -6467,7 +6467,7 @@ public:
                  const good_render::Camera& anchor,const Sample& live,float eyeOffset=0,
                  const HudPlacement* control=nullptr,float scale=1,
                  HudPlacement::Point emitter=HudPlacement::neutralEmitter,float red=0,bool late=false,
-                 const MapContact* map=nullptr) {
+                 const MapContact* map=nullptr,float paneMetres=1.f) {
         const auto& f=live.info;
         // The normalized client ray is shared, but render sampling and
         // window resizing can give depth a different grid from the HUD.
@@ -6509,7 +6509,9 @@ public:
             data.uv[0]=-2;
             data.tipUV[0]=data.handX=f.cursorX;
             data.tipUV[1]=data.handY=f.cursorY;
-            data.contact=1.f;
+            // The UI branch has unit contact in local coordinates. Use
+            // its otherwise unused depth slot for metres per local unit.
+            data.contact=paneMetres;
             data.across[0]=2;data.across[1]=data.across[2]=0;
             data.down[1]=-2;data.down[0]=data.down[2]=0;
             data.pulse[2]=0;
@@ -6595,7 +6597,7 @@ public:
             here.info.cursorX=here.info.cursorY=.5f;
             here.info.pointerPhase=phase;
             return pointer(ctx,rt,w,h,turned,{},here,eyeOffset,&spot.shape,scale,
-                           {emitter.x*grow,emitter.y*grow,emitter.z*grow},std::clamp(red,0.f,1.f),true,map);
+                           {emitter.x*grow,emitter.y*grow,emitter.z*grow},std::clamp(red,0.f,1.f),true,map,1.f/grow);
         } catch(...) {return false;}
     }
     bool effects(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,

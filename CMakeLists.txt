@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.51.31 LANGUAGES C CXX RC ASM_MASM)
+project(GW2VR VERSION 0.9.51.32 LANGUAGES C CXX RC ASM_MASM)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -42,7 +42,7 @@ add_custom_command(OUTPUT "${hud_dir}/HudPrograms.h"
         "${CMAKE_CURRENT_SOURCE_DIR}/src/HudDraw.hlsl" "${CMAKE_CURRENT_SOURCE_DIR}/src/ShadowDepth.hlsl"
         "${hud_dir}/HudPrograms.tmp"
     COMMAND ${CMAKE_COMMAND} -E rename "${hud_dir}/HudPrograms.tmp" "${hud_dir}/HudPrograms.h"
-    DEPENDS BakeHud src/HudExtract.hlsl src/HudDraw.hlsl src/ShadowDepth.hlsl
+    DEPENDS BakeHud src/HudExtract.hlsl src/HudDraw.hlsl src/TheaterRoom.hlsl src/ShadowDepth.hlsl
         src/Wedge.hlsli src/GoldRay.hlsli VERBATIM)
 # Compile our geometry links from synthetic VS signatures, using the
 # same linker as the dynamic fallback. No external shader files needed.
@@ -54,7 +54,7 @@ add_custom_command(OUTPUT "${hud_dir}/MaterialPrograms.h"
     COMMAND BakeMaterials "${hud_dir}/MaterialPrograms.tmp"
     COMMAND ${CMAKE_COMMAND} -E rename "${hud_dir}/MaterialPrograms.tmp" "${hud_dir}/MaterialPrograms.h"
     DEPENDS BakeMaterials tools/MaterialLayouts.h src/ShaderLink.cpp src/ShaderLink.h VERBATIM)
-add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Project.cpp
+add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Project.cpp src/TheaterRoom.cpp
     src/Scene.cpp src/ReferenceFrame.cpp src/Survey.cpp src/CameraCheck.cpp
     src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp src/ShadowDepth.cpp src/LightPatterns.cpp
     src/CurvedScreen.cpp src/PortraitStereo.cpp src/PortraitLighting.cpp src/MenuFeed.cpp src/FocusNotice.cpp src/EyeWarp.cpp
@@ -592,6 +592,8 @@ if(BUILD_TESTING)
     add_test(NAME ShadowGridHardware COMMAND LitStereoTests --gpu-shadow-grid)
     set_tests_properties(HaloOwnershipHardware HistorySlopeHardware ContourCoverageHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 30)
     add_test(NAME SkyOcclusionHardware COMMAND LitStereoTests --gpu-sky-occlusion)
+    add_test(NAME PointerStereoSoftware COMMAND LitStereoTests --pointer)
+    set_tests_properties(PointerStereoSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 120)
     add_test(NAME PointerStereoHardware COMMAND LitStereoTests --gpu-pointer)
     set_tests_properties(PointerStereoHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
     set_tests_properties(StereoMotionHardware SkySteadyHardware SkyEdgesHardware SkyCurveHardware SkyOcclusionHardware DisplayCodesHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 60)
@@ -1136,6 +1138,13 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     add_test(NAME TheaterRaySoftware COMMAND TheaterRayTests --warp)
     set_tests_properties(TheaterRayHardware TheaterRaySoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 60)
     set_tests_properties(TheaterRayHardware PROPERTIES SKIP_RETURN_CODE 77)
+    add_executable(TheaterRoomTests tests/TheaterRoomTests.cpp)
+    target_link_libraries(TheaterRoomTests PRIVATE video)
+    target_compile_options(TheaterRoomTests PRIVATE /W4)
+    add_test(NAME TheaterRoomSoftware COMMAND TheaterRoomTests --warp)
+    add_test(NAME TheaterRoomHardware COMMAND TheaterRoomTests)
+    set_tests_properties(TheaterRoomSoftware TheaterRoomHardware PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 60)
+    set_tests_properties(TheaterRoomHardware PROPERTIES SKIP_RETURN_CODE 77)
     set_tests_properties(HudHardware HudSoftware PROPERTIES TIMEOUT 60 SKIP_RETURN_CODE 77)
     # Names of a recorded frame, for pictures before and after a change.
     add_executable(NameShots EXCLUDE_FROM_ALL tools/NameShots.cpp)

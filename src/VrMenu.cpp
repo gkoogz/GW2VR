@@ -589,6 +589,10 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
     // Different IDs prevent a held drag from editing the other layout
     // if the mode hotkey is used while a slider is active.
     ImGui::PushID(theater?"Depth":"TrueVR");
+    if(theater) {
+        out.changed|=check("Match room to the scene",depth.room,
+            "Softly light the floor and sky around the screen. Turn off to keep the surroundings dark.");
+    }
     if(!theater) {
         using Ratio=ClientAspect;
         out.changed|=pick("Aspect ratio",s.hudAspect,Ratio::labels,int(Ratio::count),

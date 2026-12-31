@@ -4,6 +4,7 @@
 #include "Project.h"
 #include "HudDraw.h"
 #include "TestDevice.h"
+#include "GoldContactCheck.h"
 #include <algorithm>
 #include <cmath>
 #include <limits>
@@ -261,7 +262,41 @@ struct Test {
         }
         frame.info.sequence=frame.info.generation=frame.info.capturedMs=0;
     }
+    void sizes() {
+        namespace g=goldTest;
+        static_assert(W==g::width && H==g::height);
+        Settings::DepthLayout layout{};
+        layout.stereoDepth=100;
+        require(t.fit(g::optics<Eye>(-.032f),g::optics<Eye>(.032f),1,float(X)/Y,layout),"Distance test optics");
+        t.panel=HudPlacement::shape(float(X)/Y,.15f,0,0,0,g::menu,false);
+        auto sample=[&](const Eye& e,float z) {
+            const bool panel=z==g::menu;
+            prepare(X/2,Y/2,panel?24.f:z,panel);
+            frame.info.cursorX=frame.info.cursorY=.5f;
+            const auto ray=pick(panel,false);
+            const float empty[4]{};
+            ctx->ClearRenderTargetView(target.Get(),empty);
+            require(project.drawRay(ctx.Get(),target.Get(),W,H,e,frame,t,ray),"Distance test ray");
+            ctx->CopyResource(read.Get(),output.Get());
+            D3D11_MAPPED_SUBRESOURCE data{};
+            check(ctx->Map(read.Get(),0,D3D11_MAP_READ,0,&data),"Read contact");
+            // Missing depth keeps the game's pixel on the sheet.
+            const float x=W*.5f-e.position[0]*g::focus/(z>0?z:g::menu);
+            const auto pixels=static_cast<const unsigned char*>(data.pData);
+            const auto r=g::sample(x,[&](int i,int j){return pixels[j*data.RowPitch+4*i];});
+            ctx->Unmap(read.Get(),0);
+            return r.measure();
+        };
+        for(const auto& e:t.eyes) {
+            double radii[4]{};
+            unsigned k=0;
+            for(float z:g::ranges)radii[k++]=sample(e,z);
+            g::check("Depth",e.position[0],radii);
+        }
+        require(std::abs(sample(g::sideways<Eye>(),6)-5.8)<.22,"Depth ring grew during a head turn");
+    }
     void run() {
+        sizes();
         relief(false);relief(true);
         using Layer=TheaterRay::Layer;
         double normalNear=0,normalFar=0,normalHud=0;

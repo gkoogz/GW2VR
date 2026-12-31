@@ -126,7 +126,7 @@ Texture2D<float4> desktopImage:register(t2);
 SamplerState pointClamp:register(s1);
 // The theater uses the original normalized camera depth (metres/zFar).
 // Only the separated True VR label path binds inverse depth at t1.
-float4 theaterRayClip(float2 uv,float farZ,float route,out float uncertain) {
+float4 theaterRayClip(float2 uv,float farZ,float route,out float uncertain,out float range2) {
     // Routes match TheaterRay::Layer. Never replace the game mouse pixel
     // with a ray cast from the displaced near-hand model.
     bool panel=route==0;
@@ -153,6 +153,10 @@ float4 theaterRayClip(float2 uv,float farZ,float route,out float uncertain) {
         // needs the contact's metric range to point at it in both eyes.
         distanceScale=z/max(shape.y*theaterEye.w,.001);
     }
+    // Size from the unshifted binocular ray, before the disparity of
+    // each eye. Missing terrain has no near hit, even at screen depth.
+    float3 middle=(deskPoint(uv)-theaterEye.xyz+baseline.xyz)*distanceScale;
+    range2=uncertain>0?1.e8:dot(middle,middle);
     float3 p=deskPoint(hit);
     return mul(float4(p.xy,1,p.z),desk)*distanceScale;
 }
@@ -167,6 +171,40 @@ TheaterVertex theaterVs(uint id:SV_VertexID) {
     o.p=mul(float4(p.xy,1,p.z),desk);
     o.surface=float4(uv,stereoStep(uv,p));
     return o;
+}
+// Continue just the border cells outwards. The inner vertices use the
+// exact game mesh, even at high curvature and bulge. Everything is drawn
+// behind the picture, so shade never covers a HUD pixel or a pointer.
+struct Rim {float4 p:SV_Position;float2 distance:TEXCOORD0;};
+Rim rimVs(uint id:SV_VertexID) {
+    static const float2 corners[6]={float2(0,0),float2(1,0),float2(0,1),float2(0,1),float2(1,0),float2(1,1)};
+    float2 size=float2(grid.x,baseline.w);
+    uint cell=id/6, span=(uint)size.x+2;
+    float2 start;
+    if(cell<2*span)start=float2(float(cell%span)-1,cell<span?-1.:size.y);
+    else {
+        cell-=2*span;
+        start=float2((cell&1)?size.x:-1.,cell>>1);
+    }
+    float2 at=start+corners[id%6];
+    float2 edge=clamp(at,0,size);
+    float2 uv=edge/size;
+    float2 outside=at-edge;
+    float3 p=deskPoint(uv);
+    // The sides extend along a line of latitude. Continuing the bulge
+    // beyond the edge instead would pinch or fold the four corners.
+    float a=(2*uv.x-1)*panelArc.x;
+    float3 side=tilt(float3(cos(a),0,-sin(a)),panelFlat.zw);
+    float3 up=normalize(deskPoint(uv-float2(0,.002))-deskPoint(uv+float2(0,.002)));
+    p+=.255*outside.x*side-(outside.y>0?.35:.20)*outside.y*up;
+    Rim o;
+    o.p=mul(float4(p.xy,1,p.z),desk);
+    o.distance=outside;
+    return o;
+}
+float4 rimPs(Rim i):SV_Target {
+    float a=1-smoothstep(0,1,length(i.distance));
+    return float4(0,0,0,.96*a*a);
 }
 Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 clipY:TEXCOORD2,
           float4 contact:TEXCOORD3,float nameLayer:TEXCOORD4,float3 sheet:TEXCOORD5,

@@ -47,6 +47,12 @@ int wmain(int argc,wchar_t** argv) try {
     bake(argv[2],"vs","vs_5_0");
     bake(argv[2],"ps","ps_5_0");
     bake(argv[2],"theaterVs","vs_4_0");
+    bake(argv[2],"rimVs","vs_4_0");
+    bake(argv[2],"rimPs","ps_4_0");
+    const auto room=std::filesystem::path(argv[2]).parent_path()/L"TheaterRoom.hlsl";
+    bake(room.c_str(),"roomSample","cs_5_0");
+    bake(room.c_str(),"roomVs","vs_4_0");
+    bake(room.c_str(),"roomPs","ps_4_0");
     // One projection for the screen, labels and ray. Use the exact same
     // emitter, ring and beam artwork as the native stereo renderer.
     std::ifstream hud(std::filesystem::path(argv[2]),std::ios::binary);

@@ -1983,6 +1983,8 @@ struct Addon {
             motion.mousePan=head.mousePan();
             if(aimAvatar.valid) motion.feet=aimAvatar.position;
         }
+        if(!hideWorld && panel==GamePanel::Ordinary && theaterMode(Mode(settings.mode)) && aimAvatar.valid)
+            motion.theaterFeet=aimAvatar.position;
         if(!hideWorld && panel==GamePanel::Ordinary && wantsHud() &&
            (labControl.wantsGeometry() || settings.depthLayout.worldLabels) &&
            (motion.nativePair || !labControl.wantsGeometry()))

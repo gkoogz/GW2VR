@@ -3,6 +3,7 @@
 #include "Blit.h"
 #include "Project.h"
 #include "Theater.h"
+#include "TheaterRoom.h"
 #include "WorldStereo.h"
 #include "Heading.h"
 #include "Surround.h"
@@ -236,6 +237,7 @@ struct Runtime {
     ComPtr<ID3D11DeviceContext> ctx;
     Blit blit;
     Project project;
+    TheaterRoom theaterRoom;
     Heading heading;
     Surround surround;
     INT gpuPriority{};
@@ -865,7 +867,17 @@ struct Runtime {
             }
             sheet.images=&paneImages;
             sheet.rightEye=rightEye;
-            screen.room(ctx.Get(),rt,w,h,seat,settings.worldScale,stage.room,&sheet);
+            // On a map or loading card, keep the last light instead of
+            // sampling the menus. Character select owns its own panorama.
+            bool heldLight=false;
+            if(stage.room==1 && settings.immersive && !settings.demo && seatedSheet.halfWidth>0 &&
+               settings.depthLayout.room && theaterMode(Mode(settings.mode)) && theaterRoom.ready() &&
+               !portraitLayers(paneImages.layers())) {
+                auto physical=seat;
+                for(auto& x:physical.position)x*=settings.worldScale;
+                heldLight=theaterRoom.draw(ctx.Get(),rt,w,h,physical,sheet.panel);
+            }
+            if(!heldLight)screen.room(ctx.Get(),rt,w,h,seat,settings.worldScale,stage.room,&sheet);
             screen.sheet(ctx.Get(),rt,w,h,seat,sheet);
         } else screen.room(ctx.Get(),rt,w,h,seat,settings.worldScale,stage.room);
     }
@@ -1325,6 +1337,15 @@ struct Runtime {
                         settings.worldScale,float(frame.info.width)/frame.info.height,settings.depthLayout);
 #endif
         const bool seated=theater.aperture.valid();
+        // One observation for both eyes. Exclude the temporary Depth-like
+        // views that can occur while a True VR world is being acquired.
+        const TheaterRoom* light=nullptr;
+        if(seated && !geometrySelected && settings.depthLayout.room && theaterMode(Mode(settings.mode))) {
+            theaterRoom.prepare(device.Get(),ctx.Get(),frame,when);
+            // Camera-only updates cannot supply colour. An existing room
+            // stays put instead of flashing back to the original clear.
+            if(theaterRoom.ready())light=&theaterRoom;
+        }
         if(seated && settings.mode==unsigned(Mode::DepthOrbit)){
             const auto mid=theater.panel.placed(.5f,.5f);
             screenPitch=std::atan2(mid.y,mid.z);
@@ -1472,14 +1493,14 @@ struct Runtime {
                     // difference mask. Never draw both copies of a name.
                     const bool separate=split || (seated && !settings.hud);
                     project.draw(ctx.Get(),rt,w,h,eye,frame,!split && settings.hud,!separate && !golden && settings.cursor,filled,
-                                 theater.aperture,sceneScale,theater.center,&theater.panel);
+                                 theater.aperture,sceneScale,theater.center,&theater.panel,false,light);
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
                     bool desktop=false;
                     if(separate){
                         desktop=split && !hud.draw(ctx.Get(),rt,w,h,eye,eye,frame.info.camera,overlay) && settings.hud;
                         if(desktop)
                             project.draw(ctx.Get(),rt,w,h,eye,frame,true,false,false,theater.aperture,
-                                         sceneScale,theater.center,&theater.panel);
+                                         sceneScale,theater.center,&theater.panel,false,light);
                         CurvedScreen::Sheet sheet;
                         if(!desktop && windows.sheet(sheet) && screen.init(device.Get())){
                             sheet.panel=theater.panel;

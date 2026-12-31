@@ -2,6 +2,7 @@
 // samples use the exact 0.08 / eye-axial-metres convention of NativeStereo.
 #define GW2VR_TEST_MIRROR_INPUTS
 #include "LitStereo.h"
+#include "GoldContactCheck.h"
 #include "PanelSurface.h"
 #include "CaptureStorage.h"
 #include "HudDraw.h"
@@ -4161,11 +4162,52 @@ void mirrorCost() {
                 sizes[1].n,sizes[1].ms[sizes[1].ms.size()/2],sizes[1].ms[0],alone[1][alone[1].size()/2],alone[1][0]);
 }
 
+void contactSizes(Fixture& f) {
+    namespace g=goldTest;
+    constexpr auto fmt=DXGI_FORMAT_R8G8B8A8_UNORM;
+    const auto image=f.texture(g::width,g::height,fmt,D3D11_BIND_RENDER_TARGET);
+    const auto stage=f.texture(g::width,g::height,fmt,0);
+    ComPtr<ID3D11RenderTargetView> target;
+    check(f.device->CreateRenderTargetView(image.Get(),nullptr,&target),"Contact size output");
+    auto s=f.frame;
+    s.info.cursorX=s.info.cursorY=.5f;
+    const auto panel=HudPlacement::shape(1,.15f,0,0,0,g::menu,false);
+    for(float side:{-.032f,.032f}) {
+        double radii[4]{};
+        unsigned k=0;
+        const auto eye=g::optics<Eye>(side);
+        for(float z:g::ranges) {
+            const float empty[4]{},raw=z==g::menu?.24f:z/s.info.zFar;
+            s.depth=f.input(DXGI_FORMAT_R32_FLOAT,&raw,1,1);
+            f.ctx->ClearRenderTargetView(target.Get(),empty);
+            expect(f.lit.pointer(f.ctx.Get(),target.Get(),g::width,g::height,eye,f.frame.info.camera,
+                        s,side,z==g::menu?&panel:nullptr),"Missing distance test pointer");
+            const auto view=f.readback(image.Get(),stage.Get(),g::width,g::height);
+            const float x=g::width*.5f-(z>0?side*g::focus/z:0);
+            radii[k++]=g::sample(x,[&](int i,int j){return view.at(i,j)&255;}).measure();
+        }
+        g::check("True VR",side,radii);
+    }
+    const float clear[4]{},six=6.f/s.info.zFar;
+    s.depth=f.input(DXGI_FORMAT_R32_FLOAT,&six,1,1);
+    for(bool pane:{false,true}) {
+        f.ctx->ClearRenderTargetView(target.Get(),clear);
+        const auto eye=g::sideways<Eye>();
+        const bool ok=pane?
+            f.lit.surfacePointer(f.ctx.Get(),target.Get(),g::width,g::height,eye,0,1,{},6,0,0):
+            f.lit.pointer(f.ctx.Get(),target.Get(),g::width,g::height,eye,f.frame.info.camera,s);
+        expect(ok,"Side contact unavailable");
+        const auto view=f.readback(image.Get(),stage.Get(),g::width,g::height);
+        const double r=g::sample(g::width/2,[&](int i,int j){return view.at(i,j)&255;}).measure();
+        expect(std::abs(r-5.8)<.22,"Turning changed the size at constant range");
+    }
+}
 void pointerStereo(bool hardware=false) {
     Fixture f(hardware);
     f.frame.info.camera.front[2]=f.frame.info.camera.up[1]=1;
     f.upload();
     pointerScale(f);
+    contactSizes(f);
     Sample mouse=f.frame;
     f.pointer=&mouse;
     auto& m=mouse.info;

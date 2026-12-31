@@ -446,6 +446,11 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
                    stereo ? pendingLens_ : Lens{}, stereo ? pendingCamera_ : good_render::Camera{},
                    generation_.load(),now,stereo ? deskYaw : DeskTurn::unset};
     if(stereo) out->info.grid=hand;
+    if(stereo && !camera && motion.theaterFeet && panel==GamePanel::Ordinary && !covered_) {
+        auto& feet=out->info.theaterFeet;
+        for(unsigned i=0;i<3;++i)feet[i]=motion.theaterFeet[i]-pendingCamera_.position[i];
+        feet[3]=1;
+    }
     if(!hand) pointer_.sample(now,generation_.load(),x,y,d.Width,d.Height);
     out->info.edge=pointer_.at(now);
     out->info.mapped=mapped;

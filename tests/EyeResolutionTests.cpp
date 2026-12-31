@@ -676,7 +676,8 @@ void persistence() {
     expect(s.gameHud && s.worldLabels && s.hudSize==100 && s.skillDrop==51.5f && s.hudCurve==40.f && s.nameSize==100.f,
            "Missing HUD defaults for existing profiles");
     expect(s.adaptiveWorld && s.depthLayout.size==100 && s.depthLayout.down==0 &&
-        s.depthLayout.curve==0 && s.depthLayout.worldLabels,"Older profiles need a centred theater with deep names");
+        s.depthLayout.curve==0 && s.depthLayout.worldLabels && s.depthLayout.room,
+        "Older profiles need a centred theater with deep names and room light");
     const auto legacy=[&](float size) {
         {std::ofstream(path)<<"3\n2.8 2 -0.1 1 0 0.25 5\n1 2 0.65 1\n1 0 1 1 2 15.3 9.2 1 0 1 1 100 1 0\n"
                             <<"1 1 "<<size<<" 58.5 100 115 0\n";}
@@ -693,6 +694,7 @@ void persistence() {
            Settings::read(path).hudCurve==100,"Explicit legacy layout migrated twice");
     s.adaptiveWorld=false;
     s.depthLayout={119.f,-9.5f,-.2f,68.f,125.f,false};
+    s.depthLayout.room=false;
     s.gameHud=false;s.worldLabels=true;s.hudSize=83.f;s.skillDrop=54.f;s.hudCurve=47.f;s.nameSize=170.f;s.cursorSpeed=185.f;
     s.smoothMotion=false;s.keyboard=true;s.keyboardPlace={-.1f,.5f,.6f,.7f,.25f,.33f};
     expect(!s.hudForward && !s.hudLift && !s.hudBulge && !s.depthLayout.lift &&
@@ -743,7 +745,7 @@ void persistence() {
     expect(!s.adaptiveWorld && s.cursorSpeed==185.f,"adaptive or cursor setting lost");
     const auto& depth=s.depthLayout;
     expect(depth.size==119 && depth.down==-9.5f && depth.forward==-.2f && depth.curve==68 &&
-        depth.nameSize==125 && !depth.worldLabels,"Independent Depth preferences lost");
+        depth.nameSize==125 && !depth.worldLabels && !depth.room,"Independent Depth preferences lost");
     wild.depthLayout={5.f,190.f,7.f,-4.f,400.f,true};wild.clamp();
     expect(wild.depthLayout.size==HudPlacement::minSize && wild.depthLayout.down==Settings::DepthLayout::limit &&
         wild.depthLayout.forward==HudPlacement::farthest && !wild.depthLayout.curve && wild.depthLayout.nameSize==200,"Theater limits");
