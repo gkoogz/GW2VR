@@ -53,6 +53,9 @@ using Microsoft::WRL::ComPtr;
 // nor a D3D Release is safe from a DLL static destructor at that point.
 // Windows reclaims the session with the rest of the stopped process.
 struct Graphics {
+#ifdef GW2VR_TEST_WINDOW_SHAPES
+    vr::audit::WindowCopies windowCopies;
+#endif
     vr::CaptureRing batch;
     std::mutex shadersLock;
     std::array<ComPtr<ID3D11VertexShader>,1024> accepted;
@@ -618,7 +621,7 @@ inline void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c,UINT n,UINT first,INT 
     if(!inDraw)vr::audit::PanelAudit::draw(c,3,n,first,base);
 #endif
 #ifdef GW2VR_TEST_WINDOW_SHAPES
-    if(!inDraw)vr::audit::windowShapes.draw(c,3,n);
+    if(!inDraw)vr::audit::windowShapes.draw(c,3,n,int(first),base);
 #endif
 #ifdef GW2VR_LAB
     if(!inDraw){
@@ -797,6 +800,12 @@ inline void poll() {
     }
 }
 inline void stop(bool unloading=true) {
+#ifdef GW2VR_TEST_WINDOW_SHAPES
+    if(GetCurrentThreadId()==renderThread) {
+        vr::audit::WindowShapes::cancelSpan();
+        if(unloading)vr::audit::windowShapes.retire(graphics().windowCopies);
+    }
+#endif
 #if defined(GW2VR_RIG) || (defined(GW2VR_SIM) && defined(GW2VR_SIM_WALK))
     queryobserver::stop();
 #endif

@@ -347,6 +347,15 @@ class RecoveryTests(unittest.TestCase):
         self.assertEqual(progress(folder,simple,text),("next",1))
         (folder/"copytime-01.tsv").write_text("data")
         self.assertEqual(progress(folder,stamp,text),("next",1))
+        study=dict(stamp,trial=dict(stamp["trial"],variant="windowstudy"))
+        retired=b" Window study retired. Take 1. XR joined, game bindings released.\n"
+        self.assertEqual(progress(folder,study,text+retired),("finishing",1))
+        (folder/"shapes-01.tsv").write_text("data")
+        self.assertEqual(progress(folder,study,text),("finishing",1))
+        self.assertEqual(progress(folder,study,text+retired),("next",1))
+        for wrong in (retired+retired,retired.replace(b"Take 1.",b"Take 2.")):
+            with self.assertRaises(ValueError):
+                progress(folder,study,text+wrong)
         for bad in (text.replace(b"errors 0",b"errors 1"),text.replace(b"map 1,",b"map 2,")):
             with self.assertRaises(ValueError):
                 progress(folder,stamp,bad)

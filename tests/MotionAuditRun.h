@@ -111,6 +111,11 @@ inline bool timedOut() noexcept {
     return seconds>=duration || (cameraTest && cameraObservation.failed());
 }
 inline void close() noexcept {
+#ifdef GW2VR_TEST_WINDOW_SHAPES
+    // Shut the game callback gate before serializing timing data, including
+    // error exits which never saw xrEndSession. No graphics calls here.
+    windowShapes.close();
+#endif
     skinSurvey=false;
     checkJoints=false;
     checkPalette=false;
@@ -131,9 +136,6 @@ inline void close() noexcept {
 #ifdef GW2VR_TEST_COPY_TIME
     copyTimeline.close();
     stageTimeline.close();
-#ifdef GW2VR_TEST_WINDOW_SHAPES
-    windowShapes.close();
-#endif
 #endif
     pageTraffic.arm(false);
 #ifdef GW2VR_TEST_MAT_CACHE

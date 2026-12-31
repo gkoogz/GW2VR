@@ -1682,6 +1682,15 @@ struct Addon {
         if (saveAfter && GetTickCount64() >= saveAfter) save();
         if (cleanup && !xr.active()) {
             xr.join();
+#ifdef GW2VR_TEST_WINDOW_SHAPES
+            const bool held=graphicsOwner.windowCopies.owner!=0;
+            if(!audit::windowShapes.retire(graphicsOwner.windowCopies))return;
+            if(held && api->Log) {
+                char line[100];
+                snprintf(line,sizeof line,"Window study retired. Take %u. XR joined, game bindings released.",samples);
+                api->Log(LOGL_INFO,title,line);
+            }
+#endif
             xr.bridge.reset();
             cleanup = false;
             reportGraphicsFailure();
@@ -2427,8 +2436,10 @@ void world(const good_render::Moment* moment) {
     audit::PanelAudit::moment(unsigned(moment->moment),moment->map!=nullptr);
 #endif
 #ifdef GW2VR_TEST_WINDOW_SHAPES
-    if(!drawsurvey::inDraw)
-        audit::windowShapes.boundary(moment->context,unsigned(moment->moment),moment->map!=nullptr);
+    if(!drawsurvey::inDraw && moment->context && moment->context==drawsurvey::arming.load() &&
+       GetCurrentThreadId()==drawsurvey::renderThread)
+        audit::windowShapes.boundary(a.graphicsOwner.windowCopies,moment->context,
+            unsigned(moment->moment),moment->map!=nullptr);
 #endif
     // Seen before any check of the world, for the game phase only.
     if(moment->moment==good_render::MOMENT_WORLD_FINISHED) a.sawWorld=true;

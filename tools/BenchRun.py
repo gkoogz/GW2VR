@@ -110,6 +110,16 @@ def progress(folder, stamp, suffix):
         raise ValueError("The initial request is missing")
     files=("pace",) if stamp.get("playerProbe")==1 and stamp["trial"].get("player") else ("pace","copytime")
     stage = stamp["trial"].get("variant") in STAGE_TESTS
+    if stamp["trial"].get("variant")=="windowstudy":
+        # The earlier capture-stopped message precedes teardown. A nonempty
+        # shape or timing file can still be open and owned at this point.
+        owners=[int(x) for x in re.findall(
+            rb"Window study retired\. Take (\d+)\. XR joined, game bindings released\.",suffix)]
+        if owners!=list(range(1,len(owners)+1)) or len(owners)>n:
+            raise ValueError("Window study owner retirement out of order")
+        if len(owners)!=n:
+            return "finishing",n
+        files+=("shapes",)
     if stage:
         files+=("stagetime",)
     if any(not (folder/f"{prefix}-{n:02}.tsv").exists() or
@@ -240,11 +250,12 @@ class Trial:
             if state == "finished":
                 print("All takes have stopped. Close GW2 normally before restoring the player.",flush=True)
                 return
+            # Keep process discovery out of every measured interval.
+            if (state in ("finishing","next") or (n>1 and state=="waiting")) and stopped():
+                raise ValueError("GW2 exited during the test. Run finish --partial")
             if time.monotonic() >= until:
                 raise ValueError("Time limit reached. No more takes requested. Exit GW2 and run finish")
             if state == "next":
-                if stopped():
-                    raise ValueError("GW2 exited early. Run finish")
                 request(folder)
             elif state == "waiting":
                 once = folder/"run.once"

@@ -620,6 +620,9 @@ XrResult XRAPI_CALL xrRequestExitSession(XrSession session) {
 XrResult XRAPI_CALL xrEndSession(XrSession session) {
     REQUIRE(active(session) && runtime.running && runtime.state == XR_SESSION_STATE_STOPPING);
     REQUIRE(runtime.phase == Runtime::Idle);
+#ifdef GW2VR_TEST_WINDOW_SHAPES
+    vr::audit::windowShapes.disarm();
+#endif
     runtime.running = false;
     runtime.events = {XR_SESSION_STATE_EXITING};
     return XR_SUCCESS;
