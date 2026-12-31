@@ -14,7 +14,8 @@ BASE = ("pan", "fixedpx", "actors", "copytime", "splitguard", "contactturn", "su
         "phasecapture", "tailmask", "demandpose", "residentjoints", "columns", "sustained",
         "turnrest")
 # A reviewed change to this list needs a corresponding evidence check.
-DESKTOP_TESTS = {"flush": ("paceflush",1), "desktop60": ("pace60hz",17), "desktop30": ("pace30",30)}
+DESKTOP_TESTS = {"flush": ("paceflush",1), "desktop60": ("pace60hz",17), "desktop30": ("pace30",30),
+                 "desktop22": ("pace22",22)}
 # Diagnostic arms carry the same limiter and observation schema.
 STAGE_MODEL = "stage-v2"
 STAGE_TESTS = {"lightmarks":30, "lightmarksNative":0, "lightmarksAdmission":0}
@@ -77,6 +78,9 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
                    not (repeat and strict and glance) or orbit or player):
         raise ValueError("Stage observations need one frame:90 view, --repeat --strict --glance")
     windows = variant == "windowstudy"
+    timed = variant == "desktop22"
+    if timed and (list(map(str,specs))!=["frame:90:100"] or not (repeat and strict and glance) or orbit):
+        raise ValueError("Orbit timing requires frame:90:100 with --strict --repeat --glance, Fixed only")
     if windows and (list(map(str,specs))!=["frame:90:60"] or glance or orbit or reverse or not strict):
         raise ValueError("Window study uses frame:90:60 with --strict and optional --repeat")
     proof = variant == "hudproof"
@@ -97,6 +101,8 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
                 flags.append("fenceclock")
             if glance:
                 flags.append("glance")
+            if timed:
+                flags.append("orbitclock")
             if windows:
                 flags.append("windowstudy")
             elif staged:
@@ -115,7 +121,7 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
                 **({"glance":True} if glance else {}),
                 repeat=repeat, reverse=reverse, strict=strict, orbit=orbit,
                 **({"stageSchema":STAGE_MODEL} if staged else {}),
-                maxBytes=(64+len(takes)*(36 if windows else 25 if staged else 24))*MIB, markers=markers, takes=takes,
+                maxBytes=(64+len(takes)*(36 if windows else 25 if staged or timed else 24))*MIB, markers=markers, takes=takes,
                 scalePercent=[t["scale"] for t in takes])
 
 
@@ -140,6 +146,8 @@ def describe(plan):
         arms="verify HUD output on the same game frames, no timing verdict"
     if plan['variant']=='windowstudy':
         arms="inspect late interface geometry only, no timing verdict"
+    if plan['variant']=='desktop22':
+        arms="A stock / B 22 ms, camera handoffs in both, diagnostic only"
     print(f"{MODEL}  map {plan['requestedMap']}  {'Orbit' if plan['orbit'] else 'Fixed'}  "
           f"{'one-slot' if plan['strict'] else 'ordinary'}  {arms}")
     print("60/120/200 deg/s glances" if plan.get("glance") else "circle and continuous turn")

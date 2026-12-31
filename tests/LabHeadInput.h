@@ -12,6 +12,9 @@
 #include "LeftTurn.h"
 #include "HeadResponse.h"
 #include "HeadCalibration.h"
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+#include "OrbitClock.h"
+#endif
 #include "ConeOverlap.h"
 #include "../src/host/Abi.h"
 #include "imgui.h"
@@ -138,6 +141,10 @@ struct HeadInputWindows {
 // game bindings, calibration probe, timer or synthetic head route.
 template<class Platform>
 class HeadInputFor {
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+    audit::OrbitAttempt observed;
+    using End=audit::OrbitClock::End;
+#endif
     HeadMouse mapper;
     CameraDrive drive;
     StereoFraming::Aim framing{};
@@ -349,6 +356,9 @@ class HeadInputFor {
         sharingLeft=false;
     }
     void disengage(const char* why,bool keepPose=false) {
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+        observed.finish(End::Interrupted);
+#endif
         endLeft();
         sites.reset();
         sweep={};
@@ -373,6 +383,9 @@ class HeadInputFor {
     // stationary. Recheck a fresh pose, world pixels, camera feedback
     // and focus on every attempt. Confirmed body coupling stays disabled.
     void recoverCamera(const char* why,uint64_t now,bool missed,bool handoff=false) {
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+        observed.finish(End::Recovered);
+#endif
         Platform::turn(0);
         if(missed) misses=std::min(6u,misses+1);
         // A fresh intentional grip needs prompt acquisition even when the
@@ -523,6 +536,9 @@ public:
             poseOnly=true;
         }
         if(mouse) {
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+            observed.finish(End::Manual);
+#endif
             finishTrace(host);
             stopSplit();
             // GetAsyncKeyState can report the press before GW2 dequeues
@@ -575,6 +591,9 @@ public:
             now-fresh<=265 && r.tick!=lastTick && uint32_t(r.tick-lastTick)<0x80000000u &&
             h.valid && now>=h.stamp && now-h.stamp<=85;
         if(skipped && drive.ready) {
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+            observed.finish(End::NewEstimate);
+#endif
             // Fresh pose and game tick, stale velocity and camera feedback.
             // Start a new estimate inside the same hidden orbit.
             drive={};
@@ -610,6 +629,9 @@ public:
         // must not trigger focus-loss backoff or discard the player's
         // right grip. The whole handoff can fit between two frames.
         if((handedOff || picking) && !Platform::owns(window) && (starting || active)) {
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+            observed.finish(End::Manual);
+#endif
             Platform::turn(0);
             drive={};calibration={};
             active=starting=responding=false;
@@ -754,7 +776,11 @@ public:
             }
             const int dx=std::abs(turn)>(rapidYaw?.008:.01) ? (turn>0?-5:5) : 0;
             const int dy=dx ? 0 : ((lift>0)!=invert?-5:5);
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+            if(!Platform::visible() || !observed.press(r.yaw,r.pitch,[&]{return Platform::orbit(window,dx,dy,true);})) {
+#else
             if(!Platform::visible() || !Platform::orbit(window,dx,dy,true)) {
+#endif
                 // Ownership can change between ready() and orbit(). The
                 // pointer still needs live pose samples while GW2 returns
                 // its cursor. A true focus loss ends both paths.
@@ -786,6 +812,9 @@ public:
                 if(request.retries<2 && now-requestedAt>=45+50*request.retries &&
                    Platform::owns(window) && Platform::visible()) {
                     ++request.retries;
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+                    audit::orbitClock.repeated(observed.ticket);
+#endif
                     if(Platform::repeatMove(window,id,requestedAt+135) && !request.repeated) {
                         request.repeated=true;
                         ++captures.repeated;
@@ -798,6 +827,9 @@ public:
                 ++captures.timeouts;
                 if(Platform::owns(window) && Platform::visible()) sites.missed();
             }
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+            observed.finish(End::CaptureLost);
+#endif
             recoverCamera("Camera cursor not captured.",now,!responding);return;
         }
         if(!drive.ready) {
@@ -816,6 +848,9 @@ public:
             drive.y.calibrated=settledGain.y>0;
             lastYaw=r.yaw;lastPitch=r.pitch;facing.begin(r.body);
             status="Game camera captured.";
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+            observed.ready(r.yaw,r.pitch,r.tick);
+#endif
             // Confirmation consumed one source frame. Account for that
             // interval now. Do not send anything until GW2 owns a hidden
             // cursor and this is still the same, fresh world view.
@@ -850,7 +885,13 @@ public:
         const auto motion=drive.update(h,now,r.tick,r.yaw,r.pitch,drive.origin,age,deskRate,seconds,packet,footprint);
         captures.foreign+=motion.foreign;
         if(motion.foreign) calibration.stray(stepYaw,stepPitch);
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+        if(motion.foreign)audit::orbitClock.flag(observed.ticket,audit::OrbitClock::Foreign);
+#endif
         if(!responding && sentAt && calibration.answered()) {
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+            observed.signal(r.tick);
+#endif
             responding=active=true;starting=false;misses=0;
             if(manualTurn) {++resumed;manualTurn=false;}
             status="Game camera responding to headset.";
@@ -878,6 +919,9 @@ public:
         }
 #endif
         if(motion.failure || (!responding && sentAt && now-sentAt>210)) {
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+            if(sentAt && !responding)observed.finish(End::Unanswered);
+#endif
             recoverCamera(motion.failure?motion.failure:"Game camera did not respond.",now,!responding && sentAt);
             return;
         }
@@ -917,8 +961,15 @@ public:
             return;
         }
         quietSince=0;
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+        const auto sendMove=[&]{return Platform::orbit(window,motion.dx,motion.dy,false);};
+#endif
         if(!Platform::game(window) || !Platform::idleButtons() || Platform::captured() ||
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+           !(sentAt?sendMove():observed.move(r.yaw,r.pitch,r.tick,sendMove))) {
+#else
            !Platform::orbit(window,motion.dx,motion.dy,false)) {
+#endif
             if(!Platform::focused(window) || Platform::captured())disengage(focusReason(Platform::focusState(window)));
             else recoverCamera("Camera yielded to mouse.",now,false,true);
             return;

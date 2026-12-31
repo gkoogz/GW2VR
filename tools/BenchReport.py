@@ -161,6 +161,15 @@ def summarize(folder, *, stages=False):
     folder = Path(folder)
     meta = json.loads((folder/"Run.json").read_text(encoding="utf-8-sig"))
     plan = meta.get("trial")
+    observed = (plan or {}).get("variant")=="desktop22"
+    if observed:
+        from BenchEvidence import diagnostic
+        from BenchOrbit import review
+        diagnostic(folder)
+        if {p.name for p in folder.glob("orbitclock-*.tsv")} != {f"orbitclock-{i:02}.tsv" for i in range(1,5)}:
+            raise ValueError("Incomplete orbit timing set")
+    elif any(folder.glob("orbitclock-*.tsv")):
+        raise ValueError("Unplanned orbit timings")
     if (plan or {}).get("variant")=="windowstudy" or any(folder.glob("shapes-*.tsv")):
         raise ValueError("A window shape study cannot be scored for performance")
     if ((plan or {}).get("variant") in STAGE_TESTS) != stages:
@@ -219,6 +228,11 @@ def summarize(folder, *, stages=False):
         if not re.search(r"Render state \w+, selected True VR "+mode+r", paused 0\..*?active 1, failed 0",block):
             raise ValueError("Missing confirmation of the requested True VR mode")
         take["arm"], take["pair"] = case["arm"], case["pair"]
+        if observed:
+            take["orbitTiming"]=review(folder,i+1,take)
+    if observed:
+        from BenchOrbit import gates
+        data["orbitGates"]=gates(data["takes"])
     return dict(data, model=MODEL if plan else "legacy", window=[START,END],
                 variant=plan["variant"] if plan else None, orbit=plan["orbit"] if plan else None,
                 environment=meta.get("environment"),graphicsUnchanged=unchanged,
@@ -271,6 +285,12 @@ def table(runs, *, motion=False):
                   f"{v['gameHz']:5.1f} {v['displayHz']:5.1f} {v['pairsHz']:5.1f} {v['scenesHz']:5.1f} "
                   f"{v['first50']:5.1f} {v['first95']:5.1f} {v['hold99']:6.1f} {v['missedPct']:6.2f} "
                   f"{late:>8} {v['pressurePct'][2]:6.1f} {v['pan95']:7.2f} {v['outsidePct']:7.3f} {v['split']:4}")
+            if "orbitTiming" in r:
+                o=r["orbitTiming"]
+                b=o["steady"]
+                print(f"     Interior submissions {b['submissionsHz']:.2f}/s, scenes {b['scenesHz']:.2f}/s, "
+                      f"maximum observed hold {b['maxObservedHoldMs']:.1f} ms, "
+                      f"jobs near 22 ms {o['cadence']['nearTargetPct']:.1f}%, {o['outcomes']}")
             if motion:
                 if v["focusVerified"] is not None:
                     print(f"     scheduling interrupted for {v['unfocused']} samples, row formatting p95 {v['traceUs95']:.1f} us")
@@ -281,6 +301,13 @@ def table(runs, *, motion=False):
                     print(f"     {phase:<10} {peak:>6}  {m['scenesHz']:6.1f}  {m['sceneAge95']:5.0f}  "
                           f"{m['headDelta95']:6.2f}  {m['panDistance95']:6.2f}  "
                           f"{m['outsidePct']:9.3f}   {m['insidePct']:9.3f}  {m['slowPct']:6.1f}")
+        if "orbitGates" in run:
+            g=run["orbitGates"]
+            print(f"     8-26 s. Holds over 83 ms {g['holds']}. Cadence separated {g['observedCadence']}. Queue {g['holdGate']}.")
+            for arm,t in g["timing"].items():
+                print(f"     {arm} {t['clean']}/{t['attempts']} clean, {t['within23']} by 23 ms. "
+                      f"Upper median {t['upperMedianClean']} ms, p90 {t['upperP90Clean']} ms. {t['observation']}")
+            print("     "+g["conclusion"])
     for decision in decide(runs):
         rig,size,hz,percent,source,strict,_ = decision["group"]
         print(f"{rig} {size} {percent}% {hz}Hz on {source} {'one-slot' if strict else 'ordinary'} "

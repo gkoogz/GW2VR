@@ -76,6 +76,7 @@ struct World {
     unsigned orbitMoves{},starts{};
     unsigned leftId{},leftMoves{};
     unsigned droppedStarts{},silentStarts{};
+    bool captureOnRetry{};
     float response{},pending{},gain=.2394f;
     unsigned sent{},attempted{},buttonChecks{};
     int totalX{},totalY{};
@@ -158,6 +159,7 @@ struct Fake {
     static bool repeatMove(bool window,unsigned id,uint64_t through) {
         require(ready(window) && w.right==bool(id) && !w.capture && owns(window) && visible() &&
                 now()<through,"Drag retry outside gameplay");
+        if(w.captureOnRetry)w.hidden=true;
         return true;
     }
     static void cancel() {if(w.orbiting) w.hidden=false;w.orbiting=false;}
@@ -167,7 +169,8 @@ struct Fake {
         ++w.orbitMoves;
         if(begin) {
             ++w.starts;
-            if(w.starts>w.droppedStarts) w.orbiting=w.hidden=true;
+            if(w.captureOnRetry)w.orbiting=true;
+            else if(w.starts>w.droppedStarts) w.orbiting=w.hidden=true;
             return true;
         }
         require(w.hidden && w.orbiting,"Relative motion before game capture");
@@ -1605,6 +1608,83 @@ void repeatedFailure() {
     require(w.starts>=3 && w.starts<=10 && !w.orbiting && w.orbitMoves==w.starts,"Missing bounded capture backoff");
     std::printf("PASS: persistent capture loss, %u attempts in 10 s, no motion delivered.\n",w.starts);
 }
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+void observedReacquisition() {
+    namespace fs=std::filesystem;
+    auto& clock=vr::audit::orbitClock;
+    using End=vr::audit::OrbitClock::End;
+    const auto folder=fs::temp_directory_path()/("gw2vr-orbit-"+std::to_string(GetCurrentProcessId())+"-"+std::to_string(GetTickCount64()));
+    require(fs::create_directory(folder),"Cannot isolate observation test");
+    auto first=folder/"test.tsv",next=folder/"next.tsv";
+    require(clock.begin(first.string().c_str(),1),"Cannot open observation");
+    require(!clock.begin(first.string().c_str(),2),"Overwrote active take");
+    reacquire(false); // Two missed captures followed by one visible turn.
+    reacquire(true);  // Two silent handoffs followed by one visible turn.
+    vr::audit::OrbitAttempt probe;
+    int issued=0;
+    require(!probe.press(0,0,[&]{++issued;return false;}),"Press refusal changed");
+    auto yes=[&]{++issued;return true;};
+    require(probe.press(0,0,yes),"Probe press");
+    probe.ready(.02f,0,122); // an earlier movement is visible before the offer
+    require(probe.move(.03f,0,123,yes),"Probe movement");
+    probe.signal(123);
+    {
+        Run r;r.input.automaticAim();r.input.heading(0);
+        w.captureOnRetry=true;w.nexus.IsMoving=true;
+        for(int i=0;i<60;++i) {
+            r.frame(i<17?0.f:32.f);
+            if(r.input.needsPatch() && r.input.patch(true))r.input.tick(&r.api,nullptr,{.9f,.7f});
+        }
+        require(w.starts==1 && w.hidden && r.input.tracking(),"Delayed ownership did not resume");
+    }
+    // The press can be responsible for a change one tick later even if
+    // the offer is ignored. Same-tick capture and move prove no quiet gap.
+    require(probe.press(0,0,yes),"Nudge press");
+    probe.ready(0,0,456);
+    require(probe.move(0,0,456,yes),"Nudge offer");
+    probe.signal(457);
+    require(probe.press(0,0,yes) && issued==6,"Observer changed call count");
+    clock.close();
+    require(!clock.begin(first.string().c_str(),2) && clock.begin(next.string().c_str(),2),
+            "Reopened a completed observation");
+    const auto stale=probe.ticket;
+    require(probe.press(0,0,yes),"Fresh press");
+    clock.ready(stale,true);
+    probe.finish(End::Manual);
+    clock.close();
+    clock.close();
+    for(int i:{1,2}) {
+        std::ifstream input(i==1?first:next);
+        std::string mark;long long frequency{};int take{};
+        require(input>>mark>>take>>frequency && mark=="orbit-clock-v1" && take==i && frequency>0,
+                "Wrong clock or take");
+        unsigned id{},retries{},flags{},end{},lost{},count{},refused{},missed{},silent{},answered{},repeated{};
+        long long a{},b{},c{},d{},e{},f{};
+        while(input>>mark && mark!="end") {
+            require(mark==std::to_string(++id) && (input>>a>>b>>c>>d>>e>>f>>retries>>flags>>end) &&
+                    a>0 && a<=b && b<=f && (!c || (b<=c && c<=f)) &&
+                    (!d || (c && c<=d && d<=e && e<=f)),"Nonmonotone attempt");
+            auto kind=End(end);
+            if(i==2)require(id==1 && !c && !flags && kind==End::Manual,"Late callback crossed takes");
+            if(i==1 && id==8)require(flags==11 && kind==End::AnswerSignal,"Lost contaminated signal");
+            if(i==1 && id==9)require(kind==End::AnswerSignal && retries==1,"Missed actual repeat");
+            if(i==1 && id==10)require(kind==End::AnswerSignal && flags==16,"Press nudge counted as independent");
+            if(i==1 && id==11)require(kind==End::Stopped,"Last pending request vanished");
+            refused+=kind==End::Refused;
+            missed+=kind==End::CaptureLost;
+            silent+=kind==End::Unanswered;
+            answered+=kind==End::AnswerSignal;
+            repeated+=retries;
+        }
+        require(mark=="end" && input>>count>>lost && count==id && lost==0,"Incomplete observation");
+        if(i==1)require(id==11 && missed==2 && silent==2 && answered==5 && refused==1 && repeated==1,
+                        "Lost retry, timeout or failed attempt");
+        else require(id==1,"Stale row after restart");
+    }
+    fs::remove(first);fs::remove(next);fs::remove(folder);
+    std::puts("PASS: orbit handoff timestamps, failures, repeated presses, contamination and stale session.");
+}
+#endif
 void warmTurns(float gain,float blend) {
     Run r;r.input.automaticAim();r.input.heading(0);
     w.nexus.IsMoving=true;w.response=blend;w.gain=gain;
@@ -1682,6 +1762,9 @@ int main() try {
     for(int from:{99,0,1,2,4}) for(float blend:{.335f,.46f}) strayCalibration(from,blend);
     cameraHandoff();menuEvidence();menuPause();focusReasons();pressLatency();quietCursor();
     reacquire(true);reacquire(false);repeatedFailure();
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+    observedReacquisition();
+#endif
     for(float gain:{.15f,.2394f,.28f}) for(float blend:{.29f,.335f,.46f}) warmTurns(gain,blend);
     std::puts("PASS: offline headset hold, uncoupled walking, reacquisition, feedback and interruption guards.");
     return 0;

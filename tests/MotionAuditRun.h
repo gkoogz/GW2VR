@@ -16,6 +16,9 @@
 #ifdef GW2VR_TEST_COPY_TIME
 #include "CopyTimeline.h"
 #include "StageTimeline.h"
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+#include "OrbitClock.h"
+#endif
 #endif
 #include "PageTraffic.h"
 #include "PrepareAhead.h"
@@ -134,6 +137,9 @@ inline void close() noexcept {
     AnimationFeed::supplySource=false;
 #endif
 #ifdef GW2VR_TEST_COPY_TIME
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+    orbitClock.close();
+#endif
     copyTimeline.close();
     stageTimeline.close();
 #endif
@@ -258,6 +264,24 @@ inline bool begin() noexcept {
     checkJoints=checkPalette.load() || (actorProbe.load() && !skinSurvey.load() && marker("checkjoints"));
 #ifdef GW2VR_TEST_COPY_TIME
     const bool admission=marker("admittrace");
+    const bool paced22=marker("pace22"),observe=marker("orbitclock");
+    if(paced22 && !observe){close();return false;}
+    if(observe){
+#ifdef GW2VR_TEST_ORBIT_CLOCK
+        const auto out=AuditName::table(GW2VR_AUDIT_DIR,"orbitclock",take);
+        if(!out || !marker("copytime") || rig.id || hertz!=90 || !marker("scale100") ||
+           !marker("glance") || !marker("fenceclock") || !marker("fixedpx") || !marker("actors") ||
+           marker("doublecb") || marker("pacepick") || marker("slotflush") || marker("windowstudy") ||
+           marker("hudproof") || marker("lightmarks") || marker("stagetime") || admission ||
+           marker("captureonly") || marker("halfpx") || marker("fast") ||
+           GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES ||
+           GetFileAttributesA(GW2VR_AUDIT_DIR "orbit")!=INVALID_FILE_ATTRIBUTES ||
+           !storage::reserve(TimingRig::paceBytes+CopyTimeline::budget+OrbitClock::budget) ||
+           !orbitClock.begin(out.path(),take)){close();return false;}
+#else
+        close();return false;
+#endif
+    }
 #ifdef GW2VR_TEST_WINDOW_SHAPES
     if(marker("windowstudy")){
         const auto out=AuditName::table(GW2VR_AUDIT_DIR,"shapes",take);
@@ -280,9 +304,10 @@ inline bool begin() noexcept {
            GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES)) {close();return false;}
         const bool low=marker("pace81"),mid=marker("pace53"),fast28=marker("pace28"),
                    fast30=marker("pace30"),flush=marker("paceflush"),capture=marker("pace60hz");
-        const auto rate=low?81u:mid?53u:fast28?28u:fast30?30u:flush?PictureDelay::flushOnly:
+        if(observe && (low || mid || fast28 || fast30 || flush || capture)){close();return false;}
+        const auto rate=paced22?22u:low?81u:mid?53u:fast28?28u:fast30?30u:flush?PictureDelay::flushOnly:
                         capture?PictureDelay::captureRate:0u;
-        if(rate && ((low+mid+fast28+fast30+flush+capture!=1) || twice || !marker("fixedpx") || marker("captureonly") ||
+        if(rate && ((paced22+low+mid+fast28+fast30+flush+capture!=1) || twice || !marker("fixedpx") || marker("captureonly") ||
            marker("halfpx") || marker("newonly") || marker("tail") || marker("tailready") || marker("tailprep") ||
            GetFileAttributesA(GW2VR_AUDIT_DIR "worker")==INVALID_FILE_ATTRIBUTES)) {close();return false;}
         if(marker("sight") || marker("sibling") || marker("depth") || marker("camera") ||

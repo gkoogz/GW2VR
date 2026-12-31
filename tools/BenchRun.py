@@ -109,6 +109,9 @@ def progress(folder, stamp, suffix):
     if not n:
         raise ValueError("The initial request is missing")
     files=("pace",) if stamp.get("playerProbe")==1 and stamp["trial"].get("player") else ("pace","copytime")
+    observed=stamp["trial"].get("variant")=="desktop22"
+    if observed:
+        files+=("orbitclock",)
     stage = stamp["trial"].get("variant") in STAGE_TESTS
     if stamp["trial"].get("variant")=="windowstudy":
         # The earlier capture-stopped message precedes teardown. A nonempty
@@ -128,6 +131,9 @@ def progress(folder, stamp, suffix):
     if stage:
         from BenchStages import read_stage
         read_stage(folder/f"stagetime-{n:02}.tsv",n,stamp["trial"]["takes"][n-1]["arm"])
+    if observed:
+        from BenchOrbit import read_clock
+        read_clock(folder/f"orbitclock-{n:02}.tsv",n)
     return ("finished" if n==count else "next"), n
 
 

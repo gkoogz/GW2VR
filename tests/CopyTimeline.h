@@ -88,7 +88,7 @@ struct PictureDelay {
     // milliseconds or carry a deficit into the next game frame.
     static constexpr unsigned captureRate=17;
     static constexpr bool supported(unsigned ms) noexcept {
-        return ms==flushOnly || ms==captureRate || ms==28 || ms==30 || ms==53 || ms==81;
+        return ms==flushOnly || ms==captureRate || ms==22 || ms==28 || ms==30 || ms==53 || ms==81;
     }
     unsigned run{},period{};
     double last{};

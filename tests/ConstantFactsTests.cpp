@@ -88,6 +88,9 @@ void fixture(bool duplicate) {
            "short pacing leaked or delayed a slow frame");
     expect(!delay.wait(4,1,180.) && !delay.wait(4,1,180.2) && !delay.wait(4,29,190.) &&
            !delay.wait(4,29,193.),"flush-only control or unknown period throttled the game");
+    expect(!delay.wait(5,22,200.) && delay.wait(5,22,215.)==7 &&
+           !delay.wait(5,22,240.) && !delay.wait(5,0,250.) && !delay.wait(5,22,260.),
+           "22 ms diagnostic accrued debt or leaked across a control");
     expect(!delay.wait(1,53,1000.) && delay.wait(1,53,1020.)==33 &&
            !delay.wait(1,53,1054.),"bad frame spacing");
     expect(!delay.wait(2,53,1010.) && !delay.wait(2,81,1025.) &&
