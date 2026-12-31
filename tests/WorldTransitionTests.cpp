@@ -486,9 +486,11 @@ struct Host {
         settings.hud=settings.cursor=false;
         const auto id=adapterId(gpu);
         fake::reset(id);
-        // This offscreen fixture has no compositor to retire identical poses.
-        // Read back each submitted pair during map and worker handoffs too.
-        if(settings.headThread && !withActor) observeWorld();
+        // Neither world path has a compositor. Retire every submitted pair,
+        // even while play() holds the pose token still. Otherwise FakeXR can
+        // reuse a checksum indefinitely as WARP queues work ahead of the next
+        // pose. Actor tests own their own probes and pacing.
+        if(!withActor) observeWorld();
         geometry();
         xr.start(id,settings);
         const auto start=GetTickCount64();
@@ -658,7 +660,13 @@ struct Host {
                 BOOL complete=FALSE;
                 const auto status=ctx->GetData(frameEnd.Get(),&complete,sizeof complete,0);
                 ++polls;
-                if(status==S_OK && complete) break;
+                if(status==S_OK && complete) {
+                    const auto elapsed=GetTickCount64()-began;
+                    if(elapsed>=2000)
+                        std::fprintf(stderr,"Slow WARP source completion, post %u map %u, %u polls over %llu ms.\n",
+                                     serial,map,polls,elapsed);
+                    break;
+                }
                 if(FAILED(status) || GetTickCount64()-began>=2000) {
                     std::fflush(stdout);
                     std::fprintf(stderr,"WARP source post %u map %u, %u polls over %llu ms, hr %08lX, done %d.\n",
@@ -990,8 +998,8 @@ void exerciseRecovery(ID3D11Device* gpu) {
         // operator may change the head worker and timing between launches.
         h.settings.headThread=!h.settings.headThread;
         fake::reset(adapterId(gpu));
-        if(h.settings.headThread) {fake::refreshEvery(12);h.observeWorld();}
-        else fake::observeProjection(nullptr);
+        if(h.settings.headThread) fake::refreshEvery(12);
+        h.observeWorld();
         settings(cycle==0);
         lab::sceneSlots=cycle!=0;
         h.geometry();
@@ -1415,8 +1423,11 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
            "A new renderer did not acquire one fresh scene at full quality");
     h.depth();
     expect(c.parked,"No parked world for renderer retirement");
+    c.headInput.automaticAim(true);
     c.tick(&h.api,true,true,true);
     expect(c.closed && !c.parked && !c.wantsGeometry(),"A retired renderer overrode the selected Depth Mode");
+    expect(c.headInput.theater(),"A parked renderer retired the Depth Orbit seat");
+    c.headInput.stop();
     h.geometry();
     h.play(3);
     std::puts("PASS: renderer handoff retains full materials and respects a parked world.");
@@ -1458,8 +1469,7 @@ void exerciseWorldTransitions(ID3D11Device* gpu) {
     h.xr.configure(h.settings);
     h.until(Frame::World,[&]{return h.xr.status().width==188 && measured(188,168) && c.currentPair();},
             "Returning from a custom size lost the selected scale");
-    if(h.settings.headThread) h.observeWorld();
-    else fake::observeProjection(nullptr);
+    h.observeWorld();
     std::puts("PASS: live geometry from 42% to 200% and an exact square, preserving the active scene.");
     h.customZoom=true;
     h.reach(2.8f);
@@ -1694,6 +1704,8 @@ void exerciseActorPipeline(ID3D11Device* gpu,bool withHud,StrafeCase strafe,Outf
 } // namespace
 
 int main(int argc,char** argv) try {
+    // Preserve the last completed milestone when the outer test runner stops a stall.
+    std::setvbuf(stdout,nullptr,_IONBF,0);
     auto graphicsOwner=std::make_unique<drawsurvey::Graphics>();
     const auto inputBefore=lab::Control::activitySerial();
     const auto wheelBefore=axis::wheelAt.exchange(123);

@@ -4,6 +4,7 @@
 #include "EyeResolution.h"
 #include "FocusNotice.h"
 #include "HeadSample.h"
+#include "DepthOrbit.h"
 #include "KeyFinder.h"
 #include "LensBands.h"
 #include "MenuFeed.h"
@@ -23,6 +24,7 @@ struct Status {
     bool error = false;
     bool stereo = false;
     bool projected = false;
+    TheaterPicture orbitPicture{};
     // A valid world and tracked eyes can be ready for capture while the
     // compositor is still showing the map or waiting for a geometry pair.
     bool worldReady = false;

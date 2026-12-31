@@ -224,6 +224,7 @@ struct Target {
 };
 
 struct Runtime {
+    float screenPitch{}; // XR worker only, valid with Views::Theater
     XrInstance instance = XR_NULL_HANDLE;
     std::shared_ptr<const std::string> availableExtensions;
     XrSession session = XR_NULL_HANDLE;
@@ -843,7 +844,7 @@ struct Runtime {
         out.subImage.imageRect.extent = {int32_t(target.width), int32_t(target.height)};
     }
 
-    enum class Views { LostTracking, WaitingForPair, Projected };
+    enum class Views { LostTracking, WaitingForPair, Projected, Theater };
 #ifdef GW2VR_HEAD_THREAD
     bool current() const noexcept {return pair && pair->visit==worldState.visit;}
     static HeadRoom room(const Anchor& anchor,const Settings& s) noexcept {
@@ -1292,6 +1293,10 @@ struct Runtime {
                         settings.worldScale,float(frame.info.width)/frame.info.height,settings.depthLayout);
 #endif
         const bool seated=theater.aperture.valid();
+        if(seated && settings.mode==unsigned(Mode::DepthOrbit)){
+            const auto mid=theater.panel.placed(.5f,.5f);
+            screenPitch=std::atan2(mid.y,mid.z);
+        }
         const float sceneScale=seated?theater.sceneScale:settings.worldScale;
         bool split=false;
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
@@ -1506,7 +1511,7 @@ struct Runtime {
 #ifdef GW2VR_EYE_AUDIT
         timing.afterFlush();
 #endif
-        return Views::Projected;
+        return seated ? Views::Theater : Views::Projected;
     }
 };
 } // namespace
@@ -1615,6 +1620,7 @@ void Session::run(LUID adapter) {
 #endif
         message("Waiting for headset...");
         bool running = false, closing = false, done = false, presenting = false;
+        bool hadFocus=false,orbitFocus=false;
 #ifdef GW2VR_PANES
         bool xrFocused=false;
 #endif
@@ -1659,6 +1665,17 @@ void Session::run(LUID adapter) {
                 // Physical controls still require the foreground GW2 client.
                 presenting = change.state == XR_SESSION_STATE_VISIBLE ||
                              change.state == XR_SESSION_STATE_FOCUSED;
+                // A runtime can start in VISIBLE. Once it has actually
+                // granted focus, yield the camera to its dashboard.
+                const bool focused=change.state==XR_SESSION_STATE_FOCUSED;
+                // Hidden ends that presentation. A fresh visible interval
+                // can begin without XR controller focus, just as at startup.
+                hadFocus=presenting && (hadFocus || focused);
+                orbitFocus=presenting && (focused || !hadFocus);
+                if(!orbitFocus) {
+                    std::lock_guard guard(lock_);
+                    state_.orbitPicture={};
+                }
                 if (!presenting) invalidatePointerTracking();
                 switch (change.state) {
                 case XR_SESSION_STATE_READY: {
@@ -1780,6 +1797,7 @@ void Session::run(LUID adapter) {
             // projected means a live world. staged is a head-tracked pair
             // that shows the map, a loading picture or a held scene.
             bool projected = false, staged = false, trackingLost = false, waitingForGame = false;
+            bool theaterDrawn=false;
             r.openings=0;r.deskAsked=false;
             const bool geometrySelected=s.immersive && !s.demo && geometrySelected_.load();
             const HWND gameWindow=gameWindow_.load();
@@ -1942,7 +1960,8 @@ void Session::run(LUID adapter) {
                                                     geometrySelected,look);
 #endif
                     trackingLost=result==Runtime::Views::LostTracking;
-                    projected=result==Runtime::Views::Projected;
+                    theaterDrawn=result==Runtime::Views::Theater;
+                    projected=theaterDrawn || result==Runtime::Views::Projected;
                     worldReady=!trackingLost && !s.demo;
                     if (trackingLost) invalidatePointerTracking();
                 }
@@ -2216,6 +2235,7 @@ void Session::run(LUID adapter) {
                 std::lock_guard guard(lock_);
                 state_.message="Headset display paused";
                 state_.asleep=true;
+                state_.orbitPicture={};
                 state_.worldReady=state_.projected=state_.stereo=state_.stage=state_.headingActive=false;
                 state_.remembered=0;
                 state_.coverage=0;
@@ -2237,6 +2257,7 @@ void Session::run(LUID adapter) {
                 state_.asleep = false;
                 state_.message = waitingForGame ? "Waiting for a fresh game frame..." : "Waiting for headset tracking...";
                 state_.worldReady = state_.projected = state_.stereo = state_.stage = false;
+                state_.orbitPicture={};
                 state_.headingActive = false;
                 state_.remembered = 0;
                 state_.coverage = 0;
@@ -2244,6 +2265,16 @@ void Session::run(LUID adapter) {
                 std::lock_guard guard(lock_);
                 state_.asleep = false;
                 state_.projected = projected;
+                // Only after submission. A repeated image retains its original
+                // capture time. Stages never authorize a camera gesture.
+                const auto& source=reader.frame.info;
+                const TheaterSubmission submission{
+                    Mode(s.mode),theaterDrawn && projected && !geometrySelected,
+                    worldReady && !staged && s.immersive && !s.demo,
+                    !stop_ && !closing && orbitFocus,!focus.lost && !focus.minimised,
+                    source.panel==GamePanel::Ordinary && !source.cameraOnly && source.zFar>0 &&
+                    source.lens.valid() && source.generation==bridge.generation()};
+                state_.orbitPicture=submission.issue({source.generation,source.capturedMs,GetTickCount64(),r.screenPitch});
                 state_.stage = staged;
                 state_.portrait = staged?r.portrait:PortraitView{};
                 state_.worldReady = worldReady;

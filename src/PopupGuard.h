@@ -75,6 +75,7 @@ class PopupGuard {
     bool pressed_{};
     unsigned peak_{};
     bool open_{},unsure_{},looked_{};
+    uint64_t unconfirmedMs_{};
     std::atomic<bool> live_{};
     double capture_{}; // Steady clock. HudExtract can reset its sequence without a new map.
     std::atomic<bool> revisit_{true};
@@ -100,8 +101,12 @@ public:
         clear();
         revisit_=true;
     }
-    void arm(std::shared_ptr<const HudFrame> before,float u,float v,uint64_t now) noexcept {
+    void arm(std::shared_ptr<const HudFrame> before,float u,float v,uint64_t now,bool theater=false) noexcept {
         std::lock_guard hold(lock_);
+        // On an orbiting screen a blocked camera also stops the view.
+        // Allow the popup time to paint plus one stale capture interval.
+        // Positive row or new-area evidence still keeps the full guard.
+        unconfirmedMs_=theater?opening+250:unknown;
         before_=std::move(before);u_=u;v_=v;since_=now;end_=now+longest;peak_=0;
         sequence_=before_?before_->sequence:0;
         capture_=before_?before_->capturedSeconds:0.;
@@ -202,7 +207,7 @@ public:
         std::lock_guard hold(lock_);
         if(!live_)return false;
         const auto age=now>=since_?now-since_:0;
-        const bool on=now<end_ && (open_ || age<opening || (age<unknown && (unsure_ || !looked_)));
+        const bool on=now<end_ && (open_ || age<opening || (age<unconfirmedMs_ && (unsure_ || !looked_)));
         if(!on)finish();
         else if(countFrame)++paused;
         return on;

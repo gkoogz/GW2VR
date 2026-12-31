@@ -243,7 +243,7 @@ struct Rig{
     Settings s;
     Session xr;
     bool playing=true;                     // the game delivers frames
-    Rig(ID3D11Device* d,ID3D11DeviceContext* c,Way w,bool panes):device(d),ctx(c),way(w) {
+    Rig(ID3D11Device* d,ID3D11DeviceContext* c,Way w,bool panes,bool threadedTheater=false):device(d),ctx(c),way(w) {
         id=adapterId(d);
         fake::reset(id);
         fake::observePixels(look);
@@ -261,6 +261,9 @@ struct Rig{
         s.keys[size_t(KeyAction::Windows)]={}; // or it would be registered with Windows
         s.headThread=way==Way::Thread;
         if(way==Way::Depth) {
+            s.mode=unsigned(vr::Mode::Depth);
+            s.headThread=threadedTheater;
+            if(threadedTheater)fake::display(fake::Display::Visible);
             s.hud=s.cursor=true;
             xr.selectGeometry(false);
             xr.start(id,s);
@@ -726,8 +729,8 @@ void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
 // Run an ordinary game packet, optional separated names and an add-on sheet
 // through both D3D devices and the actual Depth session. The flat version
 // carries a blue sentinel where the stereo version has no blue at all.
-void theater(ID3D11Device* device,ID3D11DeviceContext* ctx) {
-    Rig r(device,ctx,Way::Depth,false);
+void theater(ID3D11Device* device,ID3D11DeviceContext* ctx,bool orbit=false,bool threaded=false) {
+    Rig r(device,ctx,Way::Depth,false,threaded);
     constexpr unsigned width=640,height=360;
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width=width;desc.Height=height;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
@@ -807,6 +810,73 @@ void theater(ID3D11Device* device,ID3D11DeviceContext* ctx) {
         return seen;
     };
     const auto shown=scene(true,true);
+    if(orbit){
+        expect(!r.xr.status().orbitPicture.generation,"Depth issued a steering receipt");
+        headSample.enable(true);
+        using Mode=vr::Mode;
+        const auto orient=[&](Mode mode,fake::Head pose,bool allowed) {
+            r.s.mode=unsigned(mode);
+            r.xr.configure(r.s);
+            const int token=fake::setHead(pose);
+            const auto mark=shot().serial;
+            Shot seen;
+            r.until([&]{
+                submit(true);
+                seen=shot();
+                const auto status=r.xr.status();
+                const auto h=headSample.read();
+                const auto& pair=status.orbitPicture;
+                return status.projected && status.stereo && !status.stage && status.worldReady &&
+                       !status.headingActive && token==seen.token && seen.serial>=mark+5 &&
+                       h.valid && std::abs(h.yaw-pose.yaw)<.002f && std::abs(h.pitch-pose.pitch)<.002f &&
+                       (allowed?pair.current(GetTickCount64(),r.xr.bridge.generation()):!pair.generation);
+            },allowed?"Fresh theater never granted the orbit camera":"Expected the camera to yield");
+            return seen;
+        };
+        const fake::Head lean{.115f,-.025f,.008f,0,-.004f};
+        const auto ordinary=orient(Mode::Depth,lean,false);
+        const auto turning=orient(Mode::DepthOrbit,lean,true);
+        for(int eye=0;eye<2;++eye) {
+            expect(ordinary.eye[eye]==turning.eye[eye],"Changing the camera controller moved pixels in the fixed theater");
+            const auto oldBar=find(shown,eye,0xff0000),bar=find(turning,eye,0xff0000);
+            expect(oldBar.count>20 && bar.count>20 && std::abs(bar.x-oldBar.x)>5,"Head motion carried the theater along");
+        }
+        if(threaded) {
+            fake::display(fake::Display::Focused);
+            orient(Mode::DepthOrbit,lean,true);
+        }
+        fake::display(fake::Display::Visible);
+        orient(Mode::DepthOrbit,{},false);
+        const auto hiddenAt=fake::emptyFrames();
+        fake::display(fake::Display::Hidden);
+        r.until([&]{
+            return fake::emptyFrames()>hiddenAt && !headSample.read().valid &&
+                   !r.xr.status().orbitPicture.generation;
+        },"Hidden headset retained an active theater");
+        fake::display(fake::Display::Visible);
+        orient(Mode::DepthOrbit,{},true);
+        fake::display(fake::Display::Focused);
+        orient(Mode::DepthOrbit,{},true);
+        const auto pair=r.xr.status().orbitPicture;
+        r.until([&]{return GetTickCount64()>pair.captured+300;},"Clock stalled");
+        expect(!r.xr.status().orbitPicture.current(GetTickCount64(),r.xr.bridge.generation()),
+               "Repeating the theater image renewed its capture time");
+        orient(Mode::DepthOrbit,{},true);
+        // The neutral angle follows the submitted surface. A lowered and
+        // translated theater need not have its center on the horizon.
+        const auto layout=r.s.depthLayout;
+        r.s.depthLayout.down=20;r.s.depthLayout.lift=.20f;r.s.depthLayout.forward=.25f;
+        orient(Mode::DepthOrbit,lean,true);
+        const float angle=20*HudPlacement::rad;
+        const float center=std::atan2(.20f-2*std::sin(angle),.25f+2*std::cos(angle));
+        expect(std::abs(r.xr.status().orbitPicture.centerPitch-center)<.001f,
+               "Controller missed the lowered screen center");
+        r.s.depthLayout=layout;
+        orient(Mode::Depth,{},false);
+        headSample.enable(false);
+        std::printf("Live Depth/Depth Orbit, head thread setting %u. Identical stereo eyes per mode, fresh source, dashboard, stalled camera, recovery and disarm passed.\n",unsigned(threaded));
+        return;
+    }
     const auto disparity=[](const Shot& pair,uint32_t colour){return find(pair,0,colour).x-find(pair,1,colour).x;};
     const float closeName=disparity(shown,0x00ff00),farName=disparity(shown,0xff00ff),bar=disparity(shown,0xff0000);
     std::printf("Theater disparity near %.2f, HUD %.2f, far %.2f pixels\n",closeName,bar,farName);
@@ -1005,7 +1075,7 @@ void typing(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
         const auto use=[&](unsigned ms) {
             const auto end=GetTickCount64()+ms;
             r.until([&]{
-                hub.focus.store(Focus{Mode::Using,user,Refusal::None,1,1,1});
+                hub.focus.store(Focus{vr::pane::Mode::Using,user,Refusal::None,1,1,1});
                 return GetTickCount64()>=end;
             },"Clock",ms+20000);
         };
@@ -1174,6 +1244,7 @@ int main(int argc,char** argv) try {
     for(const auto way:{Way::Direct,Way::Thread})if(wanted("menus")) {step("Add-on windows");menus(device.Get(),ctx.Get(),way);}
     if(wanted("paintings")) {step("Gold ray over game screens");paintings(device.Get(),ctx.Get());}
     if(wanted("depth")) {step("Depth theater and separated labels");theater(device.Get(),ctx.Get());}
+    if(only=="depth-orbit")for(bool thread:{false,true})theater(device.Get(),ctx.Get(),true,thread);
     for(const auto way:{Way::Stage,Way::Direct,Way::Thread})if(wanted("typing")) {step("A window has the keyboard");typing(device.Get(),ctx.Get(),way);}
     for(const auto way:{Way::Stage,Way::Direct,Way::Thread})if(wanted("behind")) {step("Another program before an open window");behind(device.Get(),ctx.Get(),way);}
     if(wanted("notice")) {step("Lost focus");notice(device.Get(),ctx.Get());}

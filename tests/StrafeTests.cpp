@@ -34,6 +34,9 @@ static void expect(bool pass,const char* what) {
 struct State {
     uint64_t time{1000};
     double sourceSeconds{1.};
+    bool traceEdges{};
+    std::string deliveredEdges;
+    POINT beforeE{};
     bool right{},left{},focus{true},hidden{},look{},reject{},escape{},a{},d{};
     bool physicalArrow{};
     bool w{},s{},quantized{};
@@ -167,6 +170,16 @@ struct Adapter : vr::lab::HeadInputWindows {
 };
 static MSG dispatch(MSG m) {
     ax::cameraMessage(HC_ACTION,PM_REMOVE,reinterpret_cast<LPARAM>(&m));
+    if(g.traceEdges){
+        if(m.message==WM_LBUTTONDOWN)g.deliveredEdges+="D";
+        if(m.message==WM_LBUTTONUP)g.deliveredEdges+="U";
+        if(m.message==WM_RBUTTONDOWN)g.deliveredEdges+="R";
+        if(m.message==WM_RBUTTONUP)g.deliveredEdges+="r";
+        if(m.message==WM_KEYDOWN && m.wParam=='E'){
+            g.deliveredEdges+="E";g.beforeE=ax::lastHover.load();
+        }
+        if(m.message==WM_KEYUP && m.wParam=='E')g.deliveredEdges+="e";
+    }
     if(m.message==WM_RBUTTONDOWN)++g.rightDown;
     if(m.message==WM_RBUTTONUP)++g.rightUp;
     if(m.message==WM_LBUTTONDOWN) {
@@ -311,6 +324,8 @@ struct Rig {
     std::deque<int> keys;
     std::deque<ViewSample> scenes;
     bool silent{},fresh{true},published{true},clear{true};
+    void (*theaterStep)(Rig&){};
+    float pitchMin=-90,pitchMax=90;
     const char* blocked{};
     Rig(Config cfg): c(cfg) {
         g=State{};io={};
@@ -346,6 +361,7 @@ struct Rig {
         const auto counts=delayed.front();delayed.pop_front();
         waitX+=counts[0];waitY+=counts[1];
         source+=waitX*c.response;pitch+=waitY*c.response;
+        if(theaterStep) pitch=std::clamp(pitch,pitchMin,pitchMax);
         waitX*=1-c.response;waitY*=1-c.response;
         // MumbleLink is an independent, sample-and-hold producer.
         if(fresh) {
@@ -414,6 +430,12 @@ struct Rig {
             event(WM_MOUSEMOVE,MK_RBUTTON);
         }
         ax::actions.frame(g.time);
+        if(theaterStep){
+            theaterStep(*this);
+            drain();
+            previousTime=time;
+            return;
+        }
         control.heading(desk.yaw);
         const auto sample=[&] {control.tick(&api,blocked,{.78f,.74f},unsigned(c.age),delivered);};
         sample();
@@ -1228,7 +1250,12 @@ static void run() {
 #include "PanBoundary.inl"
 #include "PointerParity.inl"
 #include "RaisedOwner.inl"
+#include "DepthOrbitTests.inl"
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="--depth-orbit") {
+        replay::theater_orbit::run();
+        return replay::failures?1:0;
+    }
     if(argc==2 && std::string(argv[1])=="--raised-owner") {
         replay::raised_owner::run();
         return replay::failures?1:0;

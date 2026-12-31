@@ -261,6 +261,9 @@ inline std::atomic<bool> menuPointer{};
 // desktop-window routing active. No steering, wheel capture, free look,
 // or targeting is permitted to rewrite map/character selection input.
 inline std::atomic<bool> sheetInput{};
+// The theater camera borrows free look. It needs the same ordered handoff
+// as the world, but the pointer still belongs to the native screen.
+inline std::atomic<bool> theaterInput{};
 inline std::atomic<PointerInput> pointerField{};
 // Immutable 4x4 hit coverage and proven, exposed action rectangles.
 // No D3D resources on the message queue.
@@ -358,7 +361,7 @@ struct RightClick {
         if(!menuGuard || !worldPointer || !GetClientRect(w,&rc) || rc.right<=0 || rc.bottom<=0)return;
         const float u=(short(LOWORD(p.client))+.5f)/rc.right,v=(short(HIWORD(p.client))+.5f)/rc.bottom;
         const auto hud=std::atomic_load(&pointerHud);
-        if(p.interfaceHit || (hud && PopupChange::nearInterface(*hud,u,v)))popup.arm(hud,u,v,now);
+        if(p.interfaceHit || (hud && PopupChange::nearInterface(*hud,u,v)))popup.arm(hud,u,v,now,theaterInput);
     }
 };
 inline RightClick rightClick;
@@ -500,9 +503,14 @@ inline bool mapHover(HWND window,MSG& msg,PickSpace* world=nullptr,
     POINT p{short(LOWORD(msg.lParam)),short(HIWORD(msg.lParam))};
     if(!GetClientRect(window,&r) || !PtInRect(&r,p)) return false;
     const auto input=sampled ? *sampled:pointerField.load();
+    if(input.theater!=theaterInput.load())return false;
     const auto now=GetTickCount64();
     const auto motion=hand.travel.load();
     if(pick) {pick->motion=motion;pick->width=r.right;pick->height=r.bottom;}
+    if(input.theater) {
+        if(releaseAim)releaseAim->clear();
+        return input.generation!=0 && input.epoch==input.generation;
+    }
     // An actual change of the hand before key-up is a new aim. Do not
     // switch back to the old point after the short input poll retires.
     if(releaseAim && releaseAim->point.travel!=motion)releaseAim->clear();
@@ -884,6 +892,12 @@ struct Handoff {
     bool keyboard() const noexcept {
         return PointerAction::key(first.message) || PointerAction::key(second.message);
     }
+    bool button() const noexcept {
+        const auto edge=[](UINT m) {
+            return m>=WM_LBUTTONDOWN && m<=WM_RBUTTONDBLCLK;
+        };
+        return edge(first.message) || edge(second.message);
+    }
     bool reserve(HWND w,const MSG& event) noexcept {
         if(second.hwnd || !w || event.hwnd!=w || !active(w) ||
             !PostMessageW(w,gazeMessage,resumeMouse,0)) return false;
@@ -975,12 +989,13 @@ inline void pickFrame(HWND window,ULONGLONG now) noexcept {
     // still the player's.
     if(!usable || now>=due) PostMessageW(window,gazeMessage,finishPick,LPARAM(due));
 }
+inline bool onInterface(HWND w,const MSG& msg) noexcept;
 struct PendingTap {
     MSG down{},up{};
     LPARAM pick{};
     PickSpace world{};
     ULONGLONG due{};
-    bool right{}; // the whole click, up included
+    bool right{}; // reserved right tap, or a theater down awaiting its up
     void clear() noexcept {pickDue=0;*this={};}
     // A late frame or a lost pointer ends the wait, never the click. Only
     // another window in front does.
@@ -1007,10 +1022,15 @@ struct PendingTap {
         }
         if(down.hwnd)clear();
     }
-    // A new key belongs behind a waiting right click. Walking, modifiers
-    // and repeats have no order to keep and must not end the wait.
+    // In a theater even the press just behind the camera's free hover
+    // has a native client pixel. A skill cannot overtake it, either in
+    // that queue or while the tap waits for a game tick. Leave walking,
+    // modifiers and repeats alone.
     bool precedes(HWND w,const MSG& m) const noexcept {
-        if(!right || down.hwnd!=w || m.message!=WM_KEYDOWN || (m.lParam&(LPARAM(1)<<30)))return false;
+        if(!w || m.hwnd!=w || m.message!=WM_KEYDOWN || (m.lParam&(LPARAM(1)<<30)))return false;
+        const bool screen=theaterInput.load();
+        if(!(down.hwnd==w && (right || screen)) &&
+           !(screen && pendingMouse.holding(w) && pendingMouse.button()))return false;
         const auto k=m.wParam;
         return k!='W' && k!='A' && k!='S' && k!='D' && k!=VK_SHIFT && k!=VK_CONTROL && k!=VK_MENU;
     }
@@ -1085,7 +1105,7 @@ struct PendingTap {
             if(owed(w)) {release(w,msg,true);return;}
             clear();
         }
-        if(right && down.hwnd) {
+        if(right && down.hwnd && up.hwnd) {
             // The hand is never quite still. The click keeps its place and
             // the next hover brings the pointer back to the hand.
             if(msg.message==WM_MOUSEMOVE && !(msg.wParam&(MK_LBUTTON|MK_RBUTTON|MK_MBUTTON|MK_XBUTTON1|MK_XBUTTON2))) {
@@ -1104,7 +1124,9 @@ struct PendingTap {
             // behind a recent (62 ms) game tick. Decide in one place.
             // Otherwise both paths can decline the same press. A down
             // replayed from the handoff already had its hover.
-            if(msg.message!=WM_LBUTTONDOWN || msg.wParam!=MK_LBUTTON ||
+            const bool panelRight=theaterInput && msg.message==WM_RBUTTONDOWN &&
+                msg.wParam==MK_RBUTTON && now<lastOrbitEnd.load()+62 && onInterface(w,msg);
+            if((!panelRight && (msg.message!=WM_LBUTTONDOWN || msg.wParam!=MK_LBUTTON)) ||
                now-lastPickFrame.load()>62 || now>=mature) {
                 if(directPress) pendingMouse.refresh(w,msg);
                 return;
@@ -1113,6 +1135,7 @@ struct PendingTap {
             hover.message=WM_MOUSEMOVE;hover.wParam=0;
             if(!mapHover(w,hover,&world)) return;
             down=msg;
+            right=panelRight;
             pick=hover.lParam;
             ++deferredClicks;
             due=mature;
@@ -1129,11 +1152,12 @@ struct PendingTap {
         const auto& last=up.hwnd?up:down;
         const bool repeat=msg.message==WM_MOUSEMOVE && !msg.wParam &&
                           last.pt.x==msg.pt.x && last.pt.y==msg.pt.y;
+        const UINT releaseEdge=right?WM_RBUTTONUP:WM_LBUTTONUP;
         const bool atPoint=!up.hwnd && ClickAnchor::close(down.lParam,msg.lParam) &&
-            ((msg.message==WM_LBUTTONUP && !msg.wParam) ||
-             (msg.message==WM_MOUSEMOVE && msg.wParam==MK_LBUTTON));
+            ((msg.message==releaseEdge && !msg.wParam) ||
+             (msg.message==WM_MOUSEMOVE && msg.wParam==WPARAM(right?MK_RBUTTON:MK_LBUTTON)));
         if(!manualDrag && (repeat || atPoint)) {
-            if(msg.message==WM_LBUTTONUP) up=msg;
+            if(msg.message==releaseEdge) up=msg;
             msg=down;
             msg.message=WM_MOUSEMOVE;msg.wParam=0;
             msg.lParam=pick;
@@ -1670,6 +1694,10 @@ inline thread_local KeptRight keptRight{};
 // XR orbit keep its cursor capture, including when the player grips right
 // in the middle of a head turn. A tap returns the original events once.
 inline bool splitMessage(HWND w,MSG& msg) noexcept {
+    // Keep just the original panel point on the queue thread. A native
+    // drag still goes straight to GW2. If a small wobble nevertheless
+    // opens a list, the next head movement must not close it.
+    static thread_local MSG panelPress{};
     const auto code=msg.message;
     const auto eat=[&] {msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;return true;};
     if(code==WM_KEYDOWN && msg.wParam==VK_ESCAPE) {
@@ -1682,6 +1710,7 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
     // A reserved right button can still be a drag. It cannot close a
     // game menu until it is actually handed to the game.
     if(press(code)) {
+        panelPress={};
         if(code!=WM_RBUTTONDOWN && code!=WM_RBUTTONDBLCLK)popup.press(GetTickCount64());
         rightClick.clear();
     }
@@ -1698,6 +1727,8 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
             if(grip.aside) {keptRight.set(msg);return eat();}
             popup.press(GetTickCount64());
             if(worldPointer && active(w) && hand.relative())hand.message(w,msg);
+            if(theaterInput && menuGuard && worldPointer && active(w) && onInterface(w,msg))
+                panelPress=msg;
             hand.releaseTap();grip.native=true;return false;
         }
         ++rightPresses;
@@ -1706,11 +1737,17 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
     }
     if(code==WM_RBUTTONUP) {
         // The game had this press all along. A menu may follow it too.
-        if(grip.native && !manualDrag && worldPointer && active(w) && hand.relative()) {
+        if(grip.native && worldPointer && active(w) && (!manualDrag || panelPress.hwnd==w)) {
             MSG at=msg;
-            hand.message(w,at);
-            rightClick.queued(w,at.lParam,onInterface(w,at));
+            const bool relative=hand.relative();
+            if(relative)hand.message(w,at);
+            if(theaterInput && panelPress.hwnd==w && DWORD(msg.time-panelPress.time)<=600 &&
+               std::abs(short(LOWORD(at.lParam))-short(LOWORD(panelPress.lParam)))<=12 &&
+               std::abs(short(HIWORD(at.lParam))-short(HIWORD(panelPress.lParam)))<=12)
+                rightClick.queued(w,panelPress.lParam,true);
+            else if(!manualDrag && relative)rightClick.queued(w,at.lParam,onInterface(w,at));
         }
+        panelPress={};
         grip.native=false;grip.leading={};
     }
     if(!grip.owns(w)) return false;
@@ -1986,9 +2023,11 @@ inline void orbitMessage(MSG& msg,HWND window) noexcept {
 // True VR pointer and a current gameplay context (no chat, map or menus).
 inline bool actionTarget(HWND w,PointerAction::Target& t) noexcept {
     const auto now=GetTickCount64();
-    return worldPointer && actions.current(w,now) && active(w) && !turning() &&
-           now<=fieldThrough && actions.matches(w,pointerField.load(),hand.travel.load(),now,t) &&
-           pointerRig.load().current(now,t.orbit,t.generation,t.epoch);
+    if(!worldPointer || !actions.current(w,now) || !active(w) || turning() || now>fieldThrough)return false;
+    const auto input=pointerField.load();
+    if(input.theater!=theaterInput.load() || !actions.matches(w,input,hand.travel.load(),now,t))return false;
+    return input.theater ? t.generation && t.epoch==t.generation :
+        pointerRig.load().current(now,t.orbit,t.generation,t.epoch);
 }
 using CursorRead=decltype(&GetCursorPos);
 inline CursorRead previousRead{};
@@ -2897,9 +2936,11 @@ inline void choose(bool guard,bool wait) noexcept {
     menuGuard=guard;aimSettle=wait;
     if(!guard)popup.leave();
 }
-inline void enableFor(HWND window,bool sheet=false) noexcept {
+inline void enableFor(HWND window,bool sheet=false,bool theater=false) noexcept {
     const bool changed=window!=gameWindow.load();
-    const bool routeChanged=sheetInput.exchange(window && sheet)!=(window && sheet);
+    const bool changedSheet=sheetInput.exchange(window && sheet)!=(window && sheet);
+    const bool turnTheater=window && theater && !sheet;
+    const bool routeChanged=theaterInput.exchange(turnTheater)!=turnTheater || changedSheet;
     if(changed || routeChanged) {
         panelInput.leave();
         tap.abandon();popup.leave();

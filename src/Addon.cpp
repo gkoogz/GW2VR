@@ -114,6 +114,7 @@ struct Addon {
 #ifdef GW2VR_LAB
     drawsurvey::Graphics graphicsOwner;
     lab::Control labControl;
+    TheaterHand theaterMouse;
     PointerPick pick;
     HudExtract hud;
     bool loggedCombat{};
@@ -164,7 +165,8 @@ struct Addon {
         return false;
 #else
         if(!settings.immersive || settings.demo)return false;
-        if(!labControl.wantsGeometry())return settings.depthLayout.worldLabels;
+        if(!labControl.wantsGeometry())return settings.depthLayout.worldLabels ||
+            (settings.mode==unsigned(Mode::DepthOrbit) && settings.menuGuard);
         return (settings.gameHud || settings.worldLabels) && labControl.currentPair() && labControl.walking();
 #endif
     }
@@ -534,7 +536,7 @@ struct Addon {
         releasePointer();
         // Rebuild the input reference as well as the renderer reference.
         // A deliberate recenter can release a stopped steering guard.
-        if(labControl.headInput.autoAim()) labControl.headInput.automaticAim();
+        if(labControl.headInput.autoAim()) labControl.headInput.automaticAim(labControl.headInput.theater());
 #endif
         xr.bridge.recenterDesk();
         xr.recenter();
@@ -630,6 +632,8 @@ struct Addon {
     void selectLiveDepth() {
         presentBudget.clear();
         closeOnReady=false;
+        labControl.headInput.stop();
+        releasePointer();
         labControl.selectDepth();
         xr.selectGeometry(false);
     }
@@ -1356,15 +1360,28 @@ struct Addon {
 #endif
         xr.selectGeometry(labControl.wantsGeometry());
         auto& head=labControl.headInput;
+        // The source picture and a newly observed world must agree. In
+        // particular the geometry renderer can be completely cold here.
+        const auto route=DepthOrbitRoute::match(Mode(settings.mode),labControl.wantsGeometry(),
+            inWorld && !settings.demo && !stopping,
+            projected && display.worldReady && !display.stage && !display.asleep &&
+            phase.phase()==Phase::World && !labControl.overlayThisPost && !labControl.mapPaused &&
+            labControl.worldThisPost && labControl.worldId.valid() && labControl.worldId.gameInput &&
+            panelCapture.layers()==PanelLayers::None && xr.bridge.pickSource().depth && gameWindow,
+            display.orbitPicture,GetTickCount64(),xr.bridge.generation(),labControl.lastWorld);
+        const bool pausedTheater=head.theater() && DepthOrbitRoute::parked(Mode(settings.mode),
+            labControl.wantsGeometry(),xr.capturing() && !settings.demo && !stopping,settings.immersive);
+        if(route.selected && !head.theater())head.automaticAim(true);
+        else if(!route.selected && head.theater() && !pausedTheater)head.stop();
         // Ending a capture must release the drag. On an automatic restart
         // restore the mode, never the old drag or its queued motion.
         if(!head.autoAim() && labControl.walking() && !labControl.closed) applyTurning();
-        head.levelMouse(settings.horizontal);
-        head.splitSteering(settings.arrowTurn,settings.turnSensitivity);
+        head.levelMouse(!head.theater() && settings.horizontal);
+        head.splitSteering(!head.theater() && settings.arrowTurn,settings.turnSensitivity);
         axis::hand.pace.speed=settings.cursorSpeed*.01f;
         axis::choose(settings.menuGuard,settings.aimSettle);
         axis::ringHold.enabled=settings.aimHold;
-        head.heading(xr.bridge.deskHeading());
+        if(!route.selected)head.heading(xr.bridge.deskHeading());
         // A real camera drag over the world resumes play even if Settings
         // was left open. Do not close a panel while a widget owns the mouse.
         if(visible && projected && labControl.walking() && inWorld && !labControl.mapPaused &&
@@ -1376,6 +1393,10 @@ struct Addon {
         // temporarily missing avatar must not release the game pitch lock.
         const auto& mouseIO=ImGui::GetIO();
         const bool menuMouse=visible || mouseIO.WantCaptureMouse || mouseIO.WantTextInput;
+        const bool theaterHand=theaterMouse.use(route,gameWindow && !menuMouse &&
+            GetForegroundWindow()==gameWindow && !display.stage && !display.asleep &&
+            phase.phase()==Phase::World && !labControl.overlayThisPost && !labControl.mapPaused &&
+            panelCapture.layers()==PanelLayers::None,xr.bridge.generation(),GetTickCount64());
         const bool overMenu=menuMouse && windowsEnabled() && settings.worldCursor && projected && labControl.currentPair();
         if((settings.horizontal || head.handsFree() || overMenu) && inWorld && labControl.walking() && lab::followAvatar &&
            !labControl.mapPaused && (!mouseIO.WantTextInput || overMenu) &&
@@ -1393,12 +1414,13 @@ struct Addon {
              panelCapture.layers()!=PanelLayers::None);
         if(sheet)axisWindow=gameWindow;
 #endif
+        if(theaterHand) {axisWindow=gameWindow;sheet=false;}
         const bool arming=axisWindow && !axis::gameWindow.load();
         axis::menuPointer=axisWindow && (overMenu || sheet);
-        axis::worldPointer=!sheet && axisWindow && projected && labControl.currentPair() &&
-            head.autoAim() && settings.worldCursor && !menuMouse;
-        axis::level=!sheet && settings.horizontal;
-        axis::enableFor(axisWindow,sheet);
+        axis::worldPointer=theaterHand || (!sheet && axisWindow && projected && labControl.currentPair() &&
+            head.autoAim() && settings.worldCursor && !menuMouse);
+        axis::level=!sheet && !route.selected && settings.horizontal;
+        axis::enableFor(axisWindow,sheet,theaterHand);
         // Only our own host can route the physical Settings mouse and the
         // virtual free-look drag independently. Keep the game pick off in
         // this mode. Map, loading and text input remain exclusive.
@@ -1408,14 +1430,19 @@ struct Addon {
         const bool exclusiveMenu=visible && !concurrent;
         // Menu lifetime belongs to the painted HUD, not to successful
         // terrain picks. Check before the first possible camera press.
-        if(settings.menuGuard && settings.gameHud && !sheet && axisWindow &&
-           labControl.wantsGeometry() && wantsHud() && GetForegroundWindow()==axisWindow){
+        if(settings.menuGuard && !sheet && axisWindow && (theaterHand ||
+           (settings.gameHud && labControl.wantsGeometry())) && wantsHud() && GetForegroundWindow()==axisWindow){
             const auto now=GetTickCount64();
             axis::popup.observe(hud.current(now,xr.bridge.generation()).layout,now);
         } else if(settings.menuGuard) {
             axis::popup.leave();
         }
-        labControl.steer(api,projected,settings.lockHeading && settings.desk,exclusiveMenu);
+        // Use exactly the same route for the clear-world retry below.
+        const auto steerFrame=[&] {
+            if(head.theater())head.theaterTick(api,route,!theaterHand || axis::surface.away());
+            else labControl.steer(api,projected,settings.lockHeading && settings.desk,exclusiveMenu);
+        };
+        steerFrame();
         if(api->Log && (head.on() || reportedHead) && (reportedHead!=head.on() || reportedHeadState!=head.message())) {
             reportedHeadState=head.message();
             reportedHead=head.on();
@@ -1444,7 +1471,7 @@ struct Addon {
 #endif
         if(axis::actions.gameplay.exchange(canAim) && !canAim)axis::actions.clear();
         axis::pickFrame(axisWindow,GetTickCount64());
-        const bool zoomInput=!sheet && projected && !ImGui::GetIO().WantCaptureMouse &&
+        const bool zoomInput=!route.selected && !sheet && projected && !ImGui::GetIO().WantCaptureMouse &&
             !ImGui::GetIO().WantTextInput && axis::active(axisWindow);
         const auto wheel=axis::wheelAt.exchange(0);
         const auto orbit=labControl.currentOrbit;
@@ -1818,7 +1845,11 @@ struct Addon {
                                     client.right,client.bottom,rig.time?rig.arm:nullptr,view.orbit,&view);
         }
 #endif
-        if (pointer) {
+        if (pointer
+#ifdef GW2VR_LAB
+            || theaterHand
+#endif
+        ) {
             CURSORINFO cursor{sizeof(CURSORINFO)};
             DXGI_SWAP_CHAIN_DESC desc{};
             POINT pt{};
@@ -1832,7 +1863,7 @@ struct Addon {
                 hasPoint=(cursor.flags & CURSOR_SHOWING)!=0;
 #ifdef GW2VR_LAB
                 if(onScreen && settings.worldCursor)hasPoint=true; // Loading hides the hardware pointer, not the hand.
-                if (worldPointer) hasPoint=axis::pointing(desc.OutputWindow,cursor,pt);
+                if (worldPointer || theaterHand) hasPoint=axis::pointing(desc.OutputWindow,cursor,pt);
 #endif
             }
             if (hasPoint) {
@@ -1840,7 +1871,12 @@ struct Addon {
                 if (ScreenToClient(desc.OutputWindow, &pt) && GetClientRect(desc.OutputWindow, &rc) &&
                     PtInRect(&rc, pt) && rc.right && rc.bottom) {
 #ifdef GW2VR_LAB
-                    if(worldPointer) registered=aimPixel(current.Get(),pt,rc,desc.OutputWindow,travel);
+                    if(theaterHand && !hideWorld) {
+                        const auto input=PointerInput::screen(xr.bridge.generation(),
+                            (pt.x+.5f)/rc.right,(pt.y+.5f)/rc.bottom,travel);
+                        axis::submitPointer(input,wantsHud()?hud.current(GetTickCount64(),input.generation).layout:nullptr);
+                        axis::followTip(desc.OutputWindow);
+                    } else if(worldPointer) registered=aimPixel(current.Get(),pt,rc,desc.OutputWindow,travel);
                     if(registered) {
                         contact=pick.contact;
                         const auto map=pick.aim.mapping();
@@ -1863,7 +1899,7 @@ struct Addon {
                     // pixel and its depth. During a handoff an uncorrected
                     // OS pixel can be on the opposite side of the scene.
                     const bool waiting=worldPointer && !registered;
-                    if(!waiting)
+                    if(!waiting && pointer)
 #endif
                     {
                         x = (float(pt.x)+.5f) / float(rc.right);
@@ -1877,7 +1913,7 @@ struct Addon {
         // Let a brief capture keep its desk ray even if there was enough
         // hand motion to start a drag. Disable the pick while steering.
         // PointerAim checks time, pose, avatar and arm again on return.
-        if(!registered) {
+        if(!registered && (!theaterHand || hideWorld)) {
             const bool briefGap=lastAimWindow && lastAimWindow==GetForegroundWindow() &&
                 labControl.walking() && !labControl.mapPaused && settings.worldCursor &&
                 !visible && !ImGui::GetIO().WantCaptureMouse && !ImGui::GetIO().WantTextInput &&
@@ -1896,7 +1932,7 @@ struct Addon {
         if(head.needsPatch() && concurrent && menuProbe.frame==ImGui::GetFrameCount() &&
            menuProbe.window==axisWindow) {
             axis::startOffset.store(menuProbe.offset);
-            if(head.patch(menuProbe.clear)) labControl.steer(api,projected,settings.lockHeading && settings.desk,exclusiveMenu);
+            if(head.patch(menuProbe.clear)) steerFrame();
         } else if(head.needsPatch() && !concurrent) {
             POINT offset{};
 #ifdef GW2VR_TEST_POST_COST
@@ -1922,7 +1958,7 @@ struct Addon {
             }
 #endif
             axis::startOffset.store(offset);
-            if(head.patch(clear)) labControl.steer(api,projected,settings.lockHeading && settings.desk,exclusiveMenu);
+            if(head.patch(clear)) steerFrame();
         }
         drag=steering();
         panel=screen;
@@ -1946,10 +1982,11 @@ struct Addon {
             if(aimAvatar.valid) motion.feet=aimAvatar.position;
         }
         if(!hideWorld && panel==GamePanel::Ordinary && wantsHud() &&
+           (labControl.wantsGeometry() || settings.depthLayout.worldLabels) &&
            (motion.nativePair || !labControl.wantsGeometry()))
             motion.hud=hud.current(GetTickCount64(),xr.bridge.generation());
         if(hideWorld || !settings.immersive || (labControl.wantsGeometry() ?
-            !settings.gameHud && !settings.worldLabels : !settings.depthLayout.worldLabels))hud.reset();
+            !settings.gameHud && !settings.worldLabels : !wantsHud()))hud.reset();
 #endif
 #ifdef GW2VR_FRAME_AUDIT
         const double sourceMs=CameraTrack::now();
@@ -2058,7 +2095,11 @@ struct Addon {
             } else if(wanted) {
                 if(labControl.sceneryDelay>lab::WorldArrival::settleMs) say(Tone::Good,"Waiting for scenery");
                 else say(Tone::Good,"Preparing the view","Hold still for a few seconds.");
-            } else if(labControl.closed && labControl.reason) say(Tone::Warn,"Depth is on",std::string(labControl.reason)+" Choose a True VR mode to try again.");
+            } else if(settings.mode==unsigned(Mode::DepthOrbit) && labControl.headInput.theaterStopped())
+                say(Tone::Warn,"Head turns paused","Close this menu and drag with the left mouse button, or choose Recenter.");
+            else if(settings.mode==unsigned(Mode::DepthOrbit))
+                say(Tone::Good,"Depth Orbit is on","Close this menu to orbit with your head. The screen stays at your desk.");
+            else if(labControl.closed && labControl.reason) say(Tone::Warn,"Depth is on",std::string(labControl.reason)+" Choose a True VR mode to try again.");
             else say(Tone::Good,"Depth is on","The screen stays at your desk. Face forward and press Recenter to move it.");
         }
 #else
@@ -2087,8 +2128,8 @@ struct Addon {
 #ifdef GW2VR_LAB
         v.scenerySupply=scenerySupply;
         v.scenery=sceneryFeedback.recent(GetTickCount64());
-        if(v.busy && settings.immersive) v.running=!labControl.wantsGeometry() ? 0 : settings.cameraOrigin==2 ? 1 : 2;
-        const bool live=v.running>0 && v.served && current.worldReady && !labControl.mapPaused && !labControl.pendingStart;
+        if(v.busy && settings.immersive) v.running=int(runningMode(settings.mode,labControl.wantsGeometry(),settings.cameraOrigin));
+        const bool live=renderingGeometry(v.running) && v.served && current.worldReady && !labControl.mapPaused && !labControl.pendingStart;
         v.canRebuild=live && (labControl.captures || labControl.closed);
         v.canLearn=live && labControl.walking() && lab::shown.load();
         v.learning=labControl.learnNext || (labControl.scanSequence && labControl.scanSequence==labControl.captures &&
@@ -2132,7 +2173,7 @@ struct Addon {
         if(w.restore) {
 #ifdef GW2VR_LAB
             labControl.headInput.stop();
-            applyTurning();
+            if(!theaterMode(Mode(settings.mode)))applyTurning();
 #endif
         }
         if(w.changed) configure();
@@ -2255,12 +2296,12 @@ struct Addon {
     void choose(Mode m,bool launch,bool automatic=false) {
         const bool busy=xr.active() || start;
         settings.mode=unsigned(m);
-        if(m!=Mode::Depth) settings.cameraOrigin=m==Mode::Orbit ? 2 : 0;
+        if(!theaterMode(m)) settings.cameraOrigin=m==Mode::Orbit ? 2 : 0;
         if(busy || launch) {
             error.clear();
             settings.immersive=true;
 #ifdef GW2VR_LAB
-            if(m==Mode::Depth) selectLiveDepth();
+            if(theaterMode(m)) selectLiveDepth();
             else if(!labControl.wantsGeometry()) {
                 closeOnReady=true;
                 applyTurning();
@@ -2282,6 +2323,7 @@ struct Addon {
     void stopVr() {
         start=false;
 #ifdef GW2VR_LAB
+        if(labControl.headInput.theater())labControl.headInput.stop();
         closeOnReady=labControl.pendingStart=false;
 #endif
         stopping=xr.active();
@@ -2350,7 +2392,7 @@ struct Addon {
         if(window && api->WndProc_Register && api->WndProc_Deregister) {
             // Use the requested mode. Temporary loss of the scene during
             // loading or a map must not resize the window twice.
-            bool useLayout=active && !stopping && settings.immersive && settings.mode!=unsigned(Mode::Depth);
+            bool useLayout=active && !stopping && settings.immersive && !theaterMode(Mode(settings.mode));
 #ifdef GW2VR_FRAME_AUDIT
             if(settings.hudAspect && !recorderStarted && (where==Phase::CharacterSelect || phase.playing()))useLayout=true;
             if(switchClient && recorderStarted && useLayout && current.presented) {
@@ -2411,7 +2453,7 @@ struct Addon {
         }
 #endif
         if(pressed(KeyAction::FullScreen) && active) {settings.immersive=!settings.immersive;configure();}
-        if(pressed(KeyAction::NextMode)) choose(Mode((settings.mode+1)%3),false);
+        if(pressed(KeyAction::NextMode)) choose(nextMode(settings.mode),false);
         if(pressed(KeyAction::Performance)) {
             settings.performance=!settings.performance;
             configure();

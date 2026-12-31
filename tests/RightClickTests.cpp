@@ -577,6 +577,55 @@ void reasons() {
     expect(g.steered==turned+1 && g.slow==slow+1 && g.movedRaw==raw+1,"Turn attributed to a timeout or mouse drift");
 }
 #endif
+// Depth Orbit has a genuine native right drag. A tap on a panel must
+// reach its physical pixel after a borrowed left release. Drags and
+// ordinary world presses must remain immediate.
+void theaterClick(){
+    for(int kind=0;kind<6;++kind){
+        const bool panel=kind!=2,drag=kind==1,live=kind<3;
+        const bool absolute=kind==4,wobble=kind==5;
+        reset(hand0,panel);enableFor(w,false,true);grip.allow(false);actions.gameplay=true;
+        const auto sample=[&]{
+            submitPointer(PointerInput::screen(21,(hand0.x+.5f)/width,(hand0.y+.5f)/height,hand.travel),
+                          panel?interfacePicture():nullptr);
+            pickFrame(w,GetTickCount64());
+        };
+        sample();
+        if(!absolute){
+            packet(0,1);push(WM_MOUSEMOVE);packet(0,-1);push(WM_MOUSEMOVE);
+            REQUIRE(hand.relative());
+            cursorPos.x-=220;cursorPos.y+=60;
+        }
+        sample();push(WM_MOUSEMOVE);
+        if(live)camera();
+        physicalRight=true;packet(0,0,RI_MOUSE_RIGHT_BUTTON_DOWN,absolute);
+        const auto watched=popup.armed.load();
+        auto got=push(WM_RBUTTONDOWN,MK_RBUTTON);
+        const auto start=inspect(got,hand0);
+        expect(start.releases==unsigned(live) && !grip.owns(w),"Theater took ownership of the physical right button");
+        if(live && panel)expect(!start.downs && start.hovers,"Same-tick panel down inherited the old hover");
+        else expect(start.downs==1,"Delayed a native world press or an idle panel press");
+        if(drag) {
+            packet(17,4);add(got,push(WM_MOUSEMOVE,MK_RBUTTON));
+            expect(inspect(got,hand0).downs==1 && !pickDue,"First physical drag did not cut the wait short");
+        }
+        if(wobble){packet(5,0);add(got,push(WM_MOUSEMOVE,MK_RBUTTON));}
+        physicalRight=false;packet(0,0,RI_MOUSE_RIGHT_BUTTON_UP,absolute);
+        add(got,push(WM_RBUTTONUP));
+        if(pickDue){
+            Sleep(78);sample();add(got,drain());
+        }
+        const auto seen=inspect(got,hand0);
+        expect(seen.downs==1 && seen.ups==1 && seen.ordered && (drag || wobble || seen.placed),
+               "Physical theater click moved or lost an edge");
+        if(panel && !drag) {
+            expect(popup.armed==watched+1 && popup.blocks(GetTickCount64()),"Theater right click left a menu exposed");
+            expect(!popup.blocks(GetTickCount64()+800),"An unconfirmed panel stalled the orbit for seconds");
+        }
+        expect(!pickDue && !pendingMouse.first.hwnd && !orbitWindow,"Theater retained an input");
+    }
+    enableFor(w);
+}
 } // namespace
 int main() {
     w=CreateWindowExW(WS_EX_NOACTIVATE,L"STATIC",L"Offline right click",WS_POPUP,
@@ -589,7 +638,7 @@ int main() {
     REQUIRE(messages && hookThread==GetCurrentThreadId());
     classification();settling();nothingLost();revoked();cursorPolls();focusLoss();lostRelease();reserved();
 #ifdef GW2VR_RIGHT_CLICK
-    menus();reasons();
+    menus();reasons();theaterClick();
 #endif
     enableFor(nullptr);
     if(messages)UnhookWindowsHookEx(messages);

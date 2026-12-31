@@ -197,7 +197,9 @@ bool wide(const char* label,bool on,ImVec2 size,bool marked=false) {
 constexpr const char* modeTexts[]{
     "The game stays on a wide 3D screen at your desk.",
     "Stand in the world. Looking around moves you around your character.",
-    "Stand in the world, always behind your character. Scroll to zoom."};
+    "Stand in the world, always behind your character. Scroll to zoom.",
+    "The screen stays put. Turn your head to orbit the camera inside it."};
+static_assert(std::size(modeTexts)==playModes.size());
 // Dynamic resolution as the menu shows it: 0 off, 1 light, 2 medium, 3 strong.
 unsigned dynamic(const Settings& s) {return s.adaptiveWorld ? s.dynamicLevel : 0;}
 void dynamic(Settings& s,unsigned level) {
@@ -230,7 +232,7 @@ bool option(const Choice& choice,bool selected) {
     return clicked && !selected;
 }
 void sceneryOptions(Settings& s,const MenuView& v,MenuWish& out) {
-    note(v.running>0 ? "These choices apply immediately. Both keep tracking your head." :
+    note(renderingGeometry(v.running) ? "These choices apply immediately. Both keep tracking your head." :
                        "These choices apply when you enter True VR.");
     if(option({"Original timing","Show new scenery as soon as possible. Recalculate lighting every frame. This leaves less time for animation."},original.selected(s)))
         out.changed|=original.apply(s);
@@ -245,9 +247,9 @@ void sceneryOptions(Settings& s,const MenuView& v,MenuWish& out) {
         ImGui::TextWrapped("%s %s",pace[std::min(2u,s.sceneryPace)],light[std::min(2u,s.sceneryLighting)]);
     }
     if(s.sceneryPace)note("Moving, fighting or turning quickly restores full scenery updates.");
-    if(s.sceneryLighting && v.running>0 && v.scenerySupply<scenery::SceneryBudget::medium)
+    if(s.sceneryLighting && renderingGeometry(v.running) && v.scenerySupply<scenery::SceneryBudget::medium)
         note("Low memory. Lighting is being calculated every frame.",amber);
-    else if(v.running>0 && v.state.worldReady && !original.selected(s)) {
+    else if(renderingGeometry(v.running) && v.state.worldReady && !original.selected(s)) {
         if(!v.scenery.ready || out.changed)note("Checking how the game uses these settings...",mint);
         else {
             const auto light=v.scenery.light;
@@ -298,8 +300,9 @@ void otherExperiments(Settings& s,const MenuView& v,MenuWish& out) {
 } // namespace
 
 const char* modeName(Mode m) {
-    constexpr const char* names[]{"Depth","True VR Orbit","True VR Fixed"};
-    return names[std::min(unsigned(m),2u)];
+    constexpr const char* names[]{"Depth","True VR Orbit","True VR Fixed","Depth Orbit"};
+    static_assert(std::size(names)==playModes.size());
+    return names[unsigned(validMode(unsigned(m)))];
 }
 
 Settings restored(const Settings& old) {
@@ -428,17 +431,24 @@ void VrMenu::start(Settings& s,const MenuView& v,MenuWish& out) {
     if(!v.text.empty()) note(v.text.c_str());
     ImGui::Spacing();
     if(v.trueVr) {
-        const float w=(ImGui::GetContentRegionAvail().x-2*gap)/3;
-        constexpr const char* labels[]{"Depth","True VR Orbit","True VR Fixed"};
-        int shown=int(s.mode);
-        for(int i=0;i<3;++i) {
-            if(i) ImGui::SameLine();
-            if(wide(labels[i],v.running==i,{w,em*2.8f},v.running<0 && int(s.mode)==i)) out.mode=i;
+        const float room=ImGui::GetContentRegionAvail().x;
+        float need=0;
+        for(const auto m:playModes)need=std::max(need,ImGui::CalcTextSize(modeName(m)).x+4.f);
+        // A constant pair per row also avoids a feedback loop when a
+        // temporary scrollbar makes four marginally fitting labels wrap.
+        const unsigned cols=room>=2*need+gap?2u:1u;
+        const float w=(room-(cols-1)*gap)/cols;
+        int shown=v.running>=0?v.running:int(s.mode);
+        unsigned column=0;
+        for(const auto m:playModes) {
+            if(column++%cols) ImGui::SameLine();
+            const int i=int(m);
+            if(wide(modeName(m),v.running==i,{w,em*1.88f},v.running<0 && int(s.mode)==i)) out.mode=i;
             if(ImGui::IsItemHovered()) shown=i;
         }
         // Two lines are reserved so that hovering does not move the page.
         const float y=ImGui::GetCursorPosY();
-        note(modeTexts[std::clamp(shown,0,2)]);
+        note(modeTexts[unsigned(validMode(unsigned(shown)))]);
         ImGui::SetCursorPosY(y+2*ImGui::GetTextLineHeight()+ImGui::GetStyle().ItemSpacing.y);
     } else if(!v.busy) {
         if(wide("Start VR",true,{-1,em*2.4f})) out.mode=int(Mode::Depth);
@@ -530,7 +540,7 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
     section("World");
     out.changed|=slide("World size",s.worldScale,.5f,2.f,"%.2fx","Increase to make the world feel larger. At 2x a 10 cm lean moves you 5 cm in the game. Camera zoom stays the same.");
     if(v.trueVr) {
-        const bool theater=(v.running>=0?v.running:int(s.mode))==int(Mode::Depth);
+        const bool theater=theaterMode(v.running>=0?Mode(v.running):Mode(s.mode));
         auto& depth=theater?s.depthLayout.stereoDepth:s.stereoDepth;
         int percent=int(depth);
         field("Stereo depth","Changes depth in the game world. Your headset, menus and pointer handle stay at their normal spacing.");
@@ -542,7 +552,7 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
         char summary[192];
         std::snprintf(summary,sizeof summary,"%s Combined stereo effect %.0f%% of normal. "
             "Both sliders apply immediately. A larger world reduces the effect. Look past a nearby object to compare.",
-            theater?"Depth Mode.":"Fixed and Orbit.",100.f*WorldStereo::gain(depth)/s.worldScale);
+            theater?"Both Depth modes.":"Fixed and Orbit.",100.f*WorldStereo::gain(depth)/s.worldScale);
         note(summary);
         if((v.running>=0 ? v.running : int(s.mode))==int(Mode::Fixed)) {
             out.changed|=check("Match GW2 zoom",s.fullZoom,nullptr);
@@ -554,7 +564,7 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
 }
 
 void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
-    const bool theater=v.running>=0 ? v.running==int(Mode::Depth) : s.mode==unsigned(Mode::Depth);
+    const bool theater=theaterMode(v.running>=0?Mode(v.running):Mode(s.mode));
     auto& depth=s.depthLayout;
     auto& shown=theater?s.hud:s.gameHud;
     auto& labels=theater?depth.worldLabels:s.worldLabels;
@@ -852,7 +862,7 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
             s.sceneryMiB=512+256*choice;
             out.changed=true;
         }
-        if(v.running>0) {
+        if(renderingGeometry(v.running)) {
             const unsigned active=scenery::SceneryBudget::effective(s.sceneryMiB,v.scenerySupply);
             if(active<s.sceneryMiB)
                 ImGui::TextWrapped("Using %u MiB until more memory is available.",active);
@@ -1086,7 +1096,7 @@ void VrMenu::quick(const IconRect& at,const Settings& s,const MenuView& v,MenuWi
             } else if(v.trueVr) {
                 ImGui::SetNextItemWidth(-1);
                 if(ImGui::BeginCombo("##mode",modeName(Mode(s.mode)))) {
-                    for(int i=0;i<3;++i) if(ImGui::Selectable(modeName(Mode(i)),int(s.mode)==i)) out.prefer=i;
+                    for(const auto m:playModes) if(ImGui::Selectable(modeName(m),s.mode==unsigned(m))) out.prefer=int(m);
                     ImGui::EndCombo();
                 }
             }

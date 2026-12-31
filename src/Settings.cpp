@@ -202,7 +202,7 @@ void Settings::clamp() {
     // Value 1 used to mean a second form of fixed zoom. All old fixed
     // presets now use wheel control. Preserve the v3 fields for rollback.
     if(cameraOrigin!=2) cameraOrigin=defaults.cameraOrigin;
-    if(mode>2) mode=defaults.mode;
+    mode=unsigned(validMode(mode));
     if(iconPlace>2) iconPlace=defaults.iconPlace;
     if(!iconSlots || iconSlots>30) iconSlots=defaults.iconSlots;
     iconX=safe(iconX,-8000.f,8000.f,0.f);

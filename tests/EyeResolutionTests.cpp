@@ -588,6 +588,19 @@ void keyedSettings() {
     expect(!r.mode && r.autoStart && !r.quickMenu && r.iconX==-12.5f && r.aimLead==1 && r.nameSize==133.25f &&
            r.keys==s.keys && r.unknown==s.unknown,"keyed settings round trip");
     expect(Settings::read(old).mode==1,"the old profile was changed");
+    {
+        auto theater=s;
+        theater.mode=unsigned(Mode::DepthOrbit);
+        theater.cameraOrigin=2;
+        theater.depthLayout.curve=31;
+        theater.depthLayout.stereoDepth=120;
+        expect(theater.write(ini),"save Depth Orbit");
+        const auto saved=Settings::load(folder);
+        expect(saved.mode==3 && saved.cameraOrigin==2 && saved.depthLayout.curve==31 &&
+               saved.depthLayout.stereoDepth==120 && saved.autoStart && saved.unknown==s.unknown,
+               "Depth Orbit reset the theater, remembered geometry origin or automatic start");
+        expect(s.write(ini),"restore profile");
+    }
     expect(r.sceneryMiB==scenery::SceneryBudget::medium,"initial scenery budget");
     expect(r.sceneryLighting==0,"existing profiles use the original lighting path");
     expect(r.sceneryPace==0,"existing profiles keep full speed scenery captures");

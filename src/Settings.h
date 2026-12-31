@@ -6,6 +6,7 @@
 #include <utility>
 #include <vector>
 #include "HudPlacement.h"
+#include "PlayMode.h"
 #include "WorldStereo.h"
 #include "ClientAspect.h"
 #include "DeskWindow.h"
@@ -94,7 +95,7 @@ struct Settings {
     bool smoothEdges = true;  // Soften staircase edges of the world, as the game's anti-aliasing does.
 
     // Version 4 fields, stored by name in settings.ini.
-    unsigned mode = 2;          // Last VR mode: 0 Depth, 1 True VR Orbit, 2 True VR Fixed.
+    unsigned mode = unsigned(Mode::Fixed); // Last mode, see PlayMode.h for persisted IDs.
     bool autoStart = false;     // Start VR in the last mode when a headset is connected.
     bool quickMenu = true;      // Small start / stop window at character select.
     bool showIcon = true;

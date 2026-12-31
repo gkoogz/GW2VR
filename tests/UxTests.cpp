@@ -669,6 +669,17 @@ void dragNumbers() {
 }
 void menu() {
     Desk d;
+    unsigned seen=0;
+    for(auto m:playModes){
+        const auto label=modeName(m);
+        require(d.click("GW2 VR",{"##Tabs","Start",label}).mode==int(m),"Missing or misrouted mode");
+        require(!(seen&(1u<<unsigned(m))) && nextMode(0)==Mode::DepthOrbit,"Mode cycle");
+        seen|=1u<<unsigned(m);
+    }
+    require(seen==15 && nextMode(3)==Mode::Orbit && nextMode(1)==Mode::Fixed &&
+            nextMode(2)==Mode::Depth && runningMode(2,false,2)==Mode::Depth &&
+            runningMode(3,false,0)==Mode::DepthOrbit && runningMode(3,true,2)==Mode::Orbit &&
+            !renderingGeometry(3) && !renderingGeometry(-1),"Depth Orbit and True VR confused");
     require(d.click("GW2 VR",{"##Tabs","Start","True VR Orbit"}).mode==1 && d.click("GW2 VR",{"##Tabs","Start","Depth"}).mode==0,"Mode buttons");
     d.click("GW2 VR",{"##Tabs","Start","Start VR when a headset is connected"});
     require(d.s.autoStart,"Automatic start");
@@ -687,6 +698,9 @@ void menu() {
     d.v.running=0;d.s.depthLayout.stereoDepth=115;d.frame();
     d.liveSlider({"##Tabs","Picture","##depthStereo"});
     require(d.s.stereoDepth==118 && d.s.depthLayout.stereoDepth<115,"Theater depth control changed True VR");
+    d.v.running=int(Mode::DepthOrbit);d.s.depthLayout.stereoDepth=115;d.frame();
+    d.liveSlider({"##Tabs","Picture","##depthStereo"});
+    require(d.s.stereoDepth==118 && d.s.depthLayout.stereoDepth<115,"Depth Orbit selected a geometry stereo control");
     d.s.worldScale=2.f;
     d.liveSlider({"##Tabs","Picture","World size","##value"});
     require(d.s.worldScale<2.f,"World size did not respond to a drag");
@@ -711,6 +725,8 @@ void menu() {
     const float curve=d.s.hudCurve;
     require(curve!=HudPlacement::defaultCurve && !d.s.depthLayout.curve,"Editing the live Orbit HUD affected Depth");
     d.v.running=0;d.s.mode=2;d.frame();
+    require(d.seen("GW2 VR",{"##Tabs","Interface","Depth","Size","##value"}),"Lost Depth layout");
+    d.v.running=int(Mode::DepthOrbit);d.frame();
     d.click("GW2 VR",{"##Tabs","Interface","Show the game HUD"});
     require(!d.s.hud && d.s.gameHud && d.s.hudAspect==ClientAspect::square,"Theater toggle changed True VR");
     require(!d.seen("GW2 VR",{"##Tabs","Interface","Depth","Aspect ratio","##value"}),"Theater has a HUD-only control");

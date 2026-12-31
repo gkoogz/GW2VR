@@ -9,6 +9,7 @@
 #include "DragAxis.h"
 #include "OrbitSites.h"
 #include "CameraDrive.h"
+#include "DepthOrbit.h"
 #include "LeftTurn.h"
 #include "HeadResponse.h"
 #include "HeadCalibration.h"
@@ -93,6 +94,8 @@ struct HeadInputWindows {
         return swap && SUCCEEDED(swap->GetDesc(&d)) ? d.OutputWindow : nullptr;
     }
     static bool turning() {return axis::turning();}
+    static bool turnKey() {return axis::held(VK_LEFT) || axis::held(VK_RIGHT);}
+    static bool lateralKey() {return axis::held('A')!=axis::held('D');}
     static void leftConfirm(unsigned stamp,bool steering,bool fresh) {axis::leftOrbit.confirm(stamp,steering,fresh);}
     static unsigned leftRead(HWND w,int& count) {return axis::leftOrbit.read(w,count);}
     static bool leftMove(HWND w,unsigned id,int x,int y) {return axis::relative(w,x,y,id);}
@@ -147,6 +150,9 @@ class HeadInputFor {
 #endif
     HeadMouse mapper;
     CameraDrive drive;
+    DepthOrbitLook theaterLook{};
+    float screenPitch{};
+    bool inTheater{};
     StereoFraming::Aim framing{};
     StereoFraming::Sweep sweep{};
     bool sticky{},levelDrag{};
@@ -416,6 +422,14 @@ public:
     bool on() const {return enabled;}
     bool handsFree() const {return enabled && (sticky || automatic);}
     bool autoAim() const {return enabled && automatic;}
+    bool theater() const {return autoAim() && inTheater;}
+    bool theaterStopped() const {return theater() && recovery.stopped();}
+    void retireGeometry() {
+        // A parked scene can expire behind a live theater. Stop every
+        // outstanding camera gesture, but keep the theater's own seat.
+        if(theater()) disengage("Waiting for the theater world.");
+        else stop();
+    }
     void heading(float yaw) {deskAxis=yaw;}
     void splitSteering(bool on,float percent=100.f) {
         if(!on && splitEnabled) stopSplit();
@@ -458,15 +472,34 @@ public:
     void frameStereo(StereoFraming::Aim aim) noexcept {framing=aim;}
     bool tracking() const noexcept {return active;}
     ConeOverlap::Activity activity() const noexcept {return activity_;}
-    void stop() {trace={};unsteered={};deskMotion=0;disengage("Disabled");automatic=sticky=enabled=visibleBefore=false;wasHeld=true;recommended={};calibration={};samples=0;}
-    void automaticAim() {
+    void stop() {
+        trace={};unsteered={};deskMotion=0;disengage("Disabled");
+        automatic=sticky=enabled=visibleBefore=false;wasHeld=true;
+        inTheater=false;theaterLook={};screenPitch=0;
+        recommended={};calibration={};samples=0;
+    }
+    void automaticAim(bool theaterModeOn=false) {
         stop();
+        inTheater=theaterModeOn;
+        if(inTheater) {
+            framing={};
+            splitSteering(false);
+            levelMouse(false);
+        }
         settledGain={};
         captures={};
         automatic=enabled=true;
         status="Automatic cone tracking ready.";
         evidence={};recovery={};rightTravel=0;
         earliest=nextPatch=settleUntil=0;misses=manualYields=resumed=ctrlHolds=0;wasUnderCtrl=false;manualTurn=waitingTick=false;
+    }
+    void theaterTick(AddonAPI_t* host,DepthOrbitRoute route,bool menu) {
+        if(!theater())return;
+        if(route.live)screenPitch=route.centerPitch;
+        // All the usual ownership, camera feedback and clear-start gates
+        // still run. Only the source of picture freshness changes.
+        const char* pause=menu ? "Menu in use." : !route.live ? "Waiting for the theater world." : nullptr;
+        tick(host,pause,{},route.age);
     }
     void follow(AddonAPI_t* host,const char* blocked,ConeOverlap::Reading cone,unsigned age,
                 SceneClock::Sample packet={}) {
@@ -488,6 +521,9 @@ public:
         using Activity=ConeOverlap::Activity;
         bool cameraWaiting=false;
         const char* pause=blocked;
+        // A menu or modifier blocks issuing commands. Follow measured
+        // native turns while it is open so release cannot undo them.
+        const bool observedTheater=inTheater && r.sample(host,true);
         // Late scenes are a result of being in the background. Name the cause.
         const auto focus=Platform::focusState(window);
         if(window && focus==HeadFocus::Background) {
@@ -500,7 +536,7 @@ public:
         } else if(Platform::captured()) {
             pause="Menu has mouse input.";
             activity_=Activity::Panel;
-        } else if(!r.sample(host,true)) {
+        } else if(!(inTheater?observedTheater:r.sample(host,true))) {
             pause=r.reason;
             activity_=Activity::World;
         } else if(!mouse && !shiftWait && !Platform::game(window)) {
@@ -515,6 +551,15 @@ public:
         } else activity_=mouse ? Activity::Manual : Activity::Resuming;
         sampleMap=r.map;
         sampleUi=r.ui&127u;
+        if(observedTheater){
+            const bool keys=focus==HeadFocus::Ok && !mouse;
+            const bool key=theaterLook.turnKey(keys && Platform::turnKey(),
+                keys && Platform::lateralKey(),r.map,r.body,now);
+            theaterLook.observe(r.map,r.yaw,r.pitch,now,starting || active,mouse && Platform::turning(),r.body,key);
+            // A keyboard turn owns the native camera and character.
+            // Yield before interpreting body motion as failed free look.
+            if(key && !pause && !mouse)pause="Turning with keyboard.";
+        }
         if(pause || !recovery.stopped() || !mouse || !Platform::nativeFreeLook(window)) evidence={};
         else if(evidence.seen(now,r.map,r.tick,r.yaw,r.body)) {
             recovery.nativeProof();
@@ -586,7 +631,11 @@ public:
             status="Waiting for headset direction.";
             return;
         }
-        const auto h=headSample.read();
+        auto h=headSample.read();
+        if(inTheater && h.valid && now>=h.stamp && now-h.stamp<=85){
+            h.valid=theaterLook.place(h,screenPitch);
+            if(h.valid)deskAxis=theaterLook.baseYaw;
+        }
         const bool skipped=map==r.map && now>=fresh && now-fresh>125 &&
             now-fresh<=265 && r.tick!=lastTick && uint32_t(r.tick-lastTick)<0x80000000u &&
             h.valid && now>=h.stamp && now-h.stamp<=85;
@@ -743,7 +792,8 @@ public:
         }
         if(now<earliest) return;
         auto footprint=sweep.update(framing,h.yaw,h.pitch,h.rateValid?h.yawRate:0.f,h.stamp,h.epoch);
-        const auto desiredPitch=std::clamp(h.pitch+footprint.pitch,-60.f*StereoFraming::rad,55.f*StereoFraming::rad);
+        const auto desiredPitch=inTheater ? h.pitch :
+            std::clamp(h.pitch+footprint.pitch,-60.f*StereoFraming::rad,55.f*StereoFraming::rad);
         if(!starting && !active) {
             if(now-started<((manualTurn || gripping)?1u:80u)) return;
             const float origin=std::isfinite(deskAxis)?deskAxis:r.yaw;
@@ -754,7 +804,9 @@ public:
             const bool rapidYaw=h.rateValid && std::abs(h.yawRate)>.8f && h.yawRate*turn>0;
             const bool rapidPitch=h.rateValid && std::abs(h.pitchRate)>.65f && h.pitchRate*lift>0;
             const bool prepare=splitEnabled && r.moving && Platform::preparingGrip(window);
-            if(!gripping && !prepare && std::abs(turn)<(rapidYaw?.009:.026) && std::abs(lift)<(rapidPitch?.018:.052)) {
+            const double yawStart=inTheater?.010:(rapidYaw?.009:.026);
+            const double pitchStart=inTheater?.014:(rapidPitch?.018:.052);
+            if(!gripping && !prepare && std::abs(turn)<yawStart && std::abs(lift)<pitchStart) {
                 if(manualTurn) {++resumed;manualTurn=false;}
                 status="Game camera aligned.";return;
             }
@@ -844,6 +896,7 @@ public:
             if(request.repeated) ++captures.accepted;
             sites.reset();
             drive.filtered=true;
+            drive.x.theater=drive.y.theater=inTheater;
             drive.x.calibrated=settledGain.x>0;
             drive.y.calibrated=settledGain.y>0;
             lastYaw=r.yaw;lastPitch=r.pitch;facing.begin(r.body);
@@ -919,6 +972,8 @@ public:
         }
 #endif
         if(motion.failure || (!responding && sentAt && now-sentAt>210)) {
+            if(inTheater && drive.y.unconfirmed>=7 && drive.y.pending*(desiredPitch-r.pitch)>0)
+                theaterLook.stoppedPitch(desiredPitch,r.pitch);
 #ifdef GW2VR_TEST_ORBIT_CLOCK
             if(sentAt && !responding)observed.finish(End::Unanswered);
 #endif
@@ -942,7 +997,7 @@ public:
             // During movement the free-look hold keeps WASD independent.
             // A hold let go under Ctrl could not be taken again until the
             // key is up: keep it, silent, as while walking.
-            if(!active || gripping || r.moving || step.following || drive.lastError>.012 || underCtrl ||
+            if(!active || gripping || (r.moving && !inTheater) || step.following || drive.lastError>.012 || underCtrl ||
                std::abs(desiredPitch-r.pitch)>.018 || drive.x.unconfirmed || drive.y.unconfirmed) quietSince=0;
             else if(!quietSince) quietSince=now;
             else if(now-quietSince>=360) {
@@ -975,6 +1030,7 @@ public:
             return;
         }
         if(!sentAt) sentAt=now;
+        if(inTheater)theaterLook.sent(now);
         if(motion.dx) facing.sentYaw(now,calibration.yaw,hand);
         calibration.sent(motion.dx,motion.dy);
     }

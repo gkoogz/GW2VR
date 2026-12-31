@@ -169,7 +169,8 @@ struct CameraDrive {
                 ratio=b/(1-pole);
                 return ratio>=.30 && ratio<=2.40;
             }
-        } responses[3];
+        } responses[4];
+        bool theater{};
         // A variable frame time changes the per-frame damping. Integrate
         // the delivered angle and requested counts over several turns and
         // estimate the remaining motion from the last measured step.
@@ -270,7 +271,7 @@ struct CameraDrive {
                 }
             }
             if(delay<0) {
-                for(int i=0;i<3;++i) {
+                for(int i=0;i<(theater?4:3);++i) {
                     double pole=0,ratio=0;
                     if(!responses[i].fit(measured,recent[i],pole,ratio) ||
                        std::abs(gain*ratio)<.02*rad || std::abs(gain*ratio)>.50*rad ||
@@ -394,7 +395,11 @@ struct CameraDrive {
                 responded=false;
             }
             const double needed=error-.9*(pending+coasting);
-            const double delta=std::clamp(.78*needed,-limit,limit);
+            // The whole theater image follows a camera command. Bound the
+            // first uncalibrated steps until the response model separates
+            // sensitivity from counts still in flight.
+            const double fraction=theater ? (confirmed?.55:.23):.78;
+            const double delta=std::clamp(fraction*needed,-limit,limit);
             // Slow down before the outstanding queue reaches its safety
             // limit. At 30 Hz two otherwise valid steps can exhaust it.
             const double sign=std::copysign(1.,delta);
@@ -514,7 +519,12 @@ struct CameraDrive {
         predicted=h.displayTimeNs;lastAt=fresh=now;seq=h.sequence;lastTick=tick;
         auto target=aim.target(h.orientation,predicted*1.e-9,wrap(yaw-origin),pitch,ageMs*.001,true);
         if(!target.valid) return fail("No reliable heading");
-        if(filtered) {
+        if(filtered && x.theater) {
+            // Geometry needs the next cone of visible objects. In a
+            // fixed theater that lead would visibly pan past a stop.
+            target.yawError=wrap(h.yaw-(yaw-origin));
+            target.pitch=h.pitch;
+        } else if(filtered) {
             // Bound and smooth the lead as well. A completed packet can
             // reset the measured image age by 50-100 ms in a single tick.
             const double latency=std::min(.16,ageMs*.001);
@@ -578,7 +588,10 @@ struct CameraDrive {
         maxError=std::max(maxError,lastError);
         maxTilt=std::max(maxTilt,std::abs(h.pitch-pitch));
         ++samples;
-        const double tilt=std::clamp(target.pitch,-60*rad,55*rad)-pitch;
+        // Theater pitch already includes the player's chosen angle and
+        // has been bounded by DepthOrbitLook. The regular cone has its own limits.
+        const double tilt=(y.theater ? std::clamp(double(h.pitch),-83*rad,83*rad) :
+                                         std::clamp(target.pitch,-60*rad,55*rad))-pitch;
         // Faster correction is available only after positive feedback.
         // The one-step and total unacknowledged count limits still apply.
         const bool advancing=h.rateValid && h.yawRate*target.yawError>0 && std::abs(h.yawRate)>1.;

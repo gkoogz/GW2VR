@@ -142,6 +142,8 @@ struct Fake {
     }
     static bool focused(bool window) {return focusState(window)==vr::lab::HeadFocus::Ok;}
     static bool turning() {return w.held && !w.pointing;}
+    static bool turnKey() {return false;}
+    static bool lateralKey() {return false;}
     static void leftConfirm(unsigned,bool,bool) {}
     static unsigned leftRead(bool,int& x) {x=0;return w.leftId;}
     static bool leftMove(bool win,unsigned id,int x,int y) {

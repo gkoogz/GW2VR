@@ -132,18 +132,9 @@ void clickButton(const char* label, bool modes) {
             frame();
             return ImGui::GetCurrentContext()->HoveredId;
         };
-        float at = .5f;
-        if (modes) {
-            // All modes must be reachable on one row before XR starts.
-            const float columns[]{.18f, .5f, .82f};
-            const char* names[]{"Depth", "True VR Orbit", "True VR Fixed"};
-            if (hover(columns[0]) != ImHashStr(names[0], 0, page)) continue;
-            for (int i = 0; i < 3; ++i) {
-                check(hover(columns[i]) == ImHashStr(names[i], 0, page), "The modes are not side by side");
-                if (!std::strcmp(names[i], label)) at = columns[i];
-            }
-        }
-        if (hover(at) != id) continue;
+        // Two columns in the main menu, one on a narrow panel. The
+        // center of either half also reaches a full-width button.
+        if (modes ? hover(.25f)!=id && hover(.75f)!=id : hover(.5f)!=id) continue;
         io.MouseDown[0] = true;
         frame();
         check(ImGui::GetCurrentContext()->ActiveId == id, "button did not accept mouse down");
@@ -176,7 +167,11 @@ void exerciseRetry(IDXGISwapChain* swap,bool lab,bool light) {
         }
         // The last start stays selected for the unload check.
         if (!lab) clickButton("Start VR", false);
-        else clickButton(attempt < 4 ? "Depth" : light ? "True VR Fixed" : "True VR Orbit", true);
+        else {
+            const char* order[]{"Depth","Depth Orbit",light?"True VR Orbit":"True VR Fixed",
+                                light?"True VR Fixed":"True VR Orbit"};
+            clickButton(order[attempt-1],true);
+        }
         const auto deadline = GetTickCount64() + 4000;
         while (missingReports.load() < attempt && GetTickCount64() < deadline) {
             Sleep(2);

@@ -267,7 +267,7 @@ struct Control {
         show=request=true;
     }
     void end(const char* why) {
-        headInput.stop();
+        headInput.retireGeometry();
         preferShadows=shadowScenery=false;
         walkPacket=0;
         frontHeld=frontStopped=liveFront=false;

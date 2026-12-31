@@ -98,12 +98,24 @@ struct PointerInput {
     bool orbit{};
     uint64_t travel{};
     GroundDrop drop{}; // of the surface last read under the hand
+    bool theater{}; // direct client pixels, never a geometry projection
+    static PointerInput screen(uint64_t generation,float u,float v,uint64_t travel) noexcept {
+        PointerInput input{};
+        input.theater=true;
+        input.generation=generation;
+        input.epoch=generation; // frame basis changes with the screen, not a head sample
+        input.original.field.sourceX=u;
+        input.original.field.sourceY=v;
+        input.travel=travel;
+        return input;
+    }
     static PointerInput bind(PointerMap map,const good_render::Camera& camera,const PointerRig& rig) noexcept {
         PointerInput input{map,PointerCamera::capture(camera)};
         input.generation=rig.generation;input.epoch=rig.epoch;input.orbit=rig.orbit;
         return input;
     }
     PointerMap updated(const PointerRig& rig,uint64_t now) const noexcept {
+        if(theater)return {};
         if(!generation) return original;
         if(!rig.current(now,orbit,generation,epoch)) return {};
         const auto p=rig.projection(source.camera(),original.projection.game,original.projection.inverseMetres);

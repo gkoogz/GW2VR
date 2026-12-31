@@ -14,7 +14,6 @@ namespace vr {
 namespace pane {enum class AltTab : uint8_t; struct Menus;}
 // Everything GW2VR draws with ImGui. It knows nothing about the renderer or
 // the add-on host: it reads one MenuView, edits Settings and returns wishes.
-enum class Mode : unsigned { Depth, Orbit, Fixed };
 const char* modeName(Mode);
 
 struct MenuView {
