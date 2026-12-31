@@ -200,3 +200,44 @@ paths, scene identifiers, coordinates or wall-clock timestamps.
   in the world can have no interface presses in this path. An absent
   report is null. Short taps, another input path or a late release can
   escape this report. It cannot identify an item or confirm a selection.
+
+## Distinguishing a flat dialog from an unobserved one
+
+The installed 0.9.51.27 counters describe decoded layout rectangles. In a
+regular headset playtest a pre-travel snapshot had 10 modal pictures and
+9 with a raised rectangle. That is a discrepancy in preparatory work.
+No single picture, click, popup type or amount of visible flicker can
+be inferred. Do not treat those frames as ten different decisions.
+
+Later builds of this source count only regions surviving the common HUD
+profile. A recognized rectangle can have no window page, or start above
+its retained rows. Neither a flat region nor a region with no valid page
+contributes. The host still cannot observe an individual eye's perception.
+
+The optional `Dialog depth.` line in the ordinary aggregate report follows
+`HUD depth.` only when the current HUD has registered modal pictures.
+`MeasureMenus.py` keeps `proof` for the last matched pair in a group.
+It rejects inconsistent totals, reordered messages and stale timestamps.
+Older builds supply null. No extra copies or input hooks are required.
+
+* `byShape` means a complete late decision frame and button passed.
+  `byTiles` counts surviving tile bounds without that refinement.
+  Their sum must equal `prompt`.
+* Of the remaining modal pictures, `primary` denotes the earlier page.
+  A late prompt can lack a consumable window list (`missing`), the
+  necessary page or tile data (`page`), a complete frame and controls
+  (`shape`), available panel bounds (`bounds`), or sufficient current
+  paint (`ink`). A full-screen veil is insufficient by itself.
+* `dropped` counts raised to flat transitions on consecutive decoded
+  modal source sequences from one generation. `oneFrame` counts a
+  return to raised on the very next sequence. These are subsets, not
+  additional pictures. A skipped sequence, generation change or
+  nonmodal breaks adjacency. Adjacent modal pictures can still
+  represent different prompts. These counts cannot identify the user
+  action, nor whether an eye saw the intermediate picture.
+
+A synthetic test with a fixed late decision frame and an admitted modal
+passes with 4 changed pixels per 4 × 4 tile and stays flat at 3. This
+brackets the existing 20% test and does not establish which test rejected
+any particular game frame. The experiment retains the same input and
+render rules. Never invent a raised surface on a following picture.

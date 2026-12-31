@@ -26,6 +26,7 @@ public:
         unsigned matchedViews{},correctedViews{},registeredViews{},textLagPercent{},compasses{},darkCompasses{};
         unsigned lettering{},textRuns{},modals{},maxDecode{};
         unsigned raisedMenus{},raisedDialogs{},maxStack{},noOwner{},windowBusy{};
+        DialogEvidence dialogs{};
         // What the headset does not get to show, and why.
         unsigned hiddenText{},coveredText{},duplicates{},unpaged{},looseInk{};
         unsigned border[4]{}; // left, top, right, bottom

@@ -1507,6 +1507,13 @@ struct Addon {
                     snprintf(msg,sizeof msg,"HUD depth. Frames with menus %u, confirmations %u, most simultaneous panels %u. Changed window targets %u. Window reads deferred %u.",
                         c.raisedMenus,c.raisedDialogs,c.maxStack,c.noOwner,c.windowBusy);
                     api->Log(LOGL_INFO,title,msg);
+                    if(c.modals){
+                        const auto& proof=c.dialogs;
+                        snprintf(msg,sizeof msg,"Dialog depth. Shape %u, tiles %u. Flat primary %u, missing list %u, page %u, shape %u, bounds %u, ink %u. Drops %u, one-frame dips %u.",
+                            proof.byShape,proof.byTiles,proof.primary,proof.missing,proof.page,proof.shape,
+                            proof.bounds,proof.ink,proof.dropped,proof.oneFrame);
+                        api->Log(LOGL_INFO,title,msg);
+                    }
                     snprintf(msg,sizeof msg,"Nameplates. Early passes %u, isolated %u, stabilized %u, grouped %u, tall %u, thin %u, later rows below %u, covered %u, largest width %u and height %u. Individual text runs %u/%u."
                         " Text hidden by the game %u, partly hidden about %u, same place twice %u, across left %u top %u right %u bottom %u, without letters %u. Draws over the limit %u, after both runs %u. Rejected faded %u, layout %u, range %u, shape %u, size %u, digit %u. Loose ink %u. Layouts replaced %u, expired %u, refreshes without one %u.",
                         c.namePasses,c.isolated,c.tracked,c.groups,c.tall,c.strips,c.neighbours,c.underlays,c.maxWidth,c.maxHeight,c.lettering,c.textRuns,

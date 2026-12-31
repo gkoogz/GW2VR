@@ -339,6 +339,23 @@ void leaning() {
                 "Ray and guarded surface disagree");
     }
 }
+void dialogAccounting() {
+    using R=WindowResult;
+    DialogEvidence a{};
+    const auto raised=[&](unsigned i,unsigned g=1) {a.observe(g,i,true,true,true,R::Placed);};
+    const auto flat=[&](unsigned i,R r,unsigned g=1) {a.observe(g,i,true,true,false,r);};
+    raised(1);flat(2,R::NoInk);raised(3);
+    require(a.oneFrame==1 && a.dropped==1 && a.byShape==2 && a.ink==1,"Lost a one-picture dip");
+    flat(5,R::Bounds); // skipped a source picture
+    raised(6);flat(7,R::MissingList,2); // generation changed
+    raised(8);a.observe(1,9,false,false,false,R::WrongPage);flat(10,R::WrongPage);
+    a.observe(1,11,true,false,false,R::MissingList); // owned by the primary page
+    a.observe(1,12,true,false,true,R::MissingList);  // lifted by the tile pass alone
+    flat(13,R::NoShape);flat(14,R::NoShape);raised(15);
+    require(a.oneFrame==1 && a.dropped==2 && a.byShape==5 && a.byTiles==1 &&
+            a.primary==1 && a.missing==1 && a.page==1 && a.shape==2 && a.bounds==1 && a.ink==1,
+            "Counted the wrong dialog owner or joined a stale or long gap");
+}
 // A dark, streaked prompt can have no continuous solid line across its
 // centre. Its inner frame still has a complete nine-slice and its own
 // row of action buttons. No pixels, exact account data or translations.
@@ -363,17 +380,18 @@ void confirmations(Device& d) {
         }
         return p;
     };
-    const auto submit=[&](const std::vector<Draw>& p,bool modal=true,bool late=true) {
+    auto outcome=WindowResult::MissingList;
+    const auto submit=[&](const std::vector<Draw>& p,bool modal=true,bool late=true,unsigned rows=1440) {
         d.begin();d.paint(p);d.close();d.ready();
-        HudFrame f;f.width=2560;f.height=1440;f.extraRows=1440;
+        HudFrame f;f.width=2560;f.height=1440;f.extraRows=rows;
         f.lowerWindow=f.separateWindows=true;f.window={0,0,2560,1440};
         f.modal=modal;f.windowModal=late && modal;
-        d.queued.windows.resolve(f,d.primary.data(),Device::pitch,d.stats.data());
+        outcome=d.queued.windows.resolve(f,d.primary.data(),Device::pitch,d.stats.data());
         return f;
     };
     for(float unit:{.75f,1.f,1.11f,1.5f,2.f})for(unsigned n:{1u,2u,3u}) {
         const auto a=submit(make(unit,n));
-        require(a.relief.count==1 && a.modal && a.contactScale(.50f,.50f)<.956f &&
+        require(outcome==WindowResult::Placed && a.relief.count==1 && a.modal && a.contactScale(.50f,.50f)<.956f &&
             a.contactScale(.05f,.22f)==1 && !a.relief.regions[0].shortcut,
             "Accepted nine-slice dialog did not rise as one unit");
         const auto& box=a.relief.regions[0];
@@ -387,17 +405,46 @@ void confirmations(Device& d) {
     auto coat=card({400,288,660,414});
     tip.insert(tip.end(),coat.begin(),coat.end());
     require(submit(tip).contactScale(.5f,.5f)<.956f,"A tooltip flattened the accepted prompt");
-    require(!submit(base,false).relief.count && !submit(base,true,false).relief.count,
+    require(!submit(base,false).relief.count && !submit(base,true,false).relief.count && outcome==WindowResult::WrongPage,
         "The wrong dimmer or a modeless window became a late confirmation");
     require(!submit(make(1,0)).relief.count,"Background without a decision rose");
+    require(!submit(base,true,true,720).relief.count && outcome==WindowResult::Bounds,
+            "Half a prompt was accepted from a cut late strip");
+    HudFrame byTiles;
+    byTiles.width=2560;byTiles.height=1440;byTiles.modal=byTiles.windowModal=true;
+    require(byTiles.relief.modal(970,628,1590,812,true),"Tile fixture");
+    require(byTiles.contactScale(.5f,.5f)==1,"A late body without its atlas rose");
+    DialogEvidence report{};
+    require(!report.record(byTiles,WindowResult::MissingList) && report.bounds==1 && !report.byTiles,
+            "Counted a detected rectangle on an unavailable page as raised");
+    byTiles.lowerWindow=byTiles.separateWindows=true;
+    byTiles.extraRows=480;
+    require(!report.record(byTiles,WindowResult::MissingList) && report.bounds==2,
+            "Counted a tile body crossing the page boundary as raised");
+    byTiles.extraRows=byTiles.height;
+    require(byTiles.contactScale(.5f,.5f)<.956f,"Tile fixture has no late contact");
+    const auto empty=d.queued.windows.resolve(byTiles,d.primary.data(),Device::pitch,d.stats.data());
+    require(empty==WindowResult::MissingList,"The previous window list was consumed twice");
+    require(byTiles.relief.count==1 && byTiles.contactScale(.5f,.5f)<.956f,"Missing later evidence deleted the earlier tile result");
+    require(report.record(byTiles,empty)==1 && report.byTiles==1 && !report.missing,
+            "Could not distinguish surviving tile proof from a lost late list");
     auto cut=base;cut[6].vs[19]+=9;
-    require(!submit(cut).relief.count,"Broken nine-slice accepted");
+    require(!submit(cut).relief.count && outcome==WindowResult::NoShape,"Broken nine-slice accepted");
     auto clip=base;clip[8].clip=owner;
     require(!submit(clip).relief.count,"A partial viewport proved a frame");
     auto later=base;later.push_back(sprite(owner));
     require(!submit(later).relief.count,"A later window inherited a hidden prompt");
+    // A dimmer over an already dark rectangle can produce very few
+    // differences in its interior even while the surrounding veil is
+    // unambiguous. Exercise the exact 20% boundary (16 pixels/tile).
+    std::fill(d.stats.begin(),d.stats.end(),3u<<21);
+    require(!submit(base).relief.count && outcome==WindowResult::NoInk,
+            "Sparse paint gate for an otherwise measurable prompt failed");
+    std::fill(d.stats.begin(),d.stats.end(),4u<<21);
+    require(submit(base).relief.count==1 && outcome==WindowResult::Placed,
+            "A measured prompt with enough current paint was lost");
     std::fill(d.stats.begin(),d.stats.end(),0);
-    require(!submit(base).relief.count,"A layer without window ink rose");
+    require(!submit(base).relief.count && outcome==WindowResult::NoInk,"A layer without window ink rose");
     std::fill(d.stats.begin(),d.stats.end(),16u<<21);
     std::puts("PASS: late prompts, 1/2/3 decisions, five scales, cuts, cover, dimmer and window ownership.");
 }
@@ -558,7 +605,9 @@ int main(int argc,char** argv) try {
     detect();
     leaning();
     delayedRead();
+    dialogAccounting();
     fractionalPaint();
+    if(argc==2 && std::string_view(argv[1])=="--cpu")return 0;
     Device d{vr::test::software(argc,argv)};
     if(!d.d){std::puts("Physical D3D11 adapter unavailable.");return 77;}
     lifetime(d);

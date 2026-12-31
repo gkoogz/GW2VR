@@ -219,14 +219,25 @@ bool panels::painted(const HudFrame& f,const uint32_t* votes,unsigned pitch,bool
         paintedFrame(votes+size_t(t/4)*pitch+l/4,pitch,(r+3)/4-l/4,(b+3)/4-t/4);
 }
 
+unsigned DialogEvidence::record(const HudFrame& f,WindowResult result) noexcept {
+    unsigned usable=0;
+    if(f.relief.count){
+        const auto profile=f.profile();
+        for(float strength:profile.rise)usable+=strength!=0;
+        if(!usable)result=WindowResult::Bounds;
+    }
+    observe(f.generation,f.sequence,f.modal,f.windowModal,usable!=0,result);
+    return usable;
+}
+
 // A shape proves what the control is. The current tile evidence can veto
 // absent ink, but cannot by itself tell a tooltip from a small inventory.
-void HudWindows::resolve(HudFrame& f,
+WindowResult HudWindows::resolve(HudFrame& f,
                          const uint32_t* cells,unsigned pitch,const uint32_t* windowStats) noexcept {
-    if(!readback_.consume() || !list_)return;
+    if(!readback_.consume() || !list_)return WindowResult::MissingList;
     if((f.modal && (!f.windowModal || !windowStats || !f.separateWindows)) ||
        !f.lowerWindow || !f.extraRows || f.extraRows>f.height ||
-       !cells || pitch<(f.width+3)/4)return;
+       !cells || pitch<(f.width+3)/4)return WindowResult::WrongPage;
     const auto& run=*list_;
     panels::Body bodies[16]{};
     panels::Seen seen{};
@@ -234,12 +245,13 @@ void HudWindows::resolve(HudFrame& f,
     if(f.modal){
         // Tile contrast admits the veil and chooses its page. Only the
         // matching late frame can refine the bounds. No underlying tips.
-        if(!panels::decision(run.draws,run.count,{0,0,float(f.width),float(f.height)},bodies[0].at))return;
+        if(!panels::decision(run.draws,run.count,{0,0,float(f.width),float(f.height)},bodies[0].at))
+            return WindowResult::NoShape;
         bodies[0].proof=panels::Proof::Edges;
         n=1;
     } else {
         n=panels::locate(run.draws,run.count,float(f.width),float(f.height),bodies,&seen);
-        if(n==panels::refused)return;
+        if(n==panels::refused)return WindowResult::NoShape;
     }
     const auto late=f.windowArea();
     const auto* votes=windowStats?windowStats:cells;
@@ -256,6 +268,7 @@ void HudWindows::resolve(HudFrame& f,
     }
 
     HudRelief result{};
+    auto miss=n?WindowResult::Bounds:WindowResult::NoShape;
     unsigned levels[16]{};
     for(unsigned k=0;k<n;++k){
         const auto& body=bodies[k];
@@ -272,7 +285,9 @@ void HudWindows::resolve(HudFrame& f,
         const unsigned b=unsigned(std::min(float(f.height),std::ceil(a.b-.01f)));
         if(r<=l+7 || b<=t+7 || l>=late.r || r<=late.l || t>=late.b || b<=late.t)continue;
         const bool measured=body.proof==panels::Proof::Edges || body.proof==panels::Proof::Both;
-        if(!panels::painted(f,votes,pitch,windowStats!=nullptr,l,t,r,b,measured))continue;
+        if(!panels::painted(f,votes,pitch,windowStats!=nullptr,l,t,r,b,measured)){
+            miss=WindowResult::NoInk;continue;
+        }
         // A later parent occludes this control. The composited atlas has
         // no pixels for the hidden part. Do not bend the new parent.
         bool hidden=false;
@@ -290,12 +305,12 @@ void HudWindows::resolve(HudFrame& f,
         levels[k]=level;
         const float rise=f.modal?HudRelief::dialogRise:
             std::min(HudRelief::dialogRise,HudRelief::menuRise+.01f*(level-1));
-        if(!result.add(l,t,r,b,rise,true,body.context))return;
+        if(!result.add(l,t,r,b,rise,true,body.context))return WindowResult::Bounds;
     }
-    if(!result.count)return;
+    if(!result.count)return miss;
     // broadInterface owns the modal input and already consumes the
     // backdrop. No per-pixel front map of the full-screen dimmer is needed.
-    if(f.modal){f.relief=result;return;}
+    if(f.modal){f.relief=result;return WindowResult::Placed;}
     HudFrame::Area bounds{f.width,f.height,0,0};
     for(unsigned i=0;i<result.count;++i){
         const auto& a=result.regions[i];
@@ -304,7 +319,8 @@ void HudWindows::resolve(HudFrame& f,
     }
     try{
         f.recordFront(bounds,votes,pitch,!windowStats);
-        if(!f.front.bits.empty())f.relief=result;
+        if(!f.front.bits.empty()){f.relief=result;return WindowResult::Placed;}
     } catch(...) {f.front={};}
+    return WindowResult::NoInk;
 }
 } // namespace vr

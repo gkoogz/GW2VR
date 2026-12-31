@@ -307,10 +307,10 @@ void HudExtract::collect(uint64_t now) {
 #ifdef GW2VR_TEST_POST_COST
             labelCost.finish();
 #endif
-            s.quads.windows.resolve(*s.layout,cells,pitch,s.layout->tileStats?names:nullptr);
-            if(s.layout->relief.count){
+            const auto outcome=s.quads.windows.resolve(*s.layout,cells,pitch,s.layout->tileStats?names:nullptr);
+            if(const auto usable=counts_.dialogs.record(*s.layout,outcome)){
                 ++(s.layout->modal?counts_.raisedDialogs:counts_.raisedMenus);
-                counts_.maxStack=std::max(counts_.maxStack,s.layout->relief.count);
+                counts_.maxStack=std::max(counts_.maxStack,usable);
             }
             s.layout->compass=mapUnderWindow(*s.layout,cells,pitch);
 #if defined(GW2VR_TEST_COPY_TIME) && defined(GW2VR_TEST_HUD_BLANK)

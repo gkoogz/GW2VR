@@ -23,7 +23,28 @@ HOLD=row('Right holds. Reserved 9, taps 2, unarmed 0, other button or modifier 0
          '(of these with no picture to ask 1). Not a click: moved 7, cursor moved 0, too long 0 '
          '(longest 0 ms), not isolated 0, queue 0. Turn inside click tolerance 1.')
 
+PROOF=row('Dialog depth. Shape 6, tiles 4. Flat primary 1, missing list 0, page 1, shape 3, '
+          'bounds 0, ink 2. Drops 4, one-frame dips 2.')
+
 class Reports(unittest.TestCase):
+    def test_dialog_matching(self):
+        r=read([START,BEFORE,AFTER,PROOF])
+        p=r['groups'][0]['proof']
+        self.assertEqual((p['byShape'],p['ink'],p['oneFrame']),(6,2,2))
+        self.assertIsNone(read([START,BEFORE,AFTER,PROOF,BEFORE,AFTER])['groups'][0]['proof'])
+        self.assertEqual(read([START,BEFORE,AFTER,PROOF,PROOF])['unpaired'],1)
+        self.assertEqual(read([START,BEFORE,AFTER,CLICK,PROOF])['unpaired'],1)
+        self.assertEqual(read([START,BEFORE,AFTER,PROOF.replace('55.386','56.388')])['unpaired'],1)
+        self.assertEqual(read([START,BEFORE,AFTER,START,PROOF])['unpaired'],1)
+
+    def test_dialog_false_attribution(self):
+        for change in ('Shape 6','shape 3','ink 2','Drops 4','dips 2','19:53:55'):
+            r=read([START,BEFORE,AFTER,PROOF.replace(change,change[:-1]+'9')])
+            self.assertEqual(r['invalid']+r['unpaired'],1)
+            self.assertIsNone(r['groups'][0]['proof'])
+            self.assertEqual(r['reports'],1)
+        self.assertIsNone(read([START,BEFORE,AFTER,PROOF.rstrip()])['groups'][0]['proof'])
+
     def test_turns_are_not_panel_checks(self):
         r=read([START,HOLD,HOLD])
         self.assertEqual(r['holdReports'],2)

@@ -32,6 +32,10 @@ HOLDS=re.compile(
     r'world (\d+) \(of these with no picture to ask (\d+)\)\. Not a click: moved (\d+), cursor moved (\d+), '
     r'too long (\d+) \(longest \d+ ms\), not isolated \d+, queue \d+\. Turn inside click tolerance \d+\.')
 RESERVED=('reserved','taps','interface','beside','world','unseen','moved','cursorMoved','tooLong')
+DIALOG=re.compile(
+    r'Dialog depth\. Shape (\d+), tiles (\d+)\. Flat primary (\d+), missing list (\d+), page (\d+), '
+    r'shape (\d+), bounds (\d+), ink (\d+)\. Drops (\d+), one-frame dips (\d+)\.')
+PROOF=('byShape','byTiles','primary','missing','page','shape','bounds','ink','dropped','oneFrame')
 STOPS=('VR capture stopped.', 'Depth fallback.')
 KEYS=('before','ui','submitted','masks','ready','rejected','modal','maxAgeMs',
       'menu','prompt','maxStack','changedTargets','deferred')
@@ -48,6 +52,7 @@ def read(lines):
     pending=None
     window=None
     boundary='launch'
+    extra=None
     for line in lines:
         if not line.endswith('\n'):continue  # An active log may end mid-write.
         match=LINE.fullmatch(line.rstrip('\r\n'))
@@ -57,10 +62,31 @@ def read(lines):
             run=START.fullmatch(s)
             result={'version':run[1],'groups':[],'unpaired':0,'reports':0,'holds':None,'holdReports':0,
                     'gestureReports':0,'invalid':0,'clicks':None,'stops':0} if run else None
-            pending=window=None
+            pending=window=extra=None
             boundary='launch'
             continue
         if result is None or channel!='GW2 VR':continue
+        after,extra=extra,None
+        if s.startswith('Dialog depth.'):
+            if after is None:
+                result['unpaired']+=1
+            else:
+                try:
+                    if not 0<=(datetime.fromisoformat(ts)-after).total_seconds()<=1:
+                        result['unpaired']+=1
+                        continue
+                    row=DIALOG.fullmatch(s)
+                    if not row:raise ValueError('Unrecognized proof')
+                    p=counts(PROOF,row.groups())
+                    snap=window['last']
+                    flat=snap['modal']-snap['prompt']
+                    if (p['byShape']+p['byTiles']!=snap['prompt'] or
+                        sum(p[k] for k in PROOF[2:8])!=flat or
+                        not p['oneFrame']<=p['dropped']<=min(flat,snap['prompt'])):
+                        raise ValueError('Inconsistent proof')
+                    window['proof']=p
+                except ValueError:
+                    result['invalid']+=1
         if s.startswith('Right holds.'):
             held=HOLDS.fullmatch(s)
             result['holds']=counts(RESERVED,held.groups()) if held else None
@@ -106,7 +132,8 @@ def read(lines):
         # Two writes from one HUD report must be adjacent. Reject a late
         # orphan even if no other recognized message intervened.
         try:
-            lag=(datetime.fromisoformat(ts)-datetime.fromisoformat(previous[0])).total_seconds()
+            stamp=datetime.fromisoformat(ts)
+            lag=(stamp-datetime.fromisoformat(previous[0])).total_seconds()
         except ValueError:
             result['invalid']+=1
             continue
@@ -130,6 +157,10 @@ def read(lines):
             window=dict(first=latest,last=latest,samples=0,boundary=boundary)
             result['groups'].append(window)
         window['last']=latest
+        # Do not inherit a reason from an older report or impute a zero
+        # to a player that predates these counters.
+        window['proof']=None
+        if latest['modal']:extra=stamp
         window['samples']+=1
         result['reports']+=1
     if not result:raise ValueError('No complete standalone launch marker for this reader')
