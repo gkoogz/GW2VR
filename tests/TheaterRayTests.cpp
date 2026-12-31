@@ -186,7 +186,19 @@ struct Test {
                     "Relief moved the emitter or raised the add-on menu");
             const auto outside=TheaterRay::pick(t,frame,.2f,.35f,false,true,true);
             require(outside.layer==Layer::Panel && outside.contact==1,"Raised the bag or modal shade");
-            const auto pair=draw.prepare(ctx.Get(),frame,Settings{},1000,&t);
+            // The depth toggle can change while a popup is still open.
+            // A formerly split HUD is no longer a contact surface on the
+            // original desktop. Re-enabling must accept fresh art again.
+            Settings layout{};
+            if(body==Menu || body==Stack) {
+                layout.depthLayout.worldLabels=false;
+                const auto desktop=draw.prepare(ctx.Get(),frame,layout,1000,&t);
+                const auto native=pick(false,layout.hud,desktop.image!=nullptr,desktop.displayOnly);
+                require(!desktop.image && native.layer==Layer::Desktop && native.contact==1 &&
+                        native.u==ray.u && native.v==ray.v,"A popup leaked into the unsplit theater");
+                layout.depthLayout.worldLabels=true;
+            }
+            const auto pair=draw.prepare(ctx.Get(),frame,layout,1000,&t);
             require(pair.image && pair.hud && !pair.displayOnly,"No current split HUD");
             double artD=0,tipD=0;
             for(unsigned i=0;i<2;++i) {

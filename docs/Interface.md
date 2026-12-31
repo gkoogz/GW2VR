@@ -73,6 +73,26 @@ Add-on windows are always enabled. **Desktop windows** holds the separate switch
 
 **Keyboard camera** opens a passthrough window onto the real keyboard. Moving the opening changes what you can see. The keyboard stays where it is on your desk. To use **Find it with my controllers**, lay one controller at each end of the keyboard for two seconds.
 
+### Popups over the HUD
+
+In **True VR Mode**, leave **Show the game HUD** on. In **Depth Mode**,
+leave both **Show the game HUD** and **Names and damage numbers in 3D**
+on. The second setting lets Depth Mode separate the game interface
+from the desktop image. Switching it off returns to the original flat
+interface, including popups. The two modes keep their preferences separately.
+
+An item menu or tooltip can float a little above its parent. A second
+panel can sit slightly closer again. For a confirmation, only the
+dialog should lift. The darker area around it still blocks clicks.
+The tip of the golden ray follows the raised artwork. Aiming still
+uses the same game pixel. Unrecognized artwork stays on its parent.
+Game menus and the VR add-on's own settings use different layers.
+
+In True VR with the 3D pointer, **Hold the camera while a right-click
+menu is open** lets you look around the list without starting a camera
+drag. An intentional drag takes over. Try a right click on an item,
+check the highlight as you look around, then click an empty spot.
+
 ### Aiming in True VR
 
 The old preset of 100% size, 58.5° down and 100% curvature moves to the new defaults on load. Custom combinations stay as saved. To adopt the new settings manually, choose **Reset HUD position**. A wider or narrower desktop can change the angular limits.

@@ -613,7 +613,9 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
             out.changed=true;
         }
     }
-    out.changed|=check("Names and damage numbers in 3D",labels,"Places them at the character's depth.");
+    out.changed|=check("Names and damage numbers in 3D",labels,
+        theater?"Places them at the character's depth. Also lifts game popups above the HUD. Off keeps the original flat interface.":
+                "Places them at the character's depth.");
     if(labels) out.changed|=slide("Name size",theater?depth.nameSize:s.nameSize,75.f,200.f,"%.0f%%",nullptr);
     ImGui::PopID();
     section("Extras");
