@@ -27,8 +27,31 @@ HOLD=row('Right holds. Reserved 9, taps 2, unarmed 0, other button or modifier 0
 
 PROOF=row('Dialog depth. Shape 6, tiles 4. Flat primary 1, missing list 0, page 1, shape 3, '
           'bounds 0, ink 2. Drops 4, one-frame dips 2.')
+CROSS=PROOF.rstrip()+' Late lists 40, framed decisions with veil 7, without 2. Flat at entry 2, prior unknown 1.\r\n'
 
 class Reports(unittest.TestCase):
+    def test_cross_table(self):
+        self.assertNotIn('listed',read([START,BEFORE,AFTER,PROOF])['groups'][0]['proof'])
+        r=read([START,BEFORE,AFTER,CROSS])
+        p=r['groups'][0]['proof']
+        self.assertEqual((p['dimmedShape'],p['plainShape'],p['flatEntry'],p['flatUnknown']),(7,2,2,1))
+        for old,new in [('with veil 7','with veil 5'),('with veil 7','with veil 18'),
+                        ('without 2','without 62'),('lists 40','lists 8'),('lists 40','lists 79'),
+                        ('entry 2','entry 3'),('unknown 1','unknown 2')]:
+            broken=read([START,BEFORE,AFTER,CROSS.replace(old,new)])
+            self.assertEqual(broken['invalid'],1)
+            self.assertIsNone(broken['groups'][0]['proof'])
+
+    def test_shape_without_detected_dimmer(self):
+        pair=[START,BEFORE.replace('Modals 17','Modals 0'),AFTER.replace('confirmations 10','confirmations 0')]
+        plain=row('Dialog depth. Shape 0, tiles 0. Flat primary 0, missing list 0, page 0, shape 0, '
+                  'bounds 0, ink 0. Drops 0, one-frame dips 0. Late lists 1, framed decisions with veil 0, '
+                  'without 1. Flat at entry 0, prior unknown 0.')
+        r=read([*pair,plain])
+        self.assertEqual((r['invalid'],r['unpaired'],r['groups'][0]['proof']['plainShape']),(0,0,1))
+        self.assertEqual(read([*pair,plain.replace('without 1','without 0')])['invalid'],1)
+        self.assertIsNone(read([*pair,plain,*pair[1:]])['groups'][0]['proof'])
+
     @staticmethod
     def next_sample():
         later=BEFORE.replace('19:53:55','19:54:05').replace('ready 78','ready 85').replace('Modals 17','Modals 22')

@@ -219,34 +219,43 @@ bool panels::painted(const HudFrame& f,const uint32_t* votes,unsigned pitch,bool
         paintedFrame(votes+size_t(t/4)*pitch+l/4,pitch,(r+3)/4-l/4,(b+3)/4-t/4);
 }
 
-unsigned DialogEvidence::record(const HudFrame& f,WindowResult result) noexcept {
+unsigned DialogEvidence::record(const HudFrame& f,WindowResult result,DecisionShape source) noexcept {
     unsigned usable=0;
     if(f.relief.count){
         const auto profile=f.profile();
         for(float strength:profile.rise)usable+=strength!=0;
         if(!usable)result=WindowResult::Bounds;
     }
-    observe(f.generation,f.sequence,f.modal,f.windowModal,usable!=0,result);
+    observe(f.generation,f.sequence,f.modal,f.windowModal,usable!=0,result,source);
     return usable;
 }
 
 // A shape proves what the control is. The current tile evidence can veto
 // absent ink, but cannot by itself tell a tooltip from a small inventory.
 WindowResult HudWindows::resolve(HudFrame& f,
-                         const uint32_t* cells,unsigned pitch,const uint32_t* windowStats) noexcept {
+                         const uint32_t* cells,unsigned pitch,const uint32_t* windowStats,
+                         DecisionShape* evidence) noexcept {
+    if(evidence)*evidence=DecisionShape::NoList;
     if(!readback_.consume() || !list_)return WindowResult::MissingList;
+    const auto& run=*list_;
+    // A decision needs at least a backing quad plus nine transformed
+    // frame pieces. Do not rescan the list when the modal path needs
+    // these same bounds. Never lift a modeless frame on this signal.
+    Box decision{};
+    const bool found=(f.modal || evidence) && run.matrices>=10 &&
+        panels::decision(run.draws,run.count,{0,0,float(f.width),float(f.height)},decision);
+    if(evidence)*evidence=found?DecisionShape::Matched:DecisionShape::Other;
     if((f.modal && (!f.windowModal || !windowStats || !f.separateWindows)) ||
        !f.lowerWindow || !f.extraRows || f.extraRows>f.height ||
        !cells || pitch<(f.width+3)/4)return WindowResult::WrongPage;
-    const auto& run=*list_;
     panels::Body bodies[16]{};
     panels::Seen seen{};
     unsigned n=0;
     if(f.modal){
         // Tile contrast admits the veil and chooses its page. Only the
         // matching late frame can refine the bounds. No underlying tips.
-        if(!panels::decision(run.draws,run.count,{0,0,float(f.width),float(f.height)},bodies[0].at))
-            return WindowResult::NoShape;
+        if(!found)return WindowResult::NoShape;
+        bodies[0].at=decision;
         bodies[0].proof=panels::Proof::Edges;
         n=1;
     } else {

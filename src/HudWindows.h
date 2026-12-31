@@ -9,24 +9,36 @@ struct HudFrame;
 // pass can survive any of the refusals below. Neither pass reads this
 // result to make a later placement or input decision.
 enum class WindowResult : uint8_t { MissingList, WrongPage, NoShape, Bounds, NoInk, Placed };
+// Independent of the dimmer, tile and bounds checks. This is evidence
+// about the current list only, never a reason to change drawing or input.
+enum class DecisionShape : uint8_t { NoList, Other, Matched };
 
 struct DialogEvidence {
     unsigned byShape{},byTiles{},primary{},missing{},page{},shape{},bounds{},ink{};
     unsigned dropped{},oneFrame{};
+    unsigned listed{},dimmedShape{},plainShape{},flatEntry{},flatUnknown{};
     // Count regions that reached the common profile, before any particular
     // viewer's placement or motion. No evidence of presentation is implied.
-    unsigned record(const HudFrame&,WindowResult) noexcept;
+    unsigned record(const HudFrame&,WindowResult,DecisionShape) noexcept;
     void observe(uint64_t generation,uint64_t sequence,bool modal,bool late,
-                 bool raised,WindowResult result) noexcept {
-        if(!modal){last_=0;return;}
+                 bool raised,WindowResult result,DecisionShape source=DecisionShape::NoList) noexcept {
+        listed+=source!=DecisionShape::NoList;
+        if(source==DecisionShape::Matched)++(modal?dimmedShape:plainShape);
         const bool next=generation && generation==generation_ && last_ &&
                         sequence && sequence-1==last_;
+        const bool preceded=next && modal_;
+        generation_=generation;last_=sequence;modal_=modal;
+        if(!modal){up_=loss_=false;return;}
+        if(!raised){
+            flatEntry+=next && !preceded;
+            flatUnknown+=!next;
+        }
         // Only consecutive source pictures from the same generation can
         // establish a dip. A skipped read, map change or nonmodal breaks it.
-        const bool loss=next && up_ && !raised;
+        const bool loss=preceded && up_ && !raised;
         dropped+=loss;
-        oneFrame+=next && loss_ && raised;
-        generation_=generation;last_=sequence;up_=raised;loss_=loss;
+        oneFrame+=preceded && loss_ && raised;
+        up_=raised;loss_=loss;
         if(raised){++(result==WindowResult::Placed?byShape:byTiles);return;}
         if(!late){++primary;return;} // the earlier page has no late decision draws
         switch(result){
@@ -40,7 +52,7 @@ struct DialogEvidence {
     }
 private:
     uint64_t generation_{},last_{};
-    bool up_{},loss_{};
+    bool modal_{},up_{},loss_{};
 };
 
 namespace panels {
@@ -91,7 +103,7 @@ public:
     // False leaves the entire slot pending until a later collection.
     bool prepare(ID3D11DeviceContext*) noexcept;
     WindowResult resolve(HudFrame&,const uint32_t* cells,unsigned pitch,
-                 const uint32_t* windowStats=nullptr) noexcept;
+                 const uint32_t* windowStats=nullptr,DecisionShape* evidence=nullptr) noexcept;
     bool observing() const noexcept {return width_!=0;}
 };
 } // namespace vr

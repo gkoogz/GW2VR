@@ -355,6 +355,19 @@ void dialogAccounting() {
     require(a.oneFrame==1 && a.dropped==2 && a.byShape==5 && a.byTiles==1 &&
             a.primary==1 && a.missing==1 && a.page==1 && a.shape==2 && a.bounds==1 && a.ink==1,
             "Counted the wrong dialog owner or joined a stale or long gap");
+    DialogEvidence b{};
+    using S=DecisionShape;
+    b.observe(1,1,false,false,false,R::NoShape,S::Matched);
+    b.observe(1,2,true,true,false,R::NoInk,S::Matched);
+    b.observe(1,3,true,true,true,R::Placed,S::Matched);
+    b.observe(1,5,true,true,false,R::NoShape,S::Other);
+    b.observe(1,6,true,true,false,R::NoShape,S::Other);
+    b.observe(2,7,true,false,false,R::MissingList);
+    b.observe(2,8,false,false,false,R::MissingList);
+    b.observe(2,9,true,true,true,R::Placed,S::Matched);
+    require(b.listed==6 && b.plainShape==1 && b.dimmedShape==3 &&
+            b.flatEntry==1 && b.flatUnknown==2 && !b.dropped && !b.oneFrame,
+            "Independent frame evidence or entry adjacency conflated with placement");
 }
 // A dark, streaked prompt can have no continuous solid line across its
 // centre. Its inner frame still has a complete nine-slice and its own
@@ -381,12 +394,13 @@ void confirmations(Device& d) {
         return p;
     };
     auto outcome=WindowResult::MissingList;
+    DecisionShape shape{};
     const auto submit=[&](const std::vector<Draw>& p,bool modal=true,bool late=true,unsigned rows=1440) {
         d.begin();d.paint(p);d.close();d.ready();
         HudFrame f;f.width=2560;f.height=1440;f.extraRows=rows;
         f.lowerWindow=f.separateWindows=true;f.window={0,0,2560,1440};
         f.modal=modal;f.windowModal=late && modal;
-        outcome=d.queued.windows.resolve(f,d.primary.data(),Device::pitch,d.stats.data());
+        outcome=d.queued.windows.resolve(f,d.primary.data(),Device::pitch,d.stats.data(),&shape);
         return f;
     };
     for(float unit:{.75f,1.f,1.11f,1.5f,2.f})for(unsigned n:{1u,2u,3u}) {
@@ -405,9 +419,11 @@ void confirmations(Device& d) {
     auto coat=card({400,288,660,414});
     tip.insert(tip.end(),coat.begin(),coat.end());
     require(submit(tip).contactScale(.5f,.5f)<.956f,"A tooltip flattened the accepted prompt");
-    require(!submit(base,false).relief.count && !submit(base,true,false).relief.count && outcome==WindowResult::WrongPage,
-        "The wrong dimmer or a modeless window became a late confirmation");
-    require(!submit(make(1,0)).relief.count,"Background without a decision rose");
+    require(!submit(base,false).relief.count && shape==DecisionShape::Matched,
+        "A complete frame without a dimmer must be counted but left flat");
+    require(!submit(base,true,false).relief.count && outcome==WindowResult::WrongPage &&
+        shape==DecisionShape::Matched,"A different dimmer owned the late frame");
+    require(!submit(make(1,0)).relief.count && shape==DecisionShape::Other,"Background without a decision rose");
     require(!submit(base,true,true,720).relief.count && outcome==WindowResult::Bounds,
             "Half a prompt was accepted from a cut late strip");
     HudFrame byTiles;
@@ -415,21 +431,22 @@ void confirmations(Device& d) {
     require(byTiles.relief.modal(970,628,1590,812,true),"Tile fixture");
     require(byTiles.contactScale(.5f,.5f)==1,"A late body without its atlas rose");
     DialogEvidence report{};
-    require(!report.record(byTiles,WindowResult::MissingList) && report.bounds==1 && !report.byTiles,
+    require(!report.record(byTiles,WindowResult::MissingList,DecisionShape::NoList) && report.bounds==1 && !report.byTiles,
             "Counted a detected rectangle on an unavailable page as raised");
     byTiles.lowerWindow=byTiles.separateWindows=true;
     byTiles.extraRows=480;
-    require(!report.record(byTiles,WindowResult::MissingList) && report.bounds==2,
+    require(!report.record(byTiles,WindowResult::MissingList,DecisionShape::NoList) && report.bounds==2,
             "Counted a tile body crossing the page boundary as raised");
     byTiles.extraRows=byTiles.height;
     require(byTiles.contactScale(.5f,.5f)<.956f,"Tile fixture has no late contact");
-    const auto empty=d.queued.windows.resolve(byTiles,d.primary.data(),Device::pitch,d.stats.data());
-    require(empty==WindowResult::MissingList,"The previous window list was consumed twice");
+    const auto empty=d.queued.windows.resolve(byTiles,d.primary.data(),Device::pitch,d.stats.data(),&shape);
+    require(empty==WindowResult::MissingList && shape==DecisionShape::NoList,"The previous window list was consumed twice");
     require(byTiles.relief.count==1 && byTiles.contactScale(.5f,.5f)<.956f,"Missing later evidence deleted the earlier tile result");
-    require(report.record(byTiles,empty)==1 && report.byTiles==1 && !report.missing,
+    require(report.record(byTiles,empty,shape)==1 && report.byTiles==1 && !report.missing,
             "Could not distinguish surviving tile proof from a lost late list");
     auto cut=base;cut[6].vs[19]+=9;
-    require(!submit(cut).relief.count && outcome==WindowResult::NoShape,"Broken nine-slice accepted");
+    require(!submit(cut).relief.count && outcome==WindowResult::NoShape && shape==DecisionShape::Other,
+        "Broken nine-slice accepted");
     auto clip=base;clip[8].clip=owner;
     require(!submit(clip).relief.count,"A partial viewport proved a frame");
     auto later=base;later.push_back(sprite(owner));

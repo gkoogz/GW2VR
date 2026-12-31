@@ -38,8 +38,11 @@ HOLDS=re.compile(
 RESERVED=('reserved','taps','interface','beside','world','unseen','moved','cursorMoved','tooLong')
 DIALOG=re.compile(
     r'Dialog depth\. Shape (\d+), tiles (\d+)\. Flat primary (\d+), missing list (\d+), page (\d+), '
-    r'shape (\d+), bounds (\d+), ink (\d+)\. Drops (\d+), one-frame dips (\d+)\.')
+    r'shape (\d+), bounds (\d+), ink (\d+)\. Drops (\d+), one-frame dips (\d+)\.'
+    r'(?: Late lists (\d+), framed decisions with veil (\d+), without (\d+)\. '
+    r'Flat at entry (\d+), prior unknown (\d+)\.)?')
 PROOF=('byShape','byTiles','primary','missing','page','shape','bounds','ink','dropped','oneFrame')
+CROSS=('listed','dimmedShape','plainShape','flatEntry','flatUnknown')
 STOPS=('VR capture stopped.', 'Depth fallback.')
 KEYS=('before','ui','submitted','masks','ready','rejected','modal','maxAgeMs',
       'menu','prompt','maxStack','changedTargets','deferred')
@@ -85,9 +88,19 @@ def read(lines, *, intervals=False):
                         continue
                     row=DIALOG.fullmatch(s)
                     if not row:raise ValueError('Unrecognized proof')
-                    p=counts(PROOF,row.groups())
+                    p=counts(PROOF,row.groups()[:len(PROOF)])
                     snap=window['last']
                     flat=snap['modal']-snap['prompt']
+                    if row[len(PROOF)+1] is not None:
+                        cross=counts(CROSS,row.groups()[len(PROOF):])
+                        if (not p['byShape']<=cross['dimmedShape']<=snap['modal'] or
+                            cross['plainShape']>snap['ready']-snap['modal'] or
+                            not cross['dimmedShape']+cross['plainShape']<=cross['listed']<=snap['ready'] or
+                            cross['flatEntry']+cross['flatUnknown']+p['dropped']>flat):
+                            raise ValueError('Inconsistent decision shape totals')
+                        p.update(cross)
+                    if not snap['modal'] and not p.get('plainShape'):
+                        raise ValueError('No decision evidence')
                     if (p['byShape']+p['byTiles']!=snap['prompt'] or
                         sum(p[k] for k in PROOF[2:8])!=flat or
                         not p['oneFrame']<=p['dropped']<=min(flat,snap['prompt'])):
@@ -186,7 +199,7 @@ def read(lines, *, intervals=False):
         # Do not inherit a reason from an older report or impute a zero
         # to a player that predates these counters.
         window['proof']=None
-        if latest['modal']:extra=stamp
+        extra=stamp
         window['samples']+=1
         result['reports']+=1
     if not result:raise ValueError('No complete standalone launch marker for this reader')

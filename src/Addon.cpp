@@ -1507,11 +1507,13 @@ struct Addon {
                     snprintf(msg,sizeof msg,"HUD depth. Frames with menus %u, confirmations %u, most simultaneous panels %u. Changed window targets %u. Window reads deferred %u.",
                         c.raisedMenus,c.raisedDialogs,c.maxStack,c.noOwner,c.windowBusy);
                     api->Log(LOGL_INFO,title,msg);
-                    if(c.modals){
+                    if(c.modals || c.dialogs.plainShape){
                         const auto& proof=c.dialogs;
-                        snprintf(msg,sizeof msg,"Dialog depth. Shape %u, tiles %u. Flat primary %u, missing list %u, page %u, shape %u, bounds %u, ink %u. Drops %u, one-frame dips %u.",
+                        snprintf(msg,sizeof msg,"Dialog depth. Shape %u, tiles %u. Flat primary %u, missing list %u, page %u, shape %u, bounds %u, ink %u. Drops %u, one-frame dips %u."
+                            " Late lists %u, framed decisions with veil %u, without %u. Flat at entry %u, prior unknown %u.",
                             proof.byShape,proof.byTiles,proof.primary,proof.missing,proof.page,proof.shape,
-                            proof.bounds,proof.ink,proof.dropped,proof.oneFrame);
+                            proof.bounds,proof.ink,proof.dropped,proof.oneFrame,proof.listed,proof.dimmedShape,
+                            proof.plainShape,proof.flatEntry,proof.flatUnknown);
                         api->Log(LOGL_INFO,title,msg);
                     }
                     snprintf(msg,sizeof msg,"Nameplates. Early passes %u, isolated %u, stabilized %u, grouped %u, tall %u, thin %u, later rows below %u, covered %u, largest width %u and height %u. Individual text runs %u/%u."

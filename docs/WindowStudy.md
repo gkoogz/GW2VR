@@ -222,7 +222,8 @@ its retained rows. Neither a flat region nor a region with no valid page
 contributes. The host still cannot observe an individual eye's perception.
 
 The optional `Dialog depth.` line in the ordinary aggregate report follows
-`HUD depth.` only when the current HUD has registered modal pictures.
+`HUD depth.` when the current HUD has registered modal pictures or
+a matching decision frame without a veil.
 `MeasureMenus.py` keeps `proof` for the last matched pair in a group.
 It rejects inconsistent totals, reordered messages and stale timestamps.
 Older builds supply null. No extra copies or input hooks are required.
@@ -248,3 +249,27 @@ passes with 4 changed pixels per 4 × 4 tile and stays flat at 3. This
 brackets the existing 20% test and does not establish which test rejected
 any particular game frame. The experiment retains the same input and
 render rules. Never invent a raised surface on a following picture.
+
+## Checking the veil independently
+
+Q-021, IF-012. In the follow-up candidate, a complete decision frame
+and button can be counted even when the tile detector did not recognize
+the dimmer. This second reading never changes input, adds a graphic,
+or reuses an earlier rectangle. It inspects the same late transforms,
+once per list with sufficient matrices. It needs no additional device
+queries. Use the counters only on the build that reports them.
+
+* `listed` counts available late lists among all prepared HUDs.
+  `dimmedShape` and `plainShape` count qualifying frame geometry
+  with and without modal detection, before page, bounds and ink tests.
+  The second can identify disagreement, including a brief transition.
+  It does not prove a missed confirmation. A new family without these
+  frame pieces, an occluded panel or a lost list can elude both counts.
+* Of the flat dimmed pictures, `flatEntry` immediately follows a known
+  nonmodal source picture and `flatUnknown` lacks an adjacent predecessor
+  in the same generation. The remainder followed a dimmed picture.
+  `dropped` is a subset of that remainder. No counter identifies the
+  user or the menu. The wearer remains the authority on visual comfort.
+* Z has none of these detail fields. Do not backfill missing evidence
+  with zeroes. A full-frame veil, an accepted rectangle and a rendered
+  eye are three different observations.

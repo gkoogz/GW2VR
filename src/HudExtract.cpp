@@ -307,8 +307,9 @@ void HudExtract::collect(uint64_t now) {
 #ifdef GW2VR_TEST_POST_COST
             labelCost.finish();
 #endif
-            const auto outcome=s.quads.windows.resolve(*s.layout,cells,pitch,s.layout->tileStats?names:nullptr);
-            if(const auto usable=counts_.dialogs.record(*s.layout,outcome)){
+            DecisionShape shape{};
+            const auto outcome=s.quads.windows.resolve(*s.layout,cells,pitch,s.layout->tileStats?names:nullptr,&shape);
+            if(const auto usable=counts_.dialogs.record(*s.layout,outcome,shape)){
                 ++(s.layout->modal?counts_.raisedDialogs:counts_.raisedMenus);
                 counts_.maxStack=std::max(counts_.maxStack,usable);
             }
