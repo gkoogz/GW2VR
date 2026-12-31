@@ -69,7 +69,7 @@ struct PointerView {
     good_render::Camera head{};
     using Bounds=PointerFrustum;
     Bounds bounds{};
-    float deskYaw{};
+    float deskYaw{},deskPitch{};
     bool recentered{},orbit{};
     uint64_t epoch{};
     // The arm controls framing. Physical lean and the difference
@@ -117,7 +117,7 @@ struct DeskPointer {
         // permits. Orbit's boom is itself a function of head pitch.
         const float pitch=view.orbit ? 0.f:
             std::clamp(std::atan2(-arm[1],back)+std::atan(.8f*lens.tanY),-.34f,0.f);
-        auto desk=PointerView::direction(heading,pitch).head;
+        auto desk=PointerView::direction(heading,pitch+view.deskPitch).head;
         auto head=view.head;
         for(int k=0;k<3;++k) desk.position[k]=head.position[k]=arm[k]+view.offset[k];
         if(!continuous || !map || epoch!=view.epoch || orbit!=view.orbit) {
@@ -135,7 +135,7 @@ struct DeskPointer {
         if(map.ui) {
             // HUD pitch is set by HudPlacement, independent of the
             // downward bias applied to ordinary ground aiming.
-            auto level=PointerView::direction(heading,0).head;
+            auto level=PointerView::direction(heading,view.deskPitch).head;
             std::copy_n(desk.position,3,level.position);
             if(!relativeCamera(level,camera,map.deskFrame))return false;
         }

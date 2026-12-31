@@ -1,6 +1,7 @@
 #pragma once
 #include "PointerAim.h"
 #include "HeadSample.h"
+#include "PlayerCamera.h"
 #include "GroundDrop.h"
 
 namespace vr {
@@ -9,15 +10,16 @@ namespace vr {
 // the pose. The most recent game camera still owns the clickable image.
 struct PointerRig {
     float arm[3]{},origin[3]{};
-    float desk{},yaw{},pitch{},q[4]{};
+    float desk{},yaw{},pitch{},q[4]{},deskPitch{};
     PointerFrustum bounds{};
     PointerPanel ui{};
     uint64_t time{},epoch{},generation{};
     bool orbit{};
 
-    static PointerRig locate(const HeadPoseSample& pose,const Eye& left,const Eye& right,
+    static PointerRig locate(const HeadPoseSample& physical,const Eye& left,const Eye& right,
                              float heading,const float* seat,const float* avatar,
-                             bool orbit,uint64_t generation) noexcept {
+                             bool orbit,uint64_t generation,PlayerCamera tuning={}) noexcept {
+        const auto pose=tuning.look(physical);
         if(!pose.valid || !pose.stamp || !pose.epoch || !generation ||
            !std::isfinite(heading) || !seat || !avatar) return {};
         PointerRig r;
@@ -25,13 +27,17 @@ struct PointerRig {
         if(!r.bounds.valid()) return {};
         r.time=pose.stamp;r.epoch=pose.epoch;r.generation=generation;r.orbit=orbit;
         r.desk=heading;r.yaw=pose.yaw;r.pitch=pose.pitch;
+        r.deskPitch=tuning.degrees*.01745329252f;
         std::copy_n(pose.orientation,4,r.q);
         // The eye pair is in recentered XR coordinates before alignment.
         // Convert the centre to GW2 coordinates. Neither eye by itself is
         // the origin of the pointer, even with asymmetric eye positions.
         const float s=std::sin(heading),c=std::cos(heading);
         const auto mid=[&](int i) {return .5f*(left.position[i]+right.position[i]);};
-        const float x=mid(0),y=mid(1),z=-mid(2);
+        float centre[]{mid(0),mid(1),mid(2)};
+        float identity[]{0,0,0,1};
+        tuning.tilt(identity,centre);
+        const float x=centre[0],y=centre[1],z=-centre[2];
         const float shift[]{x*c-z*s,y,x*s+z*c};
         for(int i=0;i<3;++i) {
             r.arm[i]=seat[i]-avatar[i];
@@ -46,7 +52,7 @@ struct PointerRig {
     }
     PointerView view(const float* feet) const noexcept {
         auto v=PointerView::direction(desk+yaw,pitch);
-        v.orient(desk,q,bounds);
+        v.orient(desk,q,bounds);v.deskPitch=deskPitch;
         v.orbit=orbit;v.epoch=epoch;v.ui=ui;
         for(int k=0;k<3;++k) v.offset[k]=(origin[k]-feet[k])-arm[k];
         return v;

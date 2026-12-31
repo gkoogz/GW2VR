@@ -324,14 +324,14 @@ public:
     }
     // A registered relative hand on another pixel, as if the player had
     // moved it there. True if it really changed.
-    bool place(HWND w,POINT screen) noexcept {
+    bool place(HWND w,POINT screen,bool aimed=false) noexcept {
         auto old=state_.load();
         if(!old.relative || old.window!=w || !old.contains(screen) ||
            (old.point.x==screen.x && old.point.y==screen.y))return false;
         auto next=old;
-        next.point=screen;next.motion=0;
+        next.point=screen;next.motion=aimed?++travel:0;
         if(!state_.compare_exchange_strong(old,next))return false;
-        ++travel;
+        if(!aimed)++travel;
         return true;
     }
     // Counts that move the pointer outside the rectangle, at the same pace.

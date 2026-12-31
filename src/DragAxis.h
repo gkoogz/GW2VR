@@ -98,6 +98,7 @@ struct DragPitch {
 #include "host/MenuInput.h"
 #include "BackgroundProbe.h"
 #include "panes/SurfaceHand.h"
+#include "ControllerRay.h"
 #include <intrin.h>
 #include <psapi.h>
 namespace vr::axis {
@@ -392,6 +393,9 @@ struct ClickAnchor {
 };
 inline std::atomic<ClickAnchor> clickAnchor{};
 inline PointerHand hand{};
+inline bool trackedHand(HWND w) noexcept {
+    return w && w==gameWindow && (controllers.sheetHand==w || controllers.displayed.load().side);
+}
 inline PointerAction actions{};
 inline std::atomic<HWND> splitHand{};
 inline std::atomic<POINT> splitOrigin{};
@@ -587,7 +591,7 @@ inline bool handAllowed(HWND w) noexcept {
 // projected onto the headset menu after layout, even when GW2 hides its
 // Windows cursor to rotate the camera.
 inline bool panelPoint(HWND w,POINT& p) noexcept {
-    return panelCamera(w) && hand.at(w,p) && ScreenToClient(w,&p);
+    return (panelCamera(w) || (trackedHand(w) && active(w))) && hand.at(w,p) && ScreenToClient(w,&p);
 }
 inline bool settingsCamera(HWND w,bool hover) noexcept {
     // When our last mouse-up leaves the queue, GW2 has not necessarily
@@ -745,6 +749,7 @@ inline bool aiming() noexcept {return GetTickCount64()<aimUntil.load();}
 // physical tap. Physical drags and losing focus must still hide it.
 inline bool pointing(HWND window,const CURSORINFO& ci,POINT& screen) noexcept {
     if(!window || window!=GetForegroundWindow()) return false;
+    if(trackedHand(window) && active(window) && hand.at(window,screen))return true;
     const auto click=clickAnchor.load();
     const auto now=GetTickCount64();
     const bool left=held(VK_LBUTTON);
@@ -1542,6 +1547,7 @@ inline bool nothingButCtrl() noexcept {
     return true;
 }
 inline bool idleMouse() noexcept {
+    if(controllers.gameButton)return false;
     if(settleDue || actions.current(gameWindow,GetTickCount64()))return false;
     if(grip.claimed(gameWindow) || grip.arriving(gameWindow)) return true;
     if(underCtrl(gameWindow)) return !manualRecent() && !aiming() && !turning() && nothingButCtrl();
@@ -2038,8 +2044,12 @@ inline BOOL WINAPI gameCursor(LPPOINT point) {
     if(caller>=first && caller<limit && probe.cursorRead(point))return TRUE;
 #endif
     const BOOL result=previousRead(point);
-    if(!result || !point || caller<first || caller>=limit || !worldPointer)return result;
+    if(!result || !point || caller<first || caller>=limit)return result;
     const auto w=gameWindow.load();
+    if(!worldPointer) {
+        if(trackedHand(w) && active(w))hand.at(w,*point);
+        return result;
+    }
     // With a chat line open only a right click needs an answer here.
     if(!actions.gameplay && !grip.native && !rightClick.live(w))return result;
     const auto error=GetLastError();
@@ -2265,7 +2275,7 @@ inline bool queueBehindCast(HWND w,MSG& msg) noexcept {
 inline thread_local pane::Scene surfaceScene{}; // the last one that could be read
 inline bool surfacesOpen() noexcept {
     const bool on=surface.engaged();
-    hand.keep(on || panelInput.active(gameWindow.load()));
+    hand.keep(on || panelInput.active(gameWindow.load()) || controllers.sheetHand.load());
     return on;
 }
 inline pane::SurfaceHand::Around around(HWND w,bool steering,const MSG* msg=nullptr) noexcept {
@@ -2274,7 +2284,7 @@ inline pane::SurfaceHand::Around around(HWND w,bool steering,const MSG* msg=null
     a.front=GetForegroundWindow()==w;
     const bool game=worldPointer.load();
     a.pointer=(game || menuPointer) && active(w);
-    a.relative=(game || panelInput.active(w)) && hand.relative();
+    a.relative=(game || panelInput.active(w) || controllers.sheetHand==w) && hand.relative();
     a.menu=!a.relative && !game && menuPointer && (sheetInput || pane::hub.menuOpen);
     a.gameButton=physicalButtons || gameLeft || (panelInput.active(w) && panelInput.buttons);
     a.grip=steering || grip.owns(w);
@@ -2442,11 +2452,15 @@ inline bool parkCursor() noexcept {
     return done;
 }
 
+#include "ControllerDispatch.inl"
+
 // Another window takes over. The release of a held button may never arrive
 // here, so nothing may stay grabbed. Window thread only, safe to run twice.
 inline void focusLost(HWND w) noexcept {
     const HWND game=gameWindow.load();
     if(!w || (game && game!=w))return;
+    controllers.physical();controllers.sheetHand=nullptr;controllers.displayed=HandContact{};
+    releaseTrigger();
     panelInput.leave();
     leftStart={};leftOrbit.clear();
     popup.leave();
@@ -2537,6 +2551,10 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
         };
         bool resumed=false;
         if(gazeMessage && msg.message==gazeMessage) {
+            if(msg.wParam==ControllerRay::wake) {
+                controllerMessage(window,msg);
+                return forward();
+            }
             if(msg.wParam==resumeCast) {
                 resumed=settle.pop(msg.hwnd,msg);
                 if(!resumed) {msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;}
@@ -2551,6 +2569,8 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
         bool directPress=false;
         if(window && msg.hwnd==window) {
             if(!resumed && ownOrbit.take(msg)) {cameraDispatch.mark(msg);return forward();}
+            if(!resumed && (press(msg.message) || msg.message==WM_MOUSEWHEEL || msg.message==WM_MOUSEHWHEEL))
+                controllers.physical();
             const bool owed=!resumed && ownLook.take(msg);
             if(!resumed && surfacesOpen() && !owed && surfaceMessage(window,msg))return forward();
             if(!resumed && !owed && panelCamera(window) && msg.message>=WM_MOUSEFIRST && msg.message<=WM_MOUSELAST &&
@@ -2566,7 +2586,11 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             }
             if(!resumed && (msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONDBLCLK))gameLeft|=2;
             if(!resumed && msg.message==WM_LBUTTONUP)gameLeft&=~2u;
-            if(sheetInput && !resumed && !owed)return forward();
+            if(sheetInput && !resumed && !owed) {
+                if(controllers.sheetHand==window && hand.relative() && msg.message>=WM_MOUSEFIRST && msg.message<=WM_MOUSELAST)
+                    hand.message(window,msg);
+                return forward();
+            }
             if(!resumed && queueBehindCast(window,msg))return forward();
             // Observe before a split hold masks MK_RBUTTON. Leave wheel
             // delivery, direction and magnitude entirely under GW2 control.
@@ -2786,6 +2810,8 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
         const auto steers=[&] {return foreground && !fromHead && (grip.owns(window) || grip.arriving(window) ||
             ((m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN) && grip.receiving(window) &&
              !physicalButtons && !pickDue && !pendingMouse.first.hwnd && grip.cameraCursor(window)));};
+        if(foreground && !fromHead && (m.lLastX || m.lLastY || m.usButtonFlags))
+            controllers.physical();
         // A floating window takes its part before anybody else looks.
         const bool surfaces=foreground && !fromHead && surfacesOpen();
         if(surfaces) {
@@ -2819,6 +2845,12 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
         if(foreground && !fromHead && (m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN))gameLeft|=1;
         if(foreground && !fromHead && (m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_UP))gameLeft&=~1u;
         if(sheetInput && !fromHead) {
+            if(foreground && controllers.sheetHand==window && !surface.away() && (m.lLastX || m.lLastY)) {
+                if(m.usFlags&MOUSE_MOVE_ABSOLUTE) {
+                    CURSORINFO pos{sizeof(pos)};
+                    if(GetCursorInfo(&pos))hand.place(window,pos.ptScreenPos);
+                } else hand.move(window,m.lLastX,m.lLastY,++hand.travel);
+            }
             if(surfaces && !surface.away())surfaceMoved(window,around(window,false),false,m);
             SetLastError(error);
             return bytes;
@@ -2942,6 +2974,7 @@ inline void enableFor(HWND window,bool sheet=false,bool theater=false) noexcept 
     const bool turnTheater=window && theater && !sheet;
     const bool routeChanged=theaterInput.exchange(turnTheater)!=turnTheater || changedSheet;
     if(changed || routeChanged) {
+        releaseTrigger();
         panelInput.leave();
         tap.abandon();popup.leave();
         if(settle.due)startCast(settle.window());
@@ -2974,6 +3007,7 @@ inline void enableFor(HWND window,bool sheet=false,bool theater=false) noexcept 
     }
     if(window) validThrough=GetTickCount64()+400;
     gameWindow=window;
+    controllers.connect(window && messages?window:nullptr,gazeMessage,changed || routeChanged);
 }
 #ifndef GW2VR_PLAYER_RELEASE
 // Once per present. The probe needs all shared hooks for its safety.

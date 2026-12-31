@@ -747,7 +747,7 @@ public:
     PointerRig locateHand(const Eye& left,const Eye& right,uint64_t generation) const {
         if(!pointerReady_ || !observer_.valid || delayed_) return {};
         return PointerRig::locate(headSample.read(),left,right,pairDeskYaw_,observer_.pos,
-                                  observer_.avatar,orbiting(),generation);
+                                  observer_.avatar,orbiting(),generation,observer_.tuning);
     }
     bool align(Eye& eye) {
         aligned_=false;
@@ -925,7 +925,7 @@ public:
         return importedThisFrame_;
     }
     bool prepare(ID3D11Device* device,ID3D11DeviceContext* ctx,FrameInfo& fresh,Bridge& bridge,bool lockHeading=true,
-                 unsigned cameraOrigin=0,bool preferSubmission=false,bool fullZoom=true) {
+                 unsigned cameraOrigin=0,bool preferSubmission=false,bool fullZoom=true,PlayerCamera camera={}) {
 #ifdef GW2VR_MOTION_AUDIT
         audit::preparing[audit::Preparation::Entry]=CameraTrack::now();
         for(auto& slots:actorSlots_) slots.reset();
@@ -1289,6 +1289,7 @@ public:
         // A missed packet or loss of focus cannot change the chosen zoom.
         if(!fixed) seatFit_.reset();
         else if(observer_.valid) seatFit_.apply(anchor_,observer_,zoom,optics_,fullZoom,zoomTime);
+        if(observer_.valid && (fixed || orbit))observer_.adjust(anchor_,camera);
         // Measure before any VR boom contact. The guide is for the
         // game camera only. It must not feed a stair bounce back into it.
         stats_.aim=seatFit_.aim(observer_,anchor_);

@@ -7,6 +7,7 @@
 #include <vector>
 #include "HudPlacement.h"
 #include "PlayMode.h"
+#include "PlayerCamera.h"
 #include "WorldStereo.h"
 #include "ClientAspect.h"
 #include "DeskWindow.h"
@@ -58,6 +59,11 @@ struct Settings {
     bool worldCursor = true;
     bool arrowTurn = false; // Requires Turn Left / Right on the two arrow keys.
     float turnSensitivity = 100.f; // Percent of the independent right-drag scale.
+    float orbitSensitivity=100.f;      // True VR camera arm only
+    float depthOrbitSensitivity=100.f; // GW2 free look inside the theater
+    float playerHeight{},playerPitch{}; // Vertical metres, optical pitch in degrees
+    bool controllerRay=true;
+    PlayerCamera playerCamera() const noexcept {return PlayerCamera{playerHeight,playerPitch,orbitSensitivity}.bounded();}
     bool wheelZoom = true; // v3 compatibility only
     bool fullZoom = true; // Fixed Mode uses GW2's measured orbit outside close-ups.
     unsigned eyePixels = 0; // Zero follows the runtime at renderScale. Otherwise square pixels per eye.
@@ -120,6 +126,24 @@ struct Settings {
     unsigned sceneryLighting=0; // Every frame, per scene, or automatic based on measured cost.
     unsigned sceneryPace=0; // Full speed, balanced, or give more time to live poses.
     bool keepScenery = false;   // Experimental: keep still scenery outside the game camera.
+    // Only this subset is selected by the Advanced preset. Keep the
+    // neutral renderer constructor for tools, archived profiles and
+    // legacy launchers. The actual player and Restore defaults opt in.
+    template<class Apply> void recommendedFields(Apply set) {
+        set(sceneryPace,0u);set(sceneryLighting,2u);
+        set(smoothMotion,true);set(headThread,true);
+        set(sceneSlots,false);set(keepScenery,true);
+        set(sceneryMiB,unsigned(scenery::SceneryBudget::medium));set(detail,1u);
+        set(effects,true);set(smoothEdges,true);set(shareGpu,true);
+        set(width,2.8f);set(distance,2.f);set(height,-.10f);set(cursor,true);
+    }
+    bool recommended(bool apply=false) {
+        bool same=true;
+        recommendedFields([&](auto& field,auto value){
+            if(field!=value){same=false;if(apply)field=value;}
+        });
+        return same;
+    }
     std::array<KeyChord,size_t(KeyAction::Count)> keys{{
         {0x2f,KeyChord::ctrl|KeyChord::alt},{0x2e,KeyChord::ctrl|KeyChord::alt},{},
         {0x30,KeyChord::ctrl|KeyChord::alt},{},{},{0x11,KeyChord::ctrl|KeyChord::alt}}};

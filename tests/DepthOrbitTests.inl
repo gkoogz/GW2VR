@@ -50,6 +50,13 @@ static void authority(){
     pose.yaw=.25f;pose.pitch=-.27f;++pose.epoch;
     check(pivot.place(pose) && pose.yaw>0 && pose.pitch<-.32f &&
           pivot.baseYaw==.13f,"Tracking pause changed the seat");
+    auto slow=pivot,fast=pivot;
+    auto low=pose,high=pose;
+    low.yaw=high.yaw=.25f; low.pitch=high.pitch=-.27f;
+    low.yawRate=high.yawRate=.22f;
+    check(slow.place(low,0,25) && fast.place(high,0,200) &&
+          high.yaw>low.yaw && high.pitch<low.pitch && high.yawRate>low.yawRate &&
+          high.yaw<=36*rad && high.pitch>=-.32f-24*rad,"Depth orbit sensitivity ignored or unbounded");
     pivot.observe(55,.6f,-.6f,1090,false,false);
     pose.yaw=.25f;pose.pitch=-.27f;
     check(pivot.place(pose) && std::abs(pivot.baseYaw+pose.yaw-.6f)<1.e-6f &&

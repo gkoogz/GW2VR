@@ -221,7 +221,7 @@ struct Timing {
         return true;
     }
 };
-constexpr Timing original{0,0},animation{2,2};
+constexpr Timing original{0,0},animation{2,2},everyday{0,2};
 struct Choice {const char* label; const char* detail;};
 bool option(const Choice& choice,bool selected) {
     const bool clicked=ImGui::RadioButton(choice.label,selected);
@@ -232,14 +232,14 @@ bool option(const Choice& choice,bool selected) {
     return clicked && !selected;
 }
 void sceneryOptions(Settings& s,const MenuView& v,MenuWish& out) {
-    note(renderingGeometry(v.running) ? "These choices apply immediately. Both keep tracking your head." :
-                       "These choices apply when you enter True VR.");
-    if(option({"Original timing","Show new scenery as soon as possible. Recalculate lighting every frame. This leaves less time for animation."},original.selected(s)))
+    if(option({"Everyday (recommended)","Get new scenery at full speed. Reuse lighting only while it saves time."},everyday.selected(s)))
+        out.changed|=everyday.apply(s);
+    if(option({"Original timing","Light each new view from scratch. Try this if leaves or highlights shimmer."},original.selected(s)))
         out.changed|=original.apply(s);
-    if(option({"Favor character animation","Refresh scenery less often while still and reuse lighting when it helps. Characters can move more smoothly, but new objects may appear a little later."},animation.selected(s)))
+    if(option({"Favor character animation","Spend more time on poses while still. New scenery and brief effects can appear late."},animation.selected(s)))
         out.changed|=animation.apply(s);
 
-    const bool custom=!original.selected(s) && !animation.selected(s);
+    const bool custom=!original.selected(s) && !animation.selected(s) && !everyday.selected(s);
     if(custom) {
         constexpr const char* pace[]{"Collect scenery at full speed.","Wait a little between scenery updates when still.","Allow longer gaps between scenery updates when still."};
         constexpr const char* light[]{"Recalculate lighting every frame.","Try reusing lighting even if it slows the game.","Reuse lighting when it helps."};
@@ -266,7 +266,7 @@ void sceneryOptions(Settings& s,const MenuView& v,MenuWish& out) {
     section("When to collect new scenery",true);
     note("The game can send new character poses between full views of the world.");
     constexpr Choice refresh[]{
-        {"Full speed","Get the next view as soon as possible. Use this if objects appear late."},
+        {"Full speed","Recommended. Collect the next view as soon as possible."},
         {"Balanced","Wait a little while still. A smaller gain for animations with less delay for scenery."},
         {"Favor characters","Wait longer while still. New objects or brief effects can arrive late."}};
     for(unsigned n:{0u,1u,2u}) if(option(refresh[n],s.sceneryPace==n))
@@ -276,7 +276,7 @@ void sceneryOptions(Settings& s,const MenuView& v,MenuWish& out) {
     constexpr Choice lighting[]{
         {"Every frame","Recalculate light for every view. Try this if leaves or highlights shimmer."},
         {"Per scene (test only)","Try reusing light even when slower. Use only to compare performance."},
-        {"Automatic","Measure the cost and stop reusing light if it slows things down."}};
+        {"Automatic","Recommended. Stop reusing light if it slows the game."}};
     for(unsigned n:{0u,2u,1u}) if(option(lighting[n],s.sceneryLighting==n))
         out.changed|=Timing{s.sceneryPace,n}.apply(s);
     ImGui::TreePop();
@@ -285,17 +285,18 @@ void otherExperiments(Settings& s,const MenuView& v,MenuWish& out) {
     const auto& head=v.state.head;
     const bool pending=v.busy && !head.failed && head.active!=s.headThread;
     out.changed|=check("Smooth head motion",s.headThread,nullptr);
-    note("True VR keeps head turns and mouse drags responsive between renders. Animations can update more slowly. Fast turns may expose gaps at the edges.");
+    note("On (recommended). Update your view as you turn between world frames. Fast turns can reveal gaps near the edges.");
     if(head.failed)
         note(("Off for this session. "+(head.reason?*head.reason:std::string())).c_str(),amber);
     else if(!pending && head.active && head.serial)
         ImGui::TextDisabled("Headset %.0f/s, new stereo views %.0f/s",head.shown,head.world);
     note("Changing this requires stopping and starting VR.");
+    out.changed|=check("Smooth character motion",s.smoothMotion,nullptr);
+    note("On (recommended). Interpolates character poses to greatly increase the framerate of your player character. May cause occasional distortion.");
     out.changed|=check("Prepare the next scene early",s.sceneSlots,nullptr);
-    note("Collect the next scene while the last one finishes. This can improve motion but uses more graphics memory and may slow GW2. Turn it off if skills feel delayed.");
+    note("Off (recommended). Overlap two captures. This uses more memory and can add input delay. Try it if scenery falls behind while moving.");
     out.changed|=check("Keep scenery outside the view",s.keepScenery,nullptr);
-    note("If you see gaps when you turn, keep buildings and terrain you just saw. Changed objects can briefly look out of date.");
-    note("These last two switches apply during play. Leave them off unless you see the problem.");
+    note("On (recommended). Remember buildings and terrain to fill gaps as you turn. Changed objects can linger briefly.");
 }
 } // namespace
 
@@ -307,6 +308,7 @@ const char* modeName(Mode m) {
 
 Settings restored(const Settings& old) {
     Settings s;
+    s.recommended(true);
     s.immersive=true;
     s.renderScale=.70f;
     s.keys=old.keys;s.unknown=old.unknown;
@@ -431,25 +433,30 @@ void VrMenu::start(Settings& s,const MenuView& v,MenuWish& out) {
     if(!v.text.empty()) note(v.text.c_str());
     ImGui::Spacing();
     if(v.trueVr) {
+        const auto current=validMode(v.running<0?s.mode:unsigned(v.running));
+        const bool theater=theaterMode(current);
+        bool orbit=orbits(current);
         const float room=ImGui::GetContentRegionAvail().x;
-        float need=0;
-        for(const auto m:playModes)need=std::max(need,ImGui::CalcTextSize(modeName(m)).x+4.f);
-        // A constant pair per row also avoids a feedback loop when a
-        // temporary scrollbar makes four marginally fitting labels wrap.
-        const unsigned cols=room>=2*need+gap?2u:1u;
-        const float w=(room-(cols-1)*gap)/cols;
-        int shown=v.running>=0?v.running:int(s.mode);
-        unsigned column=0;
-        for(const auto m:playModes) {
-            if(column++%cols) ImGui::SameLine();
-            const int i=int(m);
-            if(wide(modeName(m),v.running==i,{w,em*1.88f},v.running<0 && int(s.mode)==i)) out.mode=i;
-            if(ImGui::IsItemHovered()) shown=i;
+        const bool pair=room>=2.f*ImGui::CalcTextSize("True VR").x+gap+em;
+        const ImVec2 size{pair?(room-gap)*.5f:room,em*1.94f};
+        for(bool depth:{true,false}) {
+            if(!depth && pair)ImGui::SameLine();
+            if(wide(depth?"Depth":"True VR",v.running>=0 && theater==depth,size,
+                    v.running<0 && theater==depth))
+                out.mode=int(playMode(depth,orbit));
         }
-        // Two lines are reserved so that hovering does not move the page.
-        const float y=ImGui::GetCursorPosY();
-        note(modeTexts[unsigned(validMode(unsigned(shown)))]);
-        ImGui::SetCursorPosY(y+2*ImGui::GetTextLineHeight()+ImGui::GetStyle().ItemSpacing.y);
+        if(check("Orbit",orbit,"Keep this choice when switching between Depth and True VR."))
+            out.prefer=int(playMode(theater,orbit));
+        note(modeTexts[unsigned(playMode(theater,orbit))]);
+        if(orbit) {
+            auto& sensitivity=theater?s.depthOrbitSensitivity:s.orbitSensitivity;
+            ImGui::PushID(theater?"Depth orbit":"True VR orbit");
+            out.changed|=slide("Orbit sensitivity",sensitivity,25.f,200.f,"%.0f%%",
+                "100% uses the original response. Mouse turning speed is unchanged.");
+            ImGui::PopID();
+            note(theater?"Saved for Depth. Changes how far the camera turns inside the screen.":
+                 "Saved for True VR. Changes your path around the character. Head tracking stays one to one.");
+        }
     } else if(!v.busy) {
         if(wide("Start VR",true,{-1,em*2.4f})) out.mode=int(Mode::Depth);
     }
@@ -537,6 +544,17 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
         const auto& world=v.state.worldSize.eye[0];
         ImGui::TextDisabled("Now: world %u x %u, menus %u x %u",world.width,world.height,v.state.width,v.state.height);
     }
+    if(v.trueVr) {
+        section("Player camera");
+        const bool depth=theaterMode(validMode(v.running<0?s.mode:unsigned(v.running)));
+        if(depth)note("Set these for True VR. Depth uses GW2's camera. Move the screen under Interface.");
+        out.changed|=slide("Vertical offset",s.playerHeight,-5.f,5.f,"%+.2f m","Positive raises your viewpoint. The HUD stays at its current height.");
+        out.changed|=slide("Angle offset",s.playerPitch,-30.f,30.f,"%+.1f deg","Positive looks up. Negative looks down.");
+        if(ImGui::Button("Center camera offsets")) {
+            s.playerHeight=s.playerPitch=0;
+            out.changed=true;
+        }
+    }
     section("World");
     out.changed|=slide("World size",s.worldScale,.5f,2.f,"%.2fx","Increase to make the world feel larger. At 2x a 10 cm lean moves you 5 cm in the game. Camera zoom stays the same.");
     if(v.trueVr) {
@@ -558,8 +576,6 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
             out.changed|=check("Match GW2 zoom",s.fullZoom,nullptr);
             note("Scroll out as far as GW2 allows. Turn this off for a closer view with less pop-in on head turns.");
         }
-        out.changed|=check("Smooth character motion",s.smoothMotion,nullptr);
-        note("Interpolates character poses to greatly increase the framerate of your player character. May cause occasional distortion.");
     }
 }
 
@@ -733,6 +749,8 @@ void VrMenu::mouse(Settings& s,const MenuView& v,MenuWish& out) {
     section("Pointer",true);
     out.changed|=check("3D pointer with golden beam",s.worldCursor,
         "The ring at the end of the beam shows where you click. A silver edge means that the distance is uncertain.");
+    out.changed|=check("Aim with VR controllers",s.controllerRay,"Turn this off to use only your mouse.");
+    if(s.controllerRay)note("Point either controller to move the gold ray. Pull the trigger to click. Move the mouse to take it back.");
     if(s.worldCursor) out.changed|=slide("Pointer speed",s.cursorSpeed,50.f,300.f,"%.0f%%","Fast strokes reach further. Slow aim stays precise at any value.");
     section("Turning");
     out.changed|=check("Look around freely while strafing",s.arrowTurn,
@@ -837,17 +855,26 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
         return ImGui::CollapsingHeader(name,open?ImGuiTreeNodeFlags_DefaultOpen:0);
     };
     if(v.trueVr) {
-        if(group("True VR performance (experimental)",true)) {
+        const bool regular=s.recommended();
+        if(regular)note("Recommended settings are active.",mint);
+        else {
+            if(ImGui::Button("Use recommended settings",{-1,0})) {
+                s.recommended(true);
+                out.changed=true;
+            }
+            note("Sets only the options on this tab. Keeps your resolution, camera, interface and controls.");
+        }
+        if(group("True VR performance",true)) {
             sceneryOptions(s,v,out);
             ImGui::Spacing();
-            const unsigned enabled=unsigned(s.headThread)+unsigned(s.sceneSlots)+unsigned(s.keepScenery);
+            const unsigned enabled=unsigned(s.headThread)+unsigned(s.smoothMotion)+unsigned(s.sceneSlots)+unsigned(s.keepScenery);
             if(ImGui::TreeNodeEx("Other experiments",ImGuiTreeNodeFlags_SpanAvailWidth,"Other experiments (%u on)",enabled)) {
                 otherExperiments(s,v,out);
                 ImGui::TreePop();
             }
             if((enabled || !original.selected(s)) && ImGui::Button("Turn off all performance experiments")) {
                 original.apply(s);
-                s.headThread=s.sceneSlots=s.keepScenery=false;
+                s.headThread=s.sceneSlots=s.keepScenery=s.smoothMotion=false;
                 out.changed=true;
             }
         }
@@ -856,7 +883,7 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
                                "Stop and start VR to turn off Smooth head motion.",amber);
     }
     if(v.trueVr && group("Picture details")) {
-        constexpr const char* capacities[]{"512 MiB","768 MiB","1,024 MiB"};
+        constexpr const char* capacities[]{"512 MiB","768 MiB (recommended)","1,024 MiB"};
         unsigned choice=s.sceneryMiB==1024?2u:s.sceneryMiB==768?1u:0u;
         if(pick("Scenery limit",choice,capacities,3,"Covers the current scene and saved angles. A higher limit may help when turning quickly. More visible scenery can take longer to draw.")) {
             s.sceneryMiB=512+256*choice;
@@ -868,25 +895,31 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
                 ImGui::TextWrapped("Using %u MiB until more memory is available.",active);
             else ImGui::TextDisabled("Active limit %u MiB",active);
         }
-        note("How much graphics memory scenery may use. A larger limit can fill gaps when turning, but drawing more can slow the game. Lighting has its own limit.");
-        constexpr const char* details[]{"Low","Adaptive","High"};
+        note("768 MiB (recommended). More room can fill gaps on a turn. Drawing more scenery can also cost time.");
+        constexpr const char* details[]{"Low","Adaptive (recommended)","High"};
         out.changed|=pick("Texture detail",s.detail,details,3,"Adaptive uses sharper textures while the graphics card has time for them.");
-        out.changed|=check("Transparent surfaces and effects",s.effects,"Water, glass, magic and smoke. Off is faster.");
+        note("Adaptive (recommended). Use sharper textures when time permits.");
+        out.changed|=check("Transparent surfaces and effects",s.effects,nullptr);
+        note("On (recommended). Keep water, glass and magic visible.");
         out.changed|=check("Smooth edges",s.smoothEdges,"Softens jagged edges of the world, like the game's own anti-aliasing.");
+        note("On (recommended). Soften jagged edges at a small rendering cost.");
     }
     if(group("Flat game screen")) {
         const auto& key=s.keys[size_t(KeyAction::FullScreen)];
         note(key ? ("Press "+Hotkeys::name(key)+" in VR to see the whole game picture on a screen.").c_str() :
                    "Set a key under Keys to see the whole game picture on a screen in VR.");
+        note("The recommended screen is 2.80 m wide, 2.00 m away and 0.10 m below eye level.");
         out.changed|=slide("Screen width",s.width,1.2f,5.f,"%.2f m",nullptr);
         out.changed|=slide("Screen distance",s.distance,1.f,4.f,"%.2f m",nullptr);
         out.changed|=slide("Screen height",s.height,-1.f,1.f,"%+.2f m","0 is at eye level.");
         out.changed|=check("Mark the mouse on the screen",s.cursor,nullptr);
+        note("On (recommended). Keep the pointer visible on flat screens.");
     }
 #ifdef GW2VR_PLAYER_RELEASE
     // Player-facing recovery is available without any reporting tools.
     if(v.trueVr && group("Rendering")) {
         out.changed|=check("Share data on the graphics card",s.shareGpu,"Faster. Turn it off if your driver has trouble with VR.");
+        note("On (recommended). Avoid copying through the CPU. Turn off only to troubleshoot driver problems.");
         ImGui::PushStyleVar(ImGuiStyleVar_Alpha,v.canRebuild?1.f:.45f);
         if(ImGui::Button("Rebuild the view") && v.canRebuild) out.rebuild=true;
         ImGui::PopStyleVar();
@@ -906,6 +939,7 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
             ImGui::PopStyleVar();
             tip("Stand still and look at the missing building. The view may pause for a few seconds.");
             out.changed|=check("Share data on the graphics card",s.shareGpu,"Faster. Turn it off if your driver has trouble with VR.");
+            note("On (recommended). Avoid copying through the CPU.");
         }
         ImGui::Text("World data: %s",v.served ? "available" : "missing");
         if(!v.state.headset.empty()) ImGui::TextWrapped("Headset: %s",v.state.headset.c_str());
@@ -1094,11 +1128,17 @@ void VrMenu::quick(const IconRect& at,const Settings& s,const MenuView& v,MenuWi
             if(v.busy) {
                 if(recenterButton({-1,0})) out.recenter=true;
             } else if(v.trueVr) {
+                const auto current=validMode(s.mode);
+                bool orbit=orbits(current);
+                const bool depth=theaterMode(current);
                 ImGui::SetNextItemWidth(-1);
-                if(ImGui::BeginCombo("##mode",modeName(Mode(s.mode)))) {
-                    for(const auto m:playModes) if(ImGui::Selectable(modeName(m),s.mode==unsigned(m))) out.prefer=int(m);
+                if(ImGui::BeginCombo("##mode",depth?"Depth":"True VR")) {
+                    for(bool d:{true,false}) if(ImGui::Selectable(d?"Depth":"True VR",d==depth))
+                        out.prefer=int(playMode(d,orbit));
                     ImGui::EndCombo();
                 }
+                if(check("Orbit",orbit,"Orbit around your character as you turn your head."))
+                    out.prefer=int(playMode(depth,orbit));
             }
             if(v.tone==MenuView::Tone::Warn || v.busy) note(v.title.c_str(),v.tone==MenuView::Tone::Warn?amber:soft);
             if(ImGui::Button("Settings",{-1,0})) out.toggle=true;

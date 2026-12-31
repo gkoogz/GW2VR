@@ -183,8 +183,9 @@ struct Addon {
                                          settings.depthLayout.worldLabels || !settings.hud);
         const bool theater=shown && !labControl.wantsGeometry();
         pane::Menus boxes;
-        if((windowsEnabled() && !settings.demo) || theater)VrMenu::boxes(boxes);
-        if(windowsEnabled()) {
+        const bool rayMenus=settings.controllerRay && settings.worldCursor && xr.capturing();
+        if(((windowsEnabled() || rayMenus) && !settings.demo) || theater)VrMenu::boxes(boxes);
+        if(windowsEnabled() || rayMenus) {
             // Exposed menu pixels own their clicks. A desktop window over
             // the menu takes precedence in both the picture and hit test.
             boxes.time=GetTickCount64();
@@ -207,7 +208,7 @@ struct Addon {
         CURSORINFO cursor{sizeof(CURSORINFO)};
         DXGI_SWAP_CHAIN_DESC desc{};
         RECT client{};
-        if(visible && axis::panelCamera(axis::gameWindow.load()) && io.DisplaySize.x>0 && io.DisplaySize.y>0 &&
+        if(visible && (axis::panelCamera(axis::gameWindow.load()) || axis::trackedHand(axis::gameWindow.load())) && io.DisplaySize.x>0 && io.DisplaySize.y>0 &&
            io.MousePos.x>=0 && io.MousePos.y>=0 && io.MousePos.x<io.DisplaySize.x && io.MousePos.y<io.DisplaySize.y) {
             x=(std::floor(io.MousePos.x)+.5f)/io.DisplaySize.x;
             y=(std::floor(io.MousePos.y)+.5f)/io.DisplaySize.y;
@@ -1376,6 +1377,7 @@ struct Addon {
         // Ending a capture must release the drag. On an automatic restart
         // restore the mode, never the old drag or its queued motion.
         if(!head.autoAim() && labControl.walking() && !labControl.closed) applyTurning();
+        head.orbitResponse(settings.depthOrbitSensitivity,settings.playerCamera());
         head.levelMouse(!head.theater() && settings.horizontal);
         head.splitSteering(!head.theater() && settings.arrowTurn,settings.turnSensitivity);
         axis::hand.pace.speed=settings.cursorSpeed*.01f;
@@ -1409,7 +1411,7 @@ struct Addon {
         // without arming the game's steering or its terrain targeting.
         bool sheet=false;
 #ifndef GW2VR_EYE_AUDIT
-        sheet=gameWindow && xr.capturing() && !settings.demo && windowsEnabled() && settings.worldCursor &&
+        sheet=gameWindow && xr.capturing() && !settings.demo && (windowsEnabled() || (settings.controllerRay && (controllers.available || controllers.sheetHand.load()))) && settings.worldCursor &&
             (display.stage || (!labControl.wantsGeometry() && projected) || phase.phase()==Phase::Map ||
              panelCapture.layers()!=PanelLayers::None);
         if(sheet)axisWindow=gameWindow;
@@ -1863,7 +1865,7 @@ struct Addon {
                 hasPoint=(cursor.flags & CURSOR_SHOWING)!=0;
 #ifdef GW2VR_LAB
                 if(onScreen && settings.worldCursor)hasPoint=true; // Loading hides the hardware pointer, not the hand.
-                if (worldPointer || theaterHand) hasPoint=axis::pointing(desc.OutputWindow,cursor,pt);
+                if (worldPointer || theaterHand || axis::trackedHand(desc.OutputWindow)) hasPoint=axis::pointing(desc.OutputWindow,cursor,pt);
 #endif
             }
             if (hasPoint) {
@@ -1927,7 +1929,7 @@ struct Addon {
                 const auto rig=currentRig(now);
                 pick.hidden(current.Get(),xr.bridge.pickSource(),now,aimAvatar.valid?aimAvatar.position:nullptr,
                             rig.time?rig.arm:nullptr,settings.cameraOrigin==2,rig.view(aimAvatar.position));
-            } else releasePointer(concurrent);
+            } else releasePointer(concurrent || axis::trackedHand(axisWindow));
         }
         if(head.needsPatch() && concurrent && menuProbe.frame==ImGui::GetFrameCount() &&
            menuProbe.window==axisWindow) {
@@ -2784,6 +2786,9 @@ void load(AddonAPI_t* api) {
 #ifdef GW2VR_LAB
     a.settings.lockHeading=a.settings.desk=false;
     a.settings.renderScale=.70f; // the Smooth preset
+#ifdef GW2VR_PLAYER_RELEASE
+        a.settings.recommended(true); // Existing profiles below keep their own choices.
+#endif
     constexpr auto legacyScreen=Settings::LegacyScreen::Upgrade;
 #else
     constexpr auto legacyScreen=Settings::LegacyScreen::Preserve;

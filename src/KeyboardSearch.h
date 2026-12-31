@@ -4,6 +4,7 @@
 #include "KeyFinder.h"
 #include "KeyPresses.h"
 #include "RestingPair.h"
+#include "ControllerActions.h"
 
 namespace vr {
 // Bare hands from the runtime. Any failure ends it for this session and
@@ -106,93 +107,11 @@ public:
     }
 };
 
-// Where the two controllers are. Made only when the player asks for it, so a
-// session without it never has an action.
-class Grips {
-    PFN_xrGetInstanceProcAddr find_{xrGetInstanceProcAddr};
-    PFN_xrStringToPath path_{};
-    PFN_xrCreateActionSet set_{};
-    PFN_xrDestroyActionSet drop_{};
-    PFN_xrCreateAction action_{};
-    PFN_xrSuggestInteractionProfileBindings suggest_{};
-    PFN_xrAttachSessionActionSets attach_{};
-    PFN_xrCreateActionSpace space_{};
-    PFN_xrSyncActions sync_{};
-    XrInstance instance_{};
-    XrActionSet actions_{};
-    XrSpace spaces_[2]{};
-    bool frame_{},tried_{},ready_{};
-    template<class F> bool get(const char* name,F& f) noexcept {
-        PFN_xrVoidFunction p{};
-        static_assert(sizeof f==sizeof p);
-        if(find_(instance_,name,&p)!=XR_SUCCESS || !p)return false;
-        std::memcpy(&f,&p,sizeof p);
-        return true;
-    }
-    XrPath path(const char* text) const noexcept {
-        XrPath p{};
-        return path_(instance_,text,&p)==XR_SUCCESS?p:XR_NULL_PATH;
-    }
-    bool make(XrSession session) noexcept {
-        if(!get("xrStringToPath",path_) || !get("xrCreateActionSet",set_) || !get("xrDestroyActionSet",drop_) ||
-           !get("xrCreateAction",action_) || !get("xrSuggestInteractionProfileBindings",suggest_) ||
-           !get("xrAttachSessionActionSets",attach_) || !get("xrCreateActionSpace",space_) || !get("xrSyncActions",sync_))return false;
-        XrActionSetCreateInfo si{XR_TYPE_ACTION_SET_CREATE_INFO};
-        strcpy_s(si.actionSetName,"desk");strcpy_s(si.localizedActionSetName,"Keyboard place");
-        if(set_(instance_,&si,&actions_)!=XR_SUCCESS) {actions_={};return false;}
-        const XrPath sides[]{path("/user/hand/left"),path("/user/hand/right")};
-        XrActionCreateInfo ai{XR_TYPE_ACTION_CREATE_INFO};
-        ai.actionType=XR_ACTION_TYPE_POSE_INPUT;ai.countSubactionPaths=2;ai.subactionPaths=sides;
-        strcpy_s(ai.actionName,"controller");strcpy_s(ai.localizedActionName,"Controller on the keyboard");
-        XrAction grip{};
-        if(action_(actions_,&ai,&grip)!=XR_SUCCESS)return false;
-        const XrActionSuggestedBinding both[]{{grip,path("/user/hand/left/input/grip/pose")},{grip,path("/user/hand/right/input/grip/pose")}};
-        bool any=false;
-        for(const char* name:{"/interaction_profiles/khr/simple_controller","/interaction_profiles/valve/index_controller",
-                              "/interaction_profiles/oculus/touch_controller","/interaction_profiles/valve/frame_controller_valve"}) {
-            if(!frame_ && std::strstr(name,"frame"))continue;
-            XrInteractionProfileSuggestedBinding b{XR_TYPE_INTERACTION_PROFILE_SUGGESTED_BINDING};
-            b.interactionProfile=path(name);b.countSuggestedBindings=2;b.suggestedBindings=both;
-            any|=suggest_(instance_,&b)==XR_SUCCESS;
-        }
-        XrSessionActionSetsAttachInfo at{XR_TYPE_SESSION_ACTION_SETS_ATTACH_INFO};
-        at.countActionSets=1;at.actionSets=&actions_;
-        if(!any || attach_(session,&at)!=XR_SUCCESS)return false;
-        for(int i=0;i<2;++i) {
-            XrActionSpaceCreateInfo sp{XR_TYPE_ACTION_SPACE_CREATE_INFO};
-            sp.action=grip;sp.subactionPath=sides[i];sp.poseInActionSpace.orientation.w=1;
-            if(space_(session,&sp,spaces_+i)!=XR_SUCCESS) {spaces_[i]={};return false;}
-        }
-        return true;
-    }
-public:
-    void bind(XrInstance instance,bool frame) noexcept {instance_=instance;frame_=frame;}
-    bool read(XrSession session,XrSpace room,XrTime when,float (&out)[2][3]) noexcept {
-        if(!std::exchange(tried_,true))ready_=make(session);
-        if(!ready_)return false;
-        const XrActiveActionSet active{actions_,XR_NULL_PATH};
-        XrActionsSyncInfo si{XR_TYPE_ACTIONS_SYNC_INFO};
-        si.countActiveActionSets=1;si.activeActionSets=&active;
-        if(sync_(session,&si)!=XR_SUCCESS)return false;      // also while the runtime's own menu is open
-        for(int i=0;i<2;++i) {
-            XrSpaceLocation l{XR_TYPE_SPACE_LOCATION};
-            if(xrLocateSpace(spaces_[i],room,when,&l)!=XR_SUCCESS || !(l.locationFlags&XR_SPACE_LOCATION_POSITION_TRACKED_BIT))return false;
-            out[i][0]=l.pose.position.x;out[i][1]=l.pose.position.y;out[i][2]=l.pose.position.z;
-        }
-        return true;
-    }
-    void close() noexcept {
-        for(auto& s:spaces_)if(s) {xrDestroySpace(s);s={};}
-        if(actions_) {drop_(actions_);actions_={};}
-        tried_=ready_=false;
-    }
-};
-
 // Joins presses and hands, and moves the keyboard window to what they say.
 // The place is kept in the room, so a recentred seat changes nothing.
 class KeyboardSearch {
     HandTips hands_,held_{XR_HAND_TRACKING_DATA_SOURCE_CONTROLLER_EXT};
-    Grips grips_;
+    ControllerActions grips_;
     RestingPair pair_;
     KeyFinder finder_;
     KeyFinder::Place laid_{};               // in the room, where the controllers lay
@@ -225,6 +144,8 @@ public:
     void bind(XrInstance instance,XrSystemId system,bool clock,bool sources=false) noexcept {
         hands_.bind(instance,system,clock,sources);held_.bind(instance,system,clock,sources);
     }
+    bool placing() const noexcept {return pair_.asking();}
+    HandAims aim(XrSession session,XrSpace room,XrTime time) noexcept {return grips_.aim(session,room,time);}
     void controllers(XrInstance instance,bool frame) noexcept {grips_.bind(instance,frame);} // frame: its own profile is enabled
     void close() noexcept {
         rest();

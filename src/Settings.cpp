@@ -48,6 +48,9 @@ template<class Visit> void fields(Settings& s,Visit&& at) {
     at("depth.nameSize",&s.depthLayout.nameSize); at("depth.worldLabels",&s.depthLayout.worldLabels);
     at("worldCursor",&s.worldCursor); at("cursorSpeed",&s.cursorSpeed);
     at("arrowTurn",&s.arrowTurn); at("turnSensitivity",&s.turnSensitivity);
+    at("orbitSensitivity",&s.orbitSensitivity); at("depth.orbitSensitivity",&s.depthOrbitSensitivity);
+    at("playerHeight",&s.playerHeight);at("playerPitch",&s.playerPitch);
+    at("controllerRay",&s.controllerRay);
     at("horizontal",&s.horizontal);
     at("keyboard",&s.keyboard); at("keyboard.right",&s.keyboardPlace.right);
     at("keyboard.forward",&s.keyboardPlace.forward); at("keyboard.down",&s.keyboardPlace.down);
@@ -223,6 +226,10 @@ void Settings::clamp() {
     if(keyboardPlace.depth!=0) keyboardPlace.depth=safe(keyboardPlace.depth,.1f,.6f,0.f);
     keyboardPlace.turn=safe(keyboardPlace.turn,-.7854f,.7854f,0.f);
     turnSensitivity=safe(turnSensitivity,25.f,200.f,defaults.turnSensitivity);
+    orbitSensitivity=safe(orbitSensitivity,25.f,200.f,100.f);
+    depthOrbitSensitivity=safe(depthOrbitSensitivity,25.f,200.f,100.f);
+    playerHeight=safe(playerHeight,-5.f,5.f,0.f);
+    playerPitch=safe(playerPitch,-30.f,30.f,0.f);
     // Newer than the other actions. A profile may already use its key.
     auto& windows=keys[size_t(KeyAction::Windows)];
     for(size_t i=0;i<keys.size();++i) if(i!=size_t(KeyAction::Windows) && keys[i]==windows) windows={};

@@ -8,6 +8,14 @@ inline constexpr std::array playModes{Mode::Depth,Mode::DepthOrbit,Mode::Orbit,M
 constexpr bool theaterMode(Mode m) noexcept {
     return m==Mode::Depth || m==Mode::DepthOrbit;
 }
+// One saved ID remains the source of truth for both controls. In
+// particular, a fallback to ordinary Depth never inherits free look.
+constexpr bool orbits(Mode m) noexcept {
+    return m==Mode::Orbit || m==Mode::DepthOrbit;
+}
+constexpr Mode playMode(bool theater,bool orbit) noexcept {
+    return theater ? (orbit?Mode::DepthOrbit:Mode::Depth) : (orbit?Mode::Orbit:Mode::Fixed);
+}
 constexpr bool renderingGeometry(int index) noexcept {
     return index==int(Mode::Orbit) || index==int(Mode::Fixed);
 }
@@ -16,9 +24,8 @@ constexpr Mode validMode(unsigned value) noexcept {
     return Mode::Fixed;
 }
 constexpr Mode nextMode(unsigned value) noexcept {
-    for(unsigned i=0;i<playModes.size();++i)
-        if(unsigned(playModes[i])==value)return playModes[(i+1)%playModes.size()];
-    return Mode::Fixed;
+    const auto m=validMode(value);
+    return unsigned(m)==value?playMode(!theaterMode(m),orbits(m)):Mode::Fixed;
 }
 constexpr Mode runningMode(unsigned selected,bool geometry,unsigned origin) noexcept {
     // Failure to start True VR must never silently enable camera control.

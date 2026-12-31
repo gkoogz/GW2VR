@@ -594,11 +594,23 @@ void keyedSettings() {
         theater.cameraOrigin=2;
         theater.depthLayout.curve=31;
         theater.depthLayout.stereoDepth=120;
+        expect(theater.playerHeight==0 && theater.playerPitch==0 && theater.orbitSensitivity==100 &&
+               theater.depthOrbitSensitivity==100 && theater.controllerRay,"Legacy player camera migrated away from neutral");
+        theater.playerHeight=2.5f;theater.playerPitch=-15.f;theater.orbitSensitivity=72;
+        theater.depthOrbitSensitivity=140;theater.controllerRay=false;
         expect(theater.write(ini),"save Depth Orbit");
         const auto saved=Settings::load(folder);
         expect(saved.mode==3 && saved.cameraOrigin==2 && saved.depthLayout.curve==31 &&
                saved.depthLayout.stereoDepth==120 && saved.autoStart && saved.unknown==s.unknown,
                "Depth Orbit reset the theater, remembered geometry origin or automatic start");
+        expect(saved.playerHeight==2.5f && saved.playerPitch==-15 && saved.orbitSensitivity==72 &&
+               saved.depthOrbitSensitivity==140 && !saved.controllerRay,"Mixed player camera preferences");
+        theater.playerHeight=50;theater.playerPitch=-55;theater.orbitSensitivity=245;theater.depthOrbitSensitivity=5;
+        theater.clamp();
+        expect(theater.playerHeight==5 && theater.playerPitch==-30 && theater.orbitSensitivity==200 &&
+               theater.depthOrbitSensitivity==25,"Unbounded camera settings");
+        theater.playerHeight=-50;theater.playerPitch=55;theater.clamp();
+        expect(theater.playerHeight==-5 && theater.playerPitch==30,"Asymmetric camera bounds");
         expect(s.write(ini),"restore profile");
     }
     expect(r.sceneryMiB==scenery::SceneryBudget::medium,"initial scenery budget");

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.51.29 LANGUAGES C CXX RC ASM_MASM)
+project(GW2VR VERSION 0.9.51.30 LANGUAGES C CXX RC ASM_MASM)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -279,6 +279,14 @@ if(BUILD_TESTING)
     target_compile_options(MouseHandoffTests PRIVATE /W4)
     add_test(NAME MouseHandoff COMMAND MouseHandoffTests)
     set_tests_properties(MouseHandoff PROPERTIES TIMEOUT 15)
+
+    add_executable(ControllerTests tests/ControllerTests.cpp)
+    target_link_libraries(ControllerTests PRIVATE video)
+    target_include_directories(ControllerTests PRIVATE src third_party/nexus ${openxr_SOURCE_DIR}/include)
+    target_compile_definitions(ControllerTests PRIVATE GW2VR_LAB)
+    target_compile_options(ControllerTests PRIVATE /W4)
+    add_test(NAME ControllerRay COMMAND ControllerTests)
+    set_tests_properties(ControllerRay PROPERTIES LABELS "offline-vr" TIMEOUT 20)
 
     # Windows of the desktop inside VR. None of these programs sends input,
     # takes the foreground or looks at the player's own windows.

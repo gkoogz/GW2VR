@@ -135,16 +135,17 @@ struct DepthOrbitLook {
         }
         lastYaw=yaw;lastPitch=pitch;lastBody=body;observed=now;
     }
-    bool place(HeadPoseSample& h,float centerPitch=0) noexcept {
+    bool place(HeadPoseSample& h,float centerPitch=0,float sensitivity=100.f) noexcept {
         if(!world || !h.valid || !h.epoch || std::abs(h.yaw)>90*deg || std::abs(h.pitch)>80*deg ||
            !std::isfinite(h.yaw) || !std::isfinite(h.pitch))return false;
         // The XR sample is already relative to the recentered screen.
         // Preserve the current game view on entry or a map change.
-        const auto x=response(h.yaw,h.yawRate,.55f,36*deg);
+        const float scale=std::isfinite(sensitivity)?std::clamp(sensitivity,25.f,200.f)*.01f:1.f;
+        const auto x=response(h.yaw,h.yawRate,.55f*scale,36*deg);
         // Use the actual stationary sheet, including height and forward
         // translation. Never derive the neutral point from a moving eye.
         if(!std::isfinite(centerPitch))return false;
-        const auto y=response(h.pitch-centerPitch,h.pitchRate,.5f,24*deg);
+        const auto y=response(h.pitch-centerPitch,h.pitchRate,.5f*scale,24*deg);
         if(!placed){
             baseYaw=turn(lastYaw-x.angle);
             basePitch=std::clamp(lastPitch-y.angle,-83*deg,83*deg);

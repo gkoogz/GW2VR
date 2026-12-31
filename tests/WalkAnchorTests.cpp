@@ -1,4 +1,5 @@
 #include "WalkAnchor.h"
+#include "PointerRig.h"
 #include "EyeWarp.h"
 #include "WorldStereo.h"
 #include "FrameLens.h"
@@ -845,6 +846,77 @@ void footTimeline() {
 // Delayed, quantized GW2 updates at different source and headset
 // rates. Measure translation relative to the pivot, including the old
 // exact-position control. Keep real vertical collision and shoulder shift.
+void playerCamera() {
+    const WalkAvatar avatar{{29.f,5.f,6.f},true};
+    WalkAnchor anchor;
+    const auto c=camera(avatar,0,0,12.f);
+    const auto arm=OrbitSample::read(c.position,c.front,avatar.position);
+    const auto base=anchor.measure(c,avatar,2.8f,1.9f,0,2);
+    const auto eye=[](float yaw,float pitch,float roll,float x) {
+        Eye e;XMFLOAT4 q;
+        XMStoreFloat4(&q,XMQuaternionRotationRollPitchYaw(pitch,yaw,roll));
+        std::memcpy(e.orientation,&q,sizeof q);
+        e.position[0]=x;e.position[1]=.16f;e.position[2]=-.19f;
+        return e;
+    };
+    require(base.valid && arm.valid,"Player seat fixture");
+    const auto invalid=PlayerCamera{NAN,INFINITY,-INFINITY}.bounded();
+    require(!invalid.lift && !invalid.degrees && invalid.percent==100,"Invalid preferences were used");
+    for(float sign:{-1.f,1.f}) {
+        const PlayerCamera change{5*sign,30*sign,sign<0?25.f:200.f};
+        auto seat=base;
+        require(seat.adjust(c,change) && seat.adjust(c,change),"Camera placement failed");
+        same(vec(seat.pos),XMVectorAdd(vec(base.pos),XMVectorSet(0,5*sign,0,0)),"Offset moved the camera horizontally or accumulated");
+        const auto rotation=XMQuaternionRotationRollPitchYaw(sign*XM_PI/6.f,0,0);
+        for(int step=-20;step<=20;++step) {
+            float yaw=float(step)*XM_PI/20;
+            const auto centre=eye(yaw,.23f,.08f,0);
+            const Eye eyes[]{eye(yaw-.07f,.23f,.08f,-.032f),eye(yaw+.07f,.23f,.08f,.032f)};
+            auto cameraPose=seat;
+            require(cameraPose.orbit(c,arm,eyes[0],eyes[1]),"Offset orbit failed");
+            auto delayed=seat;
+            require(delayed.lateOrbit(c,arm,eyes,eyes),"Offset late orbit failed");
+            same(vec(delayed.pos),vec(cameraPose.pos),"Late orbit drifted on the same pose");
+            auto clean=base;
+            require(clean.adjust(c,{0,0,change.percent}) && clean.orbit(c,arm,eyes[0],eyes[1]),"Zero-height orbit failed");
+            same(vec(cameraPose.pos),XMVectorAdd(vec(clean.pos),XMVectorSet(0,change.lift,0,0)),"Orbit lost vertical position");
+            HeadPoseSample h{};h.valid=true;h.epoch=h.stamp=1;h.yaw=yaw;h.pitch=.23f;
+            std::copy_n(centre.orientation,4,h.orientation);
+            const auto rig=PointerRig::locate(h,eyes[0],eyes[1],0,cameraPose.pos,avatar.position,true,3,change);
+            require(rig.time,"Pointer rejected a tilted rig");
+            auto facing=[](const float* q) {
+                return XMVector3Rotate(XMVectorSet(0,0,-1,0),XMVectorSet(q[0],q[1],q[2],q[3]));
+            };
+            const auto rendered=XMVector3Rotate(facing(h.orientation),rotation);
+            same(facing(rig.q),rendered,"Pointer missed camera tilt");
+            const auto native=change.look(h);
+            same(XMVectorSet(-std::sin(native.yaw)*std::cos(native.pitch),std::sin(native.pitch),
+                            -std::cos(native.yaw)*std::cos(native.pitch),0),rendered,"Culling aim missed camera tilt");
+            XMVECTOR centreWorld=XMVectorZero();
+            for(const auto& e:eyes) {
+                auto placed=e;
+                require(cameraPose.apply(c,placed),"Tilted eye rejected");
+                same(facing(placed.orientation),XMVector3Rotate(facing(e.orientation),rotation),"Tilt altered binocular tracking");
+                centreWorld=XMVectorAdd(centreWorld,XMVectorScale(world(c,vec(placed.position)),.5f));
+            }
+            same(XMVectorAdd(vec(c.position),centreWorld),vec(rig.origin),"Tilted lean and pointer disagree");
+        }
+        auto rear=seat;
+        for(float yaw:{-.0005f,.0005f,-XM_PI+.00001f,XM_PI-.00001f}) {
+            const auto head=eye(yaw,0,0,0);
+            auto test=seat;
+            require(test.orbit(c,arm,head,head),"Gain lost the orbit near the rear");
+            if(std::abs(yaw)<1)
+                require(std::abs((test.pos[0]-avatar.position[0])/(arm.reach*yaw)-change.percent*.01f)<.002f,
+                        "Orbit centre gain incorrect");
+            else if(yaw<0)rear=test;
+            else require(XMVectorGetX(XMVector3Length(XMVectorSubtract(vec(test.pos),vec(rear.pos))))<.002f,
+                         "Orbit jumped behind player");
+        }
+        require(seat.adjust(c,{}),"Cannot return to neutral");
+        same(vec(seat.pos),vec(base.pos),"Zero did not restore the original seat");
+    }
+}
 void orbitLimits() {
     const WalkAvatar a{{29,5,6},true};
     const auto c=camera(a,.2f,-.45f,12.f);
@@ -1767,7 +1839,7 @@ void orbit() {
 }
 }
 int main() {
-    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();nativeRange();cameraModes();orbitLimits();lateOrbitLimits();turnBetweenPairs();retiredPicture();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
+    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();nativeRange();cameraModes();playerCamera();orbitLimits();lateOrbitLimits();turnBetweenPairs();retiredPicture();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
     catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
     std::puts("WalkAnchor passed 360 headings, paired orbit projections, camera cone overlap and avatar travel bounds");
 }

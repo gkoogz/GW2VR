@@ -401,7 +401,9 @@ void defaults() {
     s.unknown.emplace_back("later","1");
     const auto r=restored(s);
     require(r.keys==s.keys && r.iconPlace==2 && r.iconX==5 && r.mode==1 && r.cameraOrigin==2 && r.autoStart && r.unknown.size()==1,"Personal choices must stay");
-    require(r.hudSize==Settings{}.hudSize && !r.headThread && r.renderScale==.70f && r.immersive,"Everything else must go back");
+    require(r.hudSize==Settings{}.hudSize && r.headThread && r.smoothMotion && r.keepScenery &&
+            !r.sceneSlots && r.sceneryPace==0 && r.sceneryLighting==2 && r.detail==1 &&
+            r.renderScale==.70f && r.immersive,"Default player preferences");
 }
 
 // The real menu in a private context. Clicks go to where a widget is.
@@ -567,7 +569,17 @@ void experimentMenu() {
     click("Favor character animation");
     require(click("Turn off all performance experiments") && !d.s.headThread && !d.s.sceneSlots && !d.s.keepScenery &&
             !d.s.sceneryPace && !d.s.sceneryLighting,"Reset left some experiments on");
-    require(d.s.sceneryMiB==1024 && d.s.smoothMotion && d.s.renderScale==.85f,"Reset changed picture settings");
+    require(d.s.sceneryMiB==1024 && !d.s.smoothMotion && d.s.renderScale==.85f,"Reset changed unrelated picture settings");
+    d.s.playerHeight=1.25f;d.s.playerPitch=-12;d.s.orbitSensitivity=170;d.s.depthOrbitSensitivity=85;
+    d.s.hudSize=87;d.s.mode=3;d.s.cursorSpeed=81;d.s.arrowTurn=true;
+    d.s.shareGpu=d.s.effects=d.s.smoothEdges=false;d.s.width=4;d.s.detail=2;
+    require(click("Use recommended settings") && d.s.recommended(),"Advanced preset did not apply");
+    require(d.s.sceneryMiB==768 && d.s.detail==1 && d.s.shareGpu && d.s.effects && d.s.smoothEdges &&
+        d.s.headThread && d.s.keepScenery && d.s.smoothMotion && !d.s.sceneSlots && d.s.sceneryPace==0 &&
+        d.s.sceneryLighting==2 && d.s.width==2.8f,"Everyday defaults do not match the menu");
+    require(d.s.mode==3 && d.s.playerHeight==1.25f && d.s.playerPitch==-12 && d.s.orbitSensitivity==170 &&
+        d.s.depthOrbitSensitivity==85 && d.s.hudSize==87 && d.s.cursorSpeed==81 && d.s.arrowTurn &&
+        d.s.renderScale==.85f,"Recommended settings changed personal choices");
 }
 void menuBounds(bool standalone=false) {
     Desk d(standalone);
@@ -670,17 +682,28 @@ void dragNumbers() {
 void menu() {
     Desk d;
     unsigned seen=0;
-    for(auto m:playModes){
-        const auto label=modeName(m);
-        require(d.click("GW2 VR",{"##Tabs","Start",label}).mode==int(m),"Missing or misrouted mode");
-        require(!(seen&(1u<<unsigned(m))) && nextMode(0)==Mode::DepthOrbit,"Mode cycle");
+    for(auto m:playModes) {
+        d.s.mode=unsigned(m);d.frame();d.frame();
+        const bool on=orbits(m),depth=theaterMode(m);
+        require(d.click("GW2 VR",{"##Tabs","Start","True VR"}).mode==int(on?Mode::Orbit:Mode::Fixed) &&
+                d.click("GW2 VR",{"##Tabs","Start","Depth"}).mode==int(on?Mode::DepthOrbit:Mode::Depth),"Primary mode lost Orbit");
+        const auto request=d.click("GW2 VR",{"##Tabs","Start","Orbit"});
+        require(request.mode==-1 && request.prefer==int(playMode(depth,!on)),"Turning on Orbit started a stopped session");
+        require(!(seen&(1u<<unsigned(m))) && nextMode(unsigned(m))==playMode(!depth,on) &&
+            nextMode(unsigned(nextMode(unsigned(m))))==m,"Mode cycle");
         seen|=1u<<unsigned(m);
     }
-    require(seen==15 && nextMode(3)==Mode::Orbit && nextMode(1)==Mode::Fixed &&
-            nextMode(2)==Mode::Depth && runningMode(2,false,2)==Mode::Depth &&
+    require(seen==15 && runningMode(2,false,2)==Mode::Depth &&
             runningMode(3,false,0)==Mode::DepthOrbit && runningMode(3,true,2)==Mode::Orbit &&
             !renderingGeometry(3) && !renderingGeometry(-1),"Depth Orbit and True VR confused");
-    require(d.click("GW2 VR",{"##Tabs","Start","True VR Orbit"}).mode==1 && d.click("GW2 VR",{"##Tabs","Start","Depth"}).mode==0,"Mode buttons");
+    d.v.running=3;d.frame();
+    d.liveSlider({"##Tabs","Start","Depth orbit","Orbit sensitivity","##value"});
+    const auto depthPercent=d.s.depthOrbitSensitivity;
+    require(depthPercent!=100 && d.s.orbitSensitivity==100,"Theater sensitivity changed both");
+    d.v.running=1;d.frame();
+    d.liveSlider({"##Tabs","Start","True VR orbit","Orbit sensitivity","##value"});
+    require(d.s.orbitSensitivity!=100 && d.s.depthOrbitSensitivity==depthPercent,"True VR sensitivity changed theater");
+    d.v.running=-1;d.s.mode=2;d.frame();
     d.click("GW2 VR",{"##Tabs","Start","Start VR when a headset is connected"});
     require(d.s.autoStart,"Automatic start");
     d.click("GW2 VR",{"##Tabs","Start","Show these numbers while playing"});
@@ -690,6 +713,12 @@ void menu() {
     d.v.busy=false;
     d.tab("Picture");
     d.s.mode=2;d.v.running=-1;d.frame();
+    require(d.s.playerHeight==0 && d.s.playerPitch==0,"Nonzero initial camera");
+    d.liveSlider({"##Tabs","Picture","Vertical offset","##value"});
+    d.liveSlider({"##Tabs","Picture","Angle offset","##value"});
+    require(d.s.playerHeight<0 && d.s.playerPitch<0,"Camera offset controls");
+    require(d.click("GW2 VR",{"##Tabs","Picture","Center camera offsets"}).changed &&
+            d.s.playerHeight==0 && d.s.playerPitch==0,"Center camera");
     require(d.s.stereoDepth==100 && d.s.depthLayout.stereoDepth==100,"New user depth");
     d.s.stereoDepth=118;
     d.liveSlider({"##Tabs","Picture","##worldStereo"});
@@ -782,18 +811,22 @@ void menu() {
     d.click("GW2 VR",{"##Tabs","Interface","Windows in VR"});
     require(!d.s.panes,"Switching the windows off");
     d.tab("Mouse");
+    require(d.s.controllerRay && d.click("GW2 VR",{"##Tabs","Mouse","Aim with VR controllers"}).changed &&
+            !d.s.controllerRay,"Controller opt-out");
     d.click("GW2 VR",{"##Tabs","Mouse","Hold the camera while a right-click menu is open"});
     d.click("GW2 VR",{"##Tabs","Mouse","Settle the camera before a skill"});
     require(!d.s.menuGuard && d.s.aimSettle,"Click options");
     d.tab("Advanced");
     d.click("GW2 VR",{"##Tabs","Advanced","Other experiments"});
     d.click("GW2 VR",{"##Tabs","Advanced","Other experiments","Smooth head motion"});
+    d.click("GW2 VR",{"##Tabs","Advanced","Other experiments","Smooth character motion"});
+    require(!d.s.smoothMotion,"Character option did not move");
     d.click("GW2 VR",{"##Tabs","Advanced","Other experiments","Prepare the next scene early"});
     d.click("GW2 VR",{"##Tabs","Advanced","Other experiments","Keep scenery outside the view"});
     require(d.s.headThread && d.s.sceneSlots && d.s.keepScenery,"Experimental switches");
     d.click("GW2 VR",{"##Tabs","Advanced","Other experiments"});
     d.click("GW2 VR",{"##Tabs","Advanced","Restore defaults"});
-    require(!d.s.headThread && d.s.autoStart,"Restore defaults");
+    require(d.s.headThread && d.s.smoothMotion && d.s.autoStart && d.s.recommended(),"Restore defaults");
 
     // Rebinding, with the same messages as the game window sends.
     d.tab("Keys");

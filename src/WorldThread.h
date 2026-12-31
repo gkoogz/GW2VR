@@ -809,7 +809,7 @@ private:
         const auto incoming=eyes.pictureSequence();
 #endif
         if(q.prepare) {
-            live=eyes.prepare(device,ctx,info,bridge_,s.lockHeading,s.cameraOrigin,q.geometry,s.fullZoom) && q.geometry;
+            live=eyes.prepare(device,ctx,info,bridge_,s.lockHeading,s.cameraOrigin,q.geometry,s.fullZoom,s.playerCamera()) && q.geometry;
             pair.captured=CameraTrack::now()-lab::ageMs;
             eyes.optics(q.optics);
         }

@@ -347,7 +347,7 @@ void drawFrame(IDXGISwapChain* swap,uint64_t now) {
         auto& io=ImGui::GetIO();
         POINT hand{};
         if(hostlink::mouseAway)io.MousePos={-FLT_MAX,-FLT_MAX};
-        else if(hostlink::settings.active(s->window) && hostlink::settings.position &&
+        else if(hostlink::settings.position &&
                 hostlink::settings.position(s->window,hand))
             io.MousePos={float(hand.x),float(hand.y)};
         s->link.Width=uint32_t(io.DisplaySize.x);

@@ -10,6 +10,7 @@
 #include "OrbitSites.h"
 #include "CameraDrive.h"
 #include "DepthOrbit.h"
+#include "PlayerCamera.h"
 #include "LeftTurn.h"
 #include "HeadResponse.h"
 #include "HeadCalibration.h"
@@ -151,6 +152,8 @@ class HeadInputFor {
     HeadMouse mapper;
     CameraDrive drive;
     DepthOrbitLook theaterLook{};
+    float theaterSensitivity=100.f;
+    PlayerCamera playerCamera{};
     float screenPitch{};
     bool inTheater{};
     StereoFraming::Aim framing{};
@@ -334,7 +337,7 @@ class HeadInputFor {
         int raw=0;
         const auto press=Platform::leftRead(window,raw);
         if(!press) return false;
-        const auto h=headSample.read();
+        const auto h=playerCamera.look(headSample.read());
         const bool current=h.valid && now>=h.stamp && now-h.stamp<=85 && now>=fresh && now-fresh<=125;
         const auto offset=current ? sweep.update(framing,h.yaw,h.pitch,h.rateValid?h.yawRate:0.f,h.stamp,h.epoch)
                                   : StereoFraming::Offset{};
@@ -468,6 +471,7 @@ public:
             handsFree() && active ? std::abs(drive.y.gain)/CameraDrive::rad : scaleY,manualYields,resumed,sampleMap,sampleUi,
             captures.timeouts,captures.lost,captures.repeated,captures.accepted,captures.foreign,ctrlHolds);
     }
+    void orbitResponse(float percent,PlayerCamera tuning={}) noexcept {theaterSensitivity=percent;playerCamera=tuning;}
     void levelMouse(bool on) {levelDrag=on;}
     void frameStereo(StereoFraming::Aim aim) noexcept {framing=aim;}
     bool tracking() const noexcept {return active;}
@@ -632,8 +636,9 @@ public:
             return;
         }
         auto h=headSample.read();
+        if(!inTheater)h=playerCamera.look(h);
         if(inTheater && h.valid && now>=h.stamp && now-h.stamp<=85){
-            h.valid=theaterLook.place(h,screenPitch);
+            h.valid=theaterLook.place(h,screenPitch,theaterSensitivity);
             if(h.valid)deskAxis=theaterLook.baseYaw;
         }
         const bool skipped=map==r.map && now>=fresh && now-fresh>125 &&

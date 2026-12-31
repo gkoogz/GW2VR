@@ -3,6 +3,7 @@
 #include "CameraTrack.h"
 #include "WheelZoom.h"
 #include "StereoFraming.h"
+#include "PlayerCamera.h"
 #include "../src/LiveSwitch.h"
 #include <algorithm>
 #include <array>
@@ -205,6 +206,18 @@ struct WalkObserver {
     float avatar[3]{},pos[3]{},forward[3]{},up[3]{0,1,0};
     float advance{},margin{};
     CameraDelta local{};
+    PlayerCamera tuning{};
+
+    bool adjust(const good_render::Camera& source,PlayerCamera desired) noexcept {
+        if(!valid)return false;
+        desired=desired.bounded();
+        if(tuning.lift!=desired.lift) {
+            const float target[]{pos[0],pos[1]+(desired.lift-tuning.lift),pos[2]};
+            if(!place(source,target))return false;
+        }
+        tuning=desired;
+        return true;
+    }
 
     // Changing the boom length must update the position, relative camera
     // and visibility bound as one unit before either eye is transformed.
@@ -280,17 +293,18 @@ struct WalkObserver {
         }
         const float h=std::hypot(sine,cosine);
         if(!(h>.10f)) return false;
+        tuning.orbit(sine,cosine,h);
         const float x=(forward[0]*cosine-forward[2]*sine)/h;
         const float z=(forward[2]*cosine+forward[0]*sine)/h;
         // Use the same pitch envelope as the source controller. Do not
         // anticipate a move below the character's feet. A measured GW2
         // position below that plane is still possible on a ledge.
         constexpr float rad=.01745329252f;
-        const float pitch=std::clamp(std::atan2(upward,h),-60*rad,55*rad);
-        const float bottom=std::min(0.f,pos[1]-avatar[1]);
+        const float pitch=std::clamp(std::atan2(upward,h)*(tuning.percent*.01f),-60*rad,55*rad);
+        const float bottom=std::min(0.f,pos[1]-avatar[1]-tuning.lift);
         const float drop=std::min(arm.reach*std::sin(pitch),arm.rise-bottom);
         const float back=std::copysign(std::sqrt(std::max(0.f,arm.reach*arm.reach-drop*drop)),arm.reach);
-        float target[]={avatar[0]-x*back+z*arm.side,avatar[1]+arm.rise-drop,
+        float target[]={avatar[0]-x*back+z*arm.side,avatar[1]+arm.rise-drop+tuning.lift,
                         avatar[2]-z*back-x*arm.side};
         // Heading becomes undefined straight up or down. Approach the
         // native camera continuously there, instead of switching origins
@@ -344,6 +358,7 @@ struct WalkObserver {
             heading.up[k]=up[k];
         }
         Eye adjusted=eye;
+        tuning.tilt(adjusted.orientation,adjusted.position);
         Heading lock;
         if(!lock.align(heading,adjusted) || !lock.align(source,adjusted)) return false;
         adjusted.position[0]+=local.translation[0];

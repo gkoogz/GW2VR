@@ -50,6 +50,7 @@
 // Never in a build that writes pictures to disk.
 #define GW2VR_PANES
 #include "panes/PaneRoom.h"
+#include "TrackedHands.h"
 #endif
 #endif
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
@@ -351,6 +352,7 @@ struct Runtime {
     std::unique_ptr<PaneTools> paneTools;
 #ifdef GW2VR_PANES
     pane::PaneRoom paneRoom;
+    TrackedHands trackedHands;
     LUID adapter{};
 #endif
     bool pointerFailed{};
@@ -422,6 +424,12 @@ struct Runtime {
         if(!window || GetForegroundWindow()!=window)return;
         RECT rc{};
         CURSORINFO ci{sizeof(ci)};
+#ifdef GW2VR_PANES
+        if(const auto hand=controllers.displayed.load();controllers.sheetHand==window && hand &&
+           hand.mouse==controllers.mouse()) {
+            paneX=hand.u;paneY=hand.v;return;
+        }
+#endif
         if(GetClientRect(window,&rc) && rc.right>0 && rc.bottom>0 && GetCursorInfo(&ci) &&
            ScreenToClient(window,&ci.ptScreenPos) && PtInRect(&rc,ci.ptScreenPos)) {
             paneX=(ci.ptScreenPos.x+.5f)/rc.right;
@@ -471,6 +479,11 @@ struct Runtime {
             menuRay.mapSequence=paneSequence;menuRay.mapGeneration=paneGeneration;
         }
 #ifdef GW2VR_PANES
+        const uint64_t surface=(uint64_t(s.mode)+1)*16+
+            (painting?4+unsigned(paneImages.layers()):theater?2:1);
+        if(painting || live)trackedHands.meet(paneHud,surface,GetTickCount64());
+        else trackedHands.skip();
+        if(menuRay.ready())trackedHands.paint(menuRay.emitter,left,right,s.worldScale);
         if(!s.panes || !paneTools->windowsReady)return;
         pane::PaneRoom::Pair p;
         p.left=&left;p.right=&right;p.settings=&s;p.hud=paneHud;p.eyeWidth=projected[0].width;
@@ -491,6 +504,12 @@ struct Runtime {
         paneRoom.update(p);
         if(const auto& at=paneRoom.pointer();at.on)
             paneEmitter=LitStereo::surfaceEmitter(paneHud,pane::View::from(left,right,s.worldScale,p.eyeWidth),at.sight,at.range);
+        if(const auto& hand=trackedHands.aimed();hand) {
+            pane::Scene current;
+            if(pane::hub.scene.load(current) && pane::hit(current,hand.ray))
+                trackedHands.skip(); // never send a click through a desktop window
+            else trackedHands.paint(paneEmitter,left,right,s.worldScale);
+        }
         if(paneRoom.drawn())StereoGpuTime::mark(GpuParts::windows);
 #endif
     }
@@ -566,6 +585,7 @@ struct Runtime {
     Target projected[2];
     ~Runtime() {
 #ifdef GW2VR_PANES
+        trackedHands.close();
         paneRoom.stop();
 #endif
         invalidatePointerTracking();
@@ -973,7 +993,7 @@ struct Runtime {
         PointerRig rig{};
         if(pair->seat.aim && observer.valid)
             rig=PointerRig::locate(headSample.read(),desk[0],desk[1],displayedDesk,observer.pos,observer.avatar,
-                                   pair->seat.orbit.valid,frame.info.generation);
+                                   pair->seat.orbit.valid,frame.info.generation,observer.tuning);
         // From here on as in renderViews().
         Sample pointer;
         if(settings.worldCursor && frame.info.height) {
@@ -999,6 +1019,7 @@ struct Runtime {
         stepRoom(desk[0],desk[1],settings,when,stage,&pointer.info);
         bool onPanel=menuRay.ready();
 #ifdef GW2VR_PANES
+        trackedHands.paint(overlay.emitter,desk[0],desk[1],settings.worldScale);
         onPanel=onPanel || paneRoom.pointer().on;
 #endif
         const auto* aimed=settings.worldCursor && !onPanel?&pointer:nullptr;
@@ -1186,10 +1207,10 @@ struct Runtime {
         // Only Depth Mode comes here while the world has its own thread.
         if(world)bridge.latest(frame.info);
         const bool inspecting=!world && materialEyes.prepare(device.Get(),ctx.Get(),frame.info,bridge,settings.lockHeading,
-                                                  settings.cameraOrigin,geometrySelected,settings.fullZoom);
+                                                  settings.cameraOrigin,geometrySelected,settings.fullZoom,settings.playerCamera());
 #else
         const bool inspecting=materialEyes.prepare(device.Get(),ctx.Get(),frame.info,bridge,settings.lockHeading,
-                                                  settings.cameraOrigin,geometrySelected,settings.fullZoom);
+                                                  settings.cameraOrigin,geometrySelected,settings.fullZoom,settings.playerCamera());
 #endif
         if(!inspecting && (geometrySelected || !settings.depthLayout.worldLabels ||
                            settings.demo || !frame.hud))hud.interrupt();
@@ -1344,10 +1365,20 @@ struct Runtime {
 #endif
 #ifdef GW2VR_SHEET_HAND
         if(inspecting && geometrySelected)
-            stepRoom(anchor.relative(poses[0],settings),anchor.relative(poses[1],settings),settings,when,stage,&pointer.info);
+        {
+            const auto left=anchor.relative(poses[0],settings),right=anchor.relative(poses[1],settings);
+            stepRoom(left,right,settings,when,stage,&pointer.info);
+#ifdef GW2VR_PANES
+            trackedHands.paint(overlay.emitter,left,right,settings.worldScale);
+#endif
+        }
         else if(seated && !geometrySelected) {
             stepRoom(anchor.relative(poses[0],settings),anchor.relative(poses[1],settings),settings,when,stage,&frame.info,&theater.panel);
 #ifdef GW2VR_PANES
+            if(const auto& hand=trackedHands.visible();hand && golden) {
+                const auto p=hand.ray.from;
+                theaterRay.apex={p.x,p.y,-p.z};
+            }
             golden=golden || paneRoom.pointer().on;
 #endif
         }
@@ -1808,6 +1839,7 @@ void Session::run(LUID adapter) {
             if(const auto watchdog=focusWatchdog.load())watchdog(focusNow);
             if(focus.lost)focusLostAt=focusNow;
 #ifdef GW2VR_PANES
+            r.trackedHands.begin();
             r.paneRoom.beat({&s,s.panes && !s.demo && !closing && !stop_,
                          s.worldCursor && presenting && time.shouldRender && !closing,
                          gameWindow,focus.lost,focusNow});
@@ -1860,6 +1892,12 @@ void Session::run(LUID adapter) {
                 if(anchor.valid)
                     r.keyboard.step(s.keyboard && s.immersive && r.passthrough,s.keyboardAuto,s.keyboardLay,r.session,r.local,
                                     end.displayTime,anchor.origin,anchor.yaw,s.keyboardPlace);
+#ifdef GW2VR_PANES
+                if(s.controllerRay && s.immersive && s.worldCursor && !s.demo && !r.keyboard.placing() &&
+                   !stop_ && !recenter && anchor.valid && xrFocused && gameWindow &&
+                   !focus.lost && !focus.minimised && GetForegroundWindow()==gameWindow)
+                    r.trackedHands.sample(r.keyboard.aim(r.session,r.local,end.displayTime),anchor,s);
+#endif
 #ifdef GW2VR_EYE_AUDIT
                 lab::stage(1);
 #endif
@@ -2120,6 +2158,9 @@ void Session::run(LUID adapter) {
 #endif
 #endif
             xr(xrEndFrame(r.session, &end), "Submit XR frame");
+#ifdef GW2VR_PANES
+            r.trackedHands.finish((projected || staged) && end.layerCount && !trackingLost && !stop_);
+#endif
 #ifdef GW2VR_EYE_AUDIT
             r.timing.submitFrame();
 #endif
