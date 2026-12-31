@@ -168,3 +168,26 @@ parent window. A decorative panel with the same geometry and paint as
 a final tooltip remains ambiguous. A shape recording alone cannot
 resolve that. Keep the four-region overflow fail-closed until complete
 ownership of a larger stack can be represented in both eyes and input.
+
+## Ordinary player counters
+
+Use `python -B tools/MeasureMenus.py "path/to/GW2VR.log"`. The reader
+resets at the latest standalone launch, including a launch without a
+headset. A prior study with the same version string is never a substitute.
+Zero reports means no complete pair of messages has arrived. The last
+partial line in an active log is ignored. The reader emits no UI text,
+paths, scene identifiers, coordinates or wall-clock timestamps.
+
+* Groups separate stops, falling counters and changes in counter format.
+  First and last values are snapshots. Do not add snapshots or infer an
+  event count from them. A reset between messages can go undetected.
+* `modal` counts the broad screen decision. `prompt` requires a surface
+  with relief while modal. `menu` counts nonmodal HUD pictures with
+  relief. One opening can account for hundreds of pictures. The counters
+  describe decoded frames and cannot establish continuous display.
+* `deferred` counts read attempts that were still busy. A missing field
+  is null. `clicks` is the most recent separate gesture report in the
+  launch. It is not a click-by-click record or a match to a given image.
+* Collecting an observation requires the HUD enabled and the reporting
+  path to run. The normal cadence is over ten seconds. An interaction
+  near shutdown can be absent. Ask what the wearer actually saw.
