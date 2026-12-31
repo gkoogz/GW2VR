@@ -3674,12 +3674,14 @@ void mapTipSignature(ID3D11Device* d,ID3D11DeviceContext* c,bool complete) {
 // when there is no window ink at all over the map.
 void mapTips(Fixture& eyes) {
     constexpr unsigned w=Scene::w,h=Scene::h;
-    enum class Shape {Complete,Broken,Seven,Specks};
+    enum class Shape {Complete,Broken,Seven,Specks,DarkBody};
     struct Case {const char* name;bool popup,wide,dark,tint,dot,skip;Shape shape=Shape::Complete;};
     const Case cases[]={
         {"map",false,false,false,false,false,false},
         {"map only inside wide bounds",false,true,false,false,false,false},
         {"opaque on dark map",true,false,true,false,false,false},
+        {"black tooltip, contrasting map",true,true,false,false,false,false,Shape::DarkBody},
+        {"same black tooltip, matching map",true,true,true,false,false,false,Shape::DarkBody},
         {"tint inside wide bounds",true,true,false,true,false,false},
         {"late map change",false,false,false,false,true,false},
         {"seven late cells under a border",false,true,false,false,false,false,Shape::Seven},
@@ -3703,6 +3705,14 @@ void mapTips(Fixture& eyes) {
                 if(x>=824 && x<864 && y>=412 && y<452)continue;
                 auto& p=s.art[y*w+x];
                 p=test.tint?0xff000000u|((p&0xfefefeu)>>1):0xffc0c0c0u;
+                // The opaque dark backing is numerically identical to the
+                // night map. A crisp rim, two strokes and the button are
+                // still present, at the very same coordinates in both cases.
+                if(test.shape==Shape::DarkBody){
+                    const bool rim=x<802 || x>=926 || y<378 || y>=486;
+                    const bool text=x>=812 && x<892 && (y-392u<3 || y-400u<3);
+                    p=rim || text ? 0xffb4b4b4u:0xff000000u;
+                }
             }
             Fixture::fill(s.art,876,424,892,440,0xff0000ffu); // red popup, fully opaque
             // A one-texel opening on the transparent dimmer. Its 15
@@ -3775,7 +3785,8 @@ void mapTips(Fixture& eyes) {
             else if(test.dot)expect(r.l==876 && r.t==424 && r.r==880 && r.b==428,"Expanded a map update");
             else expect(r.l==800 && r.t==376 && r.r==928 && r.b==488,"Lost map-only popup bounds");
         }
-        const bool raised=test.popup && !test.skip && test.shape==Shape::Complete;
+        const bool raised=test.popup && !test.skip &&
+            (test.shape==Shape::Complete || test.shape==Shape::DarkBody);
         if(raised) {
             const auto& a=f.relief.regions[0];
             expect(f.profile().active() && f.relief.count==1 && a.l==800 && a.t==376 &&

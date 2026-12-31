@@ -13,6 +13,41 @@ namespace {
 using panels::Box;
 using panels::Draw;
 
+// Over equal-colour scenery an opaque fill can change no pixels at all.
+// Require independent evidence on every measured side, plus ink well
+// inside the frame. This is a second proof of current paint, never a way
+// of carrying a layout across renders. The two border tiles can
+// straddle the edge. The inset excludes those and a complete tile.
+bool paintedFrame(const uint32_t* stats,unsigned pitch,unsigned w,unsigned h) noexcept {
+    if(w<8 || h<8)return false;
+    const auto pixels=[](uint32_t word){
+        const unsigned p=(word>>21)&31u;
+        return p<=16?p:0u;
+    };
+    const auto side=[&](const uint32_t* row,unsigned stride,unsigned count){
+        unsigned hits=0;
+        // Ignore corners shared with the perpendicular sides. One
+        // isolated changed pixel per tile cannot establish a stroke.
+        for(unsigned i=1;i+1<count;++i)hits+=pixels(row[i*stride])>=3;
+        return hits*4>=3*(count-2);
+    };
+    if(!side(stats,1,w) || !side(stats+size_t(h-1)*pitch,1,w) ||
+       !side(stats,pitch,h) || !side(stats+w-1,pitch,h))return false;
+    unsigned ink=0,rows=0;
+    for(unsigned y=2;y+2<h;++y){
+        const auto* row=stats+size_t(y)*pitch;
+        unsigned line=0;
+        for(unsigned x=2;x+2<w;++x){
+            const unsigned changed=pixels(row[x]);
+            if(changed>=3)line+=changed;
+        }
+        ink+=line;
+        rows+=line>=w-4;
+        if(rows>=2 && ink*2>=(w-4)*(h-4))return true;
+    }
+    return false;
+}
+
 // Only viewport-wide quads can start a new floating surface. Clipped
 // content and text still establish painting order and ownership.
 bool viewport(ID3D11DeviceContext* c,float w,float h,Box& box,bool& full) noexcept {
@@ -221,7 +256,13 @@ void HudWindows::resolve(HudFrame& f,
         const unsigned area=(x1-x0)*(y1-y0);
         // The compatibility grid only knows whether any pixel in a cell
         // changed. Require a majority of those cells in that case.
-        if(quadrants!=15 || (windowStats?ink*5<16*area:ink*2<area))continue;
+        if(quadrants!=15)continue;
+        if(windowStats?ink*5<16*area:ink*2<area){
+            if(!windowStats || f.modal || (body.proof!=panels::Proof::Edges &&
+               body.proof!=panels::Proof::Both) ||
+               !paintedFrame(windowStats+size_t(t/4)*pitch+l/4,pitch,
+                             (r+3)/4-l/4,(b+3)/4-t/4))continue;
+        }
         // A later parent occludes this control. The composited atlas has
         // no pixels for the hidden part. Do not bend the new parent.
         bool hidden=false;

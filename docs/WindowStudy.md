@@ -128,3 +128,36 @@ window page, a full-screen dimmer accepted on that page, current late
 ink and a closed frame with a decision button. Its decorative allowance
 is three bevel widths, clipped to the backing. No translated label,
 item ID, game position or absolute screen coordinate selects a menu.
+
+## A dark window can still own the front surface
+
+Reproduction in `HudTests --warp` uses one tooltip on a patterned map
+and on a black map. Only the map changes. On the latter, the black fill
+stops contributing to the late-window pixel count. The visible button,
+rim and two lettering strokes change 1,680 of 14,336 pixels, below the
+usual one-fifth test. That made the whole tooltip go flat.
+
+The follow-up candidate to player Z keeps the dense rule. If only the
+density fails, the same picture can establish a sparse painted frame.
+It needs all four quadrants, transformed edges, per-pixel tile counts,
+a nonmodal body and at least eight tiles per axis. Each of the four
+noncorner runs needs three quarters of its tiles with at least three
+changed pixels apiece. The perimeter uses the tiles touching the frame.
+Using only fully enclosed tiles lost a one-pixel edge on a one-pixel
+translation. A two-tile inset keeps the interior check independent.
+Only interior tiles with at least three changed pixels count. For an
+interior W tiles wide, two separate tile rows must each contribute at
+least W changed pixels. At least 1/32 of all interior pixels must count.
+
+This exception does not relax clip-only placements, the compatibility
+grid, a decision prompt or a missing window. It uses neither prior
+frames nor a timer. Occlusion and front-pixel contact still apply.
+`HudWindowTests --warp` shifts two kinds of window through all 16 grid
+phases and checks sparse, missing and incomplete controls. The two eye
+marks in `HudTests` measure the panel and map independently.
+
+These are synthetic cases. Colour differences can also belong to the
+parent window. A decorative panel with the same geometry and paint as
+a final tooltip remains ambiguous. A shape recording alone cannot
+resolve that. Keep the four-region overflow fail-closed until complete
+ownership of a larger stack can be represented in both eyes and input.

@@ -401,6 +401,50 @@ void confirmations(Device& d) {
     std::fill(d.stats.begin(),d.stats.end(),16u<<21);
     std::puts("PASS: late prompts, 1/2/3 decisions, five scales, cuts, cover, dimmer and window ownership.");
 }
+void darkBacking(Device& d) {
+    // A black surface can coincide exactly with the menu fill. Keep the
+    // visible rim and glyphs at one depth across all grid alignments.
+    enum class Paint { Label, Blank, Dots, Rim, Three, Field, NoEdge };
+    unsigned count=0;
+    const auto check=[&](unsigned l,unsigned t,Paint p,int alpha,bool list){
+        const unsigned w=144,h=108;
+        const Box a{float(l),float(t),float(l+w),float(t+h)};
+        auto strokes=card(a,list);
+        if(p==Paint::NoEdge)for(auto& draw:strokes)draw.read=false;
+        d.begin();d.paint(strokes);
+        std::fill(d.stats.begin(),d.stats.end(),0);
+        for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x){
+            const bool side=x==0 || x==w-1 || y==0 || (p!=Paint::Three && y==h-1);
+            const bool dots=x%4==0 && y%4==0;
+            const bool text=x>=10 && x<108 && (y-20<4 || y-38<4 || y-64<4);
+            const bool body=p==Paint::Dots?dots:p==Paint::Rim?false:text;
+            if(alpha && p!=Paint::Blank && (body || (side && p!=Paint::Field)))
+                d.stats[(t+y)/4*Device::pitch+(l+x)/4]+=1u<<21;
+        }
+        const auto f=d.finish();
+        const bool up=p==Paint::Label && alpha;
+        if(up)++count;
+        if(f.relief.count!=unsigned(up))
+            std::printf("Dark backing at %u,%u kind %u alpha %d list %u, raised %u.\n",
+                l,t,unsigned(p),alpha,unsigned(list),f.relief.count);
+        require(f.relief.count==unsigned(up),"Changing alignment changed a window or raised sparse unrelated ink");
+        if(up){
+            require(f.relief.regions[0].l==l && f.relief.regions[0].t==t &&
+                    f.contactScale(float(l+60)/2560,float(t+22)/1440)<.98f,
+                    "Contact not on the same dark label");
+        }
+    };
+    for(unsigned x=800;x<804;++x)for(unsigned y=452;y<456;++y){
+        check(x,y,Paint::Label,1,false);
+        check(x,y,Paint::Label,1,true);
+    }
+    for(auto p:{Paint::Blank,Paint::Dots,Paint::Rim,Paint::Three,Paint::Field,Paint::NoEdge})
+        check(800,452,p,1,true);
+    check(800,452,Paint::Label,0,false);
+    check(801,455,Paint::Label,0,true);
+    std::fill(d.stats.begin(),d.stats.end(),16u<<21);
+    std::printf("Dark body, %u placements and eight negatives passed.\n",count);
+}
 void lifetime(Device& device) {
     auto& d=device;
     const auto at=[](const HudFrame& f,float x,float y){return f.contactScale(x/2560,y/1440);};
@@ -462,6 +506,7 @@ int main(int argc,char** argv) try {
     lifetime(d);
     tipFallback(d);
     shortcuts(d);
+    darkBacking(d);
     confirmations(d);
     return 0;
 } catch(const std::exception& e){
