@@ -281,3 +281,48 @@ MEASURE.pair[g,h] With an identical source and pose, compare the left image acro
 RECORD.package[i] The release candidate passed 68 selected offline checks. Rehearsal in an isolated directory verified all five managed files across an upgrade from .27, a rollback, a second upgrade and removal. The player build excludes the simulator and the deferred Hero diagnostic. Use the installer hash to identify the files. A fixture result cannot establish a live upgrade or a human viewing result.
 
 LIMIT.input[g,h] The software display tests dashboard, hidden return and expired images. It cannot confirm native free-look capture on a particular driver, runtime focus sequence or game preference. Evaluate the actual camera separately from the visibility of the menu. Leave ordinary Depth available as the immediate opt-out.
+
+# DEP-10 | The stationary Depth theater samples a moving game
+> mixed | ambient cinema theater colours gradient floor illumination ceiling castle sky sampling pyramid shadows fade room flashing scene G32 | DEP-01 DEP-02 DEP-07 DEP-09 CTL-24 BOOT-10 USER-18 OXR-09
+@a G32 src/Addon.cpp 1981-1992,2564-2573
+@b G32 src/Bridge.cpp 441-459
+@c G32 src/TheaterRoom.cpp 25-65,119-164
+@d G32 src/TheaterRoom.hlsl 1-80
+@e G32 src/TheaterRoom.hlsl 85-143
+@f G32 src/HudDraw.hlsl 178-208
+@g G32 src/Session.cpp 866-881,1334-1352,1487-1506
+@h G32 src/TheaterRoom.cpp 67-117,166-211
+@i G32 src/VrMenu.cpp 582-600
+@j G32 tests/TheaterRoomTests.cpp 68-109,119-211,213-284
+@k E ROOM32
+@l G32 third_party/good_render/good_render.h 115-116,138-139
+@m G32 src/Project.cpp 213-247
+@n G32 src/Settings.cpp 42-53
+@o G32 src/TheaterRoom.h 8-32
+@p E PKG32
+
+## A colour source is not the floor
+
+CODE.input[a,b,g,l] The world-finished moment supplies the avatar. Only an ordinary, uncovered, full stereo source packet can carry a valid camera-relative displacement for this feature. The bridge subtracts the pending camera in map axes. A separate validity component prevents missing evidence from turning into an avatar at the camera. The service promises normalized opaque depth with sky at one. The sheet can have a different final UI.
+
+CODE.footprints[c,l] Construct level forward and lateral axes independently of pitch. Place a square with half-width clamp(0.145 × axial distance, 0.90, 2.80) metres at foot height. A second square is 0.48 × rise in half-width at rise clamp(0.85 × distance, 4.5, 24). Transform corners through the captured basis and half-angle tangents. Use a quadrant fallback for a missing avatar or a projected corner outside the safe interior. This estimates what the camera can see. An occluded or off-camera surface has no new texture sample.
+
+CODE.depth[c,d,l] Eight candidate sites share a 1-group dispatch. Each lane checks four depths. Floor confidence uses both expected view Z and physical elevation. Unplaced floor taps need a downward hit. Overhead taps prefer a far sky and can accept high geometry. Reject zero and invalid depth. Dampen intense colours individually. HUD pixels never serve as a fallback. Thin geometry, transparent water and a tinted effect can differ from the opaque depth.
+
+## Keep time separate from orientation
+
+CODE.cadence[c,d,g,o] At most one observation per 200,000,000 ns of predicted display time for both eyes. A repeated generation and sequence can complete a pending fade. A valid trio supplies a component median. Move 0.083 toward it, capped at 0.028 on the largest display-space channel. Interpolate for the next 200 ms. A missing channel holds its old light. Above and below are independent.
+
+CODE.pause[c,d,g,k] The initial draft finished the pending destination after a loading gap. A rewind, generation transition or gap exceeding one second now starts fresh observations at the last visible mix. A long-delayed identical packet cannot advance the mix. A camera-only update can retain light. Map or loading cards can reuse the previous room. The character painting owns its own background.
+
+CODE.output[e,f,g,h,m] Use physical eye translation and recentered orientation. Intersect a cylinder 12 m from the seat and a disk 1.28 m below it. Blend by radial distance from 2 m toward the wall. Interpolate the upper wall toward the zenith with height. Fixed spatial dither has no frame seed. Project the dark rim from the sheet mesh, extend the four corners in its local tangents and draw the opaque game over it. Keep the direct clear for disabled or unavailable lighting and skip background work on a pointer-only draw.
+
+MATH.storage[d,h,o] Two ping-pong images × two columns × four rows × four 32-bit components give 256 bytes of logical history. This excludes allocation granularity, shaders, buffers and driver state. The image-wide background and the thin rim cost two draws per eye. Eight lookups alone do not describe the full cost.
+
+## Verification boundary
+
+MEASURE.software[j,k] With the pre-HUD fixture, a magenta decoy and a 64 mm test separation, 219535 covered sheet pixels matched the original. Thirty rim comparisons were visible, two cropped. The largest sampled ceiling-channel change during the 36-frame reversal was one display code. The same earlier pause test failed before restart-from-visible was added.
+
+RECORD.package[p] The Release player has testing disabled. The checked shader tables matched the release build. Fifty-three distinct selected CTest cases passed. In the isolated installer test a 31 to 32 upgrade, rollback, upgrade and removal preserved the test settings. That rehearsal leaves the actual game untouched. Check the latest local receipt separately before identifying a live session.
+
+CHECK.play[i,j,k,n] In Interface select Depth Mode theater and toggle Match room to the scene. Verify a gentle response from daylight to shade. Turn toward the rear and hold, open a map, then return during a change. Repeat in Orbit, with an absent sky, then in True VR. Keep the optical pose, geometry mode and pre-HUD source separate in any cost comparison. Existing stereo checks cannot predict physical comfort or a device-specific time.

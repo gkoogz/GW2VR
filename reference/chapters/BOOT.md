@@ -280,3 +280,29 @@ CODE.late[b,c] When the drawing thread was already too quiet or the wait ends wh
 CODE.log[g,h] The host writer is detached. It batches queued lines, counts omissions beyond 4,096 queued entries and attempts rotation when the tracked size is already above 5 MiB. The current log and two numbered predecessors can straddle one test. Critical writes request a flush. The default 500 ms flush uses a timed queue-idle wait, with no success returned to the caller.
 
 CHECK.threads[b,i] Compare both modes of the twoThreads fixture. Continued drawing expects one unload in under 1,500 ms with ordered callbacks. After a 400 ms pause it expects a single save, zero unloads and under 700 ms. These are fixture assertions. To investigate a live hang, first record destruction thread, last accepted frame age, stop signal and join completion independently.
+
+# BOOT-10 | A visible monitor menu can have a different owner from the headset menu
+> mixed | Nexus standalone options Ctrl O Alt V ImGui menu overlay missing monitor transparent texture producer owner renderer callback | BOOT-01 BOOT-05 BOOT-09 ENV-14 HUD-01 CTL-24
+@a G32 src/host/Host.cpp 235-252,340-387
+@b G32 src/Addon.cpp 180-212
+@c G32 src/MenuCapture.cpp 119-177
+@d G32 third_party/nexus/Nexus.h 39-50,455-471
+@e G32 tests/StageTests.cpp 1134-1164,1219-1254,1268-1308,1428-1437
+@f E MENU32
+@g G32 docs/MonitorMenus.md 1-48
+
+## Ownership comes before presentation
+
+REPORT.symptom[f,g] During the standalone G31 session the configured Nexus shortcut opened the menu on the monitor. The user did not see it in the headset. A key that already reached its menu is weak evidence for a missing keybinding. Confirm separately whether GW2VR's own panel reaches the headset.
+
+CODE.source[a,b,d] The installed standalone host creates an ImGui context and selects it for its callbacks. showMenus reads the active draw data when the relevant live rendering branch allows it. The SDK can describe another host's context and callbacks. Sharing a game, GPU device or swap chain does not merge two lists of UI commands.
+
+CODE.copy[b,c] The standalone capture can stop without a visible live overlay or drawable commands. Visible bounds, texture identity and vertex and index contents contribute to the copy decision. User callbacks are excluded. A reader able to composite a supplied texture still needs a producer that supplied the right image.
+
+## Discriminating test and next boundary
+
+MEASURE.split[e,f] A software test created two contexts on a source device. Drawing a synthetic options window in the secondary context left the standalone feed empty. Explicitly supplying the other producer yielded a separately bounded transparent sheet on the consumer device. Both feeds coexisted with distinct image resources. Closing one preserved the other. No Nexus process was involved.
+
+PROPOSE.bridge[c,d,e,g] A future opt-in contributor could draw from its own compatible post-render callback, finish on the producing device, and share one premultiplied transparent surface with bounded lifetime. Retain neither borrowed draw lists nor borrowed graphics handles past their contracts. Specify overlay order, hover, game input, device replacement, unload and a stale source timeout. A second VR renderer in the same game would violate the single-owner rule.
+
+OPEN.live[d,f,g] Establish callback timing and compatible interface version in an explicitly authorized integration before claiming support. Check the visible source, both eyes and input separately. Changing the theater background or increasing VR resolution cannot deliver another host's missing commands.

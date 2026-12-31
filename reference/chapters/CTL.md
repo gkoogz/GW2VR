@@ -700,3 +700,37 @@ CODE.origin[b,d,e,f,g] G31 publishes a pristine eye rig. The consumer translates
 MEASURE.matrix[h,j] Restoring the hand origin removed the planar error in the controlled case. The analytic sweep compared 15,552 interior points at 3840 by 2160 with a maximum 0.000811 pixel geometric error before rounding. The separate panel sweep checked 3,240 contacts. A hidden client exercised mapped moves and click edges, covering UI and takeover.
 
 OPEN.physical[b,h,j] Verify either hand entering the screen, physical mouse interruption during a trigger, native inventory and world targeting, loss and return of focus and moving ground skills. Controller pose accuracy, actual GW2 skill acceptance, outside-frustum aim and target depth remain separate uncertainties. A controller binding file alone cannot close these questions.
+
+# CTL-24 | Contact size follows binocular range without changing the click
+> mixed | contact angle gold cursor ring size distance laser feedback plane window menu giant shrink near far optics G32 | CTL-10 CTL-11 CTL-12 CTL-13 CTL-23 DEP-10 HUD-01 ENV-08
+@a G32 src/GoldRay.hlsli 33-70,88-156,185-195
+@b G32 src/HudDraw.hlsl 116-161
+@c G32 src/Project.cpp 275-329
+@d G32 tests/LitStereo.h 6486-6529,6581-6603
+@e G32 tests/GoldContactCheck.h 8-56
+@f G32 tests/TheaterRayTests.cpp 265-300
+@g G32 tests/LitStereoTests.cpp 3679-3737,4165-4211
+@h E RING32
+@i G32 docs/ContactSize.md 17-62
+@j G32 src/Session.cpp 549-558
+@k G32 src/panes/PanePainter.cpp 189-203
+
+## Which distance
+
+CODE.after[a,b,c,d] G32 supersedes CTL-13/size for the ring's final radius. The control route, measured depth, registered estimate, sky fallback and per-eye projected contact were already chosen when the six ring vertices change radius. The edge flash, emitter and beam do not consume that new radius. A size change by itself never sends input.
+
+MATH.law[a] Start with r0 = clamp(0.0058 × focalY, 3.15, 12) pixels. For physical range d metres use max(2.6, r0 × (0.78 + 15.84 / (36 + d²))). At 6 m the gain is one. At infinity it approaches 0.78. At the near limit it approaches 1.22. The small-target floor can reduce the visible contrast between two long distances.
+
+CODE.world[a,d] For the native renderer undo each eye's optical offset and divide by its focal length. Multiply the direction by homogeneous forward distance converted into physical units. Restore the signed eye offset before taking the squared norm. A floating pane additionally supplies the inverse normalization of its local spot in the control-only scalar slot. Returning to a world hit restores the original held-depth meaning.
+
+CODE.theater[b,c] Start at the original client UV on the curved panel. Subtract the physical eye and add the baseline back to obtain the head midpoint ray. Scale it by the depth to convergence ratio only for a valid nonpanel contact. Use the original shifted UV for projection. This keeps disparity in the position and avoids disparity in the size. When there is no reliable surface the renderer applies the distant cue while preserving the existing fallback location.
+
+LIMIT.fallback[a,j,k] The dim idle mark or recovery path on a desktop pane still uses the simple pane painter when the primary surface pointer is unavailable. That fallback has no gold beam. Do not use the idle symbol to measure the interactive contact renderer.
+
+## Distinguish visual response and actual targeting
+
+MEASURE.radii[e,f,g,h] Both software renderers, 1000 px vertical focal length, 64 mm separation, gave 6.80, 5.82 and 4.70 px at 2.2, 6 and 24 m in each eye. Empty samples measured 4.55 px in Depth and 4.57 px in True VR. The visible red rim component, excluding the centre dot, stayed within 0.27 px of the independently projected centre for these cases.
+
+CHECK.turn[e,f,g,h] Rotate an eye about 53.13° and move the asymmetric test crop onto the same target. A six-metre contact now has only 3.6 m forward Z. The visual radius must stay within 0.22 px of 5.8. This catches the breathing of a forward-only implementation even where the centre is exact. Include both the pane and world branches.
+
+OPEN.action[g,h,i] WARP uses supplied targets. Physical aim, changing culling direction, accepted movement and skill constraints still need the separate Q-009 and Q-029 checks. A correct ring is not evidence that a teleport succeeded.
