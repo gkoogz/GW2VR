@@ -8,9 +8,11 @@
 namespace vr {
 // Carries the add-on overlay (Nexus, its menus and other add-on windows)
 // from the game's graphics device to the headset. It is separate from the
-// game HUD, which is measured before the overlay exists. One shared image
-// is enough: either side skips a turn instead of waiting for the other.
+// game HUD, which is measured before the overlay exists. One producer and
+// one reader. A resize may keep one previous generation until the reader
+// drops its snapshot. The producer owns destruction of all game objects.
 class MenuFeed {
+    friend struct MenuFeedOwnerTest;
     struct Shared;
 public:
     // Producer, on the game's render thread. begin() returns a target of
@@ -51,6 +53,8 @@ public:
 private:
     std::mutex lock_;
     std::shared_ptr<Shared> shared_;
+    std::shared_ptr<Shared> retired_; // producer only
+    void reap() noexcept;
     uint64_t sequence_{};
     float bounds_[4]{};
     bool visible_{};

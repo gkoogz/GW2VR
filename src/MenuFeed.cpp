@@ -35,16 +35,27 @@ uint64_t pack(float x,float y) noexcept {
 }
 uint64_t MenuFeed::outside() noexcept {return pack(-1.f,-1.f);}
 
+// A retired generation is unreachable through shared_. The reader never
+// promotes its weak identity back to a strong owner, so this count can
+// only decrease. Release game COM objects here, outside the publication lock.
+void MenuFeed::reap() noexcept {
+    if(retired_ && retired_.use_count()==1)retired_.reset();
+}
+
 ID3D11RenderTargetView* MenuFeed::begin(ID3D11Device* device,unsigned w,unsigned h) noexcept try {
     if(!device || !w || !h)return nullptr;
-    // Only this thread replaces the image. The headset keeps its own
-    // reference to a retired one until its next update.
+    reap();
     if(!shared_ || shared_->device.Get()!=device || shared_->width!=w || shared_->height!=h) {
+        if(retired_)return nullptr; // only another replacement must retry
         auto next=std::make_shared<Shared>();
         if(!next->create(device,w,h))return nullptr;
-        std::lock_guard guard(lock_);
-        shared_=std::move(next);
-        visible_=false;
+        {
+            std::lock_guard guard(lock_);
+            retired_=std::move(shared_);
+            shared_=std::move(next);
+            visible_=false;
+        }
+        reap();
     }
     return shared_->gate->AcquireSync(0,0)==S_OK ? shared_->target.Get() : nullptr;
 } catch(...) {return nullptr;}
@@ -59,6 +70,7 @@ void MenuFeed::end(ID3D11DeviceContext* ctx,const float bounds[4]) noexcept {
 }
 void MenuFeed::hide() noexcept {
     pointer_=outside();
+    reap();
     std::lock_guard guard(lock_);
     visible_=false;
 }
@@ -66,9 +78,17 @@ void MenuFeed::pointer(float x,float y) noexcept {
     pointer_=x>=0 && x<1 && y>=0 && y<1 ? pack(x,y) : outside();
 }
 void MenuFeed::reset() noexcept {
-    hide();
-    std::lock_guard guard(lock_);
-    shared_.reset();
+    pointer_=outside();
+    std::shared_ptr<Shared> last;
+    {
+        std::lock_guard guard(lock_);
+        visible_=false;
+        last=std::move(shared_);
+    }
+    // Session::start normally joins first. Even if reset overlaps a read,
+    // the sole reader can hold at most one of the two detached generations.
+    reap();
+    if(!retired_ && last.use_count()>1)retired_=std::move(last);
 }
 
 void MenuFeed::Reader::update(MenuFeed& feed,ID3D11Device* device,ID3D11DeviceContext* ctx) noexcept {
@@ -86,7 +106,8 @@ void MenuFeed::Reader::update(MenuFeed& feed,ID3D11Device* device,ID3D11DeviceCo
         std::copy_n(feed.bounds_,4,bounds);
     }
     if(!visible_ || !shared || !device || !ctx)return;
-    if(source_.lock()!=shared) {
+    // A temporary strong reference to a retired object could outlive reap().
+    if(source_.owner_before(shared) || shared.owner_before(source_)) {
         input_.Reset();gate_.Reset();source_.reset();sequence_=0;
         if(FAILED(device->OpenSharedResource(shared->handle,IID_PPV_ARGS(&input_))) || FAILED(input_.As(&gate_))) {
             input_.Reset();gate_.Reset();

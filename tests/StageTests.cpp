@@ -14,8 +14,32 @@
 #include <cstdint>
 #include <cstring>
 #include <fstream>
+#include <atomic>
+#include <chrono>
+#include <future>
 #include <stdexcept>
 #include <vector>
+
+namespace vr {
+// Hold exactly the strong reference that Reader::update takes under lock.
+// The test wrapper reports the thread dropping the original game owner.
+// Measuring COM refcounts or the driver's eventual deallocation is ambiguous.
+struct MenuFeedOwnerTest {
+    static auto pin(MenuFeed& feed) {
+        std::lock_guard guard(feed.lock_);
+        return feed.shared_;
+    }
+    static void watch(MenuFeed& feed,std::atomic<DWORD>& dropped) {
+        std::lock_guard guard(feed.lock_);
+        auto game=feed.shared_;
+        feed.shared_=std::shared_ptr<MenuFeed::Shared>(game.get(),
+            [game,&dropped](MenuFeed::Shared*) mutable noexcept {
+                game.reset();
+                dropped.store(GetCurrentThreadId());
+            });
+    }
+};
+}
 
 using namespace vr;
 using Microsoft::WRL::ComPtr;
@@ -1063,6 +1087,59 @@ void window(bool& open,const char* text) {
     ImGui::End();
     ImGui::PopStyleVar();ImGui::PopStyleColor();
 }
+void testMenuOwner(Gpu& game,Gpu& headset) {
+    // Both WARP devices use flags 0. A failing implementation is safe to
+    // exercise here, without violating SINGLETHREADED on a real game device.
+    const DWORD owner=GetCurrentThreadId();
+    std::atomic<DWORD> first{0},last{0};
+    MenuFeed feed;
+    MenuFeed::Reader reader;
+    const auto publish=[&](unsigned width) {
+        auto* rt=feed.begin(game.device.Get(),width,64);
+        if(!rt)return false;
+        const float color[]{.25f,.5f,.75f,1.f},bounds[]{0,0,1,1};
+        game.ctx->ClearRenderTargetView(rt,color);
+        feed.end(game.ctx.Get(),bounds);
+        return true;
+    };
+    const auto read=[&](unsigned width) {
+        reader.update(feed,headset.device.Get(),headset.ctx.Get());
+        CurvedScreen::Sheet s;
+        return reader.sheet(s) && s.image && s.width==width && s.height==64;
+    };
+    expect(publish(128),"Menu owner setup failed");
+    MenuFeedOwnerTest::watch(feed,first);
+    std::promise<bool> borrowed;
+    std::promise<void> resume;
+    auto ready=borrowed.get_future();
+    auto go=resume.get_future();
+    auto xr=std::async(std::launch::async,[&] {
+        // Prolong the snapshot across the resize without a production hook.
+        auto old=MenuFeedOwnerTest::pin(feed);
+        borrowed.set_value(old && read(128) && GetCurrentThreadId()!=owner);
+        const bool ok=go.wait_for(std::chrono::seconds(5))==std::future_status::ready;
+        old.reset();
+        return ok;
+    });
+    const bool acquired=ready.get();
+    const bool resized=publish(160);
+    const bool reused=publish(160);
+    const bool blocked=!publish(192);
+    resume.set_value();
+    const bool completed=xr.get();
+    expect(acquired && completed && resized,"Menu resize did not overlap the reader");
+    expect(!first.load() || first.load()==owner,"Menu generation released on the headset thread");
+    expect(reused && blocked && read(160),"Busy retirement blocked reuse or allowed a second replacement");
+    expect(publish(192) && read(192),"Menu did not recover after the reader returned its snapshot");
+    expect(first.load()==owner,"Producer never retired the old menu generation");
+    MenuFeedOwnerTest::watch(feed,last);
+    expect(read(192),"Menu lost before reset");
+    feed.reset();
+    expect(last.load()==owner && !read(192),"Menu reset did not retire the live generation");
+    expect(publish(192) && read(192),"Same-size menu restart failed");
+    std::puts("PASS: Menu resize and restart kept game releases on the producer.");
+}
+
 void testMenus(Gpu& game,Gpu& headset) {
     constexpr unsigned w=1280,h=720;
     Gui gui(game,float(w),float(h));
@@ -1226,6 +1303,7 @@ void testCard(Gpu& gpu,const char* path) {
 int main(int argc,char** argv) try {
     if(argc==2 && !std::strcmp(argv[1],"--logic")) {testLogic();return 0;}
     Gpu game,headset;
+    if(argc==2 && !std::strcmp(argv[1],"--menu-owner")) {testMenuOwner(game,headset);return 0;}
     if(argc==3 && !std::strcmp(argv[1],"--picture")) {picture(game,headset,argv[2]);return 0;}
     if(argc==3 && !std::strcmp(argv[1],"--card")) {testCard(game,argv[2]);return 0;}
     testCard(game,nullptr);
@@ -1239,6 +1317,7 @@ int main(int argc,char** argv) try {
     testPlacement(headset);
     testRoom(headset);
     testMenus(game,headset);
+    testMenuOwner(game,headset);
     return 0;
 } catch(const std::exception& e) {
     std::fprintf(stderr,"FAIL: %s\n",e.what());
