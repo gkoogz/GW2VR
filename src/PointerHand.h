@@ -324,10 +324,10 @@ public:
     }
     // A registered relative hand on another pixel, as if the player had
     // moved it there. True if it really changed.
-    bool place(HWND w,POINT screen,bool aimed=false) noexcept {
+    bool place(HWND w,POINT screen,bool aimed=false,bool ownerChanged=false) noexcept {
         auto old=state_.load();
         if(!old.relative || old.window!=w || !old.contains(screen) ||
-           (old.point.x==screen.x && old.point.y==screen.y))return false;
+           (!ownerChanged && old.point.x==screen.x && old.point.y==screen.y))return false;
         auto next=old;
         next.point=screen;next.motion=aimed?++travel:0;
         if(!state_.compare_exchange_strong(old,next))return false;

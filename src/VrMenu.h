@@ -28,6 +28,8 @@ struct MenuView {
     float countdown{};       // seconds until an automatic start, or 0
     bool canRebuild{},canLearn{},learning{};
     bool mouseFilter{true};
+    unsigned controllerHand{};
+    bool handClick{};
     float drift{-1};
     unsigned scenerySupply{scenery::SceneryBudget::base};
     SceneryFeedback::Report scenery{};

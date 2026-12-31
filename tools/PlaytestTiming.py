@@ -18,6 +18,7 @@ from RecoveryReport import LOG, START, VIEW, records
 
 TOTALS = re.compile(r"XR totals at (\d+) ms\. Nonempty frames (\d+), "
                     r"projection pairs (\d+), both-eye pixels (\d+)\.")
+STAGE = re.compile(r" Menu and travel pairs (\d+)\.$")
 DELIVERY = re.compile(
     r"World totals at (\d+) ms\. Views (\d+), fresh (\d+), scenes (\d+), age sum (\d+) ms, "
     r"eased (\d+)/(\d+), missed (\d+)\. Worker ([01]), eye (\d+)x(\d+), "
@@ -53,8 +54,17 @@ class Launch:
     sections: list = field(default_factory=list)
     last_pair: int | None = None
     mixed: int = 0
+    # Independent of the stable-period estimator. A changing reported
+    # period is a result that can matter most in slow sections.
+    exposures: list = field(default_factory=list)
+    visible: bool = True
+    span_id: int = 0
+    transition_errors: int = 0
+    stage: int | None = None
+    stage_cuts: int = 0
 
     def cut(self):
+        self.span_id += 1
         self.previous = self.geometry = self.memory = self.delivered = ()
         self.last_pair = None
 
@@ -63,6 +73,9 @@ class Launch:
         if at < self.last:
             self.cut()
         self.last = at
+        if msg.startswith(("Guild Wars 2 is in the background.", "Focus returned after ")):
+            self.span_id += 1
+            self.visible = msg.startswith("Focus returned after ")
         if SIM.match(msg) or msg.startswith("Source supply "):
             self.simulated = True
         if msg.startswith("Game phase "):
@@ -92,6 +105,8 @@ class Launch:
                 self.memory = (at, int(m[1]), int(m[2])) if m else ()
             elif msg.startswith("XR totals "):
                 m = TOTALS.match(msg)
+                stage = STAGE.search(msg)
+                self.stage = int(stage[1]) if stage else None
                 self.submit(at, tuple(map(int, m.groups())) if m else ())
             elif msg.startswith("World totals ") and not self.mode.startswith("depth"):
                 m = DELIVERY.fullmatch(msg)
@@ -142,9 +157,10 @@ class Launch:
         if (worker != self.mode.endswith("-thread") or min(w, h) <= 0 or
                 not 1 < period < 100 or not 0 <= fraction <= 1):
             return
-        self.delivered = (at, counters, period, self.previous[3], (w, h))
-        if not old or abs(old[2] - period) > .05 * period:
+        self.delivered = (at, counters, period, self.previous[3], (w, h), self.span_id, self.stage)
+        if not old:
             return
+        crossing = abs(old[2] - period) > .05 * period
         ms, views, fresh, scenes, age, light, heavy, missed = (
             b - a for a, b in zip(old[1], counters))
         if (not 9000 <= ms <= 12000 or abs(at - old[0] - ms) > 500 or
@@ -153,7 +169,28 @@ class Launch:
                 min(age, light, heavy, missed) < 0 or light + heavy > views or
                 not self.rows or self.rows[-1][3] != "XR" or
                 self.rows[-1][4] != ms or abs(self.rows[-1][0] - at) > 500):
-            self.rejected += 1
+            if crossing:
+                self.transition_errors += 1
+            else:
+                self.rejected += 1
+            return
+        # A held loading image can appear between two world reports.
+        # .31 provides the separate counter. Do not silently count that
+        # time as normal play. In older logs both stamps are unknown.
+        if self.stage != old[6]:
+            self.stage_cuts += 1
+        elif self.visible and self.span_id == old[5] and old[4] == (w, h):
+            # Tie both endpoints to this XR pair. No absolute time, map,
+            # user activity or device identity is retained in the output.
+            self.exposures.append(dict(
+                span=self.span_id, endMs=at, mode=self.mode, xrEye=self.size, worldEye=(w,h),
+                periodStartMs=old[2], periodEndMs=period, changed=old[2] != period,
+                elapsedMs=ms, projections=self.previous[3]-old[3], views=views,
+                fresh=fresh, scenes=scenes, ageSumMs=age, easedViews=light,
+                fullEaseViews=heavy, missedSteps=missed, sampledSpanMs=span,
+                sampledWaitMs=interval, sampledFraction=fraction, sampledLatencyMs=latency,
+                sampledWarpMs=warp))
+        if crossing:
             return
         info = (age / views, 100 * light / views, 100 * heavy / views, missed,
                 period, span, fraction, interval, latency, warp)
@@ -173,6 +210,15 @@ class Launch:
                                      self.rows[-1][5], info[0], info[1], info[2], missed, span,
                                      interval, views, heavy))
         self.last_pair = counters[0]
+
+    def cadence(self):
+        """Count outcomes on either side of a change without assigning a refresh rate."""
+        report = dict(version=self.version, simulatorMarkers=self.simulated,
+                      rejectedRecords=self.rejected, rejectedTransitions=self.transition_errors,
+                      intervals=self.exposures)
+        if self.stage is not None or self.stage_cuts:
+            report["menuAndTravelCuts"] = self.stage_cuts
+        return report
 
     def summary(self):
         """Pair the two clocks only inside an uninterrupted True VR exposure."""
@@ -266,11 +312,13 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("paths", type=Path, nargs="+")
     parser.add_argument("--all", action="store_true", help="Show each launch separately, oldest first")
-    parser.add_argument("--segments", action="store_true", help="One JSON line per launch, paired True VR samples only")
+    choice = parser.add_mutually_exclusive_group()
+    choice.add_argument("--segments", action="store_true", help="One JSON line per launch, stable True VR intervals only")
+    choice.add_argument("--cadence", action="store_true", help="Foreground True VR pairs, retaining and marking changes in reported period")
     args = parser.parse_args()
     def report(result):
-        if args.segments:
-            print(json.dumps(result.summary(), allow_nan=False))
+        if args.segments or args.cadence:
+            print(json.dumps(result.cadence() if args.cadence else result.summary(), allow_nan=False))
         else:
             print(*result.describe(), sep="\n")
             if args.all:

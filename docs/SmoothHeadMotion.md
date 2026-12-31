@@ -8,7 +8,7 @@ True VR can turn the most recent stereo view while the game prepares the next on
 2. Look past a railing toward open sky. Turn gently in a circle. Then drag the mouse slowly in both directions. Check both Fixed and Orbit. Nearby objects should stay attached to the world, and the character should stay centered through the drag.
 3. Watch **World** as well as the headset rate. A steady headset can still show slower animation, particles and moving scenery. Try **Prepare the next scene early** if the world updates slowly. It uses a second set of buffers when the GPU has room.
 
-Both options are off by default on a new install. Setup preserves the choices in an existing profile. This change does not resize the game, reduce the selected eye resolution, change stereo strength or change how Depth Mode builds its theater.
+This .25 test had both options off by default. In [0.9.51.30](Control30.md) the recommended profile has Smooth head motion on and Prepare the next scene early off. Setup preserves the choices in an existing profile. This change does not resize the game, reduce the selected eye resolution, change stereo strength or change how Depth Mode builds its theater.
 
 ## Three clocks
 

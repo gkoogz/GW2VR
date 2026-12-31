@@ -32,7 +32,7 @@ inline void controllerMessage(HWND w,MSG& msg) noexcept {
     auto& at=item.at;
     const auto now=GetTickCount64();
     const auto down=trigger.load();
-    if(item.release || !at || !active(w) || now<at.time || now-at.time>200 ||
+    if(item.release || !at || !active(w) || now<at.time || now-at.time>ControllerRay::lifetime ||
        at.mouse!=controllers.mouse() || !controllers.active() ||
        surface.away() || manualDrag || grip.owns(w) || physicalButtons ||
        pendingMouse.first.hwnd || settleDue || pickDue || held(VK_RBUTTON) || held(VK_MBUTTON) ||
@@ -44,7 +44,17 @@ inline void controllerMessage(HWND w,MSG& msg) noexcept {
         return;
     }
     if(down.window && !at.down) {releaseTrigger(&msg);return;}
-    if(down.window && !down.widget)return;
+    if(down.window && !down.widget) {
+        // While a game click is held the ray stays on the original
+        // point. Refresh only its evidence of continuing tracking.
+        auto aim=controllers.displayed.load();
+        if(aim && aim.side==at.side && aim.surface==at.surface && aim.mouse==at.mouse) {
+            aim.time=at.time;controllers.displayed=aim;
+        } else {
+            controllers.physical();releaseTrigger(&msg);
+        }
+        return;
+    }
     RECT rc{};
     if(!GetClientRect(w,&rc) || rc.right<=0 || rc.bottom<=0 || rc.right>32767 || rc.bottom>32767 ||
        !(at.u>=0 && at.u<1 && at.v>=0 && at.v<1)) {
@@ -56,7 +66,8 @@ inline void controllerMessage(HWND w,MSG& msg) noexcept {
         controllers.physical();releaseTrigger(&msg);return;
     }
     const auto prior=controllers.displayed.load();
-    if(hand.place(w,screen,true) || !prior) {
+    const bool arrived=!prior || prior.side!=at.side || prior.surface!=at.surface;
+    if(hand.place(w,screen,true,arrived) || arrived) {
         actions.clear();clickAnchor=ClickAnchor{};castPoint.clear();hand.ignore();
     }
     POINT claimed{};
@@ -70,7 +81,6 @@ inline void controllerMessage(HWND w,MSG& msg) noexcept {
     MSG hover=msg;
     hover.message=WM_MOUSEMOVE;hover.wParam=flags;hover.pt=screen;hover.lParam=MAKELPARAM(p.x,p.y);
     const bool button=at.down;
-    const bool arrived=!prior || prior.side!=at.side || prior.surface!=at.surface;
     const bool moved=arrived || LONG(prior.u*rc.right)!=p.x || LONG(prior.v*rc.bottom)!=p.y;
     pane::Menus boxes;
     const bool onMenu=pane::hub.menus.load(boxes) && pane::Lease::fresh(boxes.time,now,500) &&

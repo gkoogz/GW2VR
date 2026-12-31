@@ -316,7 +316,7 @@ struct Addon {
     }
     PointerRig currentRig(uint64_t now) {
         const auto pose=headSample.read();
-        const auto rig=pointerRig.load();
+        const auto rig=currentPointerRig(now);
         if(!pose.valid || !rig.current(now,settings.cameraOrigin==2,xr.bridge.generation(),pose.epoch))
             return {};
         return rig;
@@ -870,8 +870,8 @@ struct Addon {
             if(api->Log) api->Log(LOGL_INFO,title,line);
             // Use the same clock and counters across runtimes. Screen
             // submissions during map travel do not add projection pixels.
-            std::snprintf(line,sizeof line,"XR totals at %llu ms. Nonempty frames %llu, projection pairs %llu, both-eye pixels %llu. Camera blending %s.",
-                lastResources,display.presented,display.projectionPairs,display.projectionPixels,display.passthrough?(settings.keyboard?"on":"available"):"not offered");
+            std::snprintf(line,sizeof line,"XR totals at %llu ms. Nonempty frames %llu, projection pairs %llu, both-eye pixels %llu. Camera blending %s. Menu and travel pairs %llu.",
+                lastResources,display.presented,display.projectionPairs,display.projectionPixels,display.passthrough?(settings.keyboard?"on":"available"):"not offered",display.stagePairs);
             if(api->Log) api->Log(LOGL_INFO,title,line);
             // Report the same distinct-scene count the player sees. Serial
             // numbers can advance through captures that were never shown.
@@ -2137,6 +2137,13 @@ struct Addon {
         v.learning=labControl.learnNext || (labControl.scanSequence && labControl.scanSequence==labControl.captures &&
                                             !canRecapture(labControl.captures));
         v.mouseFilter=axis::target && (!axis::gameWindow.load() || axis::messages);
+        if(settings.controllerRay && controllers.active()) {
+            const auto target=controllers.displayed.load();
+            if(target && target.side<=2 && target.mouse==controllers.mouse()) {
+                v.controllerHand=target.side;
+                v.handClick=(controllers.triggerHands.load()&(1u<<(target.side-1)))!=0;
+            }
+        }
         v.drift=lastDrift;
 #ifndef GW2VR_PLAYER_RELEASE
         v.probe=axis::probe.text();v.probing=axis::probe.busy();

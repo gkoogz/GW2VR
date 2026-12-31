@@ -15,6 +15,11 @@ struct PointerRig {
     PointerPanel ui{};
     uint64_t time{},epoch{},generation{};
     bool orbit{};
+    // A published rig is always the eyes. The message consumer can shift
+    // a private copy to a tracked hand and drop it on the next mouse input.
+    uint64_t handSurface{};
+    float handScale{};
+    bool hiddenPanel{};
 
     static PointerRig locate(const HeadPoseSample& physical,const Eye& left,const Eye& right,
                              float heading,const float* seat,const float* avatar,
@@ -50,10 +55,36 @@ struct PointerRig {
         return time && now>=time && now-time<=120 && generation==world &&
                epoch==tracking && orbit==mode ? arm:nullptr;
     }
+    void bindPanel(const HudPlacement& panel,const Eye& left,const Eye& right,float scale,
+                   bool visible,uint64_t surface) noexcept {
+        ui=(visible || surface) ? PointerPanel::locate(panel,left,right,scale):PointerPanel{};
+        hiddenPanel=!visible;
+        handSurface=surface;handScale=scale;
+    }
+    // Emitter and HUD work in metres, +Z forward. Re-express the offset
+    // once in GW2 world units. The head lean, seat lift and pivot are
+    // already in origin. Never add them again when extending the ray.
+    bool fromHand(HudPlacement::Point hand) noexcept {
+        if(!ui || !handSurface || !(handScale>0 && std::isfinite(handScale)) ||
+           !(std::hypot(hand.x,hand.y,hand.z)<4))return false;
+        const auto p=ui.panel.local(hand);
+        const float x=(p.x-ui.centre.x)/handScale;
+        const float up=(p.y-ui.centre.y)/handScale;
+        const float forward=(p.z-ui.centre.z)/handScale;
+        const float cp=std::cos(deskPitch),sp=std::sin(deskPitch);
+        const float y=up*cp+forward*sp,z=forward*cp-up*sp;
+        const float c=std::cos(desk),s=std::sin(desk);
+        if(!std::isfinite(x+y+z+c+s))return false;
+        origin[0]+=x*c-z*s;origin[1]+=y;origin[2]+=x*s+z*c;
+        ui.centre=p;
+        hiddenPanel=false;
+        return true;
+    }
     PointerView view(const float* feet) const noexcept {
         auto v=PointerView::direction(desk+yaw,pitch);
         v.orient(desk,q,bounds);v.deskPitch=deskPitch;
-        v.orbit=orbit;v.epoch=epoch;v.ui=ui;
+        v.orbit=orbit;v.epoch=epoch;
+        if(!hiddenPanel)v.ui=ui;
         for(int k=0;k<3;++k) v.offset[k]=(origin[k]-feet[k])-arm[k];
         return v;
     }

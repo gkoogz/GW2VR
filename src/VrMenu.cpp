@@ -266,7 +266,7 @@ void sceneryOptions(Settings& s,const MenuView& v,MenuWish& out) {
     section("When to collect new scenery",true);
     note("The game can send new character poses between full views of the world.");
     constexpr Choice refresh[]{
-        {"Full speed","Recommended. Collect the next view as soon as possible."},
+        {"Full speed (recommended)","Collect the next view as soon as possible."},
         {"Balanced","Wait a little while still. A smaller gain for animations with less delay for scenery."},
         {"Favor characters","Wait longer while still. New objects or brief effects can arrive late."}};
     for(unsigned n:{0u,1u,2u}) if(option(refresh[n],s.sceneryPace==n))
@@ -276,7 +276,7 @@ void sceneryOptions(Settings& s,const MenuView& v,MenuWish& out) {
     constexpr Choice lighting[]{
         {"Every frame","Recalculate light for every view. Try this if leaves or highlights shimmer."},
         {"Per scene (test only)","Try reusing light even when slower. Use only to compare performance."},
-        {"Automatic","Recommended. Stop reusing light if it slows the game."}};
+        {"Automatic (recommended)","Stop reusing light if it slows the game."}};
     for(unsigned n:{0u,2u,1u}) if(option(lighting[n],s.sceneryLighting==n))
         out.changed|=Timing{s.sceneryPace,n}.apply(s);
     ImGui::TreePop();
@@ -750,7 +750,15 @@ void VrMenu::mouse(Settings& s,const MenuView& v,MenuWish& out) {
     out.changed|=check("3D pointer with golden beam",s.worldCursor,
         "The ring at the end of the beam shows where you click. A silver edge means that the distance is uncertain.");
     out.changed|=check("Aim with VR controllers",s.controllerRay,"Turn this off to use only your mouse.");
-    if(s.controllerRay)note("Point either controller to move the gold ray. Pull the trigger to click. Move the mouse to take it back.");
+    if(s.controllerRay) {
+        if(!s.worldCursor)note("Turn on the 3D pointer above to aim with controllers.",amber);
+        else if(v.controllerHand && !v.handClick)
+            note("Controller aiming is active. No trigger binding is available. Use the mouse to click.",amber);
+        else if(v.controllerHand)
+            note(v.controllerHand==1 ? "Left controller aiming. Trigger clicks. Move the mouse to take over." :
+                                       "Right controller aiming. Trigger clicks. Move the mouse to take over.",mint);
+        else note("Point either controller to move the gold ray. Pull the trigger to click. Move the mouse to take it back.");
+    }
     if(s.worldCursor) out.changed|=slide("Pointer speed",s.cursorSpeed,50.f,300.f,"%.0f%%","Fast strokes reach further. Slow aim stays precise at any value.");
     section("Turning");
     out.changed|=check("Look around freely while strafing",s.arrowTurn,
@@ -897,8 +905,8 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
         }
         note("768 MiB (recommended). More room can fill gaps on a turn. Drawing more scenery can also cost time.");
         constexpr const char* details[]{"Low","Adaptive (recommended)","High"};
-        out.changed|=pick("Texture detail",s.detail,details,3,"Adaptive uses sharper textures while the graphics card has time for them.");
-        note("Adaptive (recommended). Use sharper textures when time permits.");
+        out.changed|=pick("Texture detail",s.detail,details,3,"High copies more texture layers. Low trades fine surface detail for less copying.");
+        note("Adaptive (recommended). Prioritize the main textures and reduce extra detail when copies take too much memory.");
         out.changed|=check("Transparent surfaces and effects",s.effects,nullptr);
         note("On (recommended). Keep water, glass and magic visible.");
         out.changed|=check("Smooth edges",s.smoothEdges,"Softens jagged edges of the world, like the game's own anti-aliasing.");

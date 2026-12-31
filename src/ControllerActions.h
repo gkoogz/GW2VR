@@ -127,9 +127,7 @@ class ControllerActions {
         return aims_[0] || aims_[1] || (grips_[0] && grips_[1]);
     }
     bool sync(XrSession session,XrTime when) noexcept {
-        if(!instance_ || !session || when<=0)return false;
-        if(!std::exchange(tried_,true))ready_=make(session);
-        if(!ready_)return false;
+        if(when<=0 || !prepare(session))return false;
         if(last_==when)return synced_;
         last_=when;
         const XrActiveActionSet active{actions_,XR_NULL_PATH};
@@ -140,6 +138,15 @@ class ControllerActions {
 public:
     void bind(XrInstance instance,bool frame,PFN_xrGetInstanceProcAddr find=xrGetInstanceProcAddr) noexcept {
         instance_=instance;frame_=frame;find_=find;
+    }
+    // Advertise input before the runtime grants focus. Attaching with
+    // the first focused pose can rebuild the runtime's bindings during
+    // play and cannot help a runtime that waits for an action set.
+    // We still request no pose or button state before focus.
+    bool prepare(XrSession session) noexcept {
+        if(!instance_ || !session)return false;
+        if(!std::exchange(tried_,true))ready_=make(session);
+        return ready_;
     }
     bool read(XrSession session,XrSpace room,XrTime when,float (&out)[2][3]) noexcept {
         if(!sync(session,when) || !grips_[0] || !grips_[1])return false;

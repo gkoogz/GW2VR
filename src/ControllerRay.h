@@ -20,6 +20,8 @@ class ControllerRay {
     bool cancel_{},pressed_{},blocked_{},defer_{};
     std::atomic<uint64_t> mouse_{};
     std::atomic<bool> active_{};
+    using ReadSheet=bool(*)(HWND,POINT&) noexcept;
+    std::atomic<ReadSheet> readSheet_{};
     void signal() noexcept {
         if(!window_ || !message_ || defer_ || posted_ || !(count_ || cancel_))return;
         const auto id=++serial_;
@@ -30,20 +32,40 @@ class ControllerRay {
         count_=0;pressed_=false;blocked_=defer_=false;
     }
 public:
+    static constexpr uint64_t lifetime=180;
     static constexpr WPARAM wake=~WPARAM(5);
     struct Item {HandContact at{};bool release{};};
     // Position accepted on the game thread. Read-only on the XR worker.
     std::atomic<HandContact> displayed{};
     std::atomic<bool> available{},gameButton{};
+    std::atomic<unsigned> triggerHands{};
     std::atomic<HWND> sheetHand{}; // keep a relative hand through a mouse takeover
     uint64_t mouse() const noexcept {return mouse_.load();}
     bool active() const noexcept {return active_.load();}
-    void connect(HWND w,UINT message,bool reset=false) noexcept {
+    HandContact accepted(uint64_t now,uint64_t surface) const noexcept {
+        if(!surface || !active())return {};
+        const auto a=displayed.load();
+        return a && a.surface==surface && a.mouse==mouse() &&
+               now>=a.time && now-a.time<=lifetime ? a:HandContact{};
+    }
+    // Physical input keeps the relative client hand after a controller
+    // lets go. Never substitute the unrelated system mouse position.
+    bool sheetPoint(HWND w,float& u,float& v) const noexcept {
+        if(!w || sheetHand.load()!=w)return false;
+        const auto read=readSheet_.load();
+        RECT rc{};POINT p{};
+        if(!read || !read(w,p) || !GetClientRect(w,&rc) || rc.right<=0 || rc.bottom<=0 ||
+           !PtInRect(&rc,p) || sheetHand.load()!=w)return false;
+        u=(p.x+.5f)/rc.right;v=(p.y+.5f)/rc.bottom;
+        return true;
+    }
+    void connect(HWND w,UINT message,bool reset=false,ReadSheet read=nullptr) noexcept {
         std::lock_guard lock(mutex_);
         if(reset || window_!=w || message_!=message) {
             clear();cancel_=false;posted_=0;
             displayed=HandContact{};sheetHand=nullptr;
             ++mouse_;window_=w;message_=message;
+            readSheet_=w ? read:nullptr;
         }
         defer_=false;
         signal(); // also retries a full Windows queue on the next game frame

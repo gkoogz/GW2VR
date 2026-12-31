@@ -547,10 +547,10 @@ void experimentMenu() {
     require(!click(adjust),"Expanding timing controls changed a setting");
     const auto detail=[&](const char* name) {return d.click("GW2 VR",{"##Tabs","Advanced",adjust,name}).changed;};
     require(detail("Balanced") && d.s.sceneryPace==1 && !d.s.sceneryLighting,"Pacing changed lighting");
-    require(detail("Automatic") && d.s.sceneryPace==1 && d.s.sceneryLighting==2,"Automatic changed timing");
+    require(detail("Automatic (recommended)") && d.s.sceneryPace==1 && d.s.sceneryLighting==2,"Automatic changed timing");
     require(detail("Favor characters") && d.s.sceneryPace==2 && d.s.sceneryLighting==2,"Cannot recreate preset manually");
     require(detail("Per scene (test only)") && d.s.sceneryPace==2 && d.s.sceneryLighting==1,"Lost test mode");
-    require(detail("Full speed") && !d.s.sceneryPace && d.s.sceneryLighting==1,"Lost original capture rate");
+    require(detail("Full speed (recommended)") && !d.s.sceneryPace && d.s.sceneryLighting==1,"Lost original capture rate");
     require(detail("Every frame") && !d.s.sceneryLighting,"Lost original lighting");
     click(adjust);
     constexpr const char* more="Other experiments";

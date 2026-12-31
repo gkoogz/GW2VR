@@ -340,6 +340,24 @@ struct Runtime {
     uint64_t shownPose{}; // of the player, in the last pair that was displayed
     float periodMs{};
 #endif
+#if defined(GW2VR_LAB)
+    // The input thread takes the same base rig, selecting its current
+    // owner at dispatch time. Keep the two renderer paths identical.
+    void publishRig(PointerRig& rig,const Settings& s,const HudPlacement& panel,
+                    const Eye& left,const Eye& right) noexcept {
+        uint64_t surface{};
+#ifdef GW2VR_PANES
+        if(s.controllerRay && s.worldCursor && rig.time)
+            surface=handSurface(s.mode,1,rig.epoch);
+#endif
+        if(s.worldCursor && rig.time && panel.halfWidth)
+            rig.bindPanel(panel,left,right,s.worldScale,s.gameHud,surface);
+        pointerRig.store(rig);
+#ifdef GW2VR_PANES
+        rig=trackedHands.world(rig,GetTickCount64());
+#endif
+    }
+#endif
 #ifdef GW2VR_SHEET_HAND
     struct PaneTools {
         LitStereo pointer;
@@ -425,10 +443,7 @@ struct Runtime {
         RECT rc{};
         CURSORINFO ci{sizeof(ci)};
 #ifdef GW2VR_PANES
-        if(const auto hand=controllers.displayed.load();controllers.sheetHand==window && hand &&
-           hand.mouse==controllers.mouse()) {
-            paneX=hand.u;paneY=hand.v;return;
-        }
+        if(controllers.sheetPoint(window,paneX,paneY))return;
 #endif
         if(GetClientRect(window,&rc) && rc.right>0 && rc.bottom>0 && GetCursorInfo(&ci) &&
            ScreenToClient(window,&ci.ptScreenPos) && PtInRect(&rc,ci.ptScreenPos)) {
@@ -479,8 +494,8 @@ struct Runtime {
             menuRay.mapSequence=paneSequence;menuRay.mapGeneration=paneGeneration;
         }
 #ifdef GW2VR_PANES
-        const uint64_t surface=(uint64_t(s.mode)+1)*16+
-            (painting?4+unsigned(paneImages.layers()):theater?2:1);
+        const uint64_t surface=painting?handSurface(s.mode,4+unsigned(paneImages.layers())):
+            theater?handSurface(s.mode,2):trackedHands.worldSurface(s.mode);
         if(painting || live)trackedHands.meet(paneHud,surface,GetTickCount64());
         else trackedHands.skip();
         if(menuRay.ready())trackedHands.paint(menuRay.emitter,left,right,s.worldScale);
@@ -999,10 +1014,8 @@ struct Runtime {
         if(settings.worldCursor && frame.info.height) {
             if(!overlay.panel.halfWidth)
                 overlay.panel=settings.hudPlacement(float(frame.info.width)/frame.info.height);
-            if(rig.time && settings.gameHud)
-                rig.ui=PointerPanel::locate(overlay.panel,desk[0],desk[1],settings.worldScale);
         }
-        pointerRig.store(rig);
+        publishRig(rig,settings,overlay.panel,desk[0],desk[1]);
         if(settings.worldCursor) {
             pointer.info=frame.info;
             refreshPointerHand(pointer.info);
@@ -1287,10 +1300,8 @@ struct Runtime {
                 // independent of the projected pixel used by the game.
                 if(!overlay.panel.halfWidth)
                     overlay.panel=settings.hudPlacement(float(frame.info.width)/frame.info.height);
-                if(rig.time && settings.gameHud)
-                    rig.ui=PointerPanel::locate(overlay.panel,left,right,settings.worldScale);
             }
-            pointerRig.store(rig);
+            publishRig(rig,settings,overlay.panel,left,right);
             if(settings.worldCursor) {
                 pointer.info=frame.info;
                 // The game samples its mouse once per frame. Read the hand
@@ -1616,6 +1627,9 @@ void Session::run(LUID adapter) {
             r.homeName=homeKey_;
         }
         r.homeShown=s.panes;
+#ifdef GW2VR_PANES
+        if(s.controllerRay && s.worldCursor && !s.demo)r.keyboard.prepareControllers(r.session);
+#endif
         r.prepare(s);
 #ifdef GW2VR_HEAD_THREAD
         Status::Head headState;

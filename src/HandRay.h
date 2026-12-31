@@ -34,6 +34,12 @@ struct HandRay {
     }
 };
 
+// Recentring invalidates outstanding 3D input even if the mode is
+// unchanged. Flat views do not have a live world tracking epoch.
+constexpr uint64_t handSurface(unsigned mode,unsigned kind,uint64_t epoch=0) noexcept {
+    return (epoch<<8) | ((uint64_t(mode)+1)*16+kind);
+}
+
 struct HandContact {
     pane::Sight ray{};
     float u{},v{};

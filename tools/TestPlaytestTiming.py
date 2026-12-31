@@ -36,6 +36,41 @@ def parse(events, read=latest):
 
 
 class PlaytestTimingTest(unittest.TestCase):
+    def test_cadence_preserves_only_valid_observations(self):
+        current = parse(SETUP+paired(0)+paired(1)+paired(2,period=22.22)+paired(3,period=22.22))
+        self.assertEqual([s["intervals"] for s in current.summary()["segments"]], [1,1])
+        samples = current.cadence()["intervals"]
+        self.assertEqual([r["changed"] for r in samples], [False,True,False])
+        self.assertEqual([r["periodEndMs"] for r in samples], [11.11,22.22,22.22])
+        self.assertEqual([sum(r[key] for r in samples) for key in ("elapsedMs","projections","fresh","scenes")],
+                         [30000,2700,540,360])
+        missing = paired(1,period=22.22)
+        for bad in [missing[1:], [(11,xr(11,pixels=7)),missing[1]],
+                    [missing[0],(11,missing[1][1].replace("fresh 180","fresh 990"))],
+                    paired(1,period=22.22,eye="700x600")]:
+            self.assertFalse(parse(SETUP+paired(0)+bad).cadence()["intervals"])
+
+    def test_cadence_never_crosses_menu_focus_or_world_transitions(self):
+        out = "Guild Wars 2 is in the background."
+        back = "Focus returned after 7 s."
+        for msg in (out, back, VIEW, WORLD, "Game phase map, was world."):
+            self.assertFalse(parse(SETUP+paired(0)+[(4,msg)]+paired(1,period=22.22)).cadence()["intervals"])
+        s = parse(SETUP+paired(0)+[(5,out)]+paired(1)+paired(2)+[(23,back)]+paired(3)+paired(4))
+        self.assertEqual([r["endMs"] for r in s.exposures], [41000])
+
+    def test_cadence_checks_held_loading_image_counter_when_provided(self):
+        def sample(i, n):
+            ((at,row),world) = paired(i)
+            return [(at,row+f" Camera blending on. Menu and travel pairs {n}."),world]
+        plain = parse(SETUP+paired(0)+paired(1)+paired(2)+paired(3))
+        self.assertNotIn("menuAndTravelCuts",plain.cadence())
+        current = parse(SETUP+sample(0,10)+sample(1,10)+sample(2,35)+sample(3,35))
+        self.assertEqual(current.summary(),plain.summary())
+        self.assertEqual(current.cadence()["menuAndTravelCuts"],1)
+        self.assertEqual([r["endMs"] for r in current.exposures],[11000,31000])
+        for broken in (paired(1),sample(1,9)):
+            self.assertFalse(parse(SETUP+sample(0,10)+broken).exposures)
+
     def test_windows_byte_prefix_matches_text_file(self):
         samples=SETUP+paired(0)+paired(1)
         lines=[f"2026-11-09 14:03:{t:02}.000  [GW2 VR] [INFO]   {s}\r\n" for t,s in samples]

@@ -98,7 +98,7 @@ struct DragPitch {
 #include "host/MenuInput.h"
 #include "BackgroundProbe.h"
 #include "panes/SurfaceHand.h"
-#include "ControllerRay.h"
+#include "ControllerPointer.h"
 #include <intrin.h>
 #include <psapi.h>
 namespace vr::axis {
@@ -527,7 +527,7 @@ inline bool mapHover(HWND window,MSG& msg,PickSpace* world=nullptr,
         return true;
     }
     PointerMap::Pixel pixel{};
-    const auto rig=pointerRig.load();
+    const auto rig=currentPointerRig(now);
     AimSource source{};
     if(releaseAim && releaseAim->resolve(input,rig,GetTickCount64(),r.right,r.bottom,pixel)) {
         if(pick)pick->point=releaseAim->point;
@@ -2233,7 +2233,7 @@ inline void finishHeldCast(HWND w,MSG& msg) noexcept {
         const auto input=pointerField.load();
         PointerMap::Pixel p{};
         CastView current{actions.starts.load(),input.source,{}};
-        const auto rig=pointerRig.load();
+        const auto rig=currentPointerRig(now);
         if(now>fieldThrough || !rig.current(GetTickCount64(),input.orbit,input.generation,input.epoch) ||
            !settle.point.project(input,rc.right,rc.bottom,p,current.local)) {
             // Keep key order, but never feed a pixel from the retired camera to the game.
@@ -2499,7 +2499,7 @@ inline void keepCastPoint(HWND w,MSG& m) noexcept {
     RECT rc{};
     PointerMap::Pixel p{};
     const auto input=pointerField.load();
-    const auto rig=pointerRig.load();
+    const auto rig=currentPointerRig(now);
     if(!worldPointer || now>fieldThrough || !GetClientRect(w,&rc) ||
        !castPoint.resolve(input,rig,GetTickCount64(),rc.right,rc.bottom,p)) {
         castPoint.clear();
@@ -3007,7 +3007,7 @@ inline void enableFor(HWND window,bool sheet=false,bool theater=false) noexcept 
     }
     if(window) validThrough=GetTickCount64()+400;
     gameWindow=window;
-    controllers.connect(window && messages?window:nullptr,gazeMessage,changed || routeChanged);
+    controllers.connect(window && messages?window:nullptr,gazeMessage,changed || routeChanged,panelPoint);
 }
 #ifndef GW2VR_PLAYER_RELEASE
 // Once per present. The probe needs all shared hooks for its safety.

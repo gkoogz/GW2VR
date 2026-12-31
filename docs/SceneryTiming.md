@@ -1,11 +1,12 @@
 # Choosing True VR performance settings
 
-Open **Ctrl+Alt+V → Advanced → True VR performance**. The two choices take effect while you play. They leave your resolution, head tracking and GW2 graphics settings alone.
+Open **Ctrl+Alt+V → Advanced → True VR performance**. The three presets in 0.9.51.30 take effect while you play. They leave your resolution, head tracking and GW2 graphics settings alone.
 
 | What you notice | What to try | What you give up |
 | --- | --- | --- |
+| For everyday play or if new objects appear late | **Everyday (recommended)** | Full-speed scenery leaves less time for separate pose updates. Lighting reuse costs memory and automatically backs off when it is slower. |
 | Characters move in steps while you stand still | **Favor character animation** | New scenery and some brief effects can appear a little later. |
-| New objects appear late, or you want the old behavior | **Original timing** | More work on scenery can leave less time for animation. This is the default. |
+| You suspect a problem with lighting reuse | **Original timing** | Full-speed scenery with fresh lighting each time can cost more graphics time. This was the earlier default. |
 | Leaves or highlights shimmer, but character motion looks good | Open **Adjust scenery and lighting separately** and choose **Every frame** under lighting. | The graphics card calculates the light again on every frame. The character preference stays put. |
 
 Imagine watching a player run past the same stone wall. GW2VR can get a new pose for that player without collecting the entire wall again. It can also reuse light on parts of the wall that are still visible. **Favor character animation** tries both. Running, fighting or turning quickly brings back the normal scenery update schedule. The lighting check runs independently. Expect the biggest difference when you stand still.

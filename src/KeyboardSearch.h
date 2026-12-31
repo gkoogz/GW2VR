@@ -145,6 +145,7 @@ public:
         hands_.bind(instance,system,clock,sources);held_.bind(instance,system,clock,sources);
     }
     bool placing() const noexcept {return pair_.asking();}
+    void prepareControllers(XrSession session) noexcept {grips_.prepare(session);}
     HandAims aim(XrSession session,XrSpace room,XrTime time) noexcept {return grips_.aim(session,room,time);}
     void controllers(XrInstance instance,bool frame) noexcept {grips_.bind(instance,frame);} // frame: its own profile is enabled
     void close() noexcept {
