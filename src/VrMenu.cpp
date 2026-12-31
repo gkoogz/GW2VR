@@ -730,7 +730,7 @@ void VrMenu::mouse(Settings& s,const MenuView& v,MenuWish& out) {
     if(s.horizontal && !v.mouseFilter) note("This cannot work right now, because the mouse filter could not start.",amber);
     section("Clicks and skills");
     out.changed|=check("Hold the camera while a right-click menu is open",s.menuGuard,
-        "Your head can still look around, but the game camera waits, so the menu stays where it is.");
+        "In True VR Mode, turn on the game HUD and the 3D pointer. You can look around while the game camera waits. Drag to steer again.");
     constexpr const char* leads[]{"Automatic","A little","More","Off"};
     out.changed|=pick("Ground skill aim",s.aimLead,leads,4,"Aims where the game camera will be when the skill starts. Try More if ground skills land behind the ring while you move or turn.");
     out.changed|=check("Settle the camera before a skill",s.aimSettle,"Try this if ground skills miss while you stand still. The skill starts a moment later.");

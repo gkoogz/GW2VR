@@ -310,29 +310,44 @@ inline std::atomic<CastView> castView{};
 // The game may also ask Windows for the cursor while a right click is on
 // its way, when the cursor is still hidden or at the last camera site.
 struct RightClick {
-    struct Point {HWND window{};LPARAM client{};ULONGLONG until{};ULONGLONG interfaceHit{};};
+    struct Point {
+        HWND window{};
+        LPARAM client{};
+        ULONGLONG until{};
+        unsigned interfaceHit{},pending{};
+        bool usable(HWND w,ULONGLONG now) const noexcept {
+            return w && window==w && now<=until;
+        }
+    };
     std::atomic<Point> at{};
     void clear() noexcept {at=Point{};}
     void queued(HWND w,LPARAM client,bool panel) noexcept {
-        at=Point{w,client,GetTickCount64()+600,panel?1ull:0ull};
+        at=Point{w,client,GetTickCount64()+600,unsigned(panel),1};
     }
     bool live(HWND w) const noexcept {
-        const auto p=at.load();
-        return w && p.window==w && GetTickCount64()<=p.until;
+        return at.load().usable(w,GetTickCount64());
     }
     bool sample(HWND w,POINT& screen) const noexcept {
         const auto p=at.load();
+        if(!p.usable(w,GetTickCount64()))return false;
         POINT client{short(LOWORD(p.client)),short(HIWORD(p.client))};
-        if(!live(w) || GetForegroundWindow()!=w || !ClientToScreen(w,&client))return false;
+        if(GetForegroundWindow()!=w || !ClientToScreen(w,&client))return false;
         screen=client;
         return true;
     }
     // The button-up has left for the game. A menu can open from here on.
-    void sent(HWND w) noexcept {
+    void sent(HWND w,LPARAM up) noexcept {
         auto p=at.load();
-        if(!live(w))return;
         const auto now=GetTickCount64();
-        p.until=now+60;at=p;
+        if(!w || p.window!=w || !p.pending)return;
+        auto afterUp=p;
+        afterUp.pending=0;
+        if(p.usable(w,now))afterUp.until=now+60;
+        // Do not resurrect a point invalidated by a concurrent mode change.
+        if(!at.compare_exchange_strong(p,afterUp))return;
+        // Only a matching, still-focused UI delivery can outlive cursor
+        // sampling. A late world release must never inherit a new menu.
+        if(!p.usable(w,now) && (!p.interfaceHit || p.client!=up || GetForegroundWindow()!=w))return;
         RECT rc{};
         if(!menuGuard || !worldPointer || !GetClientRect(w,&rc) || rc.right<=0 || rc.bottom<=0)return;
         const float u=(short(LOWORD(p.client))+.5f)/rc.right,v=(short(HIWORD(p.client))+.5f)/rc.bottom;
@@ -964,7 +979,7 @@ struct PendingTap {
         // real input beyond the validity of its original window.
         SendMessageW(w,down.message,down.wParam,down.lParam);
         if(up.hwnd) SendMessageW(w,up.message,up.wParam,up.lParam);
-        if(right)rightClick.sent(w);
+        if(right && up.hwnd)rightClick.sent(w,up.lParam);
         clear();
     }
     // The add-on lets go of the window, for a map or a loading screen.
@@ -1584,6 +1599,7 @@ inline bool deliverRightTap(HWND w,const MSG& down,bool panel,MSG& msg) noexcept
     if(worldPointer) {msg.lParam=down.lParam;msg.pt=down.pt;}
     const MSG up=msg;
     const auto now=GetTickCount64();
+    popup.press(now);
     rightClick.queued(w,down.lParam,panel);
     const bool owned=finishOrbit(w);
     if(worldPointer && active(w)) {
@@ -1644,7 +1660,12 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
         popup.clear();
         grip.native=false;grip.allow(false);grip.clear(w);return false;
     }
-    if(press(code)) {popup.press(GetTickCount64());rightClick.clear();}
+    // A reserved right button can still be a drag. It cannot close a
+    // game menu until it is actually handed to the game.
+    if(press(code)) {
+        if(code!=WM_RBUTTONDOWN && code!=WM_RBUTTONDBLCLK)popup.press(GetTickCount64());
+        rightClick.clear();
+    }
     if(press(code) || code==WM_LBUTTONUP) {
         leftOrbit.clear();
         if(code!=WM_LBUTTONDOWN && code!=WM_LBUTTONDBLCLK)leftStart={};
@@ -1656,6 +1677,7 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
         grip.aside=!again && surface.engaged() && surface.aside();
         if(again || !grip.begin(w,msg)) {
             if(grip.aside) {keptRight.set(msg);return eat();}
+            popup.press(GetTickCount64());
             if(worldPointer && active(w) && hand.relative())hand.message(w,msg);
             hand.releaseTap();grip.native=true;return false;
         }
@@ -1894,8 +1916,12 @@ inline void orbitMessage(MSG& msg,HWND window) noexcept {
     POINT pt{x+dx,y+dy};
     if(!ClientToScreen(window,&pt)) return;
     if((data>>32) && !orbitWindow.load()) {
-        // A start that was already on its way when the ring came up.
-        if(ringHold.holds(GetTickCount64())) {++ringHold.refused;return;}
+        // A ring or menu may have opened since the render thread
+        // requested this start. A confirmed physical drag still wins.
+        const auto now=GetTickCount64();
+        if(ringHold.holds(now)) {++ringHold.refused;return;}
+        const bool steering=grip.confirmed(window);
+        if(menuGuard && !steering && popup.blocks(now,false))return;
         CURSORINFO ci{sizeof(ci)};
         if(!GetCursorInfo(&ci) || ci.flags!=CURSOR_SHOWING || GetCapture()) return;
         POINT client=ci.ptScreenPos;
@@ -1925,6 +1951,7 @@ inline void orbitMessage(MSG& msg,HWND window) noexcept {
         if(offset.x || offset.y) ++alternateStarts;
         msg.message=WM_LBUTTONDOWN;msg.wParam=MK_LBUTTON;msg.lParam=MAKELPARAM(start,y);
         msg.pt=initial;
+        if(steering)popup.press(now);
         cameraDispatch.mark(msg);
         return;
     }
@@ -2445,7 +2472,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                 }
 #endif
             }
-            if(window && msg.hwnd==window && msg.message==WM_RBUTTONUP)rightClick.sent(window);
+            if(window && msg.hwnd==window && msg.message==WM_RBUTTONUP)rightClick.sent(window,msg.lParam);
             return CallNextHookEx(nullptr,code,remove,data);
         };
         bool resumed=false;

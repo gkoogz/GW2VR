@@ -85,6 +85,7 @@ void reset(POINT start,bool panel) {
     physicalRight=physicalLeft=hide=shiftDown=false;
     grip.native=false;grip.clear(w);grip.allow(false);
     endOrbit();drain();clearField();tap.clear();pendingMouse.clear();
+    popup.clear(); // A new case starts with no prior menu on screen.
     manualDrag=false;physicalButtons=pressKeys=0;
     manualUntil=aimUntil=lastOrbitEnd=turnUntil=retainUntil=0;
     hoverOpportunity={};clickAnchor=ClickAnchor{};

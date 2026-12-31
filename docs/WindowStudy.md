@@ -313,3 +313,33 @@ the measured layouts at five sizes. Negative cases include an absent
 second bar, a stretched bar, a partial cover and the menu's outer edge.
 These are software graphics tests. A physical check still needs a real
 open list, an observed native highlight and a cancellation.
+
+### Q-021 · A camera turn already in the input queue
+
+One stationary case is easy to miss. A head turn requests the first
+left button message. Before GW2 takes it, a right click arrives and
+opens a menu. Earlier builds checked ownership when requesting the
+turn. They could still hand GW2 a left press over that new menu.
+
+* Recheck the ring and menu at delivery. Consume a refused start
+  without incrementing the render frame counter. A physical drag
+  confirmed by the steering path can still take over.
+* A reserved right press has yet to become a click or a drag. Start
+  the normal handoff on an actual delivery. Do not spend the 250 ms
+  handoff allowance on a press still waiting in the queue.
+* A queued click carries one position and one pending release. A late
+  release can protect a menu only for a known panel on the same pixel
+  in the focused window. It cannot revive expired cursor coordinates.
+  A duplicate release cannot arm the same watch again.
+
+Run `StrafeTests --raised-owner`, `RightClickTests`, `ActionAimTests`
+and `PanePointerTests` together. The first reproduces both orderings
+in a simulated queue and checks drag takeover, release and focus loss.
+The middle two reset the menu alongside the rest of the simulated
+world between independent cases. The last replays 40 seeds × 5,000
+operations per configuration. With protection off it must reproduce
+the original stream (e8b8ef047c9036f5) and the held ground skill stream
+(26fe5c022e2de262). With protection on, verify the additional streams
+339bf11b0e41a0a2 and 5c00c2c21d3962d1, including before and after
+using floating windows. Preserve all four on unrelated input changes.
+These replays do not prove which item a particular player clicked.

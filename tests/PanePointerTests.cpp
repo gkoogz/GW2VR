@@ -1407,8 +1407,9 @@ int main(int argc,char** argv) {
     focus=w;enableFor(w);
     REQUIRE(messages && hookThread==GetCurrentThreadId());
     const bool record=argc==2 && std::string(argv[1])=="--record";
-    // A ground skill now keeps its point under the cursor. That is meant, and
-    // must be the only thing that differs from the recording.
+    // Preserve the original no-menu stream, with and without held ground
+    // skills. The production path additionally suppresses *queued* head
+    // starts over menus. Replay both paths with exactly the same seeds.
     uint64_t wanted=recorded;
     const auto same=[&](const char* when) {
         const auto r=session();
@@ -1419,13 +1420,20 @@ int main(int argc,char** argv) {
                     r.polls,r.hands,r.casts,orbitStarts.load(),grip.starts.load(),grip.taps.load(),deferredClicks.load());
         if(!record)expect(r.hash==wanted,"Without a window the game must receive exactly what it received before");
     };
+    menuGuard=false;
     LiveSwitch::set("cast-keeps-point",false);
     same("without held ground skills");
-    if(record)return 0;
     LiveSwitch::set("cast-keeps-point",true);
-    wanted=0;
+    wanted=0x26fe5c022e2de262ull; // unguarded, v0.9.51.27
+    same("with held ground skills, no popup protection");
+    menuGuard=true;
+    LiveSwitch::set("cast-keeps-point",false);
+    wanted=0x339bf11b0e41a0a2ull;
+    same("with popup protection only");
+    LiveSwitch::set("cast-keeps-point",true);
+    wanted=0x5c00c2c21d3962d1ull;
     same("before any window");
-    expect(wanted!=recorded,"The held point of a ground skill never showed");
+    if(record)return 0;
     same("once more");
     floating();
     same("after windows were open");

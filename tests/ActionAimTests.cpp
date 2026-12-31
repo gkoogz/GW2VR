@@ -66,6 +66,7 @@ int main(){
         physicalRight=physicalLeft=hide=shiftDown=false;
         grip.clear(w);grip.allow(false);
         endOrbit();drain();clearField();
+        popup.clear(); // Independent worlds. No menu from the preceding key sequence.
         manualDrag=false;physicalButtons=pressKeys=0;
         manualUntil=aimUntil=lastOrbitEnd=turnUntil=retainUntil=0;
         lastHover=other;

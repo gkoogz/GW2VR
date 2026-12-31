@@ -193,16 +193,18 @@ public:
     void press(uint64_t now) noexcept {
         if(!live_)return;
         std::lock_guard hold(lock_);
+        if(!live_)return;
         pressed_=true;
         end_=std::min(end_,now+250);
     }
-    bool blocks(uint64_t now) noexcept {
+    bool blocks(uint64_t now,bool countFrame=true) noexcept {
         if(!live_)return false;
         std::lock_guard hold(lock_);
+        if(!live_)return false;
         const auto age=now>=since_?now-since_:0;
         const bool on=now<end_ && (open_ || age<opening || (age<unknown && (unsure_ || !looked_)));
         if(!on)finish();
-        else ++paused;
+        else if(countFrame)++paused;
         return on;
     }
 };

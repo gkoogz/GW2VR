@@ -150,7 +150,83 @@ static std::array<LONG,6> handoff(bool orbit,bool raised) {
     pointer_parity::stop(r);
     return {ground.pixel.x,ground.pixel.y,panel.pixel.x,panel.pixel.y,fresh.pixel.x,fresh.pixel.y};
 }
+// The camera thread may have authorized a new free look while the
+// message thread was delivering a menu click. Change ownership between
+// posting and delivery. All clocks, messages and windows are in memory.
+static void queuedCamera() {
+    Rig r({"late camera start"});
+    ax::popup.clear();
+    ax::menuGuard=true;
+    ax::ringHold.clear();
+    const auto guard=[] {
+        ax::rightClick.queued(window,MAKELPARAM(500,400),true);
+        ax::rightClick.sent(window,MAKELPARAM(500,400));
+        check(ax::popup.blocks(g.time),"Delivered action did not hold the source camera");
+    };
+    check(ax::orbit(window,5,0,true) && !g.queue.empty(),"No queued orbit start");
+    guard();
+    g.time+=40;
+    const auto waited=ax::popup.paused.load();
+    drain();
+    expect(!g.tries && !g.look && !ax::orbitWindow && !ax::queuedMotion,
+           "Queued camera start reached the game over a new popup");
+    expect(ax::popup.paused==waited,"Queued start was reported as another rendered frame");
+    ax::endOrbit();drain();
+    ax::popup.clear();
+    g.time+=80;
+    check(ax::orbit(window,5,0,true),"No orbit after popup cancellation");
+    drain();
+    check(g.look && ax::orbitWindow==window,"Dropped a new start after a cancellation");
+    ax::endOrbit();drain();
+    g.time+=80;
+    ax::grip.allow(true);
+    guard();
+    right(true);
+    check(ax::grip.owns(window),"No held right press");
+    expect(ax::popup.blocks(g.time+251),"Reserved press dismissed a popup before delivery");
+    ax::popup.clear();
+    guard();
+    raw(72,0);
+    check(ax::grip.confirmed(window),"No confirmed physical drag");
+    check(ax::orbit(window,5,0,true),"Did not queue a confirmed drag");
+    drain();
+    check(g.look && ax::orbitWindow==window,"The menu blocked a confirmed drag");
+    right(false);
+    expect(!ax::popup.blocks(g.time+300),"Delivered drag kept the next camera turn waiting");
+    ax::endOrbit();drain();
+    ax::popup.clear();
+    // A confirmed action release can be waiting behind a long game
+    // frame. No cursor sample from the old hand may be resurrected.
+    const auto armed=ax::popup.armed.load();
+    const auto site=MAKELPARAM(500,400);
+    ax::rightClick.queued(window,site,true);
+    g.time+=700;
+    check(!ax::rightClick.live(window),"Stale cursor available before release");
+    ax::rightClick.sent(window,site);
+    expect(ax::popup.armed==armed+1 && !ax::rightClick.live(window),
+           "Delayed release lost the menu guard or revived stale coordinates");
+    ax::rightClick.sent(window,site);
+    expect(ax::popup.armed==armed+1,"One up counted twice");
+    guard();
+    const auto first=ax::popup.armed.load();
+    ax::rightClick.sent(window,site);
+    expect(ax::popup.armed==first,"One fresh up counted twice");
+    ax::popup.clear();
+    for(int why=0;why<4;++why){
+        ax::rightClick.queued(window,site,why!=0);
+        g.time+=700;
+        g.focus=why!=1;
+        if(why==2)ax::rightClick.clear();
+        ax::rightClick.sent(window,why==3?MAKELPARAM(502,400):site);
+        g.focus=true;
+        ax::rightClick.sent(window,site);
+        expect(ax::popup.armed==first && !ax::rightClick.live(window),
+               "Unrelated, expired or canceled up acquired a menu");
+    }
+    r.finish();
+}
 static void run() {
+    queuedCamera();
     for(bool orbit:{false,true}) {
         const auto flat=handoff(orbit,false);
         check(handoff(orbit,true)==flat,"relief changed a delivered native pixel");
