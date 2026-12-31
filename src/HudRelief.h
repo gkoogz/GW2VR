@@ -15,21 +15,23 @@ struct HudRelief {
     struct Area {
         unsigned l{},t{},r{},b{};
         float rise{}; // positive for the late window strip, negative for the base page
+        bool shortcut{}; // proven action rows, never a tooltip, dimmer or search box
     };
     Area regions[limit]{};
     unsigned count{};
     void clear() noexcept {*this={};}
-    bool add(unsigned l,unsigned t,unsigned r,unsigned b,float strength,bool late) noexcept {
+    bool add(unsigned l,unsigned t,unsigned r,unsigned b,float strength,bool late,bool shortcut=false) noexcept {
         if(l>=r || t>=b || r>8192 || b>8192 || !(strength>0 && strength<=.05f))return false;
         for(unsigned i=0;i<count;++i){
             auto& a=regions[i];
             if(a.l==l && a.t==t && a.r==r && a.b==b && (a.rise>0)==late) {
                 if(std::abs(a.rise)<strength)a.rise=late?strength:-strength;
+                a.shortcut|=late && shortcut;
                 return true;
             }
         }
         if(count>=limit)return false;
-        regions[count++]={l,t,r,b,late?strength:-strength};
+        regions[count++]={l,t,r,b,late?strength:-strength,late && shortcut};
         return true;
     }
     bool popup(unsigned l,unsigned t,unsigned r,unsigned b) noexcept {

@@ -30,7 +30,8 @@ struct Body {
     unsigned first{},last{};  // paint order, last is the end of its own run
     int parent=-1;            // the nearest earlier body that contains it
     bool field{};             // its parent goes on painting afterwards: a control, not a popup
-    bool list{};              // the fill that open lists share with closed fields
+    bool list{};              // painted last when open: an open list or a right-click menu
+    bool context{};           // a right-click menu. Open only while field is false
     unsigned level{};         // 1 + highest level among earlier bodies it covers, 0 for a field
     Proof proof{};
 };
@@ -98,11 +99,12 @@ constexpr bool border(const Draw* e,const Box& port,Box& body) noexcept {
 // GW2 puts the same four lines around tooltips, lists, buttons, bars and
 // fields. The lines alone say nothing about the kind, so the fill decides.
 // Sizes as recorded in 75 frames. An unknown fill is counted, never raised.
-enum class Fill : uint8_t {Other,Panel,List,Button,Bar};
+enum class Fill : uint8_t {Other,Panel,List,Menu,Button,Bar};
 constexpr Fill fill(const Draw& d) noexcept {
     const auto is=[&](unsigned stride,unsigned w,unsigned h) {return d.stride==stride && d.inkW==w && d.inkH==h;};
     if(is(80,1024,1024))return Fill::Panel;    // window, or tooltip when the lines follow
     if(is(56,16,16))return Fill::List;         // open list, but closed fields too
+    if(is(56,4,4))return Fill::Menu;           // right-click menu, if its first row follows
     if(is(80,512,256))return Fill::Button;
     if(is(56,16,32) || is(56,256,16))return Fill::Bar;
     return Fill::Other;
@@ -144,11 +146,21 @@ constexpr unsigned locate(const Draw* draws,unsigned n,float w,float h,Body (&ou
         if(edges) {
             // A tooltip lies inside its background, a list fills it exactly.
             const float unit=.5f*d.vs[0]*w,room=2+2*(unit>1?unit:1);
-            edges=body.inside(at,room) && at.inside(body,kind==Fill::List?room:100*(unit>1?unit:1));
+            const bool exact=kind==Fill::List || kind==Fill::Menu;
+            edges=body.inside(at,room) && at.inside(body,exact?room:100*(unit>1?unit:1));
         }
+        // A right-click menu goes on with its first row, a 256x32 bar over the
+        // full width from the top. A 4x4 picture alone could be any plain box.
+        const bool actionRows=[&] {
+            Box row{};
+            if(kind!=Fill::Menu || !edges || !quad(i+5,80) || draws[i+5].inkW!=256 || draws[i+5].inkH!=32 ||
+               !landing(draws[i+5],full,row))return false;
+            const float unit=.5f*d.vs[0]*w,room=2+2*(unit>1?unit:1);
+            return away(row.l,body.l)<=room && away(row.r,body.r)<=room && away(row.t,body.t)<=room && row.b<=body.b+room;
+        }();
         const bool bordered=edges || (run && !read && lines==4);
         Body found{};
-        found.first=found.last=i;found.list=kind==Fill::List;
+        found.first=found.last=i;found.list=kind==Fill::List || actionRows;found.context=actionRows;
         if(!bordered) {
             // Four border pictures whose constants arrived and do not close.
             tally.unproven+=run && read && lines==4;
@@ -161,8 +173,8 @@ constexpr unsigned locate(const Draw* draws,unsigned n,float w,float h,Body (&ou
             found.at=at;found.proof=Proof::Frame;
         } else {
             found.last=i+4;
-            if(kind!=Fill::Panel && kind!=Fill::List) {
-                ++(kind==Fill::Other?tally.others:tally.controls);
+            if(kind!=Fill::Panel && kind!=Fill::List && !actionRows) {
+                ++(kind==Fill::Other || kind==Fill::Menu?tally.others:tally.controls);
                 i=found.last;
                 continue;
             }
@@ -189,6 +201,15 @@ constexpr unsigned locate(const Draw* draws,unsigned n,float w,float h,Body (&ou
             return n;
         }();
         for(unsigned j=k;j--;)if(!out[j].field && body.at.inside(out[j].at,slack)) {body.parent=int(j);break;}
+        // The glow around an item's icon reaches 19 units past the tooltip.
+        // It is centred inside the body and stays on the tooltip's own larger
+        // background. A neighbour in the window is centred somewhere else.
+        Box paper{};
+        const bool tip=!body.list && body.proof!=Proof::Frame && landing(draws[body.first],full,paper);
+        const auto glow=[&](const Box& a) {
+            const float x=.5f*(a.l+a.r),y=.5f*(a.t+a.b);
+            return tip && a.inside(paper,slack) && x>body.at.l && x<body.at.r && y>body.at.t && y<body.at.b;
+        };
         // Text has no rectangle here. Its clip still tells that the parent
         // goes on. Unclipped text says nothing and leaves the body alone.
         for(unsigned i=body.last+1;i<stop;++i) {
@@ -197,7 +218,7 @@ constexpr unsigned locate(const Draw* draws,unsigned n,float w,float h,Body (&ou
             // An open list is painted last. If something outside it follows,
             // it is a field, also when its window has a background that is
             // not recognised. A tooltip is only doubted inside a window.
-            if(known && !at.inside(body.at,thin)) {body.field=body.list || body.parent>=0;break;}
+            if(known && !at.inside(body.at,thin) && !(root(draws[i]) && glow(at))) {body.field=body.list || body.parent>=0;break;}
             if(known)body.last=i;
         }
         if(body.field)continue;

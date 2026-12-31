@@ -224,7 +224,7 @@ void HudWindows::resolve(ID3D11DeviceContext* c,HudFrame& f,
         }
         levels[k]=level;
         const float rise=std::min(HudRelief::dialogRise,HudRelief::menuRise+.01f*(level-1));
-        if(!result.add(l,t,r,b,rise,true))return;
+        if(!result.add(l,t,r,b,rise,true,body.context))return;
     }
     if(!result.count)return;
     HudFrame::Area bounds{f.width,f.height,0,0};

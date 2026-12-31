@@ -177,6 +177,65 @@ struct Device {
     }
 };
 
+// An item can paint its own tooltip above a separate action list. Its
+// glow crosses the border, but the two actions at the top of an inventory
+// are not the inventory search field. Use round, synthetic desktop pixels.
+void shortcuts(Device& d) {
+    using Array=std::vector<Draw>;
+    const auto make=[](unsigned rows,float scale,bool tip=true) {
+        const Box list{420,737,420+(rows==2?144.f:260.f),737+28.f*rows-5};
+        Array draws{sprite({32,360,860,1220})};
+        auto field=card({80,389,736,420},true,scale);
+        draws.insert(draws.end(),field.begin(),field.end());
+        draws.push_back({32,6,{80,475,736,1140},256,256});
+        auto action=card(list,true,scale);
+        action[0]=sprite(list,56,4,4,scale);
+        draws.insert(draws.end(),action.begin(),action.end()-1);
+        for(unsigned row=0;row<rows;row++){
+            const float y=list.t+row*28;
+            draws.push_back(sprite({list.l,y,list.r,y+23},80,256,32,scale));
+            draws.push_back(sprite({list.l+6,y+3,list.l+24,y+21},56,16,16,scale));
+            draws.push_back({32,18,screen,256,256});
+        }
+        if(tip){
+            auto top=card({420,520,800,692},false,scale);
+            draws.insert(draws.end(),top.begin(),top.end()-1);
+            draws.push_back(sprite({426,525,462,561},56,64,64,scale));
+            draws.push_back(sprite({399,499,489,588},56,128,128,scale));
+            draws.push_back({32,24,screen,256,256});
+        }
+        return draws;
+    };
+    const auto show=[&](const Array& draws) {
+        d.begin();d.paint(draws);return d.finish();
+    };
+    for(unsigned rows:{2u,6u})for(float scale:{.75f,1.f,1.11f,1.5f,2.f}){
+        auto draws=make(rows,scale);
+        auto f=show(draws);
+        require(f.relief.count==2,"Action menu or tooltip omitted above a painted inventory");
+        const auto& a=f.relief.regions[0];
+        const auto& t=f.relief.regions[1];
+        require(a.shortcut && std::abs(int(a.l)-420)<=1 && std::abs(int(a.t)-737)<=1 &&
+                std::abs(int(a.b)-int(732+rows*28))<=1,"Action list not anchored to its painted rows");
+        require(!t.shortcut && t.t==520 && t.l==420,"Tooltip treated as action menu or shifted by glow");
+        auto alone=make(rows,scale,false);
+        const auto only=show(alone);
+        require(only.relief.count==1 && only.relief.regions[0].shortcut,"Standalone list not detected");
+        // These have exactly the same fill and border, without a valid row.
+        const size_t first=1+6+1+5;
+        auto broken=alone;
+        broken[first].inkW=512;
+        require(!show(broken).relief.count,"Unknown row raised its parent");
+        broken=alone;
+        broken[first]=sprite({461,737,680,760},80,256,32,scale);
+        require(!show(broken).relief.count,"Offset row proved an unrelated popup");
+        broken=alone;
+        broken.resize(first);
+        require(!show(broken).relief.count,"Empty frame was mistaken for an action menu");
+    }
+    std::puts("Shortcut rows, inflated icon, tooltip, field and unproven row cases passed.");
+}
+
 // An unplaceable card and an explicitly rejected card need different
 // treatment. Four-pixel rounding can enlarge the latter beyond both minima.
 void tipFallback(Device& d) {
@@ -304,6 +363,7 @@ int main(int argc,char** argv) try {
     Device d{vr::test::software(argc,argv)};
     lifetime(d);
     tipFallback(d);
+    shortcuts(d);
     return 0;
 } catch(const std::exception& e){
     std::fprintf(stderr,"Window check failed: %s\n",e.what());return 1;

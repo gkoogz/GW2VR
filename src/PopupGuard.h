@@ -1,5 +1,6 @@
 #pragma once
 #include "HudFrame.h"
+#include <algorithm>
 #include <atomic>
 #include <cstdint>
 #include <cstdlib>
@@ -10,7 +11,8 @@ namespace vr {
 // The game closes a context menu on a press anywhere outside it, and the
 // headset starts a camera drag with exactly such a press. Compare how much
 // of the area around the hand the interface covers before and after a
-// right click. Only coverage is read, never text or colour.
+// right click. The shortcut's actual action rows can also prove it open
+// above an already opaque window. No text or colour is inspected.
 struct PopupChange {
     // Smallest menu worth protecting, in 4 x 4 pixel cells. A highlighted
     // name or a pressed button stays below it.
@@ -19,6 +21,20 @@ struct PopupChange {
     bool valid{};
     static bool window(uint8_t c) noexcept {return (c&0x40)!=0;}
     static bool ink(uint8_t c) noexcept {return window(c) || (c&31)>=8;}
+    static bool shortcut(const HudFrame& f,float u,float v) noexcept {
+        if(f.modal || !f.width || !f.height || !(u>=0 && u<1 && v>=0 && v<1) ||
+           f.relief.count>HudRelief::limit)return false;
+        const float x=f.width*u,y=f.height*v;
+        // The game can flip either corner near an edge. The caller keeps
+        // the game-facing press location rather than the moving ray.
+        const float margin=std::clamp(.012f*std::min(f.width,f.height),8.f,32.f);
+        for(unsigned i=0;i<f.relief.count;++i){
+            const auto& a=f.relief.regions[i];
+            if(a.shortcut && a.rise>0 && a.l<a.r && a.t<a.b && a.r<=f.width && a.b<=f.height &&
+               x>=a.l-margin && x<a.r+margin && y>=a.t-margin && y<a.b+margin)return true;
+        }
+        return false;
+    }
     static PopupChange compare(const HudFrame& a,const HudFrame& b,float u,float v) noexcept {
         PopupChange out{};
         const unsigned w=(a.width+3)/4,h=(a.height+3)/4;
@@ -54,7 +70,9 @@ class PopupGuard {
     mutable std::mutex lock_;
     std::shared_ptr<const HudFrame> before_;
     float u_{},v_{};
-    uint64_t since_{},end_{},sequence_{};
+    uint64_t since_{},end_{},sequence_{},visibleAt_{};
+    unsigned absent_{};
+    bool pressed_{};
     unsigned peak_{};
     bool open_{},unsure_{},looked_{};
     std::atomic<bool> live_{};
@@ -72,8 +90,8 @@ public:
         std::lock_guard hold(lock_);
         before_=std::move(before);u_=u;v_=v;since_=now;end_=now+longest;peak_=0;
         sequence_=before_?before_->sequence:0;
-        // A menu over an open bag covers nothing new, so coverage cannot
-        // deny it. Then only time and the next press end the pause.
+        visibleAt_=0;absent_=0;pressed_=false;
+        // Over a bag, missing row proof leaves coverage undecidable.
         const auto still=before_?PopupChange::compare(*before_,*before_,u,v):PopupChange{};
         unsure_=!still.valid || still.before>=PopupChange::menu;
         open_=looked_=false;
@@ -82,9 +100,27 @@ public:
     void update(const std::shared_ptr<const HudFrame>& hud,uint64_t now) noexcept {
         if(!live_ || !hud)return;
         std::lock_guard hold(lock_);
-        if(!before_ || hud->sequence<=sequence_)return;
-        sequence_=hud->sequence;
+        if(!live_ || !before_)return;
         if(hud->generation!=before_->generation) {finish();return;}
+        if(hud->sequence<=sequence_)return;
+        sequence_=hud->sequence;
+        // Repeated presentation is not a new sighting. A physical press
+        // must always win, even if a delayed picture still shows the menu.
+        if(hud->time>=since_ && hud->time<=now && now-hud->time<opening &&
+           hud->time>=visibleAt_ && PopupChange::shortcut(*hud,u_,v_)) {
+            if(!open_)++opened;
+            open_=true;visibleAt_=hud->time;absent_=0;
+            if(!pressed_)end_=visibleAt_+opening;
+            return;
+        }
+        if(visibleAt_){
+            // One missing matrix or a fast highlight transition is weak
+            // evidence. Stop promptly on two absent pictures at least
+            // 120 ms after the last positive sample, or stale input.
+            if(hud->time>visibleAt_ && hud->time<=now && ++absent_>=2 &&
+               hud->time-visibleAt_>=120){++closed;finish();}
+            return;
+        }
         const auto change=PopupChange::compare(*before_,*hud,u_,v_);
         if(!change.valid) {unsure_=true;return;}
         if(change.added>=PopupChange::menu) {
@@ -102,6 +138,7 @@ public:
     void press(uint64_t now) noexcept {
         if(!live_)return;
         std::lock_guard hold(lock_);
+        pressed_=true;
         end_=std::min(end_,now+250);
     }
     bool blocks(uint64_t now) noexcept {

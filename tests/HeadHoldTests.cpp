@@ -1147,6 +1147,44 @@ void menuEvidence() {
     require(!g.blocks(1520),"Guard survived a map change");
     g.arm(chat,u,v,1100);g.clear();
     require(!g.blocks(1101),"Guard survived Escape");
+    // Over an opaque inventory, a shortcut and its disappearance do not
+    // change a single coverage cell. Positive row evidence is independent
+    // of the aggregate coverage, and expires if the HUD stops arriving.
+    const auto rows=[&](unsigned seq,uint64_t when,bool active, unsigned left=320) {
+        auto item=frame(when,seq);item->coverage=bag->coverage;
+        if(active)require(item->relief.add(left,360,left+196,467,.03f,true,true),"Shortcut shape");
+        // A second card can stay visible over the same inventory.
+        require(item->relief.popup(320,228,596,338),"Companion tip");
+        return item;
+    };
+    const auto openCount=g.opened.load(),closedCount=g.closed.load();
+    g.arm(bag,u,v,1100);
+    for(unsigned k=0;k<208;++k){
+        const auto tick=1200+100*k;
+        g.update(rows(k+2,tick,k!=50),tick+30);
+        require(g.blocks(tick+55),"Head drag dismissed a visible shortcut or a single missing sample");
+    }
+    require(g.opened==openCount+1,"Lost or repeatedly opened the same list");
+    g.update(rows(210,22000,false),22025);
+    g.update(rows(211,22100,false),22120);
+    require(!g.blocks(22140) && g.closed==closedCount+1,"Tooltip kept a dismissed list alive");
+    g.arm(bag,u,v,1100);g.update(rows(2,1220,true),1270);
+    require(!g.blocks(1900),"Old panel froze the camera without newer pictures");
+    g.arm(bag,u,v,1100);g.update(rows(2,1220,true),1230);
+    g.press(1240);g.update(rows(3,1350,true),1380);
+    require(!g.blocks(1500),"Native evidence defeated a physical press");
+    for(unsigned left:{320u,850u}){
+        g.arm(bag,u,v,1100);
+        for(unsigned k=0;k<44;++k){
+            const auto tick=1200+100*k;
+            g.update(rows(k+2,tick,left!=320,left),tick+20);
+        }
+        require(!g.blocks(5600),"Unrelated tooltip or distant list latched steering");
+    }
+    g.arm(bag,u,v,1100);g.update(rows(2,1220,true),1230);
+    g.update(travelled,1510);
+    require(!g.blocks(1520),"Shortcut ownership crossed a generation");
+    std::puts("PASS: painted shortcut, dropped evidence, stale HUD, physical press, tooltip, far list and travel.");
     std::puts("PASS: menu coverage, highlight, bag window, press, map change and Escape.");
 }
 // A skill key took the camera press while the head turns. The game shows its
