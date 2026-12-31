@@ -531,3 +531,72 @@ LIMIT.transient[d,e,f] A scheduling study reported one skipped intermediate iden
 CHECK.partition[a,b,d] Compare desktop presence, owner lane, run counts, scene adoption and each eye region. Retain one repeated scene and a later genuinely empty observation. A fresh presence alternating by lane implicates capture. A stale ring surviving the empty refresh implicates age or ownership. One-eye loss with valid shared inputs requires an occlusion check.
 
 OPEN.combat[a,d,e] A useful extension is a known short event beginning and ending between full captures with and without overlap. Require time-aligned source evidence and count both disappearance and ghost persistence. The fixed waypoint framing and minimum draw count cannot classify an arbitrary combat shot.
+
+# CASE-19 | A quiet segment still gives only twelve serial steps per second
+> history | H026 physical runtime owner headset eleven slow 3036 fixed 1043 log missing breath map focus | CASE-20 FAULT-01 EXP-01 EXP-04 USER-11 TIME-01
+
+@a E H026
+@b P src/Addon.cpp 846-863,1464-1471,1487-1492,2368-2379
+@c P src/Session.cpp 2258-2273,2281-2298
+@d P src/WorldThread.h 138-149
+@e P src/PerfMonitor.h 24-63
+@f P src/FocusReport.h 11-27
+@g B src/Session.cpp 2271-2285
+@h B src/Addon.cpp 866-884
+@i E X014
+
+## Establish the observation before explaining it
+
+RECORD.custody[a] Two adjoining byte ranges identify the earlier log prefix and the observed session. The combined file also survives as an exact prefix of the next timing archive. The reader checks both hashes, product startup, a single 3,036 × 3,036 per-eye 100% activation, map samples and interruption order before emitting a redacted record. The archive name of the following session does not identify the application that wrote the prefix.
+
+MEASURE.signals[a] Thirty-four cone reports say map 1043. One reports zero while focus is elsewhere. There are 37 Fixed Mode reports across the query envelope. This observation does not establish the behavior of a particular city, encounter, other headset or different mode. Count the clock domains independently.
+
+MEASURE.whole[a,b,c] Thirty-five Geometry lines advance from 90 to 4,106 in 342.688 wall seconds, or 11.7191 serial steps/s. Independently 35 XR marks span 340.031 tick seconds. They add 29,333 nonempty frames and 29,064 projection pairs, or 86.2657 and 85.4746/s. The extra 269 frames are one reason to keep two numerators. The windows overlap but their edges differ.
+
+## Isolate the interruption
+
+MEASURE.split[a] Links zero through eight give 913 steps in 80.288 s, or 11.3716/s. Two focus returns occurred. A world-map suspension and resume occurred before sample nine. From nine to 34, without those logged transitions, 2,987 steps in 250.945 s give 11.9030/s. The remaining segment itself divides into 11.3301 and 12.4321/s at sample 21. This symptom survives excluding the observed interruptions.
+
+MEASURE.pixels[a,b,c] Over corresponding XR marks nine through 34, nonempty frames and projection pairs both advance by 21,581 in 250.031 tick seconds. The pixel counter gains 397,836,929,952, exactly 21,581 × 2 × 3,036². This constrains the submitted area. It cannot establish internal world scale, time spent in shaders, display completion or eye visibility.
+
+## What the owner saw and what the log retained
+
+CODE.footer[b,c,d,e] The footer uses differences of successful scene-change counts between retained marks. The Geometry line logs a matching published surface serial after a coverage delay. A later serial can replace a never-selected serial. A running sum of serial steps can exceed the number of changes seen. A lower bound on steps cannot be advertised as a lower bound on presentation.
+
+LIMIT.focus[b,d,f] The focus-return message labels a difference between two shown serials as new scenes. That line cannot restore the missing intermediate observations. The first baseline can occur after the interruption began.
+
+CHECK.next[a,g,h,i] Use the later world's cumulative selection and view totals on a single matched route. Compare the time charged per interval with duration and pressure share before attributing the bottleneck. Require a separate GPU completion observation. Neither the rough agreement here nor the validation in X014 proves on-time display.
+
+# CASE-20 | When the sparse Geometry counter is usable
+> history | calibration serial X014 sdScene validation bounded error selected changes sparse clock drift skips | CASE-19 LAB-01 EXP-03 FAULT-01 TIME-01
+
+@a E X014
+@b E H026
+@c B tests/ActorDelta.h 17-29
+@d B tools/BenchScore.py 106-140
+@e P src/Addon.cpp 1464-1470,1487-1492
+@f P src/WorldThread.h 144-149
+@g P src/Session.cpp 2264-2273
+@h B src/Session.cpp 2271-2285
+
+## Cross-check instead of trusting an identifier
+
+RECORD.route[a,c,d] Fourteen saved takes qualify for this particular comparison. Six come from delta83, four from delta92 and four from delta93. Each is a strict simulated clock at 3,036 square. Each contributes a single interval between consecutive in-take Geometry messages. The paired timing column sdScene is a sequence member alongside generation, publication, pickup and joining stamps.
+
+CHECK.conditions[a,c,d] Require a complete nonnegative segment after warmup, ascending time, populated identifiers, matching scene and sdScene, projection through the geometry route and pressure level one or two in every compared row. A higher level dominating does not mean it was constant. An invalid interior row invalidates the comparison. Do not quietly interpolate it.
+
+CODE.readout[e,f,g] The asynchronous surface report, current shown serial and completed application picture are three different observations. The sparse line requires a current report match. The successful scene counter requires a changed nonzero value within the projected route. An interval ending on a completed but unselected world may not show that world's identifier.
+
+## Join two time axes conservatively
+
+MEASURE.edges[a] The initial correspondence estimates zero from the retained file's write time less its final elapsed second stamp. The archive records that offset relative to its own first recognized log line. A later copy with changed filesystem metadata can therefore be verified. The procedure does not prove when a log line reached disk relative to a GPU event.
+
+MATH.window[a] For open interval (a, z), count a transition only if both consecutive rows are inside it. The first observed row is a baseline. Separately count skipped positive identifiers as the excess over one in each forward step. Compare total transitions with the serial delta using the exact duration of that take's interval. No averaging of incompatible endpoint seconds.
+
+MEASURE.result[a] Eleven comparisons agree exactly. In delta83 takes one and five and delta93 take three the sparse count exceeds the dense count by one. The maximum absolute rate discrepancy in this selection is below 0.1001/s. None of these windows skips a positive identifier in the dense trace.
+
+MEASURE.shifts[a] Shift the window by one, two and three nominal 90 Hz periods each way. Separately repeat with offsets inferred by aligning nearby application tick reports to the submit clock. All these alternative counts remain within one of the serial difference. Agreement under those shifts is a sensitivity test. The counter origins do not become interchangeable.
+
+## Stop at the scope boundary
+
+LIMIT.transfer[a,b,h] No empirical universal error bound follows. A different schedule could obsolete multiple built sequences per display. A visit boundary can reset the sequence. Another compositor can present frames differently. Prefer the later selected-scene counter when available. Use this historical estimate only to constrain explanations of the old report and retain both failure examples and the clean calibration.

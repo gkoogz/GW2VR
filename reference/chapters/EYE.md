@@ -8,12 +8,15 @@
 @f P tests/LabEyes.h 1917-1924,1946-1968,1988-2005,2033-2076
 @g P tests/LabEyes.h 2092-2100,2119-2133
 @h P src/WorldThread.h 302-326,440-455
+@i P src/Settings.h 111-119
+@j P src/Session.cpp 1151-1176,1362-1401,1557-1588
+@k P src/VrMenu.cpp 280-293
 
 ## Find the production entry point
 
 CODE.linkage[a,b] The standalone core calls the common renderer setup before CMake tests BUILD_TESTING. That setup includes the tests directory, defines GW2VR_LAB and GW2VR_FIXED_SHADERS and depends on the BakeStereo output. WorldThread includes LabEyes.h directly. Trace the active preprocessor branch even in a header under tests.
 
-CODE.owner[b,h] The worker owns an Eyes object with displays disabled. Its outer draw chooses one scene decision, then calls its inner draw twice with one eye and one target at a time. This path sends no HUD, pointer or overlay into Eyes.draw. It exports depth separately and leaves display to another thread.
+CODE.owner[b,h,i,j,k] Smooth head motion defaults off. Direct renderViews prepares and draws materialEyes on the headset thread. Enabling the setting before starting VR requests a separate worker. Initialization may fail. When active, the worker owns an Eyes object with displays disabled. Its outer draw chooses one scene decision, then calls its inner draw twice with one eye and one target at a time. This path sends no HUD, pointer or overlay into Eyes.draw. It exports depth separately and leaves display to another thread.
 
 CODE.choice[b,c] A request can ask to prepare. A successful prepare must also have q.geometry for the worker to call the result live. Otherwise q.hold and Eyes.hold must both succeed or draw returns false. Prepare can consume a finished builder result while deliberately preserving the displayed scene across a map cutoff.
 
@@ -291,12 +294,14 @@ CHECK.transfer[a,d,e] Hold material inputs and final curve fixed and compare typ
 @d P src/EyeWarp.h 16-25,41-49
 @e P src/EyeWarp.cpp 27-39,205-221,340-364,367-373
 @f P src/HeadView.h 32-68,218-255
+@g P src/Settings.h 115-115
+@h P src/Session.cpp 1557-1588,2092-2099
 
 ## Separate full depth from summaries
 
 CODE.source[a,d] NativeStereo creates a single-sample R32_TYPELESS image with D32_FLOAT depth and R32_FLOAT sampling views. Its depthView returns the member named linearInput_. Despite that name ordinary eye depth is 0.08 divided by axial metres. A zero clear means no positive depth was written. Whether empty space represents known sky depends on separate evidence.
 
-CODE.export[b] WorldThread creates independently shared textures with one mip, one array element and one sample. Each eye gets color in the pair format, full-resolution R16_FLOAT depth and R32_FLOAT nearest at tile resolution. Images persist when size and format match. Reallocation changes pair.images, which is a resource revision separate from the scene sequence.
+CODE.export[b,g,h] This transfer applies to an active Smooth head motion worker. Direct rendering is the default. WorldThread creates independently shared textures with one mip, one array element and one sample. Each eye gets color in the pair format, full-resolution R16_FLOAT depth and R32_FLOAT nearest at tile resolution. Images persist when size and format match. Reallocation changes pair.images, which is a resource revision separate from the scene sequence.
 
 MATH.tiles[d,e] Each tile covers 16 by 16 source pixels. The summary shader gathers four depths at a time over eight rows and eight columns of gather positions and takes the maximum across all lanes. The clamp sampler handles partial tiles. Store performs this reduction from the original depth before copying depth into the half-float export.
 
@@ -320,10 +325,12 @@ CHECK.tile[b,d,e,f] A 33 by 17 picture needs a 3 by 2 summary. Place a single 1 
 @d P src/EyeWarp.cpp 82-140,205-222
 @e P src/Session.cpp 883-891
 @f P src/WorldThread.h 1-5,301-316
+@g P src/Session.cpp 1151-1176,1557-1588,2092-2099
+@h P src/Settings.h 115-115
 
 ## Map one fresh ray into the drawn picture
 
-CODE.inputs[a,b,f] HeadView starts from the placed eye and reinstates its widened lens limits. EyeWarp uses the fresh axes and displacement expressed in the drawn eye basis. Both frusta must have widths and heights above 0.001 in tangent units, bounded endpoints, finite positions and quaternion squared norms within 0.01 of one. Ordinary translation must be strictly under 1.5 metres, or under 3 with orbitMotion.
+CODE.inputs[a,b,f,g,h] This path requires a separate world worker and a pair accepted for display. The default direct path does not depend on these exported textures. HeadView starts from the placed eye and reinstates its widened lens limits. EyeWarp uses the fresh axes and displacement expressed in the drawn eye basis. Both frusta must have widths and heights above 0.001 in tangent units, bounded endpoints, finite positions and quaternion squared norms within 0.01 of one. Ordinary translation must be strictly under 1.5 metres, or under 3 with orbitMotion.
 
 MATH.line[b,c] The ray interpolates fresh horizontal tangents and top-to-bottom vertical tangents at the output pixel. In the drawn basis let slope be direction.xy divided by negative direction.z. The far source pixel comes from slope minus the drawn upper-left tangent times the signed pixel grid. For inverse drawn axial distance d the pixel becomes far + delta·d, where delta=(origin.xy+slope·origin.z) times that grid.
 

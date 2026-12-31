@@ -1,0 +1,42 @@
+diagram|sequence|origin|target|edge|join|label|condition|proof|interface
+INSTALL|1|installer|storage|check|manifest|Verify component identity|Match the package and planned component identities before touching an installation.|PKG-01/verify PKG-05/identity|IF-041
+INSTALL|2|storage|installer|proof|snapshot|Distinguish previous state|An unrelated file does not become an owned component because of its folder.|PKG-05/scope PKG-05/collision|IF-041
+INSTALL|3|installer|storage|update|stage|Write a temporary component|Check for an empty plan and verify writes within the protected operation.|PKG-07/steps PKG-07/bytes|IF-042
+INSTALL|4|storage|windows|external|launch|Load an eligible module|A successful file replacement proves neither selection by the loader nor use by the game.|BOOT-01/targets BOOT-01/player|IF-039
+INSTALL|5|windows|host|check|process|Check process and interface|The ordinary proxy has an executable-name and module gate. Different build families have other paths.|BOOT-03/gate BOOT-03/claim|IF-039
+INSTALL|6|game|host|issue|chain|Present the candidate chain|Distinguish actual presentation from factory discovery and decoy windows.|BOOT-03/factory BOOT-04/window|IF-001
+INSTALL|7|host|tap|acquire|context|Retain the presenting owner|Respect replacement and thread gates before relying on hooks.|BOOT-04/thread CAP-01/owner|IF-016
+OWNERS|1|game|tap|issue|device|Expose the game context|Preserve the actual device creation flags. A second XR device can have different flags.|OS-15/thread CAP-01/owner|IF-016 IF-052
+OWNERS|2|tap|storage|copy|span|Gather numeric window metadata|Test-only. Keep the context and staging buffer on the game owner even if another thread writes the file.|FAST-07/interval OS-15/old|IF-052
+OWNERS|3|game|worker|publish|menu|Give a reader its surface|An ordinary window replacement keeps the older surface alive until the producer owns the last reference.|OS-15/resize|IF-022 IF-052
+OWNERS|4|head|storage|stop|stream|Close the observation stream|Test-only. Disarm capture before output serialization. A stop message cannot establish resource retirement.|OS-15/protocol|IF-047
+OWNERS|5|tap|game|cancel|draw|Cancel any unfinished observation|A late callback cannot apply its list to another take.|FAST-07/interval OS-15/protocol|IF-052
+OWNERS|6|head|host|join|worker|Return from the XR worker|A joined worker and an idle GPU are distinct observables.|OS-15/protocol BOOT-09/wait|IF-047
+OWNERS|7|host|game|retire|resource|Release on the game owner|Match the observation context to the original owner. A lock alone provides no ownership transfer.|OS-15/thread OS-15/protocol|IF-016 IF-052
+OWNERS|8|game|guard|proof|receipt|Verify retirement for this take|The failure before this receipt remains partial evidence. Never skip the guard by sleeping longer.|OS-15/reopen OS-15/retest|IF-052 IF-023
+HANDOFF|1|game|tap|issue|draw|Obtain eligible draw state|Draw parameters and pipeline state constrain the captured geometry. A later draw may bind new contents.|CAP-03/calls CAP-03/state|IF-002 IF-003
+HANDOFF|2|tap|gpu|copy|prefix|Preserve referenced bytes|Bounds and index rebasing govern which prefix can safely be retained.|CAP-05/prefix CAP-05/rebase|IF-020
+HANDOFF|3|tap|gpu|issue|seal|Submit completion work|A CPU submission cannot by itself release the consumer.|BUS-02/sequence BUS-02/signal|IF-017
+HANDOFF|4|gpu|tap|proof|completion|Test readiness|An armed game owner can poll for completion before another draw. Preserve packet identity.|BUS-02/pickup|IF-017
+HANDOFF|5|tap|worker|publish|bytes|Pass completed scene work|Lease lifetime and content are different from the next draw's bindings.|BUS-04/publish BUS-07/leases|IF-019 IF-020
+HANDOFF|6|worker|transfer|publish|batch|Offer an assembled batch|Follow the published front and ownership under overlap.|BUS-08/queue|IF-020
+HANDOFF|7|head|transfer|request|window|Admit a bounded import|Require the current projected generation and remaining display budget.|XR-10/eligibility XR-10/admit|IF-048
+HANDOFF|8|transfer|world|acquire|generation|Accept compatible ready work|An old completion can be obsolete by the time the receiver runs.|BUS-08/receive BUS-08/adopt|IF-048
+HANDOFF|9|world|head|publish|scene|Select or hold a world|A fresh display can reuse a scene without fresh terrain.|HIST-01/hold EYE-01/held|IF-026
+DEPTH|1|game|tap|issue|surfaces|Finish the native surfaces|Distinguish a current color image from the depth it is paired with.|BUS-06/input DEP-01/packet|IF-005 IF-008
+DEPTH|2|tap|transfer|publish|leases|Offer compatible surfaces|A reusable allocation need not contain the requested content.|BUS-06/publish BUS-06/identity|IF-019
+DEPTH|3|transfer|world|acquire|sample|Complete the bundle|Acquisition of a single surface is not success of the whole set.|BUS-06/atomic|IF-019
+DEPTH|4|pose|head|update|seat|Locate the room anchor and eyes|A body-fixed theater and the current pair of eyes have separate transforms.|DEP-02/anchor XR-05/locate|IF-032
+DEPTH|5|world|head|branch|projection|Choose the live route|Check the projection prerequisites before attributing a flat image to the compositor.|DEP-01/choose DEP-01/project|IF-033
+DEPTH|6|head|world|sample|pixel|Use the screen-depth mapping|The stereo step and convergence depend on screen range and scene depth.|DEP-03/mapping|IF-033
+DEPTH|7|ui|head|join|ink|Apply the interface and ring|After native targeting, derive the contact distance from the HUD placement where applicable.|HUD-17/tip|IF-053
+DEPTH|8|head|runtime|publish|layer|Submit a named layer type|Identify projection, stage or quad from the actual path at the time of the symptom.|XR-06/stage XR-06/quads|IF-035
+RELIEF|1|game|tap|issue|windows|Observe late interface draws|Store transform candidates and clip ownership for the current picture. The label text is unnecessary.|HUD-16/rows HUD-18/resources|IF-012 IF-053
+RELIEF|2|tap|gpu|copy|matrices|Copy the transform buffer|The grid and the late transform buffer are separate resources.|HUD-18/resources|IF-017
+RELIEF|3|gpu|guard|proof|readiness|Attempt each nonblocking read|If still busy leave the slot pending. A newer generation can retire it.|HUD-18/busy HUD-18/state HUD-18/discard|IF-017 IF-053
+RELIEF|4|guard|ui|check|shape|Require bounds and current ink|Dimensions, ordering and quadrant votes eliminate ordinary parent frames.|HUD-16/rows HUD-16/votes|IF-053
+RELIEF|5|ui|ui|branch|modal|Prioritize a confirmed decision|The dimmer intercepts interaction. Preserve its parent depth while raising only the confirmed body.|HUD-16/decision|IF-053
+RELIEF|6|ui|head|publish|mesh|Evaluate one seated profile|Clip the actual cells and limit the shoulder equally for both eyes.|HUD-17/clearance HUD-17/triangle|IF-033 IF-053
+RELIEF|7|head|input|respond|contact|Move the visible gold tip|The tip must use the range of the same triangle whose art is submitted.|HUD-17/tip|IF-053
+RELIEF|8|input|game|issue|client|Deliver the native client coordinate|Use exact window placement and current owner. Visual disparity alone does not prove delivery.|HUD-17/wearer CTL-11/route|IF-044 IF-045
+RELIEF|9|ui|guard|update|shortcut|Hold automatic camera input|Only a qualifying action row can be inherited on a fresh HUD. Physical steering still takes priority.|HUD-16/entry HUD-16/hold|IF-045 IF-053

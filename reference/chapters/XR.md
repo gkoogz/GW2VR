@@ -302,7 +302,7 @@ CODE.admit[b,d,e] ImportWindow.open receives a nonzero generation only for proje
 
 CODE.budget[d] Three accepted positive uploads are needed. A positive nonfinite or over-half-period sample clears the estimate and starts a 1200 ms cooldown. Otherwise new uploads get weight 0.28 after initialization. Cost must fit 33 percent of period and together with nonnegative CPU time fit 72 percent. Admission also needs three blocked counts or twelve steady pairs with sufficient remaining time.
 
-CODE.deadline[b,d] A bounded hold needs eight return intervals and mean absolute deviation at most 6 ms over up to sixteen. Use the earliest interval minus estimated upload and 5 ms margin, capped at 20 ms from now. At most 1 ms remaining skips the wait. When the queue is empty a notification, stop or timeout ends the condition wait.
+CODE.deadline[b,d] A bounded hold needs eight return intervals and mean absolute deviation at most 6 ms over up to sixteen. Use the shortest interval minus estimated upload and 5 ms margin, capped at 20 ms from now. At most 1 ms remaining skips the wait. When the queue is empty a notification, stop or timeout ends the condition wait.
 
 CODE.charge[b,c,d,e] held measures the pre-submit wait. launch measures an import reporting success. submit starts after those accounted intervals. After end-frame another eligibility check can attempt import. The material object guards against a second import until prepare resets its flag. The window's useless flag survives history reset and prevents timed holds.
 

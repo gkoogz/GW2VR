@@ -120,14 +120,17 @@ OPEN.queue[c,f] To distinguish nonpreemptible work from prior queue depth, hold 
 @e P src/PairWake.h 8-39
 @f P src/WorldThread.h 441-473,748-766
 @g P src/HeadView.h 95-126,274-281
+@h W ms.getflags
+@i W ms.timer
+@j W io.wait
 
 ## Distinguish four actions
 
 SPEC.issue[a,b] Flushing passes buffered work along asynchronously. The CPU return can precede or follow GPU completion. Additional flushes cost CPU time and can affect scheduling. Flush1 optionally associates an event with execution. The ordering point applies to submitted work, not the lifetime of another device's future consumers.
 
-SPEC.event[c,d] End an event query after the relevant commands. For an event returning a BOOL, completed work yields S_OK with TRUE. S_FALSE is still pending and is a nonnegative HRESULT. A generic success predicate conflates these results. Non-flushing polls cannot force a buffered event onto the GPU.
+SPEC.event[c,d,h] End an event query after the relevant commands. For an event returning a BOOL, completed work yields S_OK with TRUE. S_FALSE is still pending and is a nonnegative HRESULT. A generic success predicate conflates these results. Non-flushing polls cannot force a buffered event onto the GPU.
 
-CODE.wake[e,f] The optional worker event uses an ID3D11DeviceContext3 interface and an auto-reset Win32 event. The wait is at most one requested millisecond per call. A timeout permits another poll. Failed event waiting drops the optional context. The regular completion check remains the boundary for handing a slot to the consumer.
+CODE.wake[e,f,j] The optional worker event uses an ID3D11DeviceContext3 interface and an auto-reset Win32 event. Each call requests a one millisecond timeout. Time until the thread actually runs again can exceed it. A timeout permits another poll. Failed event waiting drops the optional context. The regular completion check remains the boundary for handing a slot to the consumer.
 
 CODE.ready[f] In the ordinary single-pair branch, the worker checks GetData on the outstanding completion query. A failure propagates. S_OK records time from the start and makes the pair ready. A still-pending job can trigger one additional flush after 100 ms since submission. Over 2,000 ms leads to the worker's error path. That timeout belongs to GW2VR, separate from operating-system hang detection.
 
@@ -139,6 +142,8 @@ CHECK.race[e,f,g] Model an early wake with a still-pending producer query, a lat
 
 LIMIT.risk[a,c] A faster result after removing a flush can mean less overhead or later detection of a problem. Include a parked scene where no future render commands arrive. Otherwise a later present can accidentally flush the missing marker and hide the dependency.
 
+SPEC.timer[i,j] Windows 10 version 2004 changed how timer requests affect other processes. Windows 11 may withdraw the requested resolution from an occluded or minimized application under the documented conditions. Record actual wake times and focus. A timeout argument alone cannot support a one millisecond performance budget.
+
 # OS-06 | Clock domains and when a GPU interval is admissible
 > base | QPC clock calibration timestamp disjoint frequency shifts CardClock timing | OS-03 OS-05 TIME-01 LAB-01
 
@@ -148,14 +153,20 @@ LIMIT.risk[a,c] A faster result after removing a flush can mean less overhead or
 @d P src/CardTime.h 275-319,324-357,363-390,399-445
 @e P src/StereoGpuTime.h 114-184
 @f W ms.getdata
+@g W xr.time
+@h W ms.calibration
+@i W ms.calibrate
+@j W ms.latency
+@k W xr.frame
+@l E A001
 
 ## Map units before subtracting
 
-SPEC.domains[a,b,c] A CPU performance counter, a GPU timestamp query and an OpenXR time are three different representations. Pairs of GPU ticks require a matching frequency and a valid disjoint interval. An interval that can be converted to milliseconds need not have an origin comparable with any other clock. Frequency supplies a scale. Synchronization supplies an offset.
+SPEC.domains[a,b,c,g] A CPU performance counter, a GPU timestamp query and an OpenXR time are three different representations. Pairs of GPU ticks require a matching frequency and a valid disjoint interval. An interval that can be converted to milliseconds need not have an origin comparable with any other clock. Frequency supplies a scale. Synchronization supplies an offset.
 
-CODE.translation[d] CardClock dynamically resolves adapter opening, clock calibration and close entry points in gdi32, using the chosen adapter LUID. It samples on the first and every 32nd subsequent shift request with an open adapter. The expression is GPU milliseconds minus processor milliseconds. Missing calls, adapter or valid timing fields can leave zero.
+CODE.translation[d,h,i] CardClock dynamically resolves adapter opening, clock calibration and close entry points in gdi32, using the chosen adapter LUID. It samples on the first and every 32nd subsequent shift request with an open adapter. The expression is GPU milliseconds minus processor milliseconds. Missing calls, adapter or valid timing fields can leave zero.
 
-MATH.direction[d] If card time reads 6,025.2 ms when processor time reads 5,000 ms, the estimated shift is positive 1,025.2 ms. An event at 6,037.2 card milliseconds maps to 5,012 CPU milliseconds after subtraction. Within one unchanged GPU frequency interval the offset cancels. It matters critically when comparing issue time, execution time and a CPU deadline.
+MATH.direction[d,h,j] Assuming the event and calibration share the same engine, counter origin and scale, if card time reads 6,025.2 ms when processor time reads 5,000 ms, the estimated shift is positive 1,025.2 ms. An event at 6,037.2 card milliseconds maps to 5,012 CPU milliseconds after subtraction. Within one unchanged GPU frequency interval the offset cancels. It matters critically when comparing issue time, execution time and a CPU deadline.
 
 CODE.quality[d,e,f] Query polling without a forced flush can return incomplete results. The interval record rejects invalid clock frequency, disjoint intervals and reversed stamps. The detailed timing path also checks its generation. A dropped measurement must not be inserted as a zero-cost sample. Skip or invalidate the dependent estimate.
 
@@ -166,6 +177,10 @@ LIMIT.zero[d] The zero shift sentinel does not carry a positive calibration-vali
 CHECK.envelope[d,e] Match start, end, issue, observation, device, generation and source revision. Check end after start and observation no earlier than completion within calibration tolerance. Inspect discontinuities when the shift refreshes. A negative apparent queue delay should trigger a clock audit before attributing a scheduler optimization.
 
 OPEN.calibration[a,c,d] Test offset drift across power-state changes and adapter resets on more than one driver. Quantify how many late classifications change when moving the translation by the observed error bounds. If the sign of the experiment changes, timing uncertainty is part of the result.
+
+LIMIT.engines[b,c,d,h,i,j,l] The program requests node zero and physical index zero. Cross-device use of this shift assumes compatible counters. Calibration is engine-specific and a valid disjoint query establishes a local difference. It does not prove that two device clocks can be joined. Carry the engine and adapter when available. Reject negative causal delays, frequency breaks and missing shifts. The plausible local delays in A001 constrain this particular station only.
+
+SPEC.pacing[k] The runtime can adapt the next xrWaitFrame prediction and throttle to prior end-frame timing. A deadline measured from wake can move when the workload changes. A synthetic periodic source cannot establish this response for the user's compositor.
 
 # OS-07 | Shared resource handles and keyed ownership
 > base | IDXGIKeyedMutex AcquireSync ReleaseSync wait timeout shared texture NT handle | OS-01 OS-08 BUS-01 DEP-01
@@ -391,3 +406,43 @@ CODE.conservative[e] In one color-only fallback the implementation excludes samp
 INFER.semantic[d,e] A pixel shader can consume screen position to index a source mask. Another can derive a projected coordinate earlier, hand it to the pixel stage in a generic interpolant and never read SV_Position. The second route survives a simple position-read screen. A samplerless read and a viewport-space interpolant are separate hypotheses.
 
 CHECK.instrument[a,b,d,e] Distinguish declared, requested, effectively bound, touched and causally visible. For a suspicious draw, retain both-stage signatures, effective views, constants, mask and depth evidence. In a local reproduction compare the same source view and then translated eye views. A difference on the source view already invalidates a purely stereo explanation.
+
+# OS-15 | Releasing a game resource is a device call
+> mixed | shutdown session tear down resize crash execute fault amdxx64 C0000005 singlethreaded windowstudy retired COM D3D11 | OS-11 OS-05 BOOT-09 HUD-16 FAST-07 LIFE-10
+
+@a W ms.single
+@b E STOP01
+@c Y tests/FakeXR.cpp 581-595
+@d Y tests/MotionAuditRun.h 113-136
+@e Y tests/WindowShapes.h 23-32,71-107
+@f X tests/WindowShapes.h 16-27,109-166
+@g X src/Addon.cpp 1671-1696,2434-2452
+@h X tools/BenchRun.py 92-126
+@i N src/MenuFeed.cpp 35-56,73-93,101-121
+@j E STOP02
+@k E POP01
+@l E POP02
+@m X tests/WindowOwnerTests.cpp 12-69
+@n N tests/StageTests.cpp 1092-1141
+
+## Two failures at different boundaries
+
+SPEC.thread[a] D3D11_CREATE_DEVICE_SINGLETHREADED declares a contract for the device interfaces. Calling methods from multiple threads violates that contract. An XR device can have a different creation policy from the game device in the same process.
+
+CODE.old[c,d,e] The first window study closed the observation in the simulated xrDestroySession callback. Closing its stream also reset the recorder's retained ID3D11DeviceContext and staging ID3D11Buffer. Each reset may release a game interface on the simulated XR thread. A mutex protects the pointer fields against concurrent access. It cannot move that release onto the device owner.
+
+MEASURE.stop[b] The first four-take attempt stopped after two. The second capture-stop record at 00:06:37.425 UTC preceded a null execute exception report at 00:06:37.458 by 33 ms. Three nearby stack locations were in the display driver image. The earlier device reason was zero. Memory in use was 5,660 MiB against 19,652 MiB of reported budget. The game side reported a single-threaded device.
+
+LIMIT.cause[a,b] The two log writers do not form a causal trace. A driver frame in a stack cannot assign ownership of the initiating bug. There is no proof of a desktop resize here, no device-loss result at the faulting call and no evidence in this incident to classify a separate loss of machine power. Preserve the distinction.
+
+CODE.resize[i,n] A separate player path replaced a shared menu surface while the reader still had the old generation. The last release could then occur on the reader. Keep a retired producer reference until its count falls to one. While occupied, a second replacement waits. A normal frame using the current allocation can continue. The reader compares shared ownership when deciding whether to reopen.
+
+## What permits the next run
+
+CODE.protocol[f,g,h] Disarm the observer and close the CPU stream without touching the game references. Cancel the active draw span. After XR join, retire the staging buffer and context on the recorded game owner. Require the matching take number and release message before advancing. A graphics fence, a closed file and an observer retirement acknowledge distinct things.
+
+MEASURE.controls[j,m,n] Tests with separate producer and reader devices reproduced a foreign release in each original path. The recorder now passes eight stop orders on software and hardware. The separate player resize fixture also passes. The fixture does not require invoking a real single-threaded driver from an unauthorized thread.
+
+MEASURE.retest[k,l] Four subsequent simulated stops in two complete live game sessions had capture counts 716, 730, 781 and 658, each with zero reported errors or failed captures. The retirement receipts followed the respective capture stops by 197, 86, 87 and 98 ms. Those are observed differences between log timestamps, never a sleep interval to copy.
+
+CHECK.reopen[b,f,h,k,l] If the process closes before the retirement marker, preserve the exact module, setup digest, active take, observed thread and log boundary. Require verified restoration even if only one take remains. Use a partial closure for diagnosis. Never advance on an elapsed timeout or infer that all drivers are safe from four exits.

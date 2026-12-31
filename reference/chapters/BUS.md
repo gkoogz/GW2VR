@@ -8,6 +8,7 @@
 @f P tests/CaptureRing.h 190-222,223-256,266-309,317-328
 @g P tests/DrawBatch.h 217-226,1283-1297,1299-1328,1725-1738
 @h P tests/CapturedBatch.h 102-114
+@i P src/GamePostTiming.h 58-93
 
 ## Distinguish request, headroom and actual occupancy
 
@@ -15,7 +16,7 @@ CODE.control[a,b,c] The player setting sceneSlots defaults false and appears as 
 
 CODE.budget[e] wanted requires the setting and a device. On the first check and every 256 calls through that path it queries IDXGIAdapter3 for node zero's local video memory. A known nonzero budget needs usage below budget and at least 1,024 MiB remaining. Failed interface or budget queries and zero budget allow the attempt. The test makes no reservation.
 
-CODE.spacing[c,d,e] PostRender frame ends the normal prelude and increments age to at most 1,000. The default spacing switch asks for two game frames. Permission from sceneOpportunity or a disabled spacing switch lowers it to one. The observation uses projected walking eligibility, display period and head status. The separate phase recovery decision also checks eye dimensions.
+CODE.spacing[c,d,e,i] Each PostRender advances age up to 1,000. The ordinary two-frame spacing falls to one when sceneOpportunity admits it. The live route requires projected walking, active healthy output, zero ease, a valid serial, a 4–50 ms period, shown × period of at least 950 and at least 24 world pairs/s. A 1.5–2.5 s game interval opens at 36 posts/s and stays open at 30, strictly below 1.8 then 2.0 times world rate, without a 100 ms gap. An independent disabled-spacing path exists. Phase recovery has additional timing and size checks.
 
 ## Which lane owns this call
 
@@ -156,7 +157,7 @@ CODE.validate[b,c,d,e] A hit needs an acquire load of ready and compatible topol
 
 ## Understand eviction before interpreting savings
 
-CODE.age[a,b,c] A discontinuous scene ID or changed timing mode clears both banks. With a peer, bank age uses integer GetTickCount64 divided by 115. Otherwise it uses scene count. A bank with no savings for 48 age units can clear. Recent savings decay by integer division by four before new savings are added.
+CODE.age[a,b,c] A discontinuous scene ID or changed timing mode clears both banks. With a peer, bank age uses integer GetTickCount64 divided by 115. Otherwise it uses scene count. A bank with no savings for 48 age units can clear. Subtract floor(recent/4) from the previous savings and then add this pass's savings. For recent 101 and saved 8 the next value is 84.
 
 CODE.replace[c] With no banks, seed the first. Otherwise misses over 1 MiB and at least four age units since seeding can justify a new seed. Prefer an empty bank. To displace an occupied colder bank, missed bytes must also exceed a quarter of its recent savings.
 
@@ -207,6 +208,7 @@ CHECK.second[c,e] Exercise the fixture's malformed second plane after acquiring 
 @h P tests/SharedLight.h 261-304,306-403
 @i P tests/NativeStereo.h 1382-1389,1400-1458
 @j P tests/LabEyes.h 632-655
+@k P tests/LabEyes.h 324-333
 
 ## Pack material images by storage unit
 
@@ -220,7 +222,7 @@ CODE.read[d,i] NativeStereo deduplicates images across regular draws and surface
 
 ## Price retention separately from transfer
 
-CODE.pool[d,e,f] The receiving pool retains at most 6,336 entries, with separate 128 MiB field and 160 or 288 MiB ordinary payload allowances. Extra retention starts when the minimum of local headroom, commit headroom and available memory reaches 5,120 MiB and can continue down to 4,096 MiB. Addon samples on entry and at intervals of at least ten seconds while capturing. Unpooled allocations remain possible.
+CODE.pool[d,e,f,k] Each of two block readers can retain at most 6,336 entries, with separate 128 MiB field and 160 or 288 MiB payload allowances per reader. Across two fully populated readers those allowances total 576 or 832 MiB, excluding allocations outside these pools. Extra retention begins when the least of local headroom, commit headroom and available memory reaches 5,120 MiB. It can persist down to 4,096 MiB. Addon checks on entry and at intervals of at least ten seconds while capturing.
 
 CODE.leases[d,h] A private block destination is reused only when free and matching its key. Ordinary idle storage ages out after four imports or twelve with extra capacity. LightPool separately keeps up to six leases per reader, clears slots on device or description change and can allocate outside those slots. Retaining a scene can keep a texture alive after pool eviction.
 
@@ -279,6 +281,7 @@ CHECK.window[a,b,d,e,f] Hold pair ten live, publish eleven and twelve in order, 
 @g P src/WorldThread.h 646-669,717-775,777-825,838-894
 @h P src/PairWake.h 6-39
 @i P CMakeLists.txt 173-190,1187-1196
+@j P src/WorldPace.h 45-55
 
 ## Establish who renders the world
 
@@ -290,7 +293,7 @@ CODE.inbox[c,d,g] WorldInbox has three storage positions but one pending request
 
 ## Obtain a destination before issuing either eye
 
-CODE.turn[f,g,i] In this build the ordinary turn test requires a wanted tick different from the used tick and no flying pair. The optional timeline lead logic belongs to a test definition. Three exchange slots can be occupied without three simultaneous world submissions. A successful begin reserves a slot. Failure to draw drops it and moves the next due time four milliseconds forward.
+CODE.turn[f,g,i,j] A wanted, unused tick with no flying pair establishes availability. WorldPace::turn also requires the deadline or an allowed early window. The latter needs preparation, geometry, zero easing, own-load accounting, no discard and packet readiness. Waking a builder only requests another check. Timeline lead is test-only. Three exchange slots do not imply three simultaneous submissions. A failed draw drops the reserved slot and defers the due time four milliseconds.
 
 CODE.live[d,g] The worker calls prepare when requested and requires geometry for a live result. Otherwise it needs hold permission and successful hold. It records visit, command serial, generation, request and lead times, room, size and whether this is a held image. The picture sequence comes from the eyes after drawing, so a newer request can reuse earlier geometry.
 

@@ -1,4 +1,10 @@
-# GW2VR system reference · 1.0
+# GW2VR system reference · 1.1
+
+**Offline readers.** The [portable guide](PORTABLE.md) describes the indexed print edition, offline search, SQLite graph, individual source locators and integrity check. Use an existing sealed copy directly. The [publisher](tools/publish.py) is for an editorial workstation with all named Git revisions. The checkout CLI below requires no PDF or browser.
+
+**Start with a raised menu.** One launch can have several HUD resets. Use [the ordinary counter procedure](chapters/FAST.md#fast-09--what-the-ordinary-menu-counters-can-establish), [RELIEF](schematics/boundaries.psv) and Q-021 to keep arrival, geometry, paint and contact separate. Q-024 covers the matching-background reproduction, the D2 failure on short captions and its D3 follow-up. Those candidates do not alter the Z installation receipt.
+
+**Which player?** Day zero **P** describes 0.9.51.26. The subsequent [0.9.51.27 receipt PKG27](events/window-depth.jsonl) identifies **Z** by hash. For a crash near simulator shutdown start at [OS-15](chapters/OS.md#os-15--releasing-a-game-resource-is-a-device-call). For menu depth start with [Q-021 and Q-022](data/questions.psv), then HUD-16 through HUD-18. For test planning see [rapid iteration](RAPID.md). Use the receipt for the specific trial before treating any result as current.
 
 **Purpose.** Protect the player's experience, identify where a problem originates and spend the next test on something that can change a decision. This is the engineering entry point for GW2VR. The document and the game have separate versions. [Day zero](DAY-ZERO.md) identifies the player, rig and unshipped laboratory work. [Constitution](CONSTITUTION.md) defines the evidence standard. [Updates](UPDATE.md) and [format](FORMAT.md) keep prior findings usable.
 
@@ -20,6 +26,7 @@ python -B reference/tools/lookup.py "OXR-07*c"
 python -B reference/tools/lookup.py --impact Session.cpp:1729
 python -B reference/tools/lookup.py --json D095
 python -B reference/tools/lookup.py PATH
+python -B reference/tools/lookup.py RELIEF@3
 python -B reference/tools/lookup.py --questions --limit 20
 python -B reference/tools/topology.py
 ~~~
@@ -43,6 +50,21 @@ Read the three foundation diagrams as dependency orders. [PATH, CLOCK and FEEDBA
 [Player receipt](data/identity.json) · [Scored evidence](events/baseline-timing.jsonl) · [Core sources](data/web.psv) · [Windows sources](data/web-io.psv) · [Hardware sources](data/web-env.psv)
 
 Exact quotes and short function locators accompany the local edition. This source tree contains no raw player recordings. On the original evidence workstation, history.py accepts the authorized lab directory and rechecks the eight day-zero sessions without replaying the game. Missing files elsewhere are an observability limit. No code here should infer a device result from a generated document.
+
+## Rebuild and verify
+
+The catalogue describes an ordinary GW2 render without the add-on first. It separates operating system and hardware conditions, interface contracts, the delivered code and the experiments that informed it. [Scene diagrams](schematics/scene.psv) cover retained geometry, poses, refraction and loading. [Input and measurement diagrams](schematics/tests-and-input.psv) distinguish visible contact from action dispatch and measured latency from observed status. All joins resolve in the draft and publication checks.
+
+Run the following from the root with bound, separate report and scratch directories. The publication performs the complete seal check again and refuses to overwrite a published inventory. The saved-run readers are optional when the private evidence is unavailable.
+
+~~~text
+python -B -m unittest discover -s reference/tools -p "test_*.py"
+python -B reference/tools/trials.py --verify-source
+python -B reference/tools/seal.py --draft
+python -B reference/tools/publish.py --draft
+~~~
+
+After editorial review create the next seal exactly once with `python -B reference/tools/seal.py --create`. For an existing numbered edition use `python -B reference/tools/seal.py` to check it. Build a new local copy with `python -B reference/tools/publish.py`. It writes the registered output under the version directory. Run its `check.py` and inspect rendered pages. If new evidence arrives after sealing, start a new edition. Never update old receipts in place.
 
 ## Storage and publication
 

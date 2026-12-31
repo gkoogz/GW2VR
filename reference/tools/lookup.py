@@ -28,6 +28,11 @@ def terms(s):
 def item(doc,k):
     for name in ('pages','interfaces','diagrams','questions','events','web','volumes'):
         if k in doc[name]:return name,doc[name][k]
+    if '@' in k:
+        t,_,n=k.partition('@')
+        if t in doc['diagrams']:
+            for s in doc['diagrams'][t]['steps']:
+                if str(s['sequence'])==n:return 'step',s
     if '/' in k:
         t,part=k.split('/',1)
         if t in doc['pages']:
@@ -122,11 +127,13 @@ def show(doc,kind,v):
         for s in v.get('spans',[]):
             print(s['url'],'sha256',s['hash'])
             if 'sample' in s:print('line',s['at'],s['sample'])
-    elif kind=='diagrams':
-        print(v['id'],v['title'])
-        print(v['reading'])
-        for s in v['steps']:
-            print(s['sequence'],s['origin'],'->',s['target'],'·',s['label'],'·',s['condition'],' '.join(s['proof']))
+    elif kind in ('diagrams','step'):
+        diagram=doc['diagrams'][v['diagram']] if kind=='step' else v
+        print(diagram['id'],diagram['title'])
+        print(diagram['reading'])
+        for s in ([v] if kind=='step' else v['steps']):
+            print(diagram['id']+'@'+str(s['sequence']),s['origin'],'->',s['target'],'·',s['label'],'·',
+                  s['condition'],' '.join(s['proof']),' '.join(s['interface']))
     elif kind=='volumes':
         for k,p in doc['pages'].items():
             if p['volume']==v['id']:print(k,p['title'])

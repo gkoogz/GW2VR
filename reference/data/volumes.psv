@@ -26,3 +26,5 @@ EXP|Experiment register|Controlled trials, prior attempts, results, limitations 
 FAULT|Diagnostic procedures|Failure signatures, observables, discriminating tests and regression boundaries
 OPS|Build and maintenance|Build graph, distribution, compatibility, data discipline and updating this reference
 NEXT|Open research|Unresolved mechanisms, architectural proposals and acceptance gates
+
+FAST|Rapid iteration|Preflight, measurement boundaries, trial triage, recovery and analysis while a session runs

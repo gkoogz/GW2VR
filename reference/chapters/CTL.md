@@ -462,3 +462,143 @@ MATH.room[f,g] Late orbit requires each eye displacement below 0.28 m in the sca
 CODE.commit[f,g] The first 70 percent of the allowed turn is linear. Larger turns approach the limit smoothly. Commit the rotated observer, desk and both eye transforms only if all steps succeed. Rotating around the avatar changes the seat as well as the forward vector. A stationary physical headset can still require a translated warp.
 
 CHECK.expiry[b,h] With picture time 3000 ms admit 0.04 rad at 3076. Offer 0.08 at 3087 and 3099 without renewed dragging. Expect the original correction. Then change clocks and require rejection. In the sustained-drag case, vary just the later drag timestamp to separate a genuine renewal from a replay.
+
+# CTL-15 | Keeping a cast on one observed contact
+> mixed | Q-009 E instant keyup target split hover PresentedPick CastPoint Retained publication world skill hand | CTL-10 CTL-11 CTL-12 CTL-13 EYE-11
+@a I src/PointerPresentation.h 12-76,103-150
+@b I src/DragAxis.h 461-507,2032-2094,2383-2401
+@c I src/CastSettle.h 35-73
+@d I tests/StrafeTests.cpp 1078-1175
+@e E AIM01
+
+## Identity crosses input, presentation and simulation
+
+CODE.order[a,b] In development revision I the window thread first decides whether the client has a panel at the physical hand coordinate. The panel owns the original client pixel. World routing with a generation requires a current rig. A compatible binocular observation wins, otherwise the updated producer map may resolve a new ray. The resolver can return the contact it actually used alongside the pixel. A version checked after a second read of the shared pick cannot establish that identity.
+
+CODE.retain[a,b,c] WM_KEYDOWN may retain the hit, including a validated adjustment from a body down to its feet. The subsequent WM_KEYUP passes a CastPoint into the same hover route. A live retained contact gets a new pixel from the current projection and is marked Retained. It must never be lowered a second time. An intervening publication can be geometrically valid and still refer to a different target. The normal click route and a new key retain their own decisions.
+
+CODE.expiry[b,c] The window thread has a one second upper hold for the original contact. Resolve refreshes the pixel without extending the deadline. Expiry, incompatible rig or failed projection clears the held point. A panel at release clears it immediately. On the ordinary panel path a separate 450 ms guard applies. A held click has a 62 ms hover catch-up condition. These intervals belong to different transitions. None is a promise of server-side skill execution in that interval.
+
+## What was proved
+
+MEASURE.release[d,e] In the initial release fixture a stationary hand agreed on target A in two of six schedules. Replacing A with B or clearing the observation between key events made the recorded release disagree with hover in both modes. I passed all twelve schedules comprising the two camera modes, three publication outcomes and two camera-motion conditions. The test projects A again, verifies disagreement between candidate pixels where intended, checks hover and hold, starts a distinct R event and changes epoch.
+
+LIMIT.authority[a,b,c,d] These are native Windows input-path tests with controlled frames. A precise target at dispatch can still be clamped by range, a blocked line of sight, terrain sampling, a target snap setting, a queued skill, or a changed game camera during the interval before the game reads it. The ring in a screenshot cannot distinguish them.
+
+CHECK.acceptance[b,d,e] For a moving-cast report join the shown world point, physical motion ordinal, current rig, routing decision, pixel dispatched and subsequent first appearance of the field. Use a stable near patch of unoccluded ground with a range margin. Separate casts during a held turn from those after release. Reject any proposed correction which makes stationary releases depend on a later publication or carries A into a new physically aimed cast.
+
+# CTL-16 | Walking cadence and a turn are independent
+> mixed | Q-008 Q-007 feet strafe WASD step bounce jitter direction corner clock earlyStep MotionSegment | CTL-06 CTL-08 CTL-14 CASE-04 CASE-05
+@a P src/FootTrack.h 25-76
+@b M src/FootTrack.h 14-96
+@c M src/MotionSegment.h 9-55
+@d M src/CameraTrack.h 197-219,234-268
+@e M tests/CornerMotion.inl 1-85,93-179
+@f E STEP01
+
+## The discontinuity
+
+CODE.before[a] P selected cadence continuity using the direction of the incoming step relative to the previous segment. A dot product greater than 0.4 times the product of lengths qualified. Crossing that boundary changed both the direction and the time model. During irregular sampling, treating a late observation followed by an early observation as a new clock can make a very small change in direction produce a large change in displayed speed.
+
+CODE.separate[b,d] M keeps the scalar period through a turn while an established period exists and the arrival interval is at most 110 ms. It rejects discontinuous inputs at the record boundary. Direction separately controls how much old velocity survives. Carry is the dot product divided by the product of lengths, clamped to zero through one. A perpendicular input has no forward carry. A reversal inherits no old speed along its new path.
+
+MATH.braking[b,c] When the distance is too small for the requested rise and brake ramps, shrink both durations by length divided by the summed ramp distance and omit cruise. This preserves integrated length with the chosen endpoint speeds. It avoids an unrelated start speed as a short remaining segment crosses the threshold. The starting blend also decays with the fraction of prior speed remaining, so approaching a complete stop does not suddenly select a different start.
+
+MEASURE.corner[e,f] The private probe uses a 7 m/s path. With intervals 64 then 16 ms, the right-angle turn produced 20.789 m/s before and 6.952 m/s after in the ordinary feed. Including the early observation changed 19.957 to 6.952 m/s. The equal 40 then 40 ms control remained at 7 m/s. The checked-in corner test measures a different display instant. It ran 160 gesture schedules with both camera origins in the subsequent K run. Reading its maximum projected displacement as a speed from the private probe would mix clocks.
+
+CHECK.boundary[b,c,e] Start with --corner. Include bare movement, both brief button holds and steering, forward and lateral changes, moving and stationary heads, and the early position feed. Scan both sides of the old cosine decision with identical sampling times. Check integrated distance, speed change, first visible motion, pauses and time to settle. Averages alone conceal a single large excursion.
+
+OPEN.live[d,e,f] Current evidence covers the camera proxy for the moving feet. It cannot assign a double-rendered shirt, a delayed animation or a visible ground shimmer to that proxy. Compare an environment marker against the root motion and the first actor pose of the same world before reopening this timing decision.
+
+# CTL-17 | Crossing a travel limit in just one eye
+> mixed | stereo IPD asymmetric one eye 1.5 m 3 m yaw lean baseline warp view cut orbit translation half invalid | EYE-02 EYE-11 CTL-08 CTL-14 CASE-04
+@a P src/HeadView.h 163-208
+@b V src/HeadView.h 163-226
+@c V src/EyeWarp.cpp 246-280
+@d V tests/WalkAnchorTests.cpp 1096-1141
+@e V tests/HeadThreadScene.inl 373-416
+@f E WARP01
+
+## One acceptance decision for two views
+
+CODE.metric[b,c] The warp projects the fresh position minus the drawn position into the drawn basis. The Euclidean norm must be strictly less than 1.5 m, or 3 m for verified orbit motion. Use the same calculation in the placement preflight and the warp. Deciding with a cheaper centre distance can disagree across a binocular pair.
+
+MEASURE.split[d,f] At a tested 0.30 m lean and either sign of 6.0831 degrees yaw the travel estimates were approximately 1.499311 and 1.500668 m in opposite orders. One old origin plus one new origin produced 1.562660 m between the eyes in the synthetic example, versus the configured 0.064 m. Both signs reproduced it. No human exposure rate is inferred.
+
+CODE.recover[a,b,c] V tries normal paired placement first. If either eye fails, move both proposed eyes to the rendered midpoint preserving the new half-separation vector. Recheck the narrower allowance. If that also fails, restore both rendered positions. Invalidate the observer on this emergency path and restore the displayed desk reference. Fresh rotations remain available. A pointer using an invalid world origin would be a separate input fault.
+
+CHECK.sweep[b,d,e] Run WalkAnchorTests and HeadThreadTests --warp. Sweep positive and negative yaw, inside and beyond the ceiling, both camera modes, several spacings and asymmetric origins. Require a common accepted pair and an invalidated observer on emergency fallback. Confirm an ordinary adjacent pair can recover. An assertion about nominal IPD alone cannot establish common origin.
+
+LIMIT.unsolved[b,c,e] This guard bounds mismatched translations at placement. It cannot invent pixels revealed by disocclusion, authorize a late orbit through a wall or compensate a delayed submitted scene. A large yaw accompanied by missing scenery needs a separate visibility investigation.
+
+# CTL-18 | A count, a stop and a released desk turn
+> mixed | Q-008 mousePan turn ease silence forecast 30 ms 65 ms grip CameraTrack pan boundary delayed release | CTL-04 CTL-05 CTL-14 CTL-16 CTL-17
+@a P src/CameraTrack.h 131-185,201-243
+@b K src/CameraTrack.h 131-199,225-276
+@c K tests/PanBoundary.inl 1-137
+@d K tests/StrafeTests.cpp 1039-1076,1211-1249
+@e E PAN01
+
+## Why adjacent timestamps can disagree
+
+CODE.before[a] P could take a faster short-stroke branch only at exactly zero remaining speed. A tiny new count with a large outstanding correction qualified at zero. The same count a fraction earlier could follow the entire previous ramp. P also removed the entire forecast at 30 ms of zero input. Both decisions can produce an abrupt change during a continuous drag.
+
+CODE.after[b] K sizes the rise against the larger of the observed stroke and the outstanding arc. It blends into the fast start over the last sixteenth of motion relative to demand and fades the 30 ms forecast over its last 8 ms. The 5.3 degree prediction cap and physical input counts are unchanged. The interpolation reconstructs desk motion only. Feeding headset rotation through the same filter would delay head tracking.
+
+CODE.release[b] Joining a new observation requires the same world, a positive interval no greater than 100 ms, a continuous avatar or arm and an angular change below 0.55 rad. An active drag may cross 65 ms. A later non-drag observation with unchanged heading may let an already warm held desk path settle. That observation starts a new input clock. Settling an existing heading does not renew the drag lease.
+
+MEASURE.envelope[c,d,e] K passed the boundary test which had recorded 44 failed assertions against the prior header. The largest logged held difference across a 20 microsecond input perturbation was 0.0144 degrees. In 20 display profiles the worst p95 speed change across profiles rose from 16.57 to 17.36 degrees per second. The largest p95 angular error fell from 2.80 to 2.78 degrees. Accept the correction for the discontinuity. Keep the speed change regression visible for further work.
+
+CHECK.replay[c,d,e] Use --pan-boundary for the sign, tiny count, wrap, stop, expiry and discontinuous-world cases. Also run --input-grip, --response, --moving and --display. A lost drag or a click emitted by a recognized turn disqualifies the candidate. A smoother interpolation in CameraTrack is insufficient if the submitted view returns to the heading baked into the last pair.
+
+OPEN.output[b,c] When the camera clock retires between two display refreshes of one world, reconstruct both refreshes against the same request. Inspect the applied desk after wall and eye checks and the next actual submission. Keep submission, request, held packet and sample time distinct. A cached request alone grants no right to move the view.
+
+# CTL-19 | A release can rewind only the displayed picture
+> mixed | Q-008 PairTurn late correction displayedDesk same request release retire camera clock 65 ms | CTL-14 CTL-17 CTL-18 EYE-11
+@a K src/CameraTrack.h 31-58,83-115,232-272
+@b J src/CameraTrack.h 63-142,261-305
+@c J src/Session.cpp 907-951,987-1010,1789-1810,2073-2097
+@d J tests/WalkAnchor.h 228-267
+@e J tests/WalkAnchorTests.cpp 885-1008
+@f E PAN02
+
+## Same packet, two distinct decisions
+
+CODE.split[a,c] CameraTrack can estimate a smoothly continuing angle while the same finished stereo image goes through a different presentation decision. The frame shows a bounded late adjustment relative to the desk stored at draw time. On release after a long input gap the new camera clock disqualified that adjustment. Simply displaying the original angle moves the world backward even if the latest estimator moved forward.
+
+MEASURE.release[e,f] The fixture holds the headset still and presents one request twice, at offsets 52.52 and 65.02 ms. Release at 64.99 ms advances another 0.1979 degrees. At 65.01 ms the K view goes from 31.445 back to 28.094 degrees despite a target of 32.890. Both signs reproduce the reversal. The test reports 0.3678 m displacement in Fixed and 0.8187 m in Orbit. Those lengths come from two particular camera arms, not a headset translation measurement.
+
+CODE.lease[b,c] J carries the exact retired packet time only for an unchanged heading behind the same release. A fresh pair, loss of focus, recenter or failed presentation revokes the submission witness. A proposed adjustment alone grants no repeat. After successful frame submission, the display stores the magnitude actually used. Either eye failing the warp cancels that pending allowance.
+
+CODE.same[b,d] Reuse requires the same request, same source sample, a later fresh clock reading, matching retired drag, no renewed drag, and the original accepted reference still meeting the picture. Reuse keeps that reference. It does not adopt the later desk estimate. Existing pose, wall and room checks still apply, with a ceiling at the last submitted adjustment. One unacknowledged display call consumes the remaining witness.
+
+MEASURE.result[e,f] All four long-gap cases kept the previous yaw and position in the revised fixture at the printed precision. All four early releases retained the ordinary forward step. The negative tests cover missing submission, another request, an altered clock, restored room after a restricted turn, new movement and stale input.
+
+OPEN.next[b,c,e] A successor drawn from a later camera sample may still arrive at a different angle. A test which presents only the old image cannot settle handoff smoothness. Vary the successor's sample time independently of its first display time. Compare the previous visible angle against the first projected angle of that exact successor. Do not extend the old turn across a request change to hide a measured discontinuity.
+
+# CTL-20 | Late mouse coordinates need the matching move
+> mixed | Q-009 PointerHand refreshPointerHand travel ordinal route aim click hover rig stale tracking loss | CTL-10 CTL-11 CTL-13 CTL-15 CTL-19
+@a T src/Session.cpp 943-984,1235-1276
+@b G src/PointerHand.h 26-67,93-140,149-202
+@c G src/DragAxis.h 583-629,822-850
+@d G src/PointerPace.h 47-60
+@e G src/Session.cpp 906-976,1240-1270,1909-1968
+@f G src/PointerPresentation.h 13-55,103-157
+@g G tests/PointerParity.inl 1-168
+@h E AIM02
+
+## Reproduction and control
+
+CODE.window[a,f] The game samples a hand coordinate. A later stereo submission can update the coordinate from live motion before it draws the ring. If the sample still carries the earlier movement ordinal, the subsequent click sees a reason to reject the contact it just displayed. That rejection is correct after further physical motion. The bug is publishing a new coordinate with old evidence.
+
+MEASURE.next[g,h] In an isolated input fixture, advancing the hand by eight counts and supplying the next camera produced a difference of 8.06 client pixels in Fixed and 19 pixels in Orbit between the displayed ring and the fallback ray. The former assignments lost the submitted identity even in a zero-distance control. Separately, an invalidated head sample with an intact old rig could still deliver and hold a cast. These comparisons are deterministic cases. They cannot estimate live frequency.
+
+CODE.motion[b,c,d] G stores the raw ordinal with the accepted relative point in the same hand state. A display can advance the private grid's travel only when this is still the latest movement, the preview maps to that exact client pixel, and the extent, epoch, mode and generation are compatible. A queued counter by itself confers no authority. An extrapolated system pointer may still preview without claiming that travel.
+
+CODE.route[c,d,e] Both render paths refresh the private grid before aiming the overlay. When the pixel changes, refresh panel ownership using the current input and click rules, falling back to the overlay on incompatible state. Same-pixel ownership stays pinned. The grid inside the captured game packet remains unchanged, so a later display can repeat the calculation without changing capture history.
+
+CODE.loss[e,f] View loss clears the world rig, the presented contact and the head sample. This prevents a fresh game field from treating the previous world ray as current. The desktop interface still owns eligible panel pixels independently.
+
+MEASURE.green[g,h] The G test uses the shared hand refresh and explicit invalidation. All four raw-advance controls used the shown pixel and retained its point. All four invalidation checks rejected stale world delivery. The test also rejects false ownership after a return to the same coordinate, a pending count without its point, a newer epoch, a preview or an incompatible field.
+
+CHECK.exposure[c,e,g,h] For a live report align the game sample, raw move, actual accepted hand point and ordinal, panel ownership, grid handed to each eye, display result and input event. A scene sequence advancing while the displayed world ID stays constant establishes a chance for reordering. It does not establish a user click, much less a missed cast. Regression tests must keep the explicit return-to-coordinate rejection and prove the first genuinely new movement can still steer the next target.

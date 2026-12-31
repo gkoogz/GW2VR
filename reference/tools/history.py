@@ -7,10 +7,10 @@ import argparse
 import hashlib
 import json
 import re
-import sys
 from pathlib import Path
-from corpus import PINS, ROOT, HERE, jstr, texts, sha
+from corpus import PINS, HERE, jstr, sha
 from economy import reserve, regular
+from pinned import original
 
 LABELS = {
     88:'Older player, ordinary clock, full then 60%',
@@ -54,9 +54,7 @@ def finite(item):
     raise ValueError('Only numeric observations can enter the receipt')
 
 
-def one(lab,i):
-    sys.path.insert(0,str(ROOT/'tools'))
-    from BenchPlayerScore import score
+def one(lab,i,score):
     p = regular(lab/f'delta{i}')
     a = obj(p/'Run.json')
     plan = a['trial']
@@ -112,11 +110,8 @@ def one(lab,i):
 
 
 def generate(lab):
-    for name in ('BenchPlayerScore','BenchPlan','MotionTiming','SessionEvidence'):
-        p='tools/'+name+'.py'
-        require((ROOT/p).read_bytes().replace(b'\r\n',b'\n')==texts('B')[p].replace(b'\r\n',b'\n'),
-                f'Scoring module has drifted: {p}. Use the original scorer for this edition.')
-    return ''.join(jstr(one(lab,i))+'\n' for i in LABELS)
+    score = original().BenchPlayerScore.score
+    return ''.join(jstr(one(lab,i,score))+'\n' for i in LABELS)
 
 
 if __name__=='__main__':

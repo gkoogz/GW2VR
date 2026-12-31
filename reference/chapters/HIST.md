@@ -35,6 +35,8 @@ CHECK.clocks[b,c,d] With 650 ms ordinary limit, an established generation, captu
 @e P tests/WalkingPosition.h 9-31
 @f P src/Addon.cpp 2204-2225
 @g P tests/DrawBatch.h 1808-1814
+@h P tests/LabControl.h 240-254,829-836,1038-1052
+@i P src/Addon.cpp 2163-2167,2216-2223
 
 ## Distinct measurements of movement
 
@@ -54,7 +56,7 @@ CODE.orbit[c,d] The pair uses a tracked arm when aligned and recent enough, othe
 
 CODE.coordinates[c,d] place converts the observer into the source basis and measures its distance from the frustum sides. apply aligns the individual eye to the level heading and source camera, then adds local X and Y and subtracts forward translation from eye Z. Original eye separation remains in the adjusted poses.
 
-CODE.position[c,e] Nonchasing walking can request WalkingPosition. The newer camera must be within 100 ms of now and 200 ms of capture with nearly unchanged orientation, field of view and aspect. Accepted translation is limited to min(1.5,.12 + .012 × elapsedMs) metres and uses the same Z reversal.
+CODE.position[c,e,h,i] In P the game-facing path follows the avatar. A developer control can select the nonchasing WalkingPosition path. Its translation tests apply only on that latter path. The newer camera must be within 100 ms of now and 200 ms of capture with nearly unchanged orientation, field of view and aspect. Accepted translation is limited to min(1.5,.12 + .012 × elapsedMs) metres and uses the same Z reversal.
 
 CHECK.reports[a,b,c] Inject a valid newer camera without feet, then a compatible feet update, then a generation change. Observe desk, tick and chosen seat separately. A current desk can coexist with scene feet. A previous generation's cached feet must never move the new observer.
 
@@ -89,7 +91,7 @@ CODE.pan[b,c,g] On contact, optional turn clearance needs stronger evidence incl
 CHECK.five[c,d,e] Put four isolated samples across the arm, then add a fifth at five metres from the pivot. Expect the open sentinel then 4.30 metres from field distance. Trace measured reach and applied seat separately. A stable open path may postpone shortening even with that fifth point.
 
 # HIST-04 | Turning a manual panorama into walking history
-> player | AngleSweep nearStart orbitRange replaceFront seedWalking SceneAngles seedWalk panorama | EYE-07 LIT-07 LIT-13 HIST-01 HIST-05 HIST-10
+> mixed | AngleSweep nearStart orbitRange replaceFront seedWalking SceneAngles seedWalk panorama | EYE-07 LIT-07 LIT-13 HIST-01 HIST-05 HIST-10
 @a P tests/AngleSweep.h 12-53
 @b P tests/LabControl.h 785-795
 @c P tests/OrbitCapture.h 18-44
@@ -99,8 +101,13 @@ CHECK.five[c,d,e] Put four isolated samples across the arm, then add a fifth at 
 @g P tests/SceneAngles.h 12-36,49-87,92-118
 @h P tests/SceneAngles.h 123-163,164-216
 @i P tests/ViewHistory.h 74-76
+@j P CMakeLists.txt 688-690
+@k P src/Addon.cpp 2163-2168
+@l P tests/LabControl.h 62-67,245-254,888-895,925-941
 
 ## One anchor and four extra angles
+
+LIMIT.entry[j,k,l] The developer panel is the entry point for manual angle combination. The lab option defaults off and its definition targets GW2VRLab. P resets merge to false. The subsequent sweep and merge steps document the developer route. Walking storage also serves ordinary play.
 
 CODE.sweep[a,b] In merge mode at world finish, LabControl sets the distance limit to 42 metres. AngleSweep holds up to five cameras. Its automatic candidate needs at least 35 degrees from every saved direction. It needs 220 ms of stability with consecutive observations at most 180 ms apart, within .9 degree and .15 metre of the candidate.
 
@@ -580,7 +587,7 @@ CODE.weight[g] Similarity falls with squared difference of square-root neutral c
 CHECK.owner[d,e,f,g] Place differently tagged adjacent garments at the same depth. Move one and deny direct support at its edge. Its neighbor's color must not enter poseGap through a differing owner. Inspect supersession and paired output separately. A true poseLight flag establishes pass submission, even when individual pixels discard.
 
 # HIST-19 | What experimental shadow scenery can restore
-> player | CasterHistory ShadowBridge ShadowSurface ShadowRenewal calibrateShadows ShadowAffine CasterLayer supplement | CAP-01 EYE-03 HIST-04 HIST-05 LIT-09
+> mixed | CasterHistory ShadowBridge ShadowSurface ShadowRenewal calibrateShadows ShadowAffine CasterLayer supplement | CAP-01 EYE-03 HIST-04 HIST-05 LIT-09
 @a P tests/LabControl.h 66-66,412-413,545-570,832-866
 @b P tests/DrawBatch.h 1110-1121,1194-1202,1613-1649,1766-1771
 @c P tests/ShadowBridge.h 101-150,201-225,380-428,435-474
@@ -589,10 +596,13 @@ CHECK.owner[d,e,f,g] Place differently tagged adjacent garments at the same dept
 @f P tests/ShadowAffine.h 79-85,89-135
 @g P tests/CasterLayer.h 25-56,64-81,83-113,119-161
 @h P tests/LabEyes.h 1127-1131,1342-1348,1726-1727,1777-1779
+@i P CMakeLists.txt 688-690
+@j P src/Addon.cpp 2163-2167
+@k P tests/LabControl.h 240-261,276-302,826-868,890-895
 
 ## Recover additional triangles from depth-only draws
 
-CODE.mode[a,b] The optional control starts off. Enabling it requires following the avatar, remembering turns, automatic refresh and continuous display outside manual merge. The control suggests High or Ultra game shadows. Its wider capture choice is available before capture. Shadow collection also excludes some overlapping scene work.
+CODE.mode[a,b,i,j,k] P has no accessible control that turns preferShadows on. The developer checkbox is inside the lab panel and starts off there too. Preserving an earlier true value through a reset still requires that earlier activation. Enabling it requires following the avatar, remembering turns, automatic refresh and continuous display outside manual merge. The control suggests High or Ultra game shadows. Its wider capture choice is available before capture. Shadow collection also excludes some overlapping scene work.
 
 CODE.filter[b,c] A candidate draw needs a depth target without a color target, writable depth, triangle list, immutable vertex and index streams and one square viewport normally 1024 through 8192 pixels. Expanded mode can accept 512. Draws need six through 192000 indices in triples and nonnegative base. Cascades, layouts, instance counts and byte allowances further constrain collection.
 

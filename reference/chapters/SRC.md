@@ -116,7 +116,7 @@ CODE.bridge[b,c,g] onWorld invalidates pending world state before checking momen
 
 CODE.copy[b,c] Successful collection copies both resources to default-usage shader-readable textures on the context device and records camera, lens, registration and far scale. Reuse compares device, extent and format separately on each texture. The pending flag is a positive far value. It does not certify a valid lens or matching dimensions.
 
-CODE.batch[d,e] Full geometry calibration obtains the depth texture dimensions at opaque time with an additional 4,096-per-axis ceiling. At finish, FramePublisher requires both image extents to equal the metadata, matching producer device and context owner, a valid lens and positive zFar. These checks can reject a matched scene even if the separate bridge has pending images.
+CODE.batch[d,e] Every batch using the opaque callback checks the depth texture's 4,096-per-axis limit before deciding whether to recalibrate. The optional staging allocation comes later. At finish, FramePublisher requires both image extents to equal the metadata, matching producer device and context owner, a valid lens and positive zFar. These checks can reject a matched scene even if the separate bridge has pending images.
 
 CHECK.mismatch[b,d,e,f] Vary one property at a time. Pair a permitted smaller world with a larger final window, then keep world metadata fixed while substituting a different-sized depth image. The first size difference is expected under scaling. The second must fail matched publication with cleared handles. Also test a wrong-device context separately.
 

@@ -482,3 +482,173 @@ CODE.accept[f,g] At least four distinct inlier keys, 60 percent inliers and cert
 CODE.motion[a,c,h] A new typing fit displaces the resting controller solution. The target for typing sits 8 mm below the fit. Displayed placement eases with a 0.35 s time constant, taking at most 100 ms per step. Reference-space change calls roomChanged to forget learned placement. The saved controller update follows the separate laid counter.
 
 CHECK.separation[c,d,f,g,h] Feed two controllers 0.40 m apart at plausible height, restart the hold with a 9 mm displacement, then sustain rest. Expect 0.46 m width. Independently feed a hundred repeats of one scan with valid tips. Heard may increase, but neither the distinct-key nor sample-count requirement for a fresh typing fit can pass.
+
+# HUD-16 | Where a menu ends and another layer begins
+> player | tooltip right click inventory portrait dropdown action submenu confirmation dimmer popup rows border late map travel | HUD-02 HUD-07 HUD-17 HUD-18 FAST-07 OS-15
+
+@a Z src/PanelLocator.h 46-113,184-228,229-294
+@b Z src/PanelLocator.h 116-181
+@c Z src/HudWindows.cpp 155-189,190-247
+@d Z src/HudLabels.cpp 979-1044,1054-1062,1095-1107
+@e Z src/HudModalBounds.h 8-70
+@f Z src/PopupGuard.h 82-158,159-208
+@g Z src/Addon.cpp 1409-1424
+@h Z tests/HeadHoldTests.cpp 1156-1243
+@i Z tests/HudWindowTests.cpp 216-280,345-403
+@j E POP01
+@k E POP02
+@l E POP05
+@m E PKG27
+
+## Recover shape without guessing text
+
+CODE.rows[a,c] First map the draw into the client plane. A direct or swapped axis mapping is possible. A plain backing rectangle alone is weak evidence. For a context list require the frame and a first row strip using the 256 by 32 image at stride 80. Check the left, right and top against the body at the current scale. A parent that continues to paint can turn a candidate into a field. Reject a later covering frame. Inventory windows, submenu panels and their labels can overlap.
+
+CODE.votes[a,c] Resolve only within the late pixels retained for this picture. Reject a body extending above the stored strip even when its lower half looks strong. Require current ink in four quadrants, then the sum test. With window statistics the inequality is 5 times counted pixels at least 16 times the number of cells. On the older cell grid require at least half the cells. A six-draw, one-tip interval without matrices has a special bounds fallback. It does not authorize lifting the bounding union of two windows.
+
+CODE.decision[b,c,d,e] A modal claims the interaction layer first. Remove lower relief. The tile detector can supply a measured body on the selected page. For a dark late dialog, resolve against the separately captured window page, full-view veil, matching framed body with a control and current ink. A veil can still suppress an underlying interactive list even if no raised decision passes these filters. Never give the dimmed background the decision's depth.
+
+## What protects a context list while tracking
+
+CODE.entry[f,g,h] A click may land before the first HUD. On entry or focus return observe up to two distinct fresh pictures before steering. The second observation requires a newer capture time when both have a time, otherwise a larger sequence. Inherit only an anchored positive shortcut region with current generation and valid bounds. The first clear picture does not stall tracking while waiting for the second. A fresh tooltip cannot adopt input ownership.
+
+CODE.hold[f,h] A positive action-row sighting renews the 450 ms hold. Two subsequent absent pictures at least 120 ms beyond the last positive observation can close it. A new physical press limits its outstanding interval to 250 ms. Uncertain coverage alone can protect for 4 seconds. The initial 15 second end is not a lease for a continuously refreshed row. Separate the physical button state, the content clock and the steering callback count.
+
+MEASURE.list[j,k,l] In the first live comparison two clicks were watched with zero opens identified. In the second, one watched list opened and closed. A list remained detectable in 52 successive samples over 13.563 seconds. Largest interval 281 ms. One earlier press at entry still failed. The two-picture entry rule came later. Do not credit it with this live result.
+
+MEASURE.prompt[k,l] In the later offline review a decision occupied samples 42 through 76 of the second interval of POP02. No D classification appeared in the other 437 observations across four streams. The original POP02 binary did not raise that dark prompt. Later classification of the shape does not time-travel into a submitted eye.
+
+OPEN.families[h,i,l,m] Confirm the installed Z build from a headset with a skill hover, a context menu and a cancelable prompt. Keep a normal inventory panel and a tooltip near a list as negative controls for action ownership. Portrait, travel and match prompts remain separate coverage questions. Avoid clicking a live match or consuming items to exercise the classifier.
+
+# HUD-17 | Stereo relief and the contact point on its actual triangle
+> player | popup relief ray menu hover click gold ring diagonal curved edge stereo disparity panel lean color gamma | HUD-13 HUD-16 HUD-18 DEP-01
+
+@a Z src/HudRelief.h 9-50,53-90,91-148
+@b Z src/HudWindows.cpp 225-258
+@c Z src/HudDraw.hlsl 228-251,345-388
+@d Z src/HudFrame.h 179-228
+@e Z src/HudDraw.h 62-84
+@f Z src/TheaterRay.h 10-47
+@g Z src/Project.cpp 266-291
+@h Z src/Session.cpp 1457-1473
+@i Z tests/HudWindowTests.cpp 303-344
+@j E POP03
+@k E PKG27
+
+## Native interaction pixels and scene metres
+
+CODE.ranges[a,b] Store up to four half-open rectangles on the completed HUD. The sign selects the page. For an ordinary window request 0.030 of the seat range. Overlapping earlier accepted bodies can add 0.010 per level. An identical repaint does not increase the level. Stop at 0.045, also the request for a decision. Suppress essentially full-view bodies. Invalid bounds, absent strips and unknown ownership cannot create a floating full-screen wall.
+
+MATH.depth[a,b] On the central ray at 2.2 m the requested reductions are 66 mm for a menu, 88 mm for a second level and 99 mm for a modal. These are illustrative displacements before clearance limits. An off-axis ray changes multiple coordinates. A distance setting, a seated lean, IPD and headset projection all change the perceived result.
+
+CODE.clearance[a,i] Evaluate the local sheet derivatives and reciprocal-range gradients around each region. The 0.36 m seat allowance reduces a steep shoulder on a small, strongly curved near panel. Use the same placement for both eyes. A clamp driven by each current eye independently could make the menu breathe under head rotation.
+
+MATH.triangle[a,c] With distance fraction q = 1 minus lift r, project q times the placed point about the seat. Divide the homogeneous result by q. The added origin coefficient is k = r divided by (1 minus r). Its maximum over the contributing patches sets the vertex offset. The smooth shoulder reaches zero at 1.25 cells outside a bound on the 96 by 64 grid. This keeps one continuous piece of artwork.
+
+CODE.tip[a,d,e,f,g,h] Page selection and control routing precede the tip displacement. Locate the clipped horizontal cell and the integer band row used for that draw. Split across the top-right to bottom-left diagonal. Interpolate vertex k values with the same weights, then use 1 divided by (1 plus interpolated k). Preserve desktop coordinates. Re-evaluating a continuous wall at the cursor or blending range instead gives a different point on a bend. Theater projection uses its contact value too. The desktop pane and display-only fallback retain their own placement.
+
+CODE.color[c] A translucent late page should not drag an imprint of the compass. Recover the background sample at the unraised position for an opaque compass. Rebuild source-over there in display RGB, then decode. On unknown backing fit transmission from the decoded black and white endpoints. This is an approximation for intermediate colors. A bright or shifted edge can therefore be a blending error even with exact geometry.
+
+MEASURE.fixture[i,j] At a 64 mm simulated separation the flat parent, menu and decision disparities were 37.310, 38.354 and 38.997 pixels. Full curve gave 37.215, 38.407 and 39.002. The isolated map contact residual after correction was 0.048 px. The separate 344-eye-image sweep reached 0.353 px maximum. Keep the comparison tied to that sampling layout and camera.
+
+CHECK.wearer[d,e,f,j,k] For Z compare the ring first with a centered head, then while leaning toward each side. Hover near a bevel, across the diagonal and over a translucent control crossing the map. Separate movement of the image, the gold tip and the actually highlighted native item. A small fixture residual cannot establish that a physical mouse click reached GW2 at the correct time.
+
+# HUD-18 | When a menu stays flat despite a correct detector
+> mixed | Map WAS_STILL_DRAWING 887A000A Radeon pending transform busy tiles staging slot deferral retry supersede | HUD-16 HUD-17 HUD-04 OS-15 FAST-07
+
+@a W ms.map
+@b Z src/HudWindows.h 9-35
+@c Z src/HudWindows.cpp 53-104,113-157
+@d Z src/HudExtract.cpp 235-280,287-316
+@e Z src/Addon.cpp 1502-1513
+@f Z tests/HudWindowTests.cpp 109-130,181-216,455-469
+@g Z CMakeLists.txt 1081-1084
+@h E POP04
+@i E PKG27
+@j F src/HudWindows.cpp 135-173
+
+## The readiness boundary
+
+SPEC.busy[a] Direct3D permits a nonblocking map to report DXGI_ERROR_WAS_STILL_DRAWING while work is outstanding. This result is scoped to the attempted read. Success on another resource does not establish this one is available.
+
+CODE.resources[c,d] A HUD slot joins a grid of statistics, label inputs and an optional window transform list. Up to 768 draws and 128 matrices with 512 byte spacing. The latter is 65,536 bytes of staging per allocated list. The full transform is copied at its own draw. The texture statistics are mapped separately. The same owner, slot and generation have to survive to resolution.
+
+MEASURE.discovery[h,j] The candidate at F had already passed software checks. A Radeon run missed the expected dialog depth. A separate probe encountered status 0x887A000A with 23, 1 and 30 transforms. Successful reads followed at probe ordinals 2, 3 and 2. An immediate retry was useful to identify the transient result in the fixture. It would make a poor production wait policy.
+
+CODE.state[b,c,d] Submission moves complete work to pending. If the window staging read is still busy, leave the entire HUD slot pending, unmap the grid by scope exit and continue. No counts or labels from that slot have been committed yet. Poll each pending resource at most once per collection. Once ready, do not map the same window list again if caption decoding is delayed. Resolve consumes readiness exactly once. On a permanent read error allow the base and other eligible artwork through without the failed window list.
+
+CODE.discard[b,d] A slot can become too old or be superseded by a newer layout. Both conditions precede collection. Do not revive a discarded tooltip with a delayed valid matrix. No cached bounds from an earlier slot can prove a visible list in the later picture. Preserving an old image until a better one is ready has a separate lifetime policy.
+
+## Regression boundaries
+
+MEASURE.control[f,g,h,i] The focused software run and six hardware repetitions succeeded after the change. Two real deferrals recovered in these repetitions. A deterministic fixture exercises busy, second-buffer delay, replacement, permanent error and consume once, even if the driver reports no actual deferrals in a future run. Z passed 52 selected tests including the two menu device paths. A returned hardware skip code 77 on a different machine does not imply a pass.
+
+CHECK.triage[c,d,e,h] Read the HUD depth line for menus, confirmations, maximum count, target changes and deferred reads. A deferral count measures failed opportunities, not missing windows or unique frames. Test a known positive control and a plain panel over the same pixels. Distinguish absent observation, owner conflict, readiness, rejected geometry, failed current ink, wrong tip range and missed presentation before changing a threshold.
+
+OPEN.pressure[a,b,i] A busy slot can age out under sustained pressure. Quantify replacement and lifetime in the same run before considering another in-flight allocation. Protect label age, the camera and fresh scene cadence as well as panel lift. Nothing in the player installation receipt establishes responsiveness on a headset under load.
+
+# HUD-19 | A dark tooltip sinks onto a dark map
+> mixed | black flat stencil depth jumps tooltip dark HUD matching color rim quadrant tile WARP shape motion no hysteresis | HUD-20 HUD-16 HUD-17 HUD-18 FAST-07
+
+@a Z src/HudExtract.hlsl 480-495,538-558
+@b Z src/HudWindows.cpp 183-244
+@c D2 tests/HudTests.cpp 3604-3644,3672-3728,3769-3803
+@d D2 src/HudWindows.cpp 15-48,224-294
+@e D2 tests/HudWindowTests.cpp 404-447
+@f E POP06
+@g Z src/PanelLocator.h 195-261,267-292
+@h D2 docs/WindowStudy.md 131-157
+
+## Cause and discriminating evidence
+
+CODE.ink[a,b] The change test compares pre-window and final RGB in one game picture. A maximum channel change greater than 2/255 contributes one pixel. A matching opaque backing can therefore be visually present and add zero to this counter. Z requires all quadrants and, for the per-pixel grid, a fifth of the area in fully contained tiles.
+
+MATH.black[c,h] For a 128 × 112 body, a two pixel perimeter occupies 944 pixels. Two disjoint 80 × 3 strokes and a 16 × 16 mark supply 736. Together these are 1,680 / 14,336 or 11.72 percent, short of 20 percent. Turning a black background bright changes the outcome with no change to either the transforms or the artwork.
+
+MEASURE.control[c,e,f] A software rendering check passed against a striped map and failed at the depth assertion against a matching black map. A first attempt admitted the aligned frame but failed when translated from row 452 to 453. Its first whole tile no longer included the upper stroke.
+
+## D2 candidate only
+
+CODE.outline[d] The sparse alternative is eligible only after all-quadrant evidence, in a nonmodal window with the full count grid and an actual transformed frame. Its perimeter uses tiles touching the bounds. Eight tiles per axis are required. Excluding corners, at least three quarters of tiles along each side must contain three or more changed pixels. Ignore impossible counts above sixteen.
+
+CODE.inset[d] Skip two tiles on each side for the interior proof. With W by H interior tiles, count pixels only in tiles with at least three. Require two distinct rows each contributing at least W and a total at least WH/2. This is a 1/32 pixel fraction. The scan stops as soon as sufficient proof exists. Occlusion, atlas ownership, contact and the maximum stack still apply. There is no carried state.
+
+MEASURE.independence[c,e,f] Mode one horizontal stereo disparity of the raised red mark measured 38.397 px in both fixtures. The map mark stayed at 37.246 and 37.241 px. A second test shifted a list and tooltip through all sixteen 4 by 4 phases. All 32 placements and eight negatives passed. This is software evidence for a candidate after the Z player.
+
+LIMIT.alias[d,g,h] A frame matching a decorative subpanel painted as the last object in a regular window can be indistinguishable by shape. Per-tile counts alone cannot attribute pigment to different windows painted over the same cells. Do not inherit a previous tooltip by matching its last rectangle. Reopening an ordinary panel at the same place defeats that assumption.
+
+CHECK.next[a,c,e,f] If a real transition fails, separate loss of current draws, transform deferral and a changing ink count. Use matching and contrasting backings, the same coordinates and a second regular foreground window. Resolve the first divergent stage. Passing the recorded shape reader cannot resolve a pixel issue.
+
+# HUD-20 | Fractional menu bounds and the unproven black veil
+> mixed | missing small tooltip short label half pixel four sides dark world dimmer veil modal ordered draws dialog button | HUD-19 HUD-18 HUD-16 FAST-07
+
+@a D2 src/HudWindows.cpp 15-49,243-278
+@b D3 src/HudWindows.cpp 15-53,193-220,261-288
+@c D3 tests/HudWindowTests.cpp 404-462,463-510
+@d E POP07
+@e E POP08
+@f Z src/HudLabels.cpp 1006-1041
+@g Z src/PanelLocator.h 116-184
+@h Z src/HudWindows.cpp 154-183
+@i E PKG27
+@j E POP06
+
+## A position-dependent veto in candidate D2
+
+LIMIT.missed[a,j] D2 solved the striped-versus-black comparison and integer grid translations for the first controls. Its unconditional quadrant check still considered only wholly enclosed cells. A narrow border along the opposite side from a short left caption can fall solely in excluded cells. The separate sparse proof never runs then.
+
+MEASURE.frac[c,d] Reproduced with a direct call to the extracted production test and packed counts. Five dimensions including 92 × 28.5 pixels, 64 half-pixel translations, three stroke widths and two label lengths give 1,920 synthetic placements. The D2 conditions accepted 1,514. D3 accepted all. Both produced zero lifts over 1,600 negative controls. A control using a thick border can cross the independent dense threshold on a small rectangle. The negative sweep uses a one-pixel line.
+
+CODE.independent[b,c] D3 asks the quadrant question only of the area proof. A separate four-sided proof admits short text at either end. Count interior tiles containing three to sixteen changed pixels. Require at least floor(interior tile count / 10) clamped to two through eight. Count two distinct rows and two distinct columns. Outer edges can touch partial tiles. Do not inspect a halo of neighbors outside that support.
+
+LIMIT.candidate[b,d,i] This is a candidate after Z. No timed hold, changes to the shader grid or broader modal authority. WARP tests cover stereo mark independence, integer placements and single-row and single-column clutter. The rendered controls and the direct half-pixel population are different fixtures. Neither reports live frequency.
+
+## One confirmation across 35 sampled pictures
+
+MEASURE.sequence[e,g] An independent count across seven earlier numeric files found 743 samples, 645 with interface draws. A 32-byte stride indexed quad of six with a 4 × 4 resource, then the panel and nine frame pieces, occurred 35 times in one contiguous interval of one take. Samples 42 through 76 represent a single Log Out dialog opening. The other 610 painted samples had no such marker. This exploratory scope includes files that do not qualify for the full acceptance analysis. Recount POP08 with the dedicated veil reader only.
+
+LIMIT.coverage[e,f,h] A fullscreen viewport is compatible with a tiny quad. Its actual corners and alpha were not established. Darkening black can leave RGB unchanged, defeating the pixel evidence for a veil. A true modal can then lack visual depth. The generic drawing sequence alone does not prove a dimmer or authorize taking control away from the world.
+
+PROPOSE.appearance[e,f,g,h] To discriminate the missing case, independently check a proven preceding quad's geometry and visible opacity, the complete decision frame and live ink on its buttons. Check a scene fade and an ordinary small plain rectangle as negatives. Keep appearance independent of input and measure incremental copies and time before considering this observation on a busy client.
+
+OPEN.other[e,g,i] No second family of prompt, no black-background headset verdict and no causal explanation for any separate loss of focus follow from this test. A map prompt or match offer needs independent evidence. Cancel or decline explicitly and only with permission. Never accept a real match or spend currency to prove appearance.

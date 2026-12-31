@@ -12,7 +12,7 @@ from corpus import PINS, source, texts, tree, sha, jstr, link
 CPP = {'.cpp','.h','.inl','.c','.hpp','.cc','.hxx'}
 INTERFACE = {'NAT','OS','IO','OXR'}
 ENVELOPE = {'ENV'}
-SUPPORT = {'LAB','EXP','FAULT','NEXT','CASE'}
+SUPPORT = {'LAB','EXP','FAULT','NEXT','CASE','FAST'}
 def layer(vol):
     if vol in INTERFACE:return 'endpoint'
     if vol in ENVELOPE:return 'environment'
