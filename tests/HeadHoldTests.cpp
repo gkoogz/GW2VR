@@ -1184,6 +1184,32 @@ void menuEvidence() {
     g.arm(bag,u,v,1100);g.update(rows(2,1220,true),1230);
     g.update(travelled,1510);
     require(!g.blocks(1520),"Shortcut ownership crossed a generation");
+    // Start VR with the native list already painted. The hand can be
+    // outside the game or without terrain depth for the whole test.
+    vr::PopupGuard start;
+    for(unsigned k=0;k<60;++k){
+        const auto t=38000+100*k;
+        start.observe(rows(k+1,t,true),t+5);
+        require(start.blocks(t+20),"A list present on entry lost protection during head movement");
+    }
+    start.press(43930);
+    start.observe(rows(62,44000,true),44010);
+    require(!start.blocks(44190),"Incoming menus won against the player's press");
+    start.observe(rows(63,44260,true),44265);
+    require(!start.blocks(44300),"Old menu adopted twice in one generation");
+    auto fresh=rows(1,44400,true);fresh->generation+=1;
+    start.observe(fresh,44420);
+    require(start.blocks(44440) && !start.blocks(44880),"Map entry or stale menu");
+    vr::PopupGuard empty;
+    empty.observe(rows(1,45200,false),45230);
+    empty.observe(rows(2,45300,true),45330);
+    require(!empty.blocks(45340),"An unrelated panel captured the camera mid-session");
+    empty.arm(nullptr,u,v,47000);
+    empty.observe(rows(3,47100,true),47130);
+    empty.observe(rows(4,47400,true),47420);
+    require(empty.opened==1 && empty.blocks(47520) && !empty.blocks(47860),
+            "A tap preceding the first hand sample lost the visible list or ignored expiry");
+    std::puts("PASS: pre-existing menu, no pointer samples, click priority, one adoption and fresh map.");
     std::puts("PASS: painted shortcut, dropped evidence, stale HUD, physical press, tooltip, far list and travel.");
     std::puts("PASS: menu coverage, highlight, bag window, press, map change and Escape.");
 }

@@ -1406,6 +1406,13 @@ struct Addon {
             head.autoAim() && settings.immersive && !settings.demo && !mouseIO.WantTextInput ? axisWindow:nullptr,
             mouseIO.WantCaptureMouse);
         const bool exclusiveMenu=visible && !concurrent;
+        // Menu lifetime belongs to the painted HUD, not to successful
+        // terrain picks. Check before the first possible camera press.
+        if(settings.menuGuard && settings.gameHud && !sheet && axisWindow &&
+           labControl.wantsGeometry() && wantsHud()){
+            const auto now=GetTickCount64();
+            axis::popup.observe(hud.current(now,xr.bridge.generation()).layout,now);
+        }
         labControl.steer(api,projected,settings.lockHeading && settings.desk,exclusiveMenu);
         if(api->Log && (head.on() || reportedHead) && (reportedHead!=head.on() || reportedHeadState!=head.message())) {
             reportedHeadState=head.message();
@@ -1573,10 +1580,10 @@ struct Addon {
                         api->Log(LOGL_INFO,title,msg);
                     }
                     const auto& menu=axis::popup;
-                    if(menu.armed || a.freePolls || a.clickPolls) {
-                        snprintf(msg,sizeof msg,"Right clicks. Watched for a menu %u, seen open %u, seen closed %u, head camera waited %u frames. Cursor polls during a click %u, free %u, moved to the hover %u.",
+                    if(menu.armed || menu.inherited || a.freePolls || a.clickPolls) {
+                        snprintf(msg,sizeof msg,"Right clicks. Watched for a menu %u, seen open %u, seen closed %u, head camera waited %u frames. Cursor polls during a click %u, free %u, moved to the hover %u. Already open on entry %u.",
                             menu.armed.load(),menu.opened.load(),menu.closed.load(),menu.paused.load(),
-                            a.clickPolls.load(),a.freePolls.load(),a.hoverPolls.load());
+                            a.clickPolls.load(),a.freePolls.load(),a.hoverPolls.load(),menu.inherited.load());
                         api->Log(LOGL_INFO,title,msg);
                     }
                     if(const auto& ring=axis::ringHold;ring.armed) {

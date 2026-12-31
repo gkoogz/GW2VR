@@ -76,12 +76,13 @@ class PopupGuard {
     unsigned peak_{};
     bool open_{},unsure_{},looked_{};
     std::atomic<bool> live_{};
+    uint64_t visited_{}; // Render thread only. A click must not rearm the entry check.
     void finish() noexcept {live_=false;before_.reset();}
 public:
     static constexpr uint64_t opening=450; // click, menu and its picture
     static constexpr uint64_t unknown=4000;
     static constexpr uint64_t longest=15000;
-    std::atomic<unsigned> armed{},opened{},closed{},paused{};
+    std::atomic<unsigned> armed{},opened{},closed{},paused{},inherited{};
     void clear() noexcept {
         if(!live_)return;
         std::lock_guard hold(lock_);finish();
@@ -100,7 +101,14 @@ public:
     void update(const std::shared_ptr<const HudFrame>& hud,uint64_t now) noexcept {
         if(!live_ || !hud)return;
         std::lock_guard hold(lock_);
-        if(!live_ || !before_)return;
+        if(!live_)return;
+        if(!before_){
+            // The tap arrived before the first HUD. Only a fresh anchored
+            // row can bridge that gap. There is no coverage baseline.
+            if(pressed_ || !hud->time || hud->time<since_ || hud->time>now ||
+               now-hud->time>=opening || !PopupChange::shortcut(*hud,u_,v_))return;
+            before_=hud;
+        }
         if(hud->generation!=before_->generation) {finish();return;}
         if(hud->sequence<=sequence_)return;
         sequence_=hud->sequence;
@@ -133,6 +141,33 @@ public:
         } else if(change.changed>=PopupChange::menu)unsure_=true;
         // Captured late enough to have shown a menu.
         if(hud->time>=since_+150 && hud->time<=now)looked_=true;
+    }
+    void observe(const std::shared_ptr<const HudFrame>& hud,uint64_t now) noexcept {
+        // The first available HUD after joining a world can already contain
+        // a native action menu. No click necessarily passed through us.
+        // Adopt only positive row evidence, once per bridge generation.
+        if(!hud || !hud->generation || !hud->sequence || !hud->time ||
+           hud->time>now || now-hud->time>=opening)return;
+        const bool entering=visited_!=hud->generation;
+        visited_=hud->generation;
+        update(hud,now);
+        if(!entering || live_ || hud->modal || !hud->width || !hud->height ||
+           hud->relief.count>HudRelief::limit)return;
+        for(unsigned i=0;i<hud->relief.count;++i){
+            const auto& a=hud->relief.regions[i];
+            if(!a.shortcut || !(a.rise>0) || a.l>=a.r || a.t>=a.b ||
+               a.r>hud->width || a.b>hud->height)continue;
+            std::lock_guard hold(lock_);
+            if(live_)return; // A physical tap got here first.
+            before_=hud;
+            u_=.5f*(float(a.l)+float(a.r))/float(hud->width);
+            v_=.5f*(float(a.t)+float(a.b))/float(hud->height);
+            since_=visibleAt_=hud->time;
+            end_=visibleAt_+opening;sequence_=hud->sequence;
+            peak_=absent_=0;pressed_=unsure_=looked_=false;
+            open_=true;live_=true;++inherited;++opened;
+            return;
+        }
     }
     // The player's own press reaches the menu first, then the game.
     void press(uint64_t now) noexcept {
