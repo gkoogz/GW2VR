@@ -2,7 +2,7 @@
 
 For maintainers, start with the [GW2VR system reference](reference/README.md). It connects the original game, graphics pipeline, runtime and hardware to the shipped implementation, past trials, their limits and unresolved decisions.
 
-**0.9.51.29 playtest.** [Depth Orbit](docs/DepthOrbit.md) keeps the theater in front of your seat. Looking to the side or up and down moves the camera around your character inside the screen. Close the VR menu to steer. Select **Depth** to keep the same screen with mouse-only camera control.
+**0.9.51.30 playtest.** Choose **Depth** or **True VR** and tick **Orbit** if you want head turns to move the camera around your character. Each mode remembers its own sensitivity. [Controls and everyday settings](docs/Control30.md) covers the camera adjustments, controller ray, mouse handoff and recommended Advanced options. The public download further down this page is an older release.
 
 **0.9.51.26 performance candidate.** True VR keeps frequently used meshes, reuses more texture storage when memory is available and can wake the renderer as soon as the GPU finishes. Fresh scenes arrived sooner in some comparisons. Fixed Mode at 80 Hz showed little difference at similar workloads. See the [test results, limits and reproduction steps](docs/Performance5126.md). No new settings are required.
 
@@ -22,7 +22,7 @@ For maintainers, start with the [GW2VR system reference](reference/README.md). I
 
 [Session recovery](docs/SessionRecovery.md) keeps loading newly encountered materials after long play sessions and restores the camera when two overlapping captures lose their projection. It works automatically.
 
-In **True VR Mode → Advanced**, choose [Favor character animation](docs/SceneryTiming.md) if characters move in steps while you stand still. Pick **Original timing** if new scenery appears late. In [Depth Mode](docs/Interface.md#depth-mode-theater), the gold ring follows the depth of the game picture and comes forward for controls.
+In **Advanced**, leave **Everyday** selected for normal play. [Favor character animation](docs/SceneryTiming.md) can make characters move more smoothly while you stand still, but new scenery and short effects can appear late. Try **Original timing** if highlights shimmer. In [Depth Mode](docs/Interface.md#depth-mode-theater), the gold ring follows the depth of the game picture and comes forward for controls.
 
 **0.9.51.8** · Experimental Windows x64 add-on for playing Guild Wars 2 in a PC OpenXR headset with a keyboard and mouse. It brings its own loader, menu and [installer](docs/Install.md) and needs no other add-on manager. [What is new](docs/Release518.md) · [Download 0.9.51.8](https://github.com/gkoogz/GW2VR/releases/tag/v0.9.51.8)
 
@@ -40,14 +40,14 @@ Names and damage numbers with a reliable depth estimate appear in stereo near th
 
 ## Choose a view
 
-Click the headset icon at the top of the game screen, or press **Ctrl+Alt+V**. The four buttons on **Start** switch the mode and start VR if it is off.
+Click the headset icon at the top of the game screen, or press **Ctrl+Alt+V**. On **Start**, choose **Depth** or **True VR** to start or switch. The **Orbit** switch carries over between them. You can prepare it while stopped. **Next mode** changes just the primary mode.
 
 | Mode | What you see |
 | --- | --- |
-| **Depth** | A stationary theater with adjustable size, position and curvature. Depth from the game produces stereo for the world and supported labels. Mouse turns move the world inside the screen. |
-| **Depth Orbit** | The same stationary theater and settings. Head turns orbit the camera inside it. Mouse drags change the direction you return to when you face forward. |
-| **True VR Orbit** | A separate view for each eye, with head tracking, a seated HUD and experimental 3D labels. The camera uses GW2's own distance and shoulder offset and moves around your character as you look around. |
-| **True VR Fixed** | The same view, always from behind your character. Scroll over the game to set your distance. Height adjusts automatically. |
+| **Depth · Orbit off** | A stationary theater with adjustable size, position and curvature. Depth from the game produces stereo for the world and supported labels. Mouse turns move the world inside the screen. |
+| **Depth · Orbit on** | The same stationary theater and settings. Head turns orbit the camera inside it. Mouse drags change the direction you return to when you face forward. |
+| **True VR · Orbit on** | A separate view for each eye, with head tracking, a seated HUD and experimental 3D labels. The camera uses GW2's own distance and shoulder offset and moves around your character as you look around. |
+| **True VR · Orbit off** | The same view, always from behind your character. Scroll over the game to set your distance. Height adjusts automatically. |
 
 **Start VR when a headset is connected** is off by default. When it is on, VR starts in the last mode a few seconds after GW2 is open and in front. **Stop VR** keeps it off until the headset was away. The add-on recognizes a headset by the running SteamVR compositor. With other OpenXR runtimes it may make only a single attempt.
 

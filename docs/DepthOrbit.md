@@ -1,5 +1,7 @@
 # Depth Orbit
 
+**From 0.9.51.30** choose **Start → Depth** and turn on **Orbit**. Adjust the sensitivity here to change how far head turns rotate the camera inside the theater. True VR keeps a separate sensitivity. The [current control guide](Control30.md) supersedes the .29 button layout and cycling order described below.
+
 ## Q-026 · Can head turns orbit the camera inside a fixed theater?
 
 This is a fourth mode alongside Depth, True VR Orbit and True VR Fixed.
@@ -38,7 +40,7 @@ and Q-023 in the [reference](../reference/README.md).
 
 ## Player behavior
 
-**Start → Depth Orbit**. Face the screen and choose **Recenter** if needed. Close the settings window. Look a little to the left or right, or up or down. The camera turns around the character inside the same seated screen. Look forward to bring it back. Your physical mouse wins a drag, changing the direction you come back to. This mode borrows the game's free look over clear world pixels. An open panel, an unsafe press site or a lost game or headset view can legitimately suspend head steering.
+**Start → Depth → Orbit** (called **Depth Orbit** in .29). Face the screen and choose **Recenter** if needed. Close the settings window. Look a little to the left or right, or up or down. The camera turns around the character inside the same seated screen. Look forward to bring it back. Your physical mouse wins a drag, changing the direction you come back to. This mode borrows the game's free look over clear world pixels. An open panel, an unsafe press site or a lost game or headset view can legitimately suspend head steering.
 
 * **Depth** keeps the screen and depth settings and gives the camera entirely back to the player.
 * **True VR Orbit** puts the viewer in the world. **Depth Orbit** stays in the theater. It still has the view limits and single-game-view occlusion of Depth.

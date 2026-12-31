@@ -134,7 +134,8 @@ void clickButton(const char* label, bool modes) {
         };
         // Two columns in the main menu, one on a narrow panel. The
         // center of either half also reaches a full-width button.
-        if (modes ? hover(.25f)!=id && hover(.75f)!=id : hover(.5f)!=id) continue;
+        if (std::strcmp(label,"Orbit")==0 ? hover(.08f)!=id :
+            modes ? hover(.25f)!=id && hover(.75f)!=id : hover(.5f)!=id) continue;
         io.MouseDown[0] = true;
         frame();
         check(ImGui::GetCurrentContext()->ActiveId == id, "button did not accept mouse down");
@@ -168,9 +169,14 @@ void exerciseRetry(IDXGISwapChain* swap,bool lab,bool light) {
         // The last start stays selected for the unload check.
         if (!lab) clickButton("Start VR", false);
         else {
-            const char* order[]{"Depth","Depth Orbit",light?"True VR Orbit":"True VR Fixed",
-                                light?"True VR Fixed":"True VR Orbit"};
-            clickButton(order[attempt-1],true);
+            // Each seeded profile starts with Orbit off. Exercise all four
+            // combinations via the actual two buttons and shared checkbox.
+            if(attempt==2 || (attempt==3 && !light) || attempt==4) {
+                clickButton("Orbit",false);
+                frame();
+                check(missingReports.load()==attempt-1,"changing Orbit while stopped launched VR");
+            }
+            clickButton(attempt<=2?"Depth":"True VR",true);
         }
         const auto deadline = GetTickCount64() + 4000;
         while (missingReports.load() < attempt && GetTickCount64() < deadline) {
