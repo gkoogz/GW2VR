@@ -239,7 +239,7 @@ class Launch:
 def launches(lines):
     current = None
     for line in lines:
-        if not (m := LOG.match(line)):
+        if not (m := LOG.match(line.rstrip("\r\n"))):
             continue
         try:
             time = datetime.fromisoformat(m[1])

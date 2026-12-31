@@ -36,6 +36,12 @@ def parse(events, read=latest):
 
 
 class PlaytestTimingTest(unittest.TestCase):
+    def test_windows_byte_prefix_matches_text_file(self):
+        samples=SETUP+paired(0)+paired(1)
+        lines=[f"2026-11-09 14:03:{t:02}.000  [GW2 VR] [INFO]   {s}\r\n" for t,s in samples]
+        self.assertEqual(latest(lines).summary(),parse(samples).summary())
+        self.assertEqual(len(latest(lines).summary()["segments"]),1)
+
     def test_groups_preserve_segmentation_and_clocks(self):
         r=parse(SETUP + paired(0) + paired(1) + [(12, "private detail")] +
                 paired(2,span=10,interval=40) + [(22, WORLD)] + paired(3) + paired(4))
