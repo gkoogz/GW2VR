@@ -16,8 +16,8 @@ using panels::Draw;
 // Over equal-colour scenery an opaque fill can change no pixels at all.
 // Require independent evidence on every measured side, plus ink well
 // inside the frame. This is a second proof of current paint, never a way
-// of carrying a layout across renders. The two border tiles can
-// straddle the edge. The inset excludes those and a complete tile.
+// of carrying a layout across renders. Perimeter tiles can straddle
+// the edge. The inset excludes those and one further full tile.
 bool paintedFrame(const uint32_t* stats,unsigned pitch,unsigned w,unsigned h) noexcept {
     if(w<8 || h<8)return false;
     const auto pixels=[](uint32_t word){
@@ -28,22 +28,27 @@ bool paintedFrame(const uint32_t* stats,unsigned pitch,unsigned w,unsigned h) no
         unsigned hits=0;
         // Ignore corners shared with the perpendicular sides. One
         // isolated changed pixel per tile cannot establish a stroke.
-        for(unsigned i=1;i+1<count;++i)hits+=pixels(row[i*stride])>=3;
+        for(unsigned i=1;i+1<count;++i)hits+=pixels(row[size_t(i)*stride])>=3;
         return hits*4>=3*(count-2);
     };
     if(!side(stats,1,w) || !side(stats+size_t(h-1)*pitch,1,w) ||
        !side(stats,pitch,h) || !side(stats+w-1,pitch,h))return false;
-    unsigned ink=0,rows=0;
+    // A short, left-aligned caption need not reach the opposite half
+    // or cover a set fraction of a much wider menu. Require several
+    // supported interior cells, on at least two rows and two columns.
+    const auto need=std::clamp((w-4)*(h-4)/10,2u,8u);
+    unsigned cells=0,rows=0,left=w,right=0;
     for(unsigned y=2;y+2<h;++y){
         const auto* row=stats+size_t(y)*pitch;
-        unsigned line=0;
+        const unsigned begin=cells;
         for(unsigned x=2;x+2<w;++x){
-            const unsigned changed=pixels(row[x]);
-            if(changed>=3)line+=changed;
+            if(pixels(row[x])<3)continue;
+            ++cells;
+            left=std::min(left,x);
+            right=std::max(right,x);
         }
-        ink+=line;
-        rows+=line>=w-4;
-        if(rows>=2 && ink*2>=(w-4)*(h-4))return true;
+        rows+=cells!=begin;
+        if(rows>=2 && left<right && cells>=need)return true;
     }
     return false;
 }
@@ -185,6 +190,35 @@ bool HudWindows::prepare(ID3D11DeviceContext* c) noexcept {
     return readback_.prepare([&]() noexcept {return list_?list_->load(c):E_POINTER;});
 }
 
+bool panels::painted(const HudFrame& f,const uint32_t* votes,unsigned pitch,bool detailed,
+                     unsigned l,unsigned t,unsigned r,unsigned b,bool measured) noexcept {
+    if(!votes || f.width>8192 || f.height>8192 || pitch<(f.width+3)/4 ||
+       l>=r || t>=b || r>f.width || b>f.height || f.extraRows>f.height ||
+       t<f.height-f.extraRows)return false;
+    // A distant inventory can make the late bounding box arbitrarily
+    // wide. For the density check only count fully contained cells.
+    const unsigned x0=(l+3)/4,x1=r/4,y0=(t+3)/4,y1=b/4;
+    if(x1<x0+2 || y1<y0+2)return false;
+    unsigned ink=0,quadrants=0;
+    for(unsigned y=y0;y<y1;++y){
+        const auto* row=votes+size_t(y)*pitch;
+        for(unsigned x=x0;x<x1;++x){
+            const unsigned pixels=detailed?((row[x]>>21)&31u):(f.windowVote(row[x],y,true)?1u:0u);
+            if(!pixels || pixels>16)continue;
+            ink+=pixels;
+            quadrants|=1u<<((2*y>=y0+y1?2:0)+(2*x>=x0+x1?1:0));
+        }
+    }
+    const unsigned area=(x1-x0)*(y1-y0);
+    if(!detailed)return quadrants==15 && ink*2>=area;
+    if(quadrants==15 && ink*5>=16*area)return true;
+    // Only the dense rule demands four quadrants of wholly enclosed
+    // cells. A subpixel border can fall entirely in straddling cells.
+    // The independent four-side test below proves that coverage itself.
+    return measured && !f.modal &&
+        paintedFrame(votes+size_t(t/4)*pitch+l/4,pitch,(r+3)/4-l/4,(b+3)/4-t/4);
+}
+
 // A shape proves what the control is. The current tile evidence can veto
 // absent ink, but cannot by itself tell a tooltip from a small inventory.
 void HudWindows::resolve(HudFrame& f,
@@ -237,32 +271,8 @@ void HudWindows::resolve(HudFrame& f,
         const unsigned r=unsigned(std::min(float(f.width),std::ceil(a.r-.01f)));
         const unsigned b=unsigned(std::min(float(f.height),std::ceil(a.b-.01f)));
         if(r<=l+7 || b<=t+7 || l>=late.r || r<=late.l || t>=late.b || b<=late.t)continue;
-        // Require a painted area, not a few hits on a sampling lattice.
-        // A distant inventory can make the late bounding box arbitrarily
-        // wide. Count only whole cells inside this particular border.
-        const unsigned x0=(l+3)/4,x1=r/4,y0=(t+3)/4,y1=b/4;
-        if(x1<x0+2 || y1<y0+2)continue;
-        unsigned ink=0,quadrants=0;
-        for(unsigned y=y0;y<y1;++y){
-            const auto* row=votes+size_t(y)*pitch;
-            for(unsigned x=x0;x<x1;++x){
-                const unsigned pixels=windowStats?((row[x]>>21)&31u):
-                    (f.windowVote(row[x],y,true)?1u:0u);
-                if(!pixels || pixels>16)continue;
-                ink+=pixels;
-                quadrants|=1u<<((2*y>=y0+y1?2:0)+(2*x>=x0+x1?1:0));
-            }
-        }
-        const unsigned area=(x1-x0)*(y1-y0);
-        // The compatibility grid only knows whether any pixel in a cell
-        // changed. Require a majority of those cells in that case.
-        if(quadrants!=15)continue;
-        if(windowStats?ink*5<16*area:ink*2<area){
-            if(!windowStats || f.modal || (body.proof!=panels::Proof::Edges &&
-               body.proof!=panels::Proof::Both) ||
-               !paintedFrame(windowStats+size_t(t/4)*pitch+l/4,pitch,
-                             (r+3)/4-l/4,(b+3)/4-t/4))continue;
-        }
+        const bool measured=body.proof==panels::Proof::Edges || body.proof==panels::Proof::Both;
+        if(!panels::painted(f,votes,pitch,windowStats!=nullptr,l,t,r,b,measured))continue;
         // A later parent occludes this control. The composited atlas has
         // no pixels for the hidden part. Do not bend the new parent.
         bool hidden=false;

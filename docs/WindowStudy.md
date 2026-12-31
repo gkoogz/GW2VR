@@ -137,23 +137,30 @@ stops contributing to the late-window pixel count. The visible button,
 rim and two lettering strokes change 1,680 of 14,336 pixels, below the
 usual one-fifth test. That made the whole tooltip go flat.
 
-The follow-up candidate to player Z keeps the dense rule. If only the
-density fails, the same picture can establish a sparse painted frame.
-It needs all four quadrants, transformed edges, per-pixel tile counts,
+The follow-up candidate to player Z keeps the dense rule. When its
+density or quadrant test fails, the same picture can establish a
+sparse painted frame. It needs transformed edges, per-pixel tile counts,
 a nonmodal body and at least eight tiles per axis. Each of the four
 noncorner runs needs three quarters of its tiles with at least three
 changed pixels apiece. The perimeter uses the tiles touching the frame.
 Using only fully enclosed tiles lost a one-pixel edge on a one-pixel
 translation. A two-tile inset keeps the interior check independent.
-Only interior tiles with at least three changed pixels count. For an
-interior W tiles wide, two separate tile rows must each contribute at
-least W changed pixels. At least 1/32 of all interior pixels must count.
+Only interior tiles with at least three changed pixels count. Require
+floor(interior tiles / 10), clamped to 2 through 8 and distributed over
+at least two rows and two columns. A short left-aligned caption need
+not extend across its entire background. The four-sided test already
+checks the other side. Requiring fully enclosed tiles in all quadrants
+even in this path lost 406 of 1,920 fractional placements.
 
 This exception does not relax clip-only placements, the compatibility
 grid, a decision prompt or a missing window. It uses neither prior
 frames nor a timer. Occlusion and front-pixel contact still apply.
 `HudWindowTests --warp` shifts two kinds of window through all 16 grid
-phases and checks sparse, missing and incomplete controls. The two eye
+phases and checks sparse, missing and incomplete controls. A second
+test sweeps five fractional sizes at 64 half-pixel positions, three rim
+widths and two label lengths. The negative controls use a one-pixel
+line. A sufficiently thick rim on a small panel can itself exceed the
+ordinary coverage threshold. The two eye
 marks in `HudTests` measure the panel and map independently.
 
 These are synthetic cases. Colour differences can also belong to the

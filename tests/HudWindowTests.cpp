@@ -401,10 +401,65 @@ void confirmations(Device& d) {
     std::fill(d.stats.begin(),d.stats.end(),16u<<21);
     std::puts("PASS: late prompts, 1/2/3 decisions, five scales, cuts, cover, dimmer and window ownership.");
 }
+// Use the same packed pixel counts as HudExtract. Fractional poses, short
+// captions and one-pixel strokes are especially sensitive to the 4x4 grid.
+void fractionalPaint(){
+    HudFrame f;f.width=432;f.extraRows=f.height=212;
+    constexpr unsigned pitch=112;
+    std::vector<uint32_t> grid(pitch*((f.height+3)/4));
+    enum class Drawn { Short, Long, Blank, TextOnly, ThreeSides, BorderOnly, Distant };
+    struct Size {unsigned w;float h;};
+    constexpr Size cases[]={{92,28.5f},{240,28.5f},{138,51},{376,127.5f},{261,162.5f}};
+    unsigned accepts=0,places=0,negative=0,controls=0;
+    for(const auto box:cases)for(unsigned x=0;x<8;++x)for(unsigned y=0;y<8;++y){
+        const float l=16+.5f*x,t=16+.5f*y,r=l+box.w,b=t+box.h;
+        const auto covered=[&](Drawn kind,unsigned rim){
+            std::fill(grid.begin(),grid.end(),0);
+            for(unsigned j=12;j<b+4;++j)for(unsigned i=12;i<r+4;++i){
+                const float cx=i+.5f,cy=j+.5f;
+                const bool line=kind!=Drawn::TextOnly && cx>=l-rim && cx<=r+rim &&
+                    cy>=t-rim && cy<=b+rim && (cx<l+rim || cx>r-rim || cy<t+rim ||
+                    (kind!=Drawn::ThreeSides && cy>b-rim));
+                const bool word=kind!=Drawn::BorderOnly && cx>l+10 &&
+                    cx<l+(kind==Drawn::Long?.60f:.35f)*box.w && cy>t+9 && cy<b-8 &&
+                    (unsigned(cy-t-9)%18)<10 && (7*i+3*j)%10<3;
+                if((line || word) && kind!=Drawn::Blank && kind!=Drawn::Distant)
+                    grid[j/4*pitch+i/4]+=1u<<21;
+            }
+            if(kind==Drawn::Distant)std::fill_n(grid.begin(),pitch*2,16u<<21);
+            return panels::painted(f,grid.data(),pitch,true,unsigned(l),unsigned(t),
+                unsigned(std::ceil(r)),unsigned(std::ceil(b)),true);
+        };
+        for(unsigned rim:{1u,2u,3u})for(auto style:{Drawn::Short,Drawn::Long}){
+            ++places;accepts+=covered(style,rim);
+        }
+        // Test the sparse fallback with a one-pixel rim. A thick enough
+        // rim can meet the dense rule by itself on a tiny panel.
+        for(auto style:{Drawn::Blank,Drawn::TextOnly,Drawn::ThreeSides,
+                        Drawn::BorderOnly,Drawn::Distant}){
+            ++controls;
+            negative+=covered(style,1);
+        }
+    }
+    std::printf("Fractional dark tooltip %u/%u, false promotions %u/%u.\n",accepts,places,negative,controls);
+    require(places==1920 && controls==1600 && accepts==places && !negative,
+            "Dark tooltip still depends on glyph position or extends beyond its surface");
+    std::fill(grid.begin(),grid.end(),16u<<21);
+    require(!panels::painted(f,nullptr,pitch,true,0,0,92,29,true) &&
+            !panels::painted(f,grid.data(),pitch,true,0,0,433,29,true) &&
+            !panels::painted(f,grid.data(),pitch,true,0,0,92,213,true) &&
+            !panels::painted(f,grid.data(),pitch-8,true,0,0,92,29,true) &&
+            !panels::painted(f,grid.data(),pitch,true,92,0,0,29,true),
+            "Invalid paint evidence was accepted");
+    f.extraRows-=6;
+    require(!panels::painted(f,grid.data(),pitch,true,0,5,92,29,true) &&
+             panels::painted(f,grid.data(),pitch,true,0,6,92,29,true),
+            "The first retained strip row was ambiguous");
+}
 void darkBacking(Device& d) {
     // A black surface can coincide exactly with the menu fill. Keep the
     // visible rim and glyphs at one depth across all grid alignments.
-    enum class Paint { Label, Blank, Dots, Rim, Three, Field, NoEdge };
+    enum class Paint { Label, Blank, Dots, Rim, Three, Field, NoEdge, Row, Column };
     unsigned count=0;
     const auto check=[&](unsigned l,unsigned t,Paint p,int alpha,bool list){
         const unsigned w=144,h=108;
@@ -417,7 +472,8 @@ void darkBacking(Device& d) {
             const bool side=x==0 || x==w-1 || y==0 || (p!=Paint::Three && y==h-1);
             const bool dots=x%4==0 && y%4==0;
             const bool text=x>=10 && x<108 && (y-20<4 || y-38<4 || y-64<4);
-            const bool body=p==Paint::Dots?dots:p==Paint::Rim?false:text;
+            const bool body=p==Paint::Dots?dots:p==Paint::Row?y==24:p==Paint::Column?x==24:
+                            p==Paint::Rim?false:text;
             if(alpha && p!=Paint::Blank && (body || (side && p!=Paint::Field)))
                 d.stats[(t+y)/4*Device::pitch+(l+x)/4]+=1u<<21;
         }
@@ -438,12 +494,13 @@ void darkBacking(Device& d) {
         check(x,y,Paint::Label,1,false);
         check(x,y,Paint::Label,1,true);
     }
-    for(auto p:{Paint::Blank,Paint::Dots,Paint::Rim,Paint::Three,Paint::Field,Paint::NoEdge})
+    for(auto p:{Paint::Blank,Paint::Dots,Paint::Rim,Paint::Three,Paint::Field,Paint::NoEdge,
+                Paint::Row,Paint::Column})
         check(800,452,p,1,true);
     check(800,452,Paint::Label,0,false);
     check(801,455,Paint::Label,0,true);
     std::fill(d.stats.begin(),d.stats.end(),16u<<21);
-    std::printf("Dark body, %u placements and eight negatives passed.\n",count);
+    std::printf("Dark body, %u placements and ten negatives passed.\n",count);
 }
 void lifetime(Device& device) {
     auto& d=device;
@@ -501,6 +558,7 @@ int main(int argc,char** argv) try {
     detect();
     leaning();
     delayedRead();
+    fractionalPaint();
     Device d{vr::test::software(argc,argv)};
     if(!d.d){std::puts("Physical D3D11 adapter unavailable.");return 77;}
     lifetime(d);

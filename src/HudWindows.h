@@ -5,6 +5,12 @@
 
 namespace vr {
 struct HudFrame;
+namespace panels {
+// Validate the current picture only. Coordinates are clipped, half-open
+// client pixels. Pitch is measured in 32-bit words in the 4x4 grid.
+bool painted(const HudFrame&,const uint32_t* votes,unsigned pitch,bool detailed,
+             unsigned l,unsigned t,unsigned r,unsigned b,bool measured) noexcept;
+}
 
 // A slot has its own late-window transform buffer. A successful read of
 // the HUD tiles does not guarantee a successful read of this buffer.
