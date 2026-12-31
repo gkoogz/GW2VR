@@ -2,7 +2,9 @@
 
 For maintainers, start with the [GW2VR system reference](reference/README.md). It connects the original game, graphics pipeline, runtime and hardware to the shipped implementation, past trials, their limits and unresolved decisions.
 
-**0.9.51.30 playtest.** Choose **Depth** or **True VR** and tick **Orbit** if you want head turns to move the camera around your character. Each mode remembers its own sensitivity. [Controls and everyday settings](docs/Control30.md) covers the camera adjustments, controller ray, mouse handoff and recommended Advanced options. The public download further down this page is an older release.
+**0.9.51.31 candidate.** The [controller and playtest report](docs/Control31.md) shows how a ray can land on the right button and miss the ground behind it. True VR now extends that ray from the tracked hand. The change has passed simulated pointing and window tests. Physical controller use and ground skills still need confirmation. The public download further down this page is an older release.
+
+**0.9.51.30 playtest.** Choose **Depth** or **True VR**. Enable **Orbit** to turn the camera inside Depth's screen or move around the character in True VR. Each mode remembers its own sensitivity. [Controls and everyday settings](docs/Control30.md) covers the camera adjustments, controller ray, mouse handoff and recommended Advanced options.
 
 **0.9.51.26 performance candidate.** True VR keeps frequently used meshes, reuses more texture storage when memory is available and can wake the renderer as soon as the GPU finishes. Fresh scenes arrived sooner in some comparisons. Fixed Mode at 80 Hz showed little difference at similar workloads. See the [test results, limits and reproduction steps](docs/Performance5126.md). No new settings are required.
 

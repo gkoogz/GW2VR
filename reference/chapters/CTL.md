@@ -632,3 +632,71 @@ MEASURE.order[d,e,f,g] With a borrowed drag, a left press or click and an immedi
 MEASURE.motion[e,f,g] At 60 game and 90 XR ticks per second with a five-tick camera tail, using two different witnesses produced 13.70 degrees of neutral error. Twenty rehearsals cover two key choices, immediate or delayed feedback and five turns each. The revised worst tilted error stayed below 0.3 degrees. A simulated two-degree-per-second scan moved at most 0.65 degrees in 100 ms.
 
 OPEN.walk[b,e,g] Verify whether the game recenters on a moving avatar when the borrowed button comes up. Measure world picture eligibility, pose, ownership and native yaw together. A log of starts alone cannot localize the failure. Stop on unintended character rotation, lost input or an unsafe press site.
+
+# CTL-22 | Vertical lift, optical pitch and independent Orbit gain
+> player | playerHeight playerPitch vertical offset angle offset lean tilt head arm seat pitch gain sensitivity PlayerCamera | USER-18 CTL-21 CTL-23 DEP-09 CTL-10 OXR-05
+@a G30 src/PlayerCamera.h 6-71
+@b G30 tests/WalkAnchor.h 205-228,277-319,322-368
+@c G30 tests/LabEyes.h 733-754,925-935,1284-1302
+@d G30 src/DepthOrbit.h 73-85,137-167
+@e G30 tests/LabHeadInput.h 332-356,467-478,627-655
+@f G31 src/PointerRig.h 22-52,59-103
+@g G30 src/WorldThread.h 805-819
+@h G30 tests/WalkAnchorTests.cpp 854-922
+@i G30 tests/EyeResolutionTests.cpp 593-614
+@j G30 src/VrMenu.cpp 525-557
+@k E PAD30
+
+## The world and the room
+
+CODE.seat[a,b,c,g] The captured world carries a bounded PlayerCamera with the observer used to draw it. Height uses metres on the game's positive Y axis. The change applied to an existing seat is desired lift minus prior lift. Reapplying +5 m twice therefore requests +5 m total. The existing seat correction remains responsible for a constrained location.
+
+CODE.pitch[a,b,e,f] Positive pitch looks up. Left-multiply the orientation by a desk-right rotation and rotate the positional part about that same axis. Rotating each eye around its own right vector instead would diverge when the optics are canted. Keep the room, HUD, physical OpenXR poses and actual controller aim frame in their own coordinates.
+
+MATH.motion[a,e] Rotate forward and its tangent together. If l and f are horizontal components and u the rotated up component, yaw is atan2(l,f) and pitch is atan2(u,hypot(l,f)). The yaw derivative divides by the square of that horizontal length. Reject a singular heading. Suppress rate extrapolation where the denominator is unreliable or the transformed speeds exceed bounds. A valid instantaneous orientation need not have a usable rate.
+
+CODE.arm[a,b,c] True VR sensitivity changes the path around the avatar. Multiply the sine of half yaw by gain and reconstruct sine and cosine after normalization. This gives the requested central response and continuous wrap at the rear. Pitch gain acts on the arm before its constraint. The physical eye rotations retain unit gain. Near vertical, reduce confidence in inferred horizontal heading.
+
+CODE.frame[b,c,f,g] World production, late eye location and targeting use the seat transform. The pose of an older prepared pair belongs to that pair until replacement. Avoid applying today's slider again to a retained image or adding the headset lean to an origin that already includes it.
+
+## A different camera inside Depth
+
+CODE.theater[d,e,j] Depth keeps its screen in place and uses the native projection. Depth Orbit changes native free look. The nominal response gains are 0.55 for yaw and 0.50 for pitch times the Depth sensitivity, with 36 and 24 degree response limits. The physical screen center determines the neutral pitch. The two True VR offsets can be prepared here without moving this screen.
+
+CHECK.restore[h,i,k] Compare defaults, save and read different gains and both signs of each camera slider. Invalid gain falls back to 100 percent. Height and pitch start at zero and clamp at ±5 m and ±30 degrees. The fixture checks repeated adjustment, opposite signs, canted eyes, a yaw sweep through the rear and identical early and late poses.
+
+OPEN.limits[b,e,h] A numerically coherent seat does not create geometry GW2 never sent. Test a constrained third-person position, short and long zoom and a point behind foreground foliage at both offset limits. Distinguish near-wall correction, missing scenery and an actual disagreement between the rendered and targetable camera.
+
+# CTL-23 | From hand aim to an accepted game or interface click
+> player | trigger controller ray handoff mouse cursor pick ray portal instant skill button | OXR-15 CTL-22 CTL-10 CTL-11 CTL-12 CTL-13 USER-18 IO-14
+@a G31 src/HandRay.h 9-63,65-133
+@b G31 src/ControllerRay.h 8-70,72-124
+@c G31 src/ControllerDispatch.inl 11-57,59-130
+@d G31 src/ControllerPointer.h 5-16
+@e G31 src/PointerRig.h 22-55,58-103,149-176
+@f G31 src/TrackedHands.h 10-65
+@g G31 src/Session.cpp 343-359,475-528,1013-1038,1295-1313
+@h G31 tests/ControllerTests.cpp 165-263,265-323,331-451,452-511
+@i G31 src/DragAxis.h 501-549,2550-2598,2809-2858
+@j E PAD31
+@k G31 docs/Control31.md 7-18,42-71
+
+## Ownership in the room
+
+CODE.contact[a,f] Intersect local negative Z from the OpenXR aim pose with the actual curved panel in the recentered room. Convert from the seat convention back to physical metres. Require a finite tracked pose, a forward contact inside the unit rectangle and agreement within 4 mm when evaluating the panel function at that coordinate. A reverse-side hit cannot pick a menu row.
+
+CODE.deliberate[a] A stationary controller must not steal the pointer. Deliberate movement is measured against a short reference, approximately 16 mm or 1.1 degrees in 350 ms. A new trigger edge can claim a hand. Physical mouse changes reset this history and guard for 90 ms. A trigger already held on tracking return, entry or a surface switch must come up first.
+
+CODE.queue[b,c,i] Window messages carry an internal serial. The protected queue owns actual contacts and coalesces motion. The message consumer checks foreground, age, the physical mouse generation, button state, drag ownership and surface eligibility. A new pose cannot grant a second press while a game click is held. A private click never needs a desktop pointer warp.
+
+CODE.priority[b,c,g,i] Deliver UI movement and presses in their own pixel coordinates. The host may need a frame to observe a new hover. Defer a pending press within its lifetime, veto external desktop occlusion and avoid sending a click through a recognized menu. A gameplay target uses the native camera projection and the ordinary depth resolver. Desktop windows retain mouse input.
+
+## Why a precise UI hit can miss the ground
+
+MEASURE.counterexample[h,j,k] In the G30 geometry test the hand was displaced right 0.24 m, down 0.18 m and forward 0.40 m. The hand and eye-centre rays agreed on the 2.2 m panel and differed by 1.30 m at 10 m forward. Agreement at the panel proves nothing about their continuing direction.
+
+CODE.origin[b,d,e,f,g] G31 publishes a pristine eye rig. The consumer translates a private copy to the accepted physical hand, applying the seat scale, pitch and heading once. The visible emitter uses that accepted pose. Mouse input can recover the original origin without waiting for the next pair. Both routes reject an old mouse token or tracking surface. The accepted sample lifetime is 180 ms.
+
+MEASURE.matrix[h,j] Restoring the hand origin removed the planar error in the controlled case. The analytic sweep compared 15,552 interior points at 3840 by 2160 with a maximum 0.000811 pixel geometric error before rounding. The separate panel sweep checked 3,240 contacts. A hidden client exercised mapped moves and click edges, covering UI and takeover.
+
+OPEN.physical[b,h,j] Verify either hand entering the screen, physical mouse interruption during a trigger, native inventory and world targeting, loss and return of focus and moving ground skills. Controller pose accuracy, actual GW2 skill acceptance, outside-frustum aim and target depth remain separate uncertainties. A controller binding file alone cannot close these questions.

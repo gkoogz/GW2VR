@@ -1,4 +1,8 @@
-# GW2VR system reference · 1.2
+# GW2VR system reference · 1.3
+
+**Which controls and which player?** [G30 controls and settings](../docs/Control30.md) are the installed playtest at the evidence cutoff. [G31 controller targeting and timings](../docs/Control31.md) are a separate staged candidate. Use [Q-027 through Q-030](data/questions-controls.psv), USER-18, CTL-22, CTL-23, OXR-15 and CASE-21. [HAND](schematics/controls.psv) traces a trigger, a panel hit, the optional world projection and mouse takeover. [PAD30, PAD31 and P30A](events/controls-playtests.jsonl) distinguish package identity, simulated pointing and a live session with changing frame periods. The installed build still has the earlier controller origin. Live acceptance with a tracked controller remains open.
+
+**Where to start.** For startup and mode problems use USER-18 before the previous menu descriptions. For settings apply the documented recommendation to the Advanced subset only. For pacing look up Q-030 before Q-002. Keep stable and changing-period comparisons separate and retain the matched follow-up requirement.
 
 **Fourth mode and preview ownership.** Use [Q-026 · Depth Orbit](../docs/DepthOrbit.md), DEP-09 and CTL-21 for the player candidate G29, seated screen, input order and return after a camera turn. USER-03 describes the earlier three-mode baseline. [Q-025 · Hero equipment preview](../docs/HeroPreview.md) and HUD-21 document a separate deferred study excluded from the normal player. Look up MENU27 for the ordinary launch, DO29 for the simulator controls and DO29V for the [verified candidate package](events/theater-playtests.jsonl). These records establish no headset result for G29.
 
@@ -12,7 +16,7 @@
 
 ## Start in under one context window
 
-1. Read [the question list](data/questions.psv) and [theater additions](data/questions-theater.psv) or search a symptom. For an unresolved result, record the exact missing measurement. For a bounded or rejected result, keep the applicability conditions and do not repeat the experiment unchanged.
+1. Read [the question list](data/questions.psv), [theater additions](data/questions-theater.psv) and [controls](data/questions-controls.psv) or search a symptom. For an unresolved result, record the exact missing measurement. For a bounded or rejected result, keep the applicability conditions and do not repeat the experiment unchanged.
 2. Open one question, one matching interface and the single most relevant topic/claim. Follow the local [*letter] to the receipt, API or function. Each source key belongs to its page. The address OXR-07*c means source c on the clock page. An address with a slash selects one proposition.
 3. Check the counter, clock, route, build and prerequisites before generalizing. An observation in a simulated runtime, a successful local fixture and a result on the physical headset require different evidence.
 4. Preserve contradictory evidence. For a new experiment, supply a decision that changes, paired conditions, the actual counter and clock, acceptance and stopping rules, preflight permissions and a tested way back.

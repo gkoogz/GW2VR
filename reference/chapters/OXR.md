@@ -362,3 +362,36 @@ INFER.transport[a,b,c,e] A transport can spend more bits near a fixation after a
 LIMIT.gain[b,d,e] Permission to get a ray would still leave the costs of predicting fixation at display time, fallbacks when tracking drops, handling two asymmetric views and proving that the costly shaders actually execute less often. An API that is documented on one stack or binding can be absent on another. No production performance gain is established here.
 
 CHECK.prior[a,b,d,e] Close the general availability question at the documentation boundary. Reopen only for a named runtime, system and application path. Measure the active extension set, opt-in state, success flags and aggregate validity without retaining biometrics. Establish the proportion of GPU time addressable by spatial shading. If that proportion cannot account for the target, stop before implementing a gaze experiment.
+
+# OXR-15 | Aim poses, game focus and first contact after reconnect
+> mixed | OpenXR Steam Frame Oculus Touch trigger keyboard actions controller profile aim select | OXR-13 OXR-05 IO-14 CTL-23 USER-18 ENV-10
+@a W xr.actions
+@b W valve.frame
+@c G31 src/ControllerActions.h 38-63,65-128,129-159,161-193
+@d G31 src/Session.cpp 628-660,1624-1636,1892-1918,2169-2182
+@e G31 src/TrackedHands.h 16-58
+@f G31 src/KeyboardSearch.h 134-165
+@g G31 tests/ControllerTests.cpp 12-123
+@h E PAD30
+@i E PAD31
+@j G31 src/VrMenu.cpp 746-769
+
+## Different inputs on the same device
+
+SPEC.attachment[a] OpenXR applications declare actions and attach the session's sets together. Attachment is a once-per-session operation. Focus determines whether the runtime can report active input. XR_SESSION_NOT_FOCUSED is a qualified result that requires inactive input. Check for XR_SUCCESS before using a synchronized action sample.
+
+SPEC.frame[b] Valve documents an optional interaction profile for Steam Frame controllers and a path that presents these controllers through Oculus Touch emulation. Device marketing names cannot tell a consumer which interaction profile the runtime accepted. A suggested binding still needs active input on the intended hand.
+
+CODE.discovery[c,d,f] Discover the Frame controller extension before requesting it. Prepare a single desk action set for keyboard calibration and targeting. Both hands are subaction paths. The pose for keyboard placement is grip. A separate aim pose controls the pointer and a Boolean select action supplies the button. Never infer aim from a wrist or grip.
+
+CODE.profile[c] Suggest simple controller select, Index and Vive trigger click, Touch and Microsoft motion trigger value, plus the optional Valve Frame trigger value. On profile rejection remove the trigger suggestion before dropping the aim suggestion. A useful aim with an inactive trigger still permits pointing. Grip fallback preserves two-controller keyboard positioning.
+
+## Runtime acceptance is only the start
+
+CODE.order[c,d,e] The G31 candidate prepares these bindings before session begin when its pointers are enabled. Pose sampling waits for focus and skips keyboard placement. The first sync result for a display time is reused by subsequent reads at that same time. Both tracked and valid position and orientation bits are required for an active aim.
+
+CODE.safety[c,e,j] Drop a nonfinite origin or nonunit quaternion and gate clicks on active select. Preserve independent availability on either side. A missed submission cancels the pending selection. The Mouse tab gives active-hand feedback and an aim-only warning. A lack of active action state does not identify a specific broken binding.
+
+RECORD.binding[h] In the observed G30 launch SteamVR loaded a Frame binding with grip, aim and select for both hands. This establishes a runtime path through the first stage of controller support. The observation contains neither controller tracking samples nor a user's verdict on trigger placement.
+
+CHECK.reconnect[g,i] Reproduce first with an inactive hand, an unsupported profile, a runtime rejecting triggers and a focus change between two samples. Hand tracking must fail closed without removing the mouse. For live acceptance use an idle mouse, a deliberate aim, a primary click and a keyboard placement request. Do not transfer a trigger depressed before reconnection into a fresh click.

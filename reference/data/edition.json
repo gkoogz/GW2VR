@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "document": "1.2.0",
-  "edition": "2026.12 / 03",
+  "document": "1.3.0",
+  "edition": "2026.12 / 04",
   "date": "2026-12-31",
   "repository": "https://github.com/gkoogz/GW2VR",
   "player": "0.9.51.26",
@@ -35,6 +35,8 @@
     "D3": {"revision":"020f6468ca7d74b85b4a8dbd2f803684fce8a14b","label":"Candidate / independent border and interior tests at fractional offsets"},
     "L2": {"revision":"782add06ea9c1ccd78ca0b8359a562fb6bfe35b5","label":"Ordinary launch / numeric HUD and gesture reader"},
     "H28": {"revision":"1c50c605c586f466db181b815a24d3218ce4a2a1","label":"Deferred local study / equipment preview resources"},
-    "G29": {"revision":"1ad6bc6d5c1c85f6056f60a1d2aafca1de7a8f63","label":"Candidate / Depth Orbit 0.9.51.29 and left tap order"}
+    "G29": {"revision":"1ad6bc6d5c1c85f6056f60a1d2aafca1de7a8f63","label":"Candidate / Depth Orbit 0.9.51.29 and left tap order"},
+    "G30": {"revision":"ea4a0002617b8d9e347d93778669dc019044078a","label":"Player / 0.9.51.30 controls and first controller pass"},
+    "G31": {"revision":"ba2eb222d059bc6a79f463d83dfd5313fad96b83","label":"Candidate / 0.9.51.31 physical ray and interval coverage"}
   }
 }

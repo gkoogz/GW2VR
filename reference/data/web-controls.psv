@@ -1,0 +1,2 @@
+id|title|url|publisher|accessed|excerpt
+valve.frame|Steam Frame interaction profile and Touch fallback|https://github.com/ValveSoftware/Unity/blob/main/com.valvesoftware.openxr.utils/Documentation~/index.md|Valve|2026-12-31|Without this profile, Steam Frame controllers are presented to your application as emulated Oculus Touch controllers.

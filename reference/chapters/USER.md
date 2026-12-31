@@ -558,3 +558,38 @@ CODE.play[c,f,g,h] Eligible play accumulates only with an offer and continuous q
 CODE.quiet[c,e,g,h] Combat can count toward elapsed play but suppresses display. Competition, text entry, open settings, desktop interaction and stopping also restrict display. Presentation consumes the interval once and can last up to 15 seconds. Dismiss hides the reminder. Details requests the update tab. A small viewport under 22 by 12 font units can prevent drawing the card.
 
 CHECK.matrix[c,d,g,i] Use synthetic menu views with preview, active ownership, update-only capability and an unverified version. Confirm which buttons exist and what single action a click returns. Test Details and Dismiss independently of purchase. A menu fixture can verify action selection without contacting a service, scheduling installation or granting access.
+
+# USER-18 | Two mode choices and the everyday Advanced profile
+> player | mode buttons checkbox configuration restore settings everyday advanced smooth character sensitivity overlap | USER-03 USER-12 USER-13 USER-15 CTL-21 CTL-22 CTL-23 DEP-09
+@a G30 src/PlayMode.h 5-34
+@b G30 src/VrMenu.cpp 232-300,435-458,865-932
+@c G31 src/Addon.cpp 2187-2195,2305-2331,2463-2467,2793-2810
+@d G30 src/Settings.h 57-66,118-146
+@e G30 src/Settings.cpp 49-54,225-235
+@f G31 tests/UxTests.cpp 529-588,682-728
+@g G31 tests/HostTests.cpp 129-143,165-184
+@h G31 docs/Control30.md 3-34,40-72
+@i E PAD30
+@j G31 docs/SceneryTiming.md 3-18,68-92
+
+## Preferences survive a new menu
+
+CODE.buttons[a,b,c] G30 retained four stored states. Depth and True VR select the image producer. Orbit selects the behavior when the wearer turns. Depth is 0, True VR with Orbit 1, True VR Fixed 2 and Depth with Orbit 3. Switching the primary selection retains the Orbit choice. Switching Orbit retains the primary selection. An unrecognized saved mode resolves to Fixed.
+
+CODE.intent[a,b,c] The Start tab reads the running mode when present. A main button requests a start or change. Changing Orbit publishes a preference with launch false. choose records the mode and sets the True VR camera origin only for geometry. A running session applies it. A stopped session stays stopped. The Next mode key swaps producers with Orbit retained.
+
+CODE.gain[b,d,e] Orbit reveals one slider bound to either depth.orbitSensitivity or orbitSensitivity. Both values default to 100 percent and remain between 25 and 200. Switching modes changes which value the control edits. It does not copy one over the other. True VR head rotation and mouse sensitivity keep their own scales.
+
+## Defaults have an owner
+
+CODE.subset[b,c,d] recommendedFields supplies fifteen values, consumed by both the comparison and the setter. Apply before reading the player's configuration. That order preserves already saved choices. The settings constructor remains neutral for fixtures and legacy paths. Use recommended(true) for a deliberate one-time reset of only these fields. Reopening Advanced is read-only.
+
+CODE.everyday[b,d,h] Collect full-speed scenery and choose automatic lighting reuse. Keep the head worker and character interpolation on, early overlap off, remembered scenery on with a requested 768 MiB, adaptive material detail, effects, edge smoothing and GPU sharing on. The fallback screen is 2.80 m wide, 2.00 m away and 0.10 m below eye height with a pointer mark. The two primary HUD layouts retain their own placements.
+
+INFER.trade[j,h] Animation priority improved still-camera pose counts in one earlier scene but the advantage largely disappeared on broad turns. Slowing scenery can defer a short effect. Refreshing each eligible scene leaves less time for extra poses. The recommendation prioritizes appearance in motion. No profile guarantees a particular frame rate across locations and adapters.
+
+## Reproduce only the outstanding question
+
+MEASURE.start[g,i] Four old startup checks looked for an obsolete fourth button. Clicking the Orbit checkbox first in the appropriate cases and checking no launch occurred before selecting the primary mode fixed the test route. All 69 selected cases passed across the original run and the six-case host rerun. The player binary stayed unchanged.
+
+CHECK.boundaries[f,g,h] Change both gains independently, stop and re-enter each mode. Preserve resolution, world size, camera adjustments, HUD, controls and controller enablement across an Advanced reset. A change to the head worker requires cycling the session. Evaluate joint splitting separately from the rate of scenery arrival.

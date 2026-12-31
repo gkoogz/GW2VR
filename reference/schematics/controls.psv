@@ -1,0 +1,9 @@
+diagram|sequence|origin|target|edge|join|label|condition|proof|interface
+HAND|1|control|runtime|request|session|Attach once|Suggest aim and selection together with grip calibration.|OXR-15/profile OXR-15/order|IF-054 IF-037
+HAND|2|runtime|control|sample|display time|Locate active aim|Require focus, a synchronized action and tracked position and orientation.|OXR-15/safety OXR-15/attachment|IF-054 IF-030
+HAND|3|control|ui|check|panel|Find the physical crossing|Both hands use the current recentered sheet shape. Reject an outside hit.|CTL-23/contact|IF-054
+HAND|4|control|input|publish|mouse token|Choose one owner|Require deliberate motion or a fresh press. Cancel on stale input.|CTL-23/deliberate CTL-23/queue|IF-054 IF-045
+HAND|5|input|ui|check|native pixel|Test the front window|Block an obscured click. A recognized menu receives its own coordinates.|CTL-23/priority|IF-054 IF-053
+HAND|6|input|world|branch|valid hand|Continue from the physical origin|For True VR terrain transform a private copy of the observer. Never move the ordinary mouse rig.|CTL-23/origin|IF-054
+HAND|7|world|game|request|mapped pixel|Use the actual game camera|A proposed hit needs a reachable native projection. Observe what the game accepts separately.|CTL-23/matrix CTL-23/physical|IF-054 IF-045
+HAND|8|input|control|cancel|physical mouse|Revoke the hand|On a physical mouse takeover release the trigger. Prevent a stale hand from claiming it again.|CTL-23/queue CTL-23/deliberate|IF-054 IF-045

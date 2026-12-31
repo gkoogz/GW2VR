@@ -600,3 +600,34 @@ MEASURE.shifts[a] Shift the window by one, two and three nominal 90 Hz periods e
 ## Stop at the scope boundary
 
 LIMIT.transfer[a,b,h] No empirical universal error bound follows. A different schedule could obsolete multiple built sequences per display. A visit boundary can reset the sequence. Another compositor can present frames differently. Prefer the later selected-scene counter when available. Use this historical estimate only to constrain explanations of the old report and retain both failure examples and the clean calibration.
+
+# CASE-21 | Slow views hidden by filtering display-period changes
+> history | cadence True VR FPS slowdown transitions head pacing missed periods coverage playtest timing | TIME-01 TIME-02 CASE-19 CASE-20 EXP-10 USER-11 ENV-06
+@a G31 tools/PlaytestTiming.py 19-32,62-115,144-221,295-334
+@b G31 tools/TestPlaytestTiming.py 24-73
+@c G30 src/Addon.cpp 853-896
+@d G31 src/Addon.cpp 853-896
+@e G31 src/Session.cpp 2378-2428
+@f E P30A
+@g G31 docs/Control31.md 20-40,73-108
+@h G31 docs/HeadsetPressure27.md 1-26
+
+## What a report represents
+
+CODE.denominator[c,e] A presented stereo pair can reuse world content. The game emits cumulative world views, fresh work, distinct shown scene changes, view age sum and missed steps alongside projection counters. Use differences of those totals and their own monotonic stamp. A rate from the last visible geometry identifier can include captures that never made either eye.
+
+CODE.separate[a,b,d,e] The strict segments require unchanged period and dimensions. The optional cadence report keeps intervals with a changed period when both reports pass state, focus, dimensions, counter and pixel checks. G31 also logs menu and travel presentations separately. Reject such an interval from cadence if that counter changes. Earlier reports lack the extra safeguard.
+
+CHECK.equivalence[a,b,f] On the same ordinary log prefix compare the strict rows and summary to G30. Require identical results. Inject decreasing counters, an unreadable sample, an eye-size change and focus loss around a period crossing. A stable comparison must not silently widen to include these observations.
+
+## Observed lower tail
+
+MEASURE.scope[f,g] One G30 Fixed playtest at 3036 by 3036 per eye yielded 41 usable intervals across seven stretches. The strict output kept 29 of them. These are the selected foreground portions ending at the first switch to Depth. The periods are runtime end samples. Neither endpoint guarantees an uninterrupted cadence in between.
+
+MEASURE.same[f] Across 290.110 seconds with matching endpoint periods the player reported 24,027 pairs, 4,498 fresh renders and 4,435 scene advances. That is 82.82 pairs and 15.29 distinct scenes per second. The mean world age weighted by views was 183.50 ms. The strongest work reduction covered 91.71 percent of views.
+
+MEASURE.cross[f] The twelve changing-period intervals covered 120.047 seconds with 6,536 pairs, 1,285 fresh renders and 1,226 distinct scene changes. That is 54.45 pairs and 10.21 scenes per second. Age reached 265.86 ms on the same basis. The strongest reduction applied throughout those views. The two groups cover different moments.
+
+MATH.samples[f] The medians of the end-sampled requested interval divided by measured span were 2.05 and 2.21. Pair numerators with the span from the same report before taking the median. Neither number is a per-frame timeline or the fraction of time that a new picture actually waited for permission.
+
+OPEN.pressure[f,g,h] Preserve the slow intervals for a matched follow-up. Distinguish work ready before admission from a card still busy when the next head update is due. Verify completion and start times, head misses, age, scene advancement and rendering agreement on identical motion. A higher world rate at the cost of head continuity is a failure. This launch alone cannot attribute a regression to a setting or version.
