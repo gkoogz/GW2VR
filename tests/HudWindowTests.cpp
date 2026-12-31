@@ -308,7 +308,8 @@ void shortcuts(Device& d) {
         for(unsigned i=0;i+1<rows;++i)for(unsigned j=23;j<28;++j){
             const float u=520.5f/2560,v=(737.5f+i*28+j)/1440;
             ++seams;
-            require(dark.over(u,v)==HudPlane::None,"A seam in the visual surface became a button");
+            require(dark.over(u,v)==HudPlane::Panel && !dark.actionButton(520,737+i*28+j),
+                    "A proven seam lost the panel or became a button");
             dips+=std::abs(dark.contactScale(u,v)-bright.contactScale(u,v))>.00001f;
         }
         require(gap.contactScale(520.5f/2560,763.5f/1440)==1,
@@ -364,12 +365,14 @@ void shortcuts(Device& d) {
                 }
                 if(rim || letters)d.stats[y/4*Device::pitch+x/4]+=1u<<21;
             }
-        const auto sparse=show(stack);
+        auto sparse=show(stack);sparse.coverage.resize(640*360);
         require(dense.relief.count==1 && sparse.relief.count==1 && sparse.front.actions.size()==1,
                 "Supported actions did not form one surface at the new scale");
         const float u=(list.r-px(25)+.5f)/2560;
         for(unsigned y=unsigned(top)+1;y+1<unsigned(list.b);++y){
             const float v=(y+.5f)/1440;
+            if(sparse.front.onAction(unsigned(u*2560),y))
+                require(sparse.over(u,v)==HudPlane::Panel,"A supported surface routed to terrain");
             require(std::abs(dense.contactScale(u,v)-sparse.contactScale(u,v))<.00001f,
                     "Moving down the right edge of the action list changed depth with background");
             ++scanned;

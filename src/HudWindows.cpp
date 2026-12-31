@@ -105,7 +105,7 @@ void supportActions(HudFrame& f,const Draw* draws,unsigned count,const panels::B
             const HudFrame::Area a{unsigned(std::ceil(l-.01f)),unsigned(std::ceil(t-.01f)),
                                    unsigned(std::floor(r+.01f)),unsigned(std::floor(b+.01f))};
             if(!insideInk(f.front,a))continue;
-        f.front.buttons.push_back(a); // exact exposure, before joining visual spans
+            f.front.buttons.push_back(a); // exact exposure, before joining visual spans
             // The paper continues between equally wide actions. Merge
             // only neighbours in this list over a fractional row, never
             // a missing row, another list or a clipped column.

@@ -354,7 +354,9 @@ being routed to terrain before measuring contact.
 
 Draw-based action support now records two distinct areas. An exact,
 exposed button can own the hand. A short join between neighbouring
-buttons is a continuous visual surface only. A matched list needs its
+buttons keeps the panel contact and native coordinates across the join.
+Only the exact button starts the separate action press and retirement
+logic. A matched list needs its
 current window strip, a covered action draw and an interior witness.
 Unsupported siblings, cut portions beneath other cards and mere tooltip
 rectangles do not extend the native hit area. No synthetic click is

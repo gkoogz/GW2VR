@@ -171,8 +171,9 @@ struct Test {
                 stats[tile-16]=16u<<21;stats[tile-15]=16u<<21;
                 f->recordFront({l,top,r,b},stats.data(),X/4);
                 f->relief.regions[0].shortcut=true;
-                f->front.actions.push_back({l,y-12,r,y+12});
-                f->front.buttons=f->front.actions;
+                f->front.actions.push_back({l,y-40,r,y+12});
+                f->front.buttons.push_back({l,y-40,r,y-16});
+                f->front.buttons.push_back({l,y-12,r,y+12});
                 require(!f->front.present(x,y) && f->front.onAction(x,y),"Blank menu setup");
             }
             std::vector<unsigned> art(X*f->rows());
@@ -185,6 +186,9 @@ struct Test {
             frame.hudColor=texture(DXGI_FORMAT_R8G8B8A8_UNORM,art.data(),X,f->rows());
             frame.hud=f;
             if(body==Menu){
+                const auto seam=TheaterRay::pick(t,frame,(x+.5f)/X,(y-13.5f)/Y,false,true,true);
+                require(seam.layer==Layer::Panel && seam.contact<1 && !f->actionButton(x,y-14),
+                        "Crossing an interior seam lost the sheet or created a button");
                 const auto gap=TheaterRay::pick(t,frame,(x+.5f)/X,(y+26.5f)/Y,false,true,true);
                 require(gap.layer==Layer::World && gap.contact==1,"Unproven list gap consumed terrain");
             }

@@ -146,8 +146,8 @@ struct HudFrame {
         Area cells{};
         std::vector<uint64_t> bits;
         // Keep the contact surface (including short seams) distinct
-        // from exact, clipped action buttons. Only the latter establish
-        // input ownership when fill matches the background.
+        // from exact, clipped action buttons. Only the latter can begin
+        // the special press/retirement path for a native action.
         std::vector<Area> actions;
         std::vector<Area> buttons;
         bool onAction(unsigned x,unsigned y) const noexcept {
@@ -248,10 +248,14 @@ struct HudFrame {
     // Coverage only. No text, colours or identifiable game content.
     std::vector<uint8_t> coverage;
     bool actionButton(unsigned x,unsigned y) const noexcept {
+        return actionSurface(x,y,false);
+    }
+    bool actionSurface(unsigned x,unsigned y,bool includeJoins) const noexcept {
         if(front.buttons.empty() || !lowerWindow || !extraRows || extraRows>height ||
            front.bits.empty() || !relief.count || relief.count>HudRelief::limit)return false;
         const auto strip=windowArea();
-        for(const auto& b:front.buttons){
+        const auto& spans=includeJoins?front.actions:front.buttons;
+        for(const auto& b:spans){
             if(x<b.l || x>=b.r || y<b.t || y>=b.b ||
                b.l<strip.l || b.r>strip.r || b.t<strip.t || b.b>strip.b)continue;
             for(unsigned i=0;i<relief.count;++i){
@@ -276,9 +280,10 @@ struct HudFrame {
         // pointer on the artwork while it crosses a one-cell gap, but
         // never pull a world pick onto the desk for a detached name.
         if(middle&0x40)return HudPlane::Panel;
-        // A proven menu button is painted over the scene and any
-        // detached name. A mere tooltip, rim or gap does not qualify.
-        if(allowActions && actionButton(x,y))return HudPlane::Panel;
+        // Follow the physical sheet across a narrow join between proven
+        // siblings. Keep the native pixel. Only the exact button can start
+        // an action. Never bridge an absent row, outer rim or tooltip.
+        if(allowActions && actionSurface(x,y,true))return HudPlane::Panel;
         // A transparent inventory slot or the hole inside a button
         // can have no new pixels. Require a thick wall of *late window*
         // pixels on all four sides within one slot. Never bridge from
