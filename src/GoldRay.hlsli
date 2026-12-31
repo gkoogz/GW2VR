@@ -15,6 +15,10 @@ cbuffer PointerParams:register(b1) {
     float3 down; float handY;
     float3 emitter; float redness;
 };
+#ifndef GW2VR_THEATER_RAY
+Texture2D<float4> mapFinal:register(t53);
+Texture2DArray<float4> mapBook:register(t54);
+#endif
 struct PointerVertex {
     float4 position:SV_Position;
     float2 offset:TEXCOORD0;
@@ -91,6 +95,13 @@ PointerVertex pointerVS(uint id:SV_VertexID) {
     float4 clip=theaterRayClip(mouseUV,farPlane,spare,v.uncertain);
 #else
     float4 clip=mul(tip,clickToEye);
+    [branch] if(ui && spare>0) {
+        // Both eyes inspect the same original client pixel. At this
+        // contrast CurvedScreen::change gives the last pass full coverage.
+        int2 p=min(int2(hand*desktopSize),int2(desktopSize)-1);
+        float3 delta=abs(mapFinal.Load(int3(p,0)).rgb-mapBook.Load(int4(p,1,0)).rgb);
+        if(max(delta.x,max(delta.y,delta.z))>=.065)clip.xyw=across;
+    }
 #endif
     // View axes are right, down and forward. The same physical
     // midpoint is used for both eyes, even with scaled game units.

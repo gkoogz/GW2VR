@@ -141,6 +141,17 @@ struct HudPlacement {
     }
     // The same physical position seen from the sheet's own origin.
     Point local(Point p) const noexcept {return {p.x,p.y-lift,p.z-forward};}
+    // A near control has the same client coordinates and bearing from
+    // the seat. Scale the panel translations too, even on a tilted HUD.
+    HudPlacement atRange(float ratio) const noexcept {
+        HudPlacement out=*this;
+        if(ratio>=.95f && ratio<1.f){
+            out.metres*=ratio;
+            out.forward*=ratio;
+            out.lift*=ratio;
+        }
+        return out;
+    }
     // True while a head at this position still has the sheet in front of it.
     bool before(Point p) const noexcept {
         p=local(p);

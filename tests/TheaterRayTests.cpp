@@ -2,6 +2,7 @@
 // of the actual gold ring emitted by the production vertex/pixel stages.
 // Readback is confined to this offscreen test.
 #include "Project.h"
+#include "HudDraw.h"
 #include "TestDevice.h"
 #include <algorithm>
 #include <cmath>
@@ -114,7 +115,121 @@ struct Test {
         }
         return disparity;
     }
+    void relief(bool narrow) {
+        using Layer=TheaterRay::Layer;
+        // Resolve subpixel stereo changes without enlarging the target. Real
+        // IPD, narrow horizontal optics, ordinary vertical optics for the ring.
+        Eye left{},right{};
+        for(auto* e:{&left,&right}) {
+            e->left=-.12f;e->right=.12f;e->up=.5f;e->down=-.5f;
+        }
+        left.position[0]=-.032f;right.position[0]=.032f;
+        require(t.fit(left,right,1,float(X)/Y),"Relief test optics");
+        // Resolve disparities through narrow test optics. In one run use
+        // conventional HUD dimensions. In the other, fit the panel to
+        // these extreme optics to exercise the seated-lean guard.
+        if(!narrow){
+            t.panel=HudPlacement::shape(float(X)/Y,.62f,0,0,0,2.2f,false);
+            t.aperture={t.panel.halfWidth,t.panel.halfHeight};
+        }
+        t.panel.metres=2.2f;
+        const double parent=W/(right.right-right.left)*.064/2.2;
+        constexpr unsigned x=329,y=173,l=x-80,top=y-56,r=x+81,b=y+57;
+        prepare(x,y,12,true);
+        frame.info.generation=7;frame.info.capturedMs=1000;
+        HudDraw draw;
+        enum Body { Bag,Menu,Early,Late,Covered,Compass,Stack,Dark };
+        for(const auto body:{Bag,Menu,Early,Late,Covered,Compass,Stack,Dark}) {
+            const bool modal=body!=Bag && body!=Menu,late=body!=Early;
+            const bool primary=modal && body!=Late && body!=Dark;
+            const float ordinary=body==Menu || body==Stack?.970f:modal && body!=Covered?.955f:1.f;
+            auto f=std::make_shared<HudFrame>();
+            f->width=X;f->height=Y;f->time=1000;f->generation=7;f->sequence=++frame.info.sequence;
+            f->lens=frame.info.lens;f->modal=modal;f->lowerWindow=f->separateWindows=late;
+            f->extraRows=late?Y:0;f->window={100,48,556,320};
+            f->coverage.resize(X/4*(Y/4));
+            for(unsigned j=48/4;j<320/4;++j)std::fill_n(f->coverage.data()+j*(X/4)+100/4,456/4,0x40);
+            if(modal)require(f->relief.modal(l,top,r,b,!primary),"Dialog site");
+            if(body==Menu || body==Stack)require(f->relief.popup(l,top,r,b),"Menu site");
+            constexpr unsigned tile=y/4*(X/4)+x/4;
+            if(primary && late) {
+                // Identical ownership byte for a bare map and a map under a later control.
+                f->coverage[tile]=0x50;f->compassTiles=1;
+                std::vector<uint32_t> stats(X/4*(Y/4));
+                stats[tile]=16u<<16;
+                if(body!=Compass)stats[tile]|=16u<<21;
+                f->recordFront({l,top,r,b},stats.data(),X/4);
+                require(f->front.bits.empty()==(body==Compass),"Wrong late witness allocation");
+            }
+            if(body==Dark)f->coverage[tile]=0;
+            std::vector<unsigned> art(X*f->rows());
+            if(primary)std::fill_n(art.data(),X*Y,0x80000000u);
+            const unsigned page=body==Compass?0u:f->extraRows;
+            for(unsigned j=y-5;j<=y+5;++j)
+                std::fill_n(art.data()+X*(j+page)+x-5,11,0xffff0000u);
+            if(body==Dark)for(unsigned j=y-1;j<=y+1;++j)
+                std::fill_n(art.data()+X*(j+page)+x-1,3,0xff000000u);
+            frame.hudColor=texture(DXGI_FORMAT_R8G8B8A8_UNORM,art.data(),X,f->rows());
+            frame.hud=f;
+            const auto ray=pick(false,true,true),menu=pick(true,true,true);
+            float k=ordinary;
+            if(narrow && k<1){
+                const auto p=f->profile().seated(t.panel);
+                k=1-std::abs(p.rise[body==Stack?1:0]);
+                require(k>ordinary && k<1,"Extreme optics lost guarded relief");
+            }
+            require(ray.layer==Layer::Panel && std::abs(ray.contact-k)<.00001f,"Incorrect panel contact");
+            require(ray.u==(x+.5f)/X && ray.v==(y+.5f)/Y && ray.u==frame.info.cursorX &&
+                    ray.v==frame.info.cursorY,"Relief changed the client pixel");
+            require(menu.menu && menu.layer==Layer::Panel && menu.contact==1 &&
+                    ray.apex.x==menu.apex.x && ray.apex.y==menu.apex.y && ray.apex.z==menu.apex.z,
+                    "Relief moved the emitter or raised the add-on menu");
+            const auto outside=TheaterRay::pick(t,frame,.2f,.35f,false,true,true);
+            require(outside.layer==Layer::Panel && outside.contact==1,"Raised the bag or modal shade");
+            const auto pair=draw.prepare(ctx.Get(),frame,Settings{},1000,&t);
+            require(pair.image && pair.hud && !pair.displayOnly,"No current split HUD");
+            double artD=0,tipD=0;
+            for(unsigned i=0;i<2;++i) {
+                const auto& e=t.eyes[i];
+                const float black[4]{};
+                ctx->ClearRenderTargetView(target.Get(),black);
+                require(draw.draw(ctx.Get(),target.Get(),W,H,e,e,frame.info.camera,pair),"Split HUD draw");
+                const auto mark=measure();
+                require(mark.weight>6,"Lost the raised artwork");
+                ctx->ClearRenderTargetView(target.Get(),black);
+                require(project.drawRay(ctx.Get(),target.Get(),W,H,e,frame,t,ray),"Relief ray draw");
+                const auto ring=measure(&mark);
+                const auto error=std::hypot(mark.u()-ring.u(),mark.v()-ring.v());
+                require(ring.weight>8 && error<.8,"Ring missed the raised artwork");
+                ++count;worst=std::max(worst,error);
+                artD+=i?-mark.u():mark.u();tipD+=i?-ring.u():ring.u();
+            }
+            std::printf("Relief %d expected %.3f, artwork %.3f, ring %.3f px\n",int(body),parent/k,artD,tipD);
+            require(std::abs(artD-parent/k)<.65 && std::abs(tipD-parent/k)<.65,
+                    "Incorrect stereo depth even if both landmarks agree");
+            if(body!=Menu)continue;
+            const auto hidden=pick(false,false,true),old=pick(false,true,true,true),flat=pick();
+            require(hidden.layer==Layer::World && hidden.contact==1 && old.layer==Layer::World &&
+                    old.contact==1 && flat.layer==Layer::Desktop && flat.contact==1,"Relief escaped split HUD");
+            // A stale contact must not bypass the draw-time owner checks.
+            auto other=menu;other.contact=ray.contact;
+            require(std::abs(checkPair(other,true)-parent)<.65 && std::abs(checkPair(ray,true,true)-parent)<.65,
+                    "Menu or desktop fallback used child depth");
+            const auto blank=frame.world;frame.world=frame.color;
+            other=hidden;other.contact=ray.contact;
+            require(std::abs(checkPair(other,false)-checkPair(hidden,false))<.1,"World inherited child depth");
+            frame.world=blank;
+            const auto invalid=std::make_shared<HudFrame>(*f);
+            invalid->lowerWindow=false;frame.hud=invalid;
+            require(pick(false,true,true).contact==1,"Missing window strip still lifted the hand");
+            invalid->coverage.clear();
+            require(pick(false,true,true).layer==Layer::Artwork && pick(false,true,true).contact==1,
+                    "Artwork fallback used child depth");
+        }
+        frame.info.sequence=frame.info.generation=frame.info.capturedMs=0;
+    }
     void run() {
+        relief(false);relief(true);
         using Layer=TheaterRay::Layer;
         double normalNear=0,normalFar=0,normalHud=0;
         for(unsigned strength:{100u,118u})for(unsigned k=0;k<8;++k) {

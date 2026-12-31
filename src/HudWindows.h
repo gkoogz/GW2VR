@@ -1,0 +1,27 @@
+#pragma once
+#include <cstdint>
+#include <memory>
+#include <d3d11.h>
+
+namespace vr {
+struct HudFrame;
+
+// The very same late draws which produced a frame's window strip. The
+// in-flight list moves with the HUD readback slot. No window can be reused
+// on another picture, including when the game skips a callback or a read.
+class HudWindows {
+    struct List;
+    std::shared_ptr<List> list_;
+    unsigned width_{},height_{};
+    bool complete_{};
+public:
+    void begin(unsigned w,unsigned h) noexcept;
+    void draw(ID3D11DeviceContext*,unsigned n,bool quad) noexcept;
+    void stop(ID3D11Texture2D* final) noexcept;
+    void clear() noexcept;
+    void transfer(HudWindows& to) noexcept;
+    void resolve(ID3D11DeviceContext*,HudFrame&,const uint32_t* cells,unsigned pitch,
+                 const uint32_t* windowStats=nullptr) noexcept;
+    bool observing() const noexcept {return width_!=0;}
+};
+} // namespace vr

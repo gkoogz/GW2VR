@@ -38,6 +38,31 @@ bool owned(ID3D11DeviceChild* item,ID3D11Device* dev) noexcept {
     if(!item)return false;
     item->GetDevice(&owner);return owner.Get()==dev;
 }
+// The shader admits a single inset rectangle. Its right edge is within
+// max(6,1.2% width) of the client edge before the two-pixel inset and
+// whole-tile rounding. Search just that band, only on a possible overlap.
+HudFrame::Area mapUnderWindow(const HudFrame& f,const uint32_t* cells,unsigned pitch) noexcept {
+    if(!f.compassTiles || !f.lowerWindow || !cells)return {};
+    const auto pane=f.windowArea();
+    if(pane.r<=f.width/2)return {};
+    const unsigned w=(f.width+3)/4,h=(f.height+3)/4;
+    const unsigned band=(3*w+249)/250+3;
+    if(w<band || pitch<w)return {};
+    auto map=[](uint32_t word) {return ((word>>16)&31u)>16;};
+    for(unsigned y=0;y<h;++y){
+        const auto* row=cells+size_t(y)*pitch;
+        for(unsigned r=w;r>w-band;--r)if(map(row[r-1])){
+            unsigned l=r-1;
+            while(l && map(row[l-1]))--l;
+            const unsigned rows=f.compassTiles/(r-l);
+            if(!rows || (r-l)*rows!=f.compassTiles || r*4>f.width || (y+rows)*4>f.height)return {};
+            const HudFrame::Area a{4*l,4*y,4*r,4*(y+rows)};
+            if(a.l>=pane.r || a.r<=pane.l || a.t>=pane.b || a.b<=pane.t)return {};
+            return a;
+        }
+    }
+    return {};
+}
 } // namespace
 
 bool HudExtract::Image::bind(ID3D11Device* dev,ID3D11Texture2D* image){
@@ -276,6 +301,12 @@ void HudExtract::collect(uint64_t now) {
 #ifdef GW2VR_TEST_POST_COST
             labelCost.finish();
 #endif
+            s.quads.windows.resolve(ctx_.Get(),*s.layout,cells,pitch,s.layout->tileStats?names:nullptr);
+            if(s.layout->relief.count){
+                ++(s.layout->modal?counts_.raisedDialogs:counts_.raisedMenus);
+                counts_.maxStack=std::max(counts_.maxStack,s.layout->relief.count);
+            }
+            s.layout->compass=mapUnderWindow(*s.layout,cells,pitch);
 #if defined(GW2VR_TEST_COPY_TIME) && defined(GW2VR_TEST_HUD_BLANK)
             // This layout belongs to a previous dispatch, never to whatever
             // game picture happens to be open while we decode it.
@@ -415,7 +446,15 @@ void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint6
         prepareLayout(now,bridge.generation());
 #endif
         beforeWindows_=panels_.copy(device_.Get(),m.context,color.Get());
+        firstWindowTarget_=beforeWindows_?reinterpret_cast<uintptr_t>(image.Get()):0;
+        if(beforeWindows_){
+            D3D11_TEXTURE2D_DESC d{};color->GetDesc(&d);
+            native_.beforeWindows(m.context,d.Width,d.Height);
+        }
     } else {
+        if(firstWindowTarget_ && firstWindowTarget_!=reinterpret_cast<uintptr_t>(image.Get()))
+            ++counts_.noOwner;
+        native_.endWindows(color.Get());
         submit(m.context,color.Get(),m.mask,bridge,now);
         finish();
     }

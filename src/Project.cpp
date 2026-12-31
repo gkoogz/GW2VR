@@ -277,7 +277,9 @@ bool Project::drawRay(ID3D11DeviceContext* c,ID3D11RenderTargetView* target,unsi
     if(!c || !target || !rayReady() || !ray.ready() || !width || !height || !src.depth ||
        !src.world || !src.color || !(scale>0 && std::isfinite(scale)))return false;
     HudProjection panel{};
-    if(!panel.place(room.panel,eye,scale,room.center))return false;
+    const bool nearPanel=!desktopFallback && !ray.menu && ray.layer==TheaterRay::Layer::Panel &&
+                         src.info.panel==GamePanel::Ordinary;
+    if(!panel.place(nearPanel?room.panel.atRange(ray.contact):room.panel,eye,scale,room.center))return false;
     const auto hand=ray.emitter(eye);
     const float fx=width/(eye.right-eye.left),fy=height/(eye.up-eye.down);
     if(!(fx>0 && fy>0 && hand.z>.01f && std::isfinite(fx+fy+hand.x+hand.y+hand.z)))return false;

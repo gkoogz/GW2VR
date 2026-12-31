@@ -11,6 +11,7 @@ struct TheaterRay {
     Layer layer=Layer::Panel;
     Theater::Vector apex{}; // one physical wedge, in recentered metres
     bool menu{};
+    float contact=1;
     bool ready() const noexcept {return u>=0 && u<1 && v>=0 && v<1;}
 
     static TheaterRay pick(const Theater& room,const Sample& src,float x,float y,
@@ -31,7 +32,10 @@ struct TheaterRay {
             return r;
         }
         const auto& hud=*src.hud;
-        if(hud.modal || hud.over(x,y)!=HudPlane::None)r.layer=Layer::Panel;
+        if(hud.modal || hud.over(x,y)!=HudPlane::None){
+            r.layer=Layer::Panel;
+            if(hud.relief.count)r.contact=hud.contactScale(x,y,&room.panel);
+        }
         else if(hud.width && hud.height && hud.coverage.size()!=size_t((hud.width+3)/4)*((hud.height+3)/4))
             r.layer=Layer::Artwork;
         return r;

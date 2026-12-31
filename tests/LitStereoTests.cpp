@@ -2,6 +2,7 @@
 // samples use the exact 0.08 / eye-axial-metres convention of NativeStereo.
 #define GW2VR_TEST_MIRROR_INPUTS
 #include "LitStereo.h"
+#include "PanelSurface.h"
 #include "CaptureStorage.h"
 #include "HudDraw.h"
 #include "WorldSurface.h"
@@ -6594,6 +6595,72 @@ void panePointer(bool hardware=false) {
     }
     std::printf("Pane pointer: at most %.3f px beside its contact at 0, 90 and 180 degrees.\n",worst);
     expect(worst<.5f,"The ring misses its contact");
+    // The last Map slice already contains labels. A native opaque button
+    // added after it appears on pass 2. Follow its pixel as the head leans.
+    {
+        constexpr auto map=PanelLayers::Map;
+        const auto sheet=PanelSurface::flat(16.f/9,2.2f,2.2f,0);
+        const auto labels=PanelSurface::hand(sheet,map,false);
+        const auto buttons=PanelSurface::plane(sheet,map,2);
+        constexpr UINT side=8;
+        constexpr auto codes=DXGI_FORMAT_B8G8R8A8_UNORM;
+        std::array<uint32_t,side*side> tiles{},pins{},last{};
+        tiles.fill(0xffffffffu);pins.fill(0xff404040u);last=pins;
+        // Ordinary at (4,4). The other probes distinguish row selection,
+        // RGB vs alpha, the exact threshold and a dark change.
+        last[5*side+2]=0xff404051u;
+        last[2*side+5]=0xff404050u;
+        last[1*side+3]=0xff004040u;
+        last[6*side+1]=0x00404040u;
+        const auto finalMap=f.input(codes,last.data(),side,side);
+        D3D11_TEXTURE2D_DESC d{};
+        d.Width=d.Height=side;d.ArraySize=2;d.MipLevels=d.SampleDesc.Count=1;
+        d.Format=codes;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;d.Usage=D3D11_USAGE_IMMUTABLE;
+        D3D11_SUBRESOURCE_DATA slices[]{{tiles.data(),side*4,0},{pins.data(),side*4,0}};
+        ComPtr<ID3D11Texture2D> atlas;
+        ComPtr<ID3D11ShaderResourceView> book;
+        check(f.device->CreateTexture2D(&d,slices,&atlas),"Map ray atlas");
+        check(f.device->CreateShaderResourceView(atlas.Get(),nullptr,&book),"Map ray slices");
+        const float ratio=PanelSurface::ratio(sheet,map,2)/PanelSurface::ratio(sheet,map,1);
+        const auto probe=[&](bool front,float lean,float scale,float u,float v,bool available=true) {
+            Eye eye{};
+            eye.position[0]=lean/scale;
+            const auto hit=labels.placed(u,v);
+            pane::Sight aim{{lean,0,0},0,0};
+            pane::direction({hit.x-lean,hit.y,hit.z},aim.yaw,aim.pitch);
+            const float range=std::hypot(hit.x-lean,hit.y,hit.z);
+            const LitStereo::MapContact tap{finalMap.Get(),available?book.Get():nullptr,side,side,u,v,ratio};
+            f.ctx->ClearRenderTargetView(target.Get(),open);
+            expect(f.lit.surfacePointer(f.ctx.Get(),target.Get(),n,n,eye,0,scale,aim,range,.4f,0,
+                                        HudPlacement::neutralEmitter,&tap),
+                   "Map pointer refused");
+            ID3D11ShaderResourceView* bound[2]{};
+            f.ctx->VSGetShaderResources(53,2,bound);
+            const bool leaked=bound[0] || bound[1];
+            for(auto* p:bound)if(p)p->Release();
+            expect(!leaked,"Map contact kept a picture bound");
+            const auto view=f.readback(image.Get(),staging.Get(),n,n);
+            const auto a=(front?buttons:labels).placed(u,v);
+            const float col=(.5f+.5f*(a.x-lean)/a.z)*n,row=(.5f-.5f*a.y/a.z)*n;
+            double sum=0,x=0,y=0;
+            for(int j=int(row)-5;j<=int(row)+5;++j)for(int i=int(col)-5;i<=int(col)+5;++i) {
+                const double k=std::max(0,int((view.at(i,j)>>16)&255)-130);
+                x+=k*(i+.5);y+=k*(j+.5);sum+=k;
+            }
+            expect(sum>0,"Map contact outside the search region");
+            const double error=std::hypot(x/sum-col,y/sum-row);
+            std::printf("Map %s at lean %.3f and scale %.1f, contact error %.3f px\n",
+                        front?"button":"label",lean,scale,error);
+            expect(error<.5,front?"Ray misses the native Map button":"Ray leaves its Map label");
+        };
+        probe(false,.24f,1,.5f,.5f);
+        probe(true,.24f,1,2.5f/side,5.5f/side);
+        probe(true,-.24f,2,2.5f/side,5.5f/side);
+        probe(false,.24f,1,5.5f/side,2.5f/side);
+        probe(true,-.24f,1,3.5f/side,1.5f/side);
+        probe(false,-.24f,2,1.5f/side,6.5f/side);
+        probe(false,.24f,1,2.5f/side,5.5f/side,false);
+    }
     // The ordinary pointer still leaves alpha alone.
     Sample mouse=f.frame;
     mouse.info.cursorX=mouse.info.cursorY=.5f;

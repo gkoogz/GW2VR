@@ -1,0 +1,241 @@
+#include "HudWindows.h"
+#include "HudFrame.h"
+#include "PanelLocator.h"
+#include <algorithm>
+#include <cmath>
+#include <cstring>
+#include <utility>
+#include <wrl/client.h>
+
+namespace vr {
+using Microsoft::WRL::ComPtr;
+namespace {
+using panels::Box;
+using panels::Draw;
+
+// Only viewport-wide quads can start a new floating surface. Clipped
+// content and text still establish painting order and ownership.
+bool viewport(ID3D11DeviceContext* c,float w,float h,Box& box,bool& full) noexcept {
+    D3D11_VIEWPORT v{};
+    UINT n=1;c->RSGetViewports(&n,&v);
+    if(n!=1 || !(v.Width>0 && v.Height>0))return false;
+    box={v.TopLeftX,v.TopLeftY,v.TopLeftX+v.Width,v.TopLeftY+v.Height};
+    full=std::abs(box.l)<.5f && std::abs(box.t)<.5f &&
+         std::abs(box.r-w)<.5f && std::abs(box.b-h)<.5f;
+    ComPtr<ID3D11RasterizerState> state;c->RSGetState(&state);
+    if(state){
+        D3D11_RASTERIZER_DESC d{};state->GetDesc(&d);
+        if(d.ScissorEnable){
+            RECT r{};n=1;c->RSGetScissorRects(&n,&r);
+            if(n!=1)return false;
+            box.l=std::max(box.l,float(r.left));box.t=std::max(box.t,float(r.top));
+            box.r=std::min(box.r,float(r.right));box.b=std::min(box.b,float(r.bottom));
+        }
+    }
+    box.l=std::max(0.f,box.l);box.t=std::max(0.f,box.t);
+    box.r=std::min(w,box.r);box.b=std::min(h,box.b);
+    full=full && box.l<.5f && box.t<.5f && box.r>w-.5f && box.b>h-.5f;
+    return !box.empty();
+}
+
+void dimensions(ID3D11DeviceContext* c,Draw& d) noexcept {
+    ComPtr<ID3D11ShaderResourceView> view;c->PSGetShaderResources(0,1,&view);
+    if(!view)return;
+    ComPtr<ID3D11Resource> image;view->GetResource(&image);
+    ComPtr<ID3D11Texture2D> ink;
+    if(image && SUCCEEDED(image.As(&ink))){
+        D3D11_TEXTURE2D_DESC b{};ink->GetDesc(&b);
+        d.inkW=b.Width;d.inkH=b.Height;
+    }
+}
+}
+
+struct HudWindows::List {
+    // Lazily allocated only while a window actually paints. No image
+    // readbacks. Only a bounded set of full viewport sprite transforms.
+    static constexpr unsigned limit=768,matrixLimit=128,step=512;
+    unsigned count{},matrices{};
+    bool overflow{};
+    uintptr_t owner{};
+    Draw draws[limit]{};
+    unsigned index[matrixLimit]{};
+    ComPtr<ID3D11Buffer> read;
+
+    void record(ID3D11DeviceContext* c,unsigned n,bool quad,const Box& box) noexcept {
+        if(count==limit){overflow=true;return;}
+        Draw& d=draws[count++];
+        d={};d.clip=box;d.indices=n;
+        if(!quad)return;
+        ComPtr<ID3D11Buffer> vb;
+        UINT offset{};c->IAGetVertexBuffers(0,1,&vb,&d.stride,&offset);
+        if(!vb || (d.stride!=56 && d.stride!=80))return;
+        dimensions(c,d);
+        if(matrices==matrixLimit){overflow=true;return;}
+        ComPtr<ID3D11Buffer> vs;c->VSGetConstantBuffers(0,1,&vs);
+        D3D11_BUFFER_DESC b{};
+        if(!vs)return;
+        vs->GetDesc(&b);
+        if(b.ByteWidth<sizeof(d.vs) || b.ByteWidth>step || !(b.BindFlags&D3D11_BIND_CONSTANT_BUFFER))return;
+        if(!read){
+            ComPtr<ID3D11Device> device;c->GetDevice(&device);
+            D3D11_BUFFER_DESC dst{};dst.ByteWidth=matrixLimit*step;
+            dst.Usage=D3D11_USAGE_STAGING;dst.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+            if(!device || FAILED(device->CreateBuffer(&dst,nullptr,&read))){overflow=true;return;}
+        }
+        // A constant buffer requires a whole-resource copy. There is no
+        // dependence on the address or the contents after this draw.
+        c->CopySubresourceRegion(read.Get(),0,matrices*step,0,0,vs.Get(),0,nullptr);
+        index[matrices++]=count-1;
+    }
+    bool load(ID3D11DeviceContext* c) noexcept {
+        if(!matrices)return true;
+        D3D11_MAPPED_SUBRESOURCE data{};
+        if(!c || !read || FAILED(c->Map(read.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&data)))return false;
+        for(unsigned i=0;i<matrices;++i){
+            auto& d=draws[index[i]];
+            std::memcpy(d.vs,static_cast<const char*>(data.pData)+step*i,sizeof(d.vs));
+            d.read=true;
+        }
+        c->Unmap(read.Get(),0);
+        return true;
+    }
+};
+
+void HudWindows::clear() noexcept {
+    width_=height_=0;complete_=false;
+    if(list_){
+        list_->count=list_->matrices=0;
+        list_->owner=0;list_->overflow=false;
+    }
+}
+void HudWindows::begin(unsigned w,unsigned h) noexcept {
+    clear();
+    if(w>=64 && w<=8192 && h>=64 && h<=8192){width_=w;height_=h;}
+}
+void HudWindows::draw(ID3D11DeviceContext* c,unsigned n,bool quad) noexcept {
+    if(!c || !width_ || !n || (list_ && list_->overflow))return;
+    ComPtr<ID3D11RenderTargetView> view;c->OMGetRenderTargets(1,&view,nullptr);
+    if(!view)return;
+    ComPtr<ID3D11Resource> image;view->GetResource(&image);
+    if(!image)return;
+    const auto token=reinterpret_cast<uintptr_t>(image.Get());
+    if(!list_ || list_->owner!=token){
+        ComPtr<ID3D11Texture2D> tex;
+        if(FAILED(image.As(&tex)))return;
+        D3D11_TEXTURE2D_DESC desc{};tex->GetDesc(&desc);
+        if(desc.Width!=width_ || desc.Height!=height_)return;
+        if(!list_){
+            try{list_=std::make_shared<List>();}catch(...){clear();return;}
+        }
+        if(list_->owner){list_->overflow=true;return;}
+        list_->owner=token;
+    }
+    Box box{};bool full=false;
+    if(viewport(c,float(width_),float(height_),box,full))
+        list_->record(c,n,quad && n==6 && full,box);
+}
+void HudWindows::stop(ID3D11Texture2D* final) noexcept {
+    complete_=width_ && list_ && final && list_->count && !list_->overflow &&
+        list_->owner==reinterpret_cast<uintptr_t>(static_cast<ID3D11Resource*>(final));
+    width_=height_=0;
+}
+void HudWindows::transfer(HudWindows& to) noexcept {
+    to.clear();
+    if(complete_){list_.swap(to.list_);to.complete_=true;}
+    clear();
+}
+
+// A shape proves what the control is. The current tile evidence can veto
+// absent ink, but cannot by itself tell a tooltip from a small inventory.
+void HudWindows::resolve(ID3D11DeviceContext* c,HudFrame& f,
+                         const uint32_t* cells,unsigned pitch,const uint32_t* windowStats) noexcept {
+    if(!complete_ || !list_)return;
+    complete_=false;
+    if(f.modal || !f.lowerWindow || !f.extraRows || f.extraRows>f.height ||
+       !cells || pitch<(f.width+3)/4 || !list_->load(c))return;
+    const auto& run=*list_;
+    panels::Body bodies[16]{};
+    panels::Seen seen{};
+    auto n=panels::locate(run.draws,run.count,float(f.width),float(f.height),bodies,&seen);
+    if(n==panels::refused)return;
+    const auto late=f.windowArea();
+    const auto* votes=windowStats?windowStats:cells;
+
+    // A complete tooltip with just one glyph run and no parent painted in
+    // this interval can use the bounds of the late plane if the driver did
+    // not supply a matrix. An overlapping window never takes this shortcut.
+    if(!n && !run.matrices && seen.tips==1 && run.count==6 && run.draws[5].stride==32 &&
+       late.r-late.l>=24 && late.b-late.t>=12 &&
+       (late.r-late.l)*3<=f.width*2 && (late.b-late.t)*2<=f.height){
+        auto& b=bodies[n++];
+        b.at={float(late.l),float(late.t),float(late.r),float(late.b)};
+        b.proof=panels::Proof::Clip;
+    }
+
+    HudRelief result{};
+    unsigned levels[16]{};
+    for(unsigned k=0;k<n;++k){
+        const auto& body=bodies[k];
+        if(body.field || body.proof==panels::Proof::Frame)continue;
+        // A clipped frame is admissible at the edge of the monitor. A
+        // half-missing late strip is not. Never lift the bottom half alone.
+        const auto a=body.at;
+        if(a.empty() || a.r<=0 || a.b<=0 || a.l>=f.width || a.t>=f.height ||
+           a.width()>f.width || a.height()>f.height ||
+           a.t<float(f.height-f.extraRows)-panels::slack)continue;
+        const unsigned l=unsigned(std::max(0.f,std::floor(a.l+.01f)));
+        const unsigned t=std::max(f.height-f.extraRows,unsigned(std::max(0.f,std::floor(a.t+.01f))));
+        const unsigned r=unsigned(std::min(float(f.width),std::ceil(a.r-.01f)));
+        const unsigned b=unsigned(std::min(float(f.height),std::ceil(a.b-.01f)));
+        if(r<=l+7 || b<=t+7 || l>=late.r || r<=late.l || t>=late.b || b<=late.t)continue;
+        // Require a painted area, not a few hits on a sampling lattice.
+        // A distant inventory can make the late bounding box arbitrarily
+        // wide. Count only whole cells inside this particular border.
+        const unsigned x0=(l+3)/4,x1=r/4,y0=(t+3)/4,y1=b/4;
+        if(x1<x0+2 || y1<y0+2)continue;
+        unsigned ink=0,quadrants=0;
+        for(unsigned y=y0;y<y1;++y){
+            const auto* row=votes+size_t(y)*pitch;
+            for(unsigned x=x0;x<x1;++x){
+                const unsigned pixels=windowStats?((row[x]>>21)&31u):
+                    (f.windowVote(row[x],y,true)?1u:0u);
+                if(!pixels || pixels>16)continue;
+                ink+=pixels;
+                quadrants|=1u<<((2*y>=y0+y1?2:0)+(2*x>=x0+x1?1:0));
+            }
+        }
+        const unsigned area=(x1-x0)*(y1-y0);
+        // The compatibility grid only knows whether any pixel in a cell
+        // changed. Require a majority of those cells in that case.
+        if(quadrants!=15 || (windowStats?ink*5<16*area:ink*2<area))continue;
+        // A later parent occludes this control. The composited atlas has
+        // no pixels for the hidden part. Do not bend the new parent.
+        bool hidden=false;
+        for(unsigned j=k+1;j<n;++j)
+            hidden|=bodies[j].proof==panels::Proof::Frame && bodies[j].at.meets(a);
+        if(hidden)continue;
+        unsigned level=1;
+        for(unsigned j=0;j<k;++j){
+            const auto& prev=bodies[j].at;
+            if(!levels[j] || !prev.meets(a))continue;
+            // A second coat on the same frame is not a submenu.
+            const bool same=a.inside(prev,1) && prev.inside(a,1);
+            level=std::max(level,levels[j]+unsigned(!same));
+        }
+        levels[k]=level;
+        const float rise=std::min(HudRelief::dialogRise,HudRelief::menuRise+.01f*(level-1));
+        if(!result.add(l,t,r,b,rise,true))return;
+    }
+    if(!result.count)return;
+    HudFrame::Area bounds{f.width,f.height,0,0};
+    for(unsigned i=0;i<result.count;++i){
+        const auto& a=result.regions[i];
+        bounds.l=std::min(bounds.l,a.l);bounds.t=std::min(bounds.t,a.t);
+        bounds.r=std::max(bounds.r,a.r);bounds.b=std::max(bounds.b,a.b);
+    }
+    try{
+        f.recordFront(bounds,votes,pitch,!windowStats);
+        if(!f.front.bits.empty())f.relief=result;
+    } catch(...) {f.front={};}
+}
+} // namespace vr

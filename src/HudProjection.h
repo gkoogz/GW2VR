@@ -1,5 +1,6 @@
 #pragma once
 #include "HudPlacement.h"
+#include "HudRelief.h"
 
 namespace vr {
 // Layout of Placement in HudDraw.hlsl. The theater's game, measured
@@ -10,7 +11,17 @@ struct HudProjection {
     float shape[4],grid[4],atlas[4],name[4],observer[4];
     float cover[16],coverEye[4],coverSize[4];
     float eye[4],baseline[4];
-    static constexpr unsigned columns=96,rows=64;
+    float seatOrigin[4]{}; // projection of the desk origin, for near controls
+    HudRelief::Profile relief{};
+    float mapUV[4]{},mapOrigin[4]{};
+    static constexpr unsigned columns=HudRelief::columns,rows=HudRelief::rows;
+
+    void raise(HudRelief::Profile profile,const HudPlacement& q) noexcept {
+        relief=profile.seated(q);
+        // desk already includes the slide and height of this plane.
+        for(unsigned i=0;i<4;++i)
+            seatOrigin[i]=desk[8+i]-q.lift*desk[4+i]-q.forward*desk[12+i];
+    }
 
     bool place(const HudPlacement& q,const Eye& seat,float scale,const float* center=nullptr) noexcept {
         // Theater eyes and their midpoint already use physical metres.

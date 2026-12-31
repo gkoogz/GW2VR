@@ -1,5 +1,6 @@
 #pragma once
 #include "HudFrame.h"
+#include "HudWindows.h"
 #include <array>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -25,6 +26,7 @@ struct HudQuadBatch {
     struct Layout {unsigned stride;WorldCaption::Kind kind;unsigned page;};
     Layout draws[limit]{};
     float farMetres{};
+    HudWindows windows;
     bool decode(ID3D11DeviceContext*,unsigned w,unsigned h,std::vector<WorldCaption>&,Rejects* rejects=nullptr) const;
 };
 
@@ -73,20 +75,34 @@ public:
         if(active_==this)active_=nullptr;
         for(unsigned j=0;j<used_;++j)sources_[j].Reset();
     }
+    void beforeWindows(ID3D11DeviceContext* c,unsigned w,unsigned h) noexcept {
+        if(!c || (context_ && c!=context_))return;
+        context_=c;
+        batch_.windows.begin(w,h);
+        if(batch_.windows.observing())active_=this;
+    }
+    void endWindows(ID3D11Texture2D* final) noexcept {batch_.windows.stop(final);}
     void clear() noexcept {
         stop();context_=nullptr;owner_=nullptr;edge_=nullptr;inside_=haveCompass_=false;
+        batch_.windows.clear();
         batch_.count=batch_.isolated=batch_.over=batch_.late=pendingIcons_=used_=0;
     }
     // The first different draw is the last safe point to copy the
     // finished name pass. Never read a context from clear()/destruction.
-    static void boundary(ID3D11DeviceContext* c) noexcept {
+    static void boundary(ID3D11DeviceContext* c,UINT n=0) noexcept {
         auto* current=active_;
-        if(current && current->context_==c && current->inside_)current->close();
+        if(!current || current->context_!=c)return;
+        if(current->inside_)current->close();
+        if(n && current->batch_.windows.observing())current->batch_.windows.draw(c,n,false);
     }
     void transfer(ID3D11DeviceContext*,float farMetres,HudQuadBatch&) noexcept;
     static void observe(ID3D11DeviceContext* c,UINT first,INT base) noexcept {
         auto* current=active_;
         if(!current || current->context_!=c)return;
+        if(current->batch_.windows.observing()){
+            current->batch_.windows.draw(c,6,!first && base>=0);
+            return;
+        }
         if(!first && base>=0 && current->capture(base))return;
         boundary(c);
     }

@@ -6456,11 +6456,18 @@ public:
         ctx->OMSetRenderTargets(0,nullptr,nullptr);
         ctx->OMSetBlendState(nullptr,nullptr,~0u);
     }
+    // Borrowed from one displayed Map picture for this draw only.
+    struct MapContact {
+        ID3D11ShaderResourceView *image{},*book{};
+        unsigned width{},height{};
+        float u{},v{},ratio{}; // front distance / label distance from the seat
+    };
     // late: drawn after the keyboard opening, which must not shine through it.
     bool pointer(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,
                  const good_render::Camera& anchor,const Sample& live,float eyeOffset=0,
                  const HudPlacement* control=nullptr,float scale=1,
-                 HudPlacement::Point emitter=HudPlacement::neutralEmitter,float red=0,bool late=false) {
+                 HudPlacement::Point emitter=HudPlacement::neutralEmitter,float red=0,bool late=false,
+                 const MapContact* map=nullptr) {
         const auto& f=live.info;
         // The normalized client ray is shared, but render sampling and
         // window resizing can give depth a different grid from the HUD.
@@ -6506,6 +6513,20 @@ public:
             data.across[0]=2;data.across[1]=data.across[2]=0;
             data.down[1]=-2;data.down[0]=data.down[2]=0;
             data.pulse[2]=0;
+            if(late && red==0 && map && map->image && map->book && map->width && map->height &&
+               map->u>=0 && map->u<1 && map->v>=0 && map->v<1 && map->ratio>0 && map->ratio<1 &&
+               f.cursorX==.5f && f.cursorY==.5f) {
+                // Pane::spot normalizes distances about the seat. The front
+                // spot has identical angles but needs a larger eye offset.
+                // Restore the label units for the fixed physical emitter.
+                float front[16];
+                const float k=map->ratio;
+                if(control->pointer(eye,scale/k,.5f,.5f,front) && front[15]*k>.08f) {
+                    data.across[0]=front[12]*k;data.across[1]=front[13]*k;data.across[2]=front[15]*k;
+                    data.width=map->width;data.height=map->height;
+                    data.handX=map->u;data.handY=map->v;data.spare=1;
+                }
+            }
         } else if(!relativeCamera(f.camera,anchor,delta) ||
                   !eyeClipMatrix({f.lens,1,0,1},eye,data.transform,&delta)) return false;
         ctx->UpdateSubresource(pointerParams_.Get(),0,nullptr,&data,0,0);
@@ -6519,9 +6540,17 @@ public:
         ctx->VSSetShader(pointerVS_.Get(),nullptr,0);ctx->GSSetShader(nullptr,nullptr,0);
         ctx->VSSetConstantBuffers(1,1,pointerParams_.GetAddressOf());
         ctx->VSSetShaderResources(1,1,live.depth.GetAddressOf());
+        if(data.spare>0) {
+            ID3D11ShaderResourceView* pictures[]{map->image,map->book};
+            ctx->VSSetShaderResources(53,2,pictures);
+        }
         ctx->PSSetConstantBuffers(1,1,pointerParams_.GetAddressOf());
         ctx->PSSetShader(pointerPS_.Get(),nullptr,0);
         ctx->Draw(data.pulse[2]>0?42:18,0);
+        if(data.spare>0) {
+            ID3D11ShaderResourceView* clear[2]{};
+            ctx->VSSetShaderResources(53,2,clear);
+        }
         ID3D11ShaderResourceView* empty=nullptr;
         ID3D11Buffer* none=nullptr;
         ctx->VSSetShaderResources(1,1,&empty);
@@ -6551,7 +6580,8 @@ public:
     // False: not ready, draw something simpler.
     bool surfacePointer(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,float eyeOffset,
                         float worldScale,const pane::Sight& sight,float range,float phase,float red,
-                        HudPlacement::Point emitter=HudPlacement::neutralEmitter) noexcept {
+                        HudPlacement::Point emitter=HudPlacement::neutralEmitter,
+                        const MapContact* map=nullptr) noexcept {
         try {
             const auto spot=pane::Pane::spot(sight,range);
             if(!spot.valid() || !std::isfinite(phase) || !coverBlend_)return false;
@@ -6565,7 +6595,7 @@ public:
             here.info.cursorX=here.info.cursorY=.5f;
             here.info.pointerPhase=phase;
             return pointer(ctx,rt,w,h,turned,{},here,eyeOffset,&spot.shape,scale,
-                           {emitter.x*grow,emitter.y*grow,emitter.z*grow},std::clamp(red,0.f,1.f),true);
+                           {emitter.x*grow,emitter.y*grow,emitter.z*grow},std::clamp(red,0.f,1.f),true,map);
         } catch(...) {return false;}
     }
     bool effects(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,UINT w,UINT h,const Eye& eye,

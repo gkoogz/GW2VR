@@ -249,6 +249,8 @@ bool HudQuads::capture(INT base) noexcept {
 }
 void HudQuads::transfer(ID3D11DeviceContext* c,float z,HudQuadBatch& dest) noexcept {
     dest.count=dest.isolated=dest.over=dest.late=0;
+    if(c && c==context_)batch_.windows.transfer(dest.windows);
+    else dest.windows.clear();
     if(c && context_==c && batch_.count){
         batch_.read.Swap(dest.read);
         dest.count=batch_.count;

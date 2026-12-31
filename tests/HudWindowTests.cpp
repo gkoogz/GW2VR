@@ -1,0 +1,310 @@
+// Late-window ownership and lifetime. Use the game-facing D3D11 bindings
+// and production draw observer, without screen capture, input or a headset.
+#include "HudQuads.h"
+#include "HudProjection.h"
+#include "PanelLocator.h"
+#include "TestDevice.h"
+#include <algorithm>
+#include <cmath>
+#include <cstdio>
+#include <stdexcept>
+#include <vector>
+
+namespace {
+using namespace vr;
+using Microsoft::WRL::ComPtr;
+using panels::Box;
+using panels::Draw;
+using panels::Proof;
+void require(bool ok,const char* why) {if(!ok)throw std::runtime_error(why);}
+void check(HRESULT h) {require(SUCCEEDED(h),"D3D fixture failed");}
+
+constexpr Box screen{0,0,2560,1440};
+constexpr Box owner{240,100,2112,1200},menu{1200,600,1440,800},child{1300,710,1540,910};
+Draw sprite(Box a,unsigned stride=80,unsigned tw=1024,unsigned th=1024,
+            float scale=1,bool rotate=false,bool flip=false) {
+    Draw d{stride,6,screen,tw,th,true,{}};
+    auto& v=d.vs;
+    v[0]=scale/1280;v[5]=scale/720;v[15]=1;
+    v[19]=9;v[23]=-3;v[3]=(flip?a.r:a.l)/1280-1-v[0]*v[19];v[7]=1-a.b/720-v[5]*v[23];
+    v[rotate?17:16]=a.width()/scale*(flip?-1:1);v[rotate?20:21]=a.height()/scale;
+    return d;
+}
+std::vector<Draw> card(Box b,bool list=false,float scale=1) {
+    const float pad=8*scale;
+    // The masked paint extends well past the visible body. Four centred
+    // strokes carry the true dimensions, including flipped upright sprites.
+    const Box backing{b.l-30*scale,b.t-23*scale,b.r+65*scale,b.b+64*scale};
+    return {
+        list?sprite(b,56,16,16,scale):sprite(backing,80,1024,1024,scale),
+        sprite({b.l,b.t-pad,b.r,b.t+pad},56,512,16,scale),
+        sprite({b.l,b.b-pad,b.r,b.b+pad},56,512,16,scale,false,true),
+        sprite({b.l-pad,b.t,b.l+pad,b.b},56,512,16,scale,true),
+        sprite({b.r-pad,b.t,b.r+pad,b.b},56,512,16,scale,true,true),
+        {32,6,list?b:screen,256,256}
+    };
+}
+void detect() {
+    // Minimal numeric slices of a previously observed dropdown and a map
+    // tooltip. These samples lack matrices. Only the list has a content clip.
+    auto list=card({1264,1026,1520,1173},true),tip=card(menu);
+    for(auto p:{&list,&tip})for(auto& d:*p)d.read=false;
+    panels::Body out[4]{};
+    panels::Seen seen{};
+    const auto count=[&](const auto& draws) {
+        return locate(draws.data(),unsigned(draws.size()),2560,1440,out,&seen);
+    };
+    require(count(list)==1 && out[0].proof==Proof::Clip && out[0].at.t==1026 && out[0].at.r==1520,
+            "Dropdown without geometry lost its clip");
+    require(count(tip)==0 && seen.tips==1,"Bare tooltip signature fabricated a location");
+    for(float scale:{.75f,1.f,1.2f,1.61f,2.f}){
+        auto p=card(menu,false,scale);
+        require(count(p)==1 && out[0].proof==Proof::Edges && menu.inside(out[0].at,.01f) &&
+                out[0].at.inside(menu,.01f),"The tooltip boundary must come from its visible strokes");
+        p[2].vs[17]=.7f;
+        require(count(p)==0,"A sheared sprite became a valid border");
+        p=card(menu,false,scale);p[2]=p[1];
+        require(count(p)==0,"Two top edges substituted for a bottom");
+        p=card(menu,false,scale);p[0].inkW=512;p[0].inkH=256;
+        require(count(p)==0 && seen.controls==1,"Button lifted");
+        p=card(menu,true,scale);p[0].inkH=32;
+        require(count(p)==0 && seen.controls==1,"Bar lifted");
+        p=card(menu,true,scale);p[0].vs[16]=0;
+        require(count(p)==0,"Invalid matrix was silently treated as unavailable");
+        // Validate allowable corner tolerance independently from scale.
+        for(float thick:{8.f,16.f})for(float border:{0.f,.25f,.5f}){
+            const float outside=thick*border*scale,in=thick*scale-outside;
+            const auto a=menu;
+            p=card(a,false,scale);
+            p[1]=sprite({a.l,a.t-outside,a.r,a.t+in},56,512,16,scale);
+            p[2]=sprite({a.l,a.b-in,a.r,a.b+outside},56,512,16,scale,false,true);
+            p[3]=sprite({a.l-outside,a.t,a.l+in,a.b},56,512,16,scale,true);
+            p[4]=sprite({a.r-in,a.t,a.r+outside,a.b},56,512,16,scale,true,true);
+            if(in-outside>4+4*std::max(1.f,scale)+.01f)
+                require(count(p)==0,"Disjoint stroke ends accepted");
+            else
+                require(count(p)==1 && out[0].proof==Proof::Edges,"Soft border rejected");
+            p[3]=p[4];
+            require(count(p)==0,"Duplicate soft stroke accepted");
+            p[3]=sprite({1300,a.t,1300+thick*scale,a.b},56,512,16,scale,true);
+            require(count(p)==0,"Interior divider mistaken for a side");
+        }
+    }
+    auto field=card(menu,true);
+    field.insert(field.begin(),sprite(owner));
+    field.push_back({32,6,{388,850,1580,990},256,256});
+    require(count(field)==2 && out[1].field && out[1].parent==0,
+            "An ordinary field gained depth while its parent was still painting");
+    field.erase(field.begin());
+    require(count(field)==1 && out[0].field,"A partial inventory lifted a search field");
+    auto slot=card(menu,true);
+    for(unsigned k=1;k<=4;++k)slot[k].inkW=256;
+    require(!count(slot),"A bordered slot lifted as a list");
+    field.back().clip={100,100,2600,1440};
+    require(count(field)==panels::refused,"Invalid clip produced partial relief");
+    std::printf("Paint lists, four sides, control exclusions and field ownership passed.\n");
+}
+
+struct Device {
+    ComPtr<ID3D11Device> d;
+    ComPtr<ID3D11DeviceContext> c;
+    ComPtr<ID3D11Texture2D> screenImage,other;
+    ComPtr<ID3D11RenderTargetView> rt,rt2;
+    ComPtr<ID3D11Buffer> vb,vs;
+    HudQuads hooks;
+    HudQuadBatch queued;
+    static constexpr unsigned pitch=648;
+    std::vector<uint32_t> stats=std::vector<uint32_t>(pitch*360,16u<<21);
+    std::vector<uint32_t> primary=std::vector<uint32_t>(pitch*360,1u<<30);
+    explicit Device(bool warp) {
+        require(test::create(warp,nullptr,0,&d,&c),"Cannot create test adapter");
+        if(!warp)require(test::hardware(d.Get()),"Expected hardware adapter");
+        D3D11_TEXTURE2D_DESC b{};
+        b.Width=2560;b.Height=1440;b.MipLevels=b.ArraySize=b.SampleDesc.Count=1;
+        b.Format=DXGI_FORMAT_B8G8R8A8_UNORM;b.BindFlags=D3D11_BIND_RENDER_TARGET;
+        check(d->CreateTexture2D(&b,nullptr,&screenImage));check(d->CreateTexture2D(&b,nullptr,&other));
+        check(d->CreateRenderTargetView(screenImage.Get(),nullptr,&rt));check(d->CreateRenderTargetView(other.Get(),nullptr,&rt2));
+        D3D11_BUFFER_DESC v{};v.ByteWidth=4*80;v.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+        check(d->CreateBuffer(&v,nullptr,&vb));
+        v.ByteWidth=208;v.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+        check(d->CreateBuffer(&v,nullptr,&vs));
+    }
+    void begin(){
+        c->OMSetRenderTargets(1,rt.GetAddressOf(),nullptr);
+        hooks.begin(c.Get());hooks.stop();hooks.beforeWindows(c.Get(),2560,1440);
+    }
+    void paint(const Draw& q) {
+        const auto a=q.clip;
+        D3D11_VIEWPORT port{a.l,a.t,a.width(),a.height(),0,1};
+        c->RSSetViewports(1,&port);
+        UINT offset=0;
+        c->IASetVertexBuffers(0,1,vb.GetAddressOf(),&q.stride,&offset);
+        float data[52]{};std::copy_n(q.vs,24,data);
+        c->UpdateSubresource(vs.Get(),0,nullptr,data,0,0);
+        ID3D11Buffer* value=q.read?vs.Get():nullptr;
+        c->VSSetConstantBuffers(0,1,&value);
+        D3D11_TEXTURE2D_DESC t{};
+        t.Width=q.inkW;t.Height=q.inkH;t.MipLevels=t.ArraySize=t.SampleDesc.Count=1;
+        t.Format=DXGI_FORMAT_BC3_UNORM;t.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        ComPtr<ID3D11Texture2D> ink;ComPtr<ID3D11ShaderResourceView> texture;
+        check(d->CreateTexture2D(&t,nullptr,&ink));check(d->CreateShaderResourceView(ink.Get(),nullptr,&texture));
+        c->PSSetShaderResources(0,1,texture.GetAddressOf());
+        if(q.indices==6)HudQuads::observe(c.Get(),0,0);
+        else HudQuads::boundary(c.Get(),q.indices);
+    }
+    void paint(const std::vector<Draw>& run) {for(const auto& q:run)paint(q);}
+    void close(bool valid=true){
+        hooks.stop();hooks.endWindows(valid?screenImage.Get():nullptr);
+        hooks.transfer(c.Get(),2500,queued);
+    }
+    void ready(){
+        // Only the test waits. The production reader never polls or flushes.
+        D3D11_QUERY_DESC q{D3D11_QUERY_EVENT,0};
+        ComPtr<ID3D11Query> fence;
+        check(d->CreateQuery(&q,&fence));c->End(fence.Get());c->Flush();
+        auto t=GetTickCount64();
+        while(c->GetData(fence.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK){
+            require(GetTickCount64()-t<4000,"GPU not ready");Sleep(1);
+        }
+    }
+    HudFrame finish(bool valid=true,bool modal=false,bool shortStrip=false){
+        close(valid);ready();
+        HudFrame f;f.width=2560;f.height=1440;f.extraRows=shortStrip?480:1440;
+        f.lowerWindow=true;f.window={200,shortStrip?960u:80u,2200,1300};f.modal=modal;
+        if(modal)f.relief.modal(970,600,1430,900,true);
+        queued.windows.resolve(c.Get(),f,primary.data(),pitch,stats.data());
+        return f;
+    }
+};
+
+// An unplaceable card and an explicitly rejected card need different
+// treatment. Four-pixel rounding can enlarge the latter beyond both minima.
+void tipFallback(Device& d) {
+    const auto test=[&](unsigned left,unsigned top,bool matrices) {
+        auto list=card({float(left),float(top),1224,615});
+        if(!matrices)for(auto& q:list)q.read=false;
+        d.begin();d.paint(list);d.close();d.ready();
+        HudFrame f;
+        f.width=2560;f.height=f.extraRows=1440;f.lowerWindow=true;f.tileStats=true;
+        f.window={left&~3u,top&~3u,1224,616};
+        std::vector<uint32_t> cells(Device::pitch*360),stats(cells.size());
+        for(unsigned y=top;y<615;++y)for(unsigned x=left;x<1224;++x) {
+            const auto i=(y/4)*Device::pitch+x/4;
+            cells[i]=1u<<30;
+            stats[i]+=1u<<21;
+        }
+        d.queued.windows.resolve(d.c.Get(),f,cells.data(),Device::pitch,stats.data());
+        return f.relief;
+    };
+    const auto placed=test(1199,601,true),unknown=test(1199,601,false);
+    require(placed.count==1 && placed.regions[0].l==1199 && placed.regions[0].t==601,
+            "Measured edges lost to a rounded bound");
+    require(unknown.count==1 && unknown.regions[0].l==1196 && unknown.regions[0].t==600,
+            "Six-draw single-tip fallback disappeared");
+    require(!test(1201,601,true).count,"Measured 23-pixel body bypassed the width veto");
+    require(!test(1199,605,true).count,"Measured 10-pixel body bypassed the height veto");
+}
+
+// The distance of a triangle's plane from the seat is also the smallest
+// physical eye displacement that can reverse its winding. Test all four
+// edges of an upper-left popup on an unclipped parent.
+void leaning() {
+    using P=HudPlacement::Point;
+    const auto edge=[](P a,P b){return P{b.x-a.x,b.y-a.y,b.z-a.z};};
+    const auto distance=[&](P a,P b,P c){
+        const auto u=edge(a,b),v=edge(a,c);
+        const P n{u.y*v.z-u.z*v.y,u.z*v.x-u.x*v.z,u.x*v.y-u.y*v.x};
+        return (n.x*a.x+n.y*a.y+n.z*a.z)/std::sqrt(n.x*n.x+n.y*n.y+n.z*n.z);
+    };
+    HudFrame f;
+    f.width=2048;f.height=f.extraRows=1152;f.lowerWindow=true;
+    f.window={0,0,f.width,f.height};
+    f.relief.popup(64,108,448,342);
+    for(const auto& panel:{HudPlacement::fit(16.f/9,100,51.5f),
+                          HudPlacement::fit(16.f/9,70,45,0,-.6f,1.25f,100),
+                          HudPlacement::fit(16.f/9,70,45,40,-.6f,1.25f,100)}) {
+        HudProjection p{};
+        p.raise(f.profile(),panel);
+        float least=100;
+        const auto corner=[&](int i,int j,bool raised){
+            const float u=i/96.f,v=j/64.f;
+            const auto a=panel.placed(u,v);
+            const float q=raised?1-p.relief.strength(u,v,1):1;
+            return P{q*a.x,q*a.y,q*a.z};
+        };
+        for(int j=3;j<=21;++j)for(int i=0;i<=23;++i)for(int d:{1,-1}){
+            if(!i && d<0)continue;
+            const auto depth=[&](bool up) {return distance(corner(i,j,up),corner(i+d,j,up),corner(i,j+d,up));};
+            const float base=depth(false),next=depth(true);
+            require(base*next>0,"Shoulder flips at rest");
+            least=std::min(least,std::abs(next));
+        }
+        std::printf("Popup %g, plane margin %.4f m\n",p.relief.rise[0],least);
+        require(least>.34f,"A seated lean can reverse popup winding");
+        require(p.relief.rise[0]>.005f && (panel.lift!=0 || p.relief.rise[0]==.03f),
+                "Guard removed normal popup depth");
+        require(std::abs(f.contactScale(.1f,.2f,&panel)-(1-p.relief.rise[0]))<.00001f,
+                "Ray and guarded surface disagree");
+    }
+}
+void lifetime(Device& device) {
+    auto& d=device;
+    const auto at=[](const HudFrame& f,float x,float y){return f.contactScale(x/2560,y/1440);};
+    const auto closeTo=[](float a,float b){return std::abs(a-b)<.00001f;};
+    d.begin();d.paint(sprite(owner));d.paint(card(menu,true));d.paint(card(child));
+    const auto a=d.finish();
+    require(a.relief.count==2 && closeTo(at(a,700,500),1) && closeTo(at(a,1260,680),.97f) &&
+            closeTo(at(a,1370,750),.96f),"Nested menu depths were not ordered");
+    // Same delayed slot. Lack of draws is evidence that the old popup closed.
+    d.begin();require(!d.finish().relief.count,"Windows survived an empty phase");
+    d.begin();d.paint(card(menu));require(!d.finish(false).relief.count,"Missing end carried a window");
+    d.begin();d.paint(sprite(owner));require(!d.finish().relief.count,"Inventory rose by itself");
+    d.begin();d.paint(card(menu));d.paint(sprite(owner));
+    require(!d.finish().relief.count,"Later owner inherited the hidden popup");
+    d.begin();d.paint(card(menu));d.c->OMSetRenderTargets(1,d.rt2.GetAddressOf(),nullptr);
+    d.paint(card(child));require(!d.finish().relief.count,"Two matching target sizes were mistaken for one");
+    d.begin();d.paint(card(menu));d.hooks.clear();
+    require(!d.finish().relief.count,"Cleared callback still owned a region");
+    d.begin();d.paint(card(menu));auto dialog=d.finish(true,true);
+    require(dialog.relief.count==1 && closeTo(at(dialog,1200,760),.955f),"Popup displaced a confirmation");
+    d.begin();d.paint(card({1200,880,1440,1056}));
+    require(!d.finish(true,false,true).relief.count,"A cut region split between pages");
+    d.begin();d.paint(card(menu));
+    std::fill(d.stats.begin(),d.stats.end(),0); // primary bit 30 still set
+    require(!d.finish().relief.count,"Between-name continuation passed as a window");
+    std::fill(d.stats.begin(),d.stats.end(),16u<<21);
+    auto cut=card(menu);
+    cut[3].clip={1200,600,1250,800};
+    d.begin();d.paint(cut);
+    require(!d.finish().relief.count,"A controls-only viewport became a popup");
+    d.begin();
+    for(unsigned j=0;j<5;++j)d.paint(card({400.f+260*j,400,600.f+260*j,540}));
+    require(!d.finish().relief.count,"Excess menus published a partial stack");
+    d.begin();d.paint(card(child));
+    for(unsigned i=0;i<768;++i)HudQuads::boundary(d.c.Get(),12);
+    require(!d.finish().relief.count,"Window overflow published a truncated list");
+    d.begin();d.paint(card(menu));
+    for(unsigned j=0;j<360;++j)d.stats[j*Device::pitch+364]=0;
+    const auto clean=d.finish();
+    require(clean.relief.count==1 && closeTo(at(clean,1456,700),1) && closeTo(at(clean,1300,700),.97f),
+            "A new menu changed the depth of adjacent base pixels");
+    // After lockout, use the old, still-registered frame. A recycled
+    // buffer must never edit the pose of an already submitted HUD.
+    require(closeTo(at(a,1370,750),.96f),"Previously published placement mutated");
+    d.begin();d.paint(card(menu));d.paint(card(menu));
+    const auto twice=d.finish();
+    require(twice.relief.count==1 && closeTo(at(twice,1260,680),.97f),
+            "Duplicate paint was treated as another level");
+    std::printf("Nested menus, target, partial strip, overflow, reseat and stale owner checks passed.\n");
+}
+}
+int main(int argc,char** argv) try {
+    detect();
+    leaning();
+    Device d{vr::test::software(argc,argv)};
+    lifetime(d);
+    tipFallback(d);
+    return 0;
+} catch(const std::exception& e){
+    std::fprintf(stderr,"Window check failed: %s\n",e.what());return 1;
+}

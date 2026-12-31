@@ -222,7 +222,16 @@ void series(Device* d,Context* c,const Program (&program)[2],UINT w,UINT h,bool 
             UINT after=fixed;
             if(scene==art && x>60 && x<111 && y>57 && y<73)after=0xff80cc30;
             if(scene==threshold)after+=((y/4)%4)*0x10101;
-            if(scene==windowOnly && y<20)fixed^=0xffffff;
+            if(scene==windowOnly){
+                if(y<20)fixed^=0xffffff;
+                // First partial tile. Changes above the cut, below it, then both.
+                const UINT start=h-(h+2)/3;
+                if(y/4==start/4 && x<12){
+                    fixed=0xff202020u;
+                    const bool change=x<4 ? y<start:x<8 ? y>=start:true;
+                    after=change?0xffbfbfbfu:fixed;
+                }
+            }
             // Each possible address in a 4x4, each RGB channel, and the
             // last real pixel of an incomplete edge cell. A name or a
             // late control may exactly match the final composited color.
@@ -280,6 +289,16 @@ void series(Device* d,Context* c,const Program (&program)[2],UINT w,UINT h,bool 
                     throw std::runtime_error("pixel mismatch");
                 }
                 compared+=desc.Width*bytes;
+            }
+            if(scene==windowOnly && !(flags&full) && a.tex==out[0].grid.tex) {
+                const UINT start=h-(h+2)/3,row=start/4,kept=4*(4-start%4);
+                for(UINT i=0;i<3;++i){
+                    UINT cell=0,meta=0;
+                    std::memcpy(&cell,left.row(row)+4*i,4);
+                    std::memcpy(&meta,left.row(row+gh)+4*i,4);
+                    check(((meta>>21)&31u)==(i?kept:0u),"Window votes above the short strip");
+                    check(bool(cell&(1u<<30))==(i>0 || start%4!=0),"Short strip changed game ownership");
+                }
             }
             // Empty artwork must still report the actual actor and depth.
             if(!step && a.tex==out[0].grid.tex) {

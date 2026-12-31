@@ -1,6 +1,7 @@
 #pragma once
 #include "View.h"
 #include "HudTiles.h"
+#include "HudRelief.h"
 #include "good_render.h"
 #include <atomic>
 #include <memory>
@@ -127,11 +128,101 @@ struct HudFrame {
     static constexpr unsigned pageSide=256;
     unsigned extraRows{},nameRows{},letterRows{},letterWidth{};
     bool lowerWindow{},namePass{},separateWindows{};
-    struct Area {unsigned l{},t{},r{},b{};} window{};
+    HudRelief relief{};
+    HudRelief::Profile profile() const noexcept {
+        return relief.profile(width,height,extraRows,lowerWindow);
+    }
+    struct Area {unsigned l{},t{},r{},b{};} window{},compass{};
     Area windowArea() const noexcept {
         if(window.l<window.r && window.t<window.b && window.r<=width &&
            window.b<=height && window.t+extraRows>=height)return window;
         return {0,height-extraRows,width,height};
+    }
+    // A window can overlap the compass, a lower control or a primary
+    // dialog. Preserve late evidence separately from 0x40 (also compass)
+    // and 0x20 (combat marks). One bit per nearby 4x4 tile while raised.
+    struct Front {
+        Area cells{};
+        std::vector<uint64_t> bits;
+        bool present(unsigned x,unsigned y) const noexcept {
+            x/=4;y/=4;
+            if(bits.empty() || x<cells.l || x>=cells.r || y<cells.t || y>=cells.b)return false;
+            const unsigned i=(y-cells.t)*(cells.r-cells.l)+x-cells.l;
+            return ((bits[i/64]>>(i%64))&1)!=0;
+        }
+    } front;
+    bool windowVote(uint32_t sample,unsigned row,bool tags) const noexcept {
+        // Only the second plane limits changes to retained rows. A primary
+        // tile straddling the cut cannot by itself identify a late pixel.
+        if(!tags)return ((sample>>21)&31u)!=0;
+        return row*4+extraRows>=height && ((sample>>30)&1u)!=0;
+    }
+    void recordFront(Area body,const uint32_t* stats,unsigned pitch,bool tags=false) {
+        front={};
+        if(!lowerWindow || !extraRows || extraRows>height || !stats || pitch<(width+3)/4)return;
+        const auto w=windowArea();
+        // The 1.25-cell shoulder can influence the next triangle too.
+        const unsigned dx=(3*width+HudRelief::columns-1)/HudRelief::columns;
+        const unsigned dy=(3*height+HudRelief::rows-1)/HudRelief::rows;
+        const Area a{std::max(w.l,body.l>dx?body.l-dx:0u)/4,std::max(w.t,body.t>dy?body.t-dy:0u)/4,
+                     (std::min(w.r,body.r+dx)+3)/4,(std::min(w.b,body.b+dy)+3)/4};
+        if(a.l>=a.r || a.t>=a.b)return;
+        const unsigned n=(a.r-a.l)*(a.b-a.t);
+        for(unsigned y=a.t;y<a.b;++y)for(unsigned x=a.l;x<a.r;++x){
+            const auto sample=stats[size_t(y)*pitch+x];
+            if(!windowVote(sample,y,tags))continue;
+            if(front.bits.empty()) {front.cells=a;front.bits.resize((n+63)/64);}
+            const unsigned i=(y-a.t)*(a.r-a.l)+x-a.l;
+            front.bits[i/64]|=uint64_t{1}<<(i%64);
+        }
+    }
+    // Already routed to the HUD. Only the visible tip follows relief.
+    float contactScale(float u,float v,const HudPlacement* placement=nullptr) const noexcept {
+        const auto p=placement?profile().seated(*placement):profile();
+        if(!p.active() || !(u>=0 && u<1 && v>=0 && v<1))return 1;
+        bool base=false,late=false;
+        for(float k:p.rise) {base|=k<0;late|=k>0;}
+        const unsigned x=std::min(unsigned(u*width),width-1),y=std::min(unsigned(v*height),height-1);
+        if(late) {
+            // A dark button can contain small unchanged islands. Do not
+            // pull an unrelated base hit up a shoulder, or bridge an open
+            // hole to a different surface just because both are clickable.
+            bool visible=front.bits.empty() || front.present(x,y);
+            if(!visible){
+                for(unsigned i=0;i<HudRelief::limit && p.rise[i]!=0;++i){
+                    const auto& a=p.box[i];
+                    if(p.rise[i]<=0 || u<a[0] || u>=a[2] || v<a[1] || v>=a[3])continue;
+                    visible=modal || (x>=8 && front.present(x-8,y) && front.present(x+8,y)) ||
+                                      (y>=8 && front.present(x,y-8) && front.present(x,y+8));
+                    break;
+                }
+            }
+            if(visible){
+                const float ratio=p.contact(u,v,width,height,windowArea(),1);
+                if(!base || ratio<1)return ratio;
+            } else if(!base)return 1;
+        }
+        if(front.present(x,y)) {
+            const auto w=windowArea();
+            if(x>=w.l && x<w.r && y>=w.t && y<w.b)return 1;
+        }
+        // Reconstruct the primary rectangle containing the hand. Only
+        // non-isolated captions split its rows, even far to the left/right.
+        Area a{0,0,width,height};
+        if(labels.size()>192)return 1; // no exact retained-label subset
+        for(const auto& c:labels){
+            if(c.isolated || !(c.metres>.1f && c.metres<10000) || c.left>=c.right ||
+               c.top>=c.bottom || c.right>width || c.bottom>height)continue;
+            if(y<c.top)a.b=std::min(a.b,c.top);
+            else if(y>=c.bottom)a.t=std::max(a.t,c.bottom);
+            else {
+                a.t=std::max(a.t,c.top);a.b=std::min(a.b,c.bottom);
+                if(x<c.left)a.r=std::min(a.r,c.left);
+                else if(x>=c.right)a.l=std::max(a.l,c.right);
+                else return 1; // hole for a detached label
+            }
+        }
+        return p.contact(u,v,width,height,a,-1);
     }
     bool individual(const WorldCaption& a) const noexcept {
         return namePass && a.isolated && a.kind==WorldCaption::Kind::Text &&

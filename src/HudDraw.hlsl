@@ -12,6 +12,11 @@ cbuffer Placement:register(b0) {
     float4 coverSize; // of its picture, then 1 if nothing drawn is sky
     float4 theaterEye; // physical eye relative to the sheet origin, inverse world scale
     float4 baseline;   // this eye minus the head midpoint in metres, mesh rows
+    float4 seatOrigin;
+    float4 popups[4];  // native client rectangles, normalized
+    float4 rises;      // positive = window. Negative = base before windows
+    float4 mapUV;      // base atlas UV range where every bilinear tap is map
+    float4 mapOrigin;  // seatOrigin.xyw in homogeneous viewport pixels
 };
 Texture2D<float4> artwork:register(t0);
 Texture2D<float> sceneDepth:register(t1); // .08 / metres, 0 where nothing was drawn, negative past the picture
@@ -172,7 +177,7 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
     o.spot=0;
     o.label=z>0?1:(z==-2?-1:0);
     o.sheet=sheet;
-    if(z<=0 && (shape.w>0 || panelArc.w>0)) {
+    if(z<=0 && (shape.w>0 || panelArc.w>0 || rises.x!=0)) {
         float first=floor(rect.x*grid.x+.00001);
         o.uv.x=clamp((first+(id>>1))*grid.y,rect.x,rect.z);
         o.uv.y=(id&1)?rect.w:rect.y;
@@ -222,6 +227,26 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
     } else {
         float3 p=deskPoint(o.uv);
         o.p=mul(float4(p.xy,1,p.z),desk);
+        [branch] if(rises.x!=0) {
+            // Same smooth join as HudRelief::Profile::strength. The opaque
+            // part of a menu may share its page with the panel beneath.
+            // Keep this a continuous sheet, with no cut or repeated edge.
+            float strength=0;
+            [unroll] for(int j=0;j<4;++j) {
+                float2 edge=max(popups[j].xy-o.uv,o.uv-popups[j].zw)*float2(96,64);
+                float wall=saturate(1-.8*max(edge.x,edge.y));
+                float a=z==-2?rises[j]:-rises[j];
+                strength=max(strength,a*wall*wall*(3-2*wall));
+            }
+            // For q = 1-strength, project qP about the seated origin,
+            // then divide the homogeneous clip point by q. This preserves
+            // UV interpolation across the shoulder from the centre eye.
+            float offsetScale=strength/(1-strength);
+            o.p+=seatOrigin*offsetScale;
+            // The perspective interpolation of vertex W gives local clip W.
+            // Carry it explicitly, independent of pixel-position semantics.
+            if(z==-2)o.spot.xy=float2(offsetScale,o.p.w);
+        }
     }
     float offset=nameLayer>0 ? atlas.x+atlas.y:(z==-2 ? atlas.y:0);
     o.uv.y=o.uv.y*atlas.x+offset;
@@ -317,13 +342,39 @@ float4 visibleInk(Vertex v) {
 float3 decode(float3 c) {
     return lerp(c/12.92,pow(max(0,(c+.055)/1.055),2.4),step(.04045,c));
 }
+// Map the current eye sample back to the unraised sheet. On one triangle
+// the window clip coordinate is B + seatOrigin * s. With q measured in
+// screen pixels and the desired pixel p, the base at q projects to p when
+// q-p = (mapOrigin.xy - p*mapOrigin.z) * (s / clip.w)(q).
+// Both s/w and uv/w are affine, so solve once, including the shoulder.
+float2 mapBelow(Vertex v) {
+    float2 source=v.uv-float2(0,atlas.y);
+    [branch] if(rises.x==0)return source;
+    float4 a=float4(source,1,v.spot.x)/v.spot.y;
+    float4 dx=ddx(a),dy=ddy(a);
+    float2 d=mapOrigin.xy-v.p.xy*mapOrigin.z;
+    float det=1-dot(d,float2(dx.w,dy.w));
+    if(!(det>.001))return float2(-1,-1);
+    float2 offset=d*(a.w/det);
+    float3 sampleAt=a.xyz+offset.x*dx.xyz+offset.y*dy.xyz;
+    return sampleAt.z>1.e-6?sampleAt.xy/sampleAt.z:float2(-1,-1);
+}
 float4 ps(Vertex v):SV_Target {
+    float2 mapAt=float2(-1,-1);
+    [branch] if(v.label<0 && mapUV.z>0)mapAt=mapBelow(v);
     if(v.test.x==-2 && (any(v.spot.xy<0) || any(v.spot.xy>1)))discard;
     // Pixels hold premultiplied display RGB. Undo premultiplication
     // before decoding for the headset's sRGB render target.
     float4 ink=visibleInk(v);
     if(ink.a<.002) discard;
     [branch] if(v.label<0) {
+        // The compass is already opaque and at a known location. Rebuild
+        // display-space source-over at the actual eye sample. The window
+        // keeps only its own ink; no pattern travels with the near page.
+        [branch] if(ink.a<1 && mapUV.z>0 && all(mapAt>=mapUV.xy) && all(mapAt<=mapUV.zw)){
+            float4 backing=artwork.SampleLevel(linearClamp,mapAt,0);
+            if(backing.a>=.99999)return float4(decode(saturate(ink.rgb+(1-ink.a)*backing.rgb)),1);
+        }
         // GW2 blends its windows in display RGB. The eye blends in
         // linear light. Fit the same operation over black and white
         // instead of transmitting too much light through dark panels.

@@ -279,7 +279,8 @@ public:
                float eyeOffset,float worldScale,uint64_t now,bool displayed,bool late) {
         const auto& source=pair.seat.source;
         if(pair.seat.delayed)pointer=nullptr; // as in lab::Eyes::draw()
-        const auto* control=pointer?overlay.control(pointer->info):nullptr;
+        HudPlacement contact;
+        const auto* control=pointer?overlay.contact(pointer->info,displayed,contact):nullptr;
         const bool surface=control ? displayed || pointer->info.grid.route==PointerRoute::Panel :
             !pointer || pointer->info.grid.route!=PointerRoute::Panel;
         const bool pointed=surface && pair.seat.observer.valid && pair.seat.lit && pointer && pointer_ && pointer->info.mapped &&

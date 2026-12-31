@@ -553,7 +553,7 @@ inline void STDMETHODCALLTYPE plain(ID3D11DeviceContext* c,UINT n,UINT start) {
     if(!inDraw)vr::audit::windowShapes.draw(c,0,n);
 #endif
 #ifdef GW2VR_LAB
-    if(!inDraw)vr::HudQuads::boundary(c);
+    if(!inDraw)vr::HudQuads::boundary(c,n);
 #endif
     Command measure(c,n,false,false);
     if(n && !inspect(c,n,start,0,0,0,true))
@@ -572,7 +572,7 @@ inline void STDMETHODCALLTYPE many(ID3D11DeviceContext* c,UINT n,UINT copies,UIN
     if(!inDraw)vr::audit::windowShapes.draw(c,1,n);
 #endif
 #ifdef GW2VR_LAB
-    if(!inDraw)vr::HudQuads::boundary(c);
+    if(!inDraw)vr::HudQuads::boundary(c,copies?n:0);
 #endif
     Command measure(c,copies?n:0,false,true);
     if(n && copies && !inspect(c,n,start,0,copies,base,true))
@@ -591,7 +591,7 @@ inline void STDMETHODCALLTYPE instanced(ID3D11DeviceContext* c,UINT n,UINT copie
     if(!inDraw)vr::audit::windowShapes.draw(c,2,n);
 #endif
 #ifdef GW2VR_LAB
-    if(!inDraw)vr::HudQuads::boundary(c);
+    if(!inDraw)vr::HudQuads::boundary(c,copies?n:0);
 #endif
 #ifdef GW2VR_SIM
     passcensus::indexedInstanced(c,n,copies,base,first);
@@ -627,7 +627,7 @@ inline void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c,UINT n,UINT first,INT 
     if(!inDraw){
         vr::PanelCapture::observe(c,n,{originalDraw,portraitPrograms,first,base});
         if(n==6)vr::HudQuads::observe(c,first,base);
-        else vr::HudQuads::boundary(c);
+        else vr::HudQuads::boundary(c,n);
     }
 #endif
 #ifdef GW2VR_SIM

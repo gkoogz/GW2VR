@@ -6,7 +6,9 @@
 #include "PointerRig.h"
 #include "HudExtract.h"
 #include "HudLabels.h"
+#include "HudCells.h"
 #include "HudTrack.h"
+#include "WorldStereo.h"
 #include "TestDevice.h"
 #include <d3dcompiler.h>
 #pragma comment(lib,"d3dcompiler.lib")
@@ -282,6 +284,93 @@ void continuousDesk() {
         frame->modal=false;
     }
     expect(seams==216,"Incorrect number of panel/skill crossings");
+    // A raised picture changes only the visible tip. Use a different client
+    // size from the HUD, seat translations, and a hand halfway up the shoulder.
+    {
+        auto art=std::make_shared<HudFrame>(*frame);
+        art->lowerWindow=art->separateWindows=true;art->extraRows=h;
+        art->coverage.assign(w*h/16,0x40);
+        expect(art->relief.popup(960,480,1600,960),"Invalid relief site");
+        Sample packet{};packet.hud=art;
+        auto overlay=pair;overlay.image=&packet;
+        auto hand=mouse;hand.grid.width=1920;hand.grid.height=1080;hand.grid.travel=17;
+        struct Site {unsigned x;float ratio;};
+        // 707.5 is 3/8 along the 700--720 mesh edge, with endpoint
+        // strengths .03*smoothstep(.2)=.00312 and .03 respectively.
+        constexpr float shoulder=1.f/(.625f/.99688f+.375f/.970f);
+        constexpr Site sites[]={{673,1.f},{707,shoulder},{960,.970f}};
+        for(bool orbit:{false,true})for(float scale:{.7f,1.3f})for(float curve:{0.f,70.f}) {
+            overlay.panel=P::fit(float(w)/h,100,P::defaultDrop,curve,.34f,-.21f,42);
+            overlay.scale=scale;
+            const auto a=pose(-.032f/scale,9,-7),b=pose(.032f/scale,9,-7);
+            for(auto route:{PointerRoute::Panel,PointerRoute::FromOverlay})for(const auto site:sites) {
+                const float u=(site.x+.5f)/1920,v=535.5f/1080;
+                hand.grid.x=u;hand.grid.y=v;hand.grid.orbit=orbit;hand.grid.route=route;
+                hand.cursorX=.91f;hand.cursorY=.07f;
+                overlay.aim(hand,a,b);
+                const auto emitter=overlay.emitter;
+                P local{};
+                expect(overlay.onControl(hand) && hand.cursorX==u && hand.cursorY==v &&
+                       hand.grid.travel==17 && hand.grid.route==route,"Relief changed game input");
+                const auto* hit=overlay.contact(hand,true,local);
+                expect(hit && overlay.control(hand)==&overlay.panel &&
+                       overlay.contact(hand,false,local)==&overlay.panel,"Relief changed the base owner");
+                const auto p=overlay.panel.placed(u,v);
+                expect(distance(hit->placed(u,v),{p.x*site.ratio,p.y*site.ratio,p.z*site.ratio})<.00001f &&
+                       distance(overlay.emitter,emitter)==0,"Incorrect raised contact or emitter");
+                verifyPointer(*hit,a,u,v,scale);verifyPointer(*hit,b,u,v,scale);
+                hand.grid.route=PointerRoute::World;
+                expect(!overlay.contact(hand,true,local),"Relief stole a world pick");
+                hand.grid.route=PointerRoute::Panel;overlay.displayOnly=true;
+                expect(!overlay.contact(hand,true,local),"Old image retained relief input");
+                overlay.displayOnly=false;
+            }
+        }
+    }
+    // A clipped 10x10 cell. First x spans 353..360, first y spans 233..243.
+    // At (356.5,238.5), 95% of the UV weight falls on the TR--BL
+    // shared edge (7 pixels outside the body), 5% on the full-rise BR.
+    {
+        HudFrame f{};f.width=960;f.height=640;f.lowerWindow=true;f.extraRows=407;
+        f.window={353,233,700,533};
+        const auto checkCorner=[&](float rise){
+            const float edge=1-rise*.44f*.44f*2.12f;
+            const float q=1.f/(.95f/edge+.05f/(1-rise));
+            const float u=356.5f/960,v=238.5f/640;
+            expect(std::abs(f.contactScale(u,v)-q)<.00001f,"Wrong clipped HUD corner contact");
+            expect(std::abs(f.contactScale(u,238.f/640-.0000001f)-f.contactScale(u,238.f/640+.0000001f))<.00001f,
+                   "Discontinuous corner");
+        };
+        expect(f.relief.popup(360,240,600,400),"Window body");
+        checkCorner(.03f);
+        expect(f.contactScale(352.5f/960,238.5f/640)==1,"Lift outside the drawn window");
+        f.extraRows=399;
+        expect(f.contactScale(.5f,.5f)==1,"Partial strip claimed a clipped body");
+        f.lowerWindow=false;f.modal=true;f.relief.clear();
+        f.labels={{20,233,353,533,3.f}};
+        expect(f.relief.modal(360,240,600,400,false),"Primary body");
+        checkCorner(.045f); // this time the label cuts the same rectangle
+    }
+    // Same height arithmetic as a short HudExtract atlas. Row 426 is
+    // the first visible row in a 4x4 tile beginning at 424.
+    {
+        HudFrame f{};f.width=960;f.height=640;f.extraRows=(f.height+2)/3;
+        f.lowerWindow=true;f.window={352,426,700,636};
+        expect(!f.windowVote(1u<<30,106,true) && f.windowVote(1u<<30,107,true) &&
+               !f.windowVote(1u<<30,106,false) && f.windowVote(1u<<21,106,false),
+               "A mixed tile needs an explicit late-window vote");
+        expect(f.relief.popup(360,434,600,620),"Short strip popup");
+        const float u=356.5f/960;
+        // First cell x 352..360, y 426..436. 8 source pixels outside
+        // either edge gives a wall of .36. BR alone is on the plateau.
+        const float edge=1-.03f*.36f*.36f*2.28f;
+        const float ratio=1.f/(.8875f/edge+.1125f/.97f);
+        expect(std::abs(f.contactScale(u,431.5f/640)-ratio)<.00001f &&
+               f.contactScale(u,425.5f/640)==1,"Wrong contact at actual strip seam");
+        f.relief.clear();
+        expect(f.relief.popup(360,425,600,620) && f.contactScale(.5f,.8f)==1,
+               "Window missing one source row still raised a tip");
+    }
     // Pressed buttons can change coverage before the headset texture
     // arrives. The registration for the current hand wins in both directions.
     mouse.grid.route=PointerRoute::World;
@@ -1161,7 +1250,8 @@ HudQuadData sprite(Part part,int x,int y,int w,int h,int originX,int originY,flo
 struct PlateDraws {
     ID3D11Device* d;
     ID3D11DeviceContext* c;
-    void send(Part part,const HudQuadData& q,bool compass=false,bool badge=false){
+    void send(Part part,const HudQuadData& q,bool compass=false,bool badge=false,
+              UINT inkWidth=256,UINT inkHeight=256){
         const unsigned stride=part==Part::Text?32:part==Part::Fill?80:56;
         const bool combat=part==Part::Digit || part==Part::Accent;
         auto buffer=[&](UINT n,UINT bind,const void* data){
@@ -1171,16 +1261,16 @@ struct PlateDraws {
             check(d->CreateBuffer(&desc,&initial,&result),"Plate buffer");
             return result;
         };
-        auto image=[&](DXGI_FORMAT format){
+        auto image=[&](DXGI_FORMAT format,UINT w,UINT h){
             D3D11_TEXTURE2D_DESC desc{};
-            desc.Width=desc.Height=256;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+            desc.Width=w;desc.Height=h;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
             desc.Format=format;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
             ComPtr<ID3D11Texture2D> texture;
             ComPtr<ID3D11ShaderResourceView> view;
             const bool known=format==DXGI_FORMAT_B4G4R4A4_UNORM && q.ps[0]==1;
             std::vector<uint16_t> pixels;
-            if(known)pixels.assign(256*256,0x8f30);
-            D3D11_SUBRESOURCE_DATA data{pixels.data(),512,0};
+            if(known)pixels.assign(size_t(w)*h,0x8f30);
+            D3D11_SUBRESOURCE_DATA data{pixels.data(),2*w,0};
             check(d->CreateTexture2D(&desc,known?&data:nullptr,&texture),"Plate page");
             check(d->CreateShaderResourceView(texture.Get(),nullptr,&view),"Plate page view");
             return view;
@@ -1192,8 +1282,9 @@ struct PlateDraws {
         auto vs=buffer(compass?240:stride==80?208:176,D3D11_BIND_CONSTANT_BUFFER,transform);
         auto ps=buffer(compass?64:combat?48:96,D3D11_BIND_CONSTANT_BUFFER,q.ps);
         auto ink=image(part==Part::Text || badge?DXGI_FORMAT_B4G4R4A4_UNORM:
-                       (part==Part::Digit || compass)?DXGI_FORMAT_B8G8R8A8_UNORM:DXGI_FORMAT_BC3_UNORM);
-        auto mask=image(compass?DXGI_FORMAT_BC3_UNORM:DXGI_FORMAT_BC1_UNORM);
+                       (part==Part::Digit || compass)?DXGI_FORMAT_B8G8R8A8_UNORM:DXGI_FORMAT_BC3_UNORM,
+                       inkWidth,inkHeight);
+        auto mask=image(compass?DXGI_FORMAT_BC3_UNORM:DXGI_FORMAT_BC1_UNORM,256,256);
         ID3D11ShaderResourceView* pages[]{ink.Get(),stride==80?mask.Get():nullptr,compass?mask.Get():nullptr};
         c->PSSetShaderResources(0,3,pages);
         const UINT offset=0;
@@ -1373,6 +1464,148 @@ struct Fixture {
         }
         c->Unmap(read.Get(),0);
         return r;
+    }
+    // Render the very same client texel as the HUD, inventory, popup and
+    // dialog in successive full atlas frames. A centroid from each real eye
+    // distinguishes physical relief from a larger or brighter mono mark.
+    void windowRelief() {
+        constexpr unsigned page=540,rows=192;
+        constexpr float focal=1280.f;
+        enum class Lift {None,Popup,Early,Late,Away};
+        struct Case {const char* name; Lift lift; bool lateInk; float scale;};
+        const Case views[]={
+            {"HUD",Lift::None,false,1}, {"inventory",Lift::None,true,1},
+            {"popup",Lift::Popup,true,.970f}, {"HUD behind popup",Lift::Popup,false,1},
+            {"other window",Lift::Away,true,1},
+            {"primary dialog",Lift::Early,false,.955f}, {"window above primary",Lift::Early,true,1},
+            {"late dialog",Lift::Late,true,.955f}, {"HUD under dimmer",Lift::Late,false,1},
+            {"inventory again",Lift::None,true,1}
+        };
+        HudDraw panels;
+        uint64_t serial=0;
+        using Stereo=std::array<std::vector<UINT>,2>;
+        auto render=[&](const Case& v,float curve,bool lift,float ipd,float scale,unsigned gain) {
+            auto frame=std::make_shared<HudFrame>();
+            frame->width=960;frame->height=frame->extraRows=page;
+            frame->lowerWindow=frame->separateWindows=true;
+            frame->window={0,0,960,page};
+            frame->sequence=++serial;frame->time=1200+serial;frame->generation=7;
+            frame->camera.up[1]=1;frame->camera.front[2]=1;frame->lens={1,.5625f};
+            frame->modal=v.lift==Lift::Early || v.lift==Lift::Late;
+            if(lift) {
+                if(v.lift==Lift::Popup)frame->relief.popup(420,210,540,330);
+                if(v.lift==Lift::Away)frame->relief.popup(20,24,240,170);
+                if(frame->modal)frame->relief.modal(420,210,540,330,v.lift==Lift::Late);
+            }
+            // Mark boundaries lie >=54 desktop pixels inside the chosen box.
+            // Green on the HUD and blue in the window are >=46 pixels outside.
+            std::vector<UINT> art(frame->width*frame->rows());
+            if(frame->modal) {
+                const auto top=v.lift==Lift::Late?page:0u;
+                fill(art,0,top,960,top+page,0x80000000u);
+            }
+            fill(art,586,264,598,276,0xff00ff00u);
+            fill(art,362,page+264,374,page+276,0xffff0000u);
+            const unsigned at=v.lateInk?page:0;
+            fill(art,474,at+264,486,at+276,0xff0000ffu);
+            D3D11_TEXTURE2D_DESC td{};
+            td.Width=frame->width;td.Height=frame->rows();td.MipLevels=td.ArraySize=td.SampleDesc.Count=1;
+            td.Format=DXGI_FORMAT_R8G8B8A8_UNORM;td.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+            D3D11_SUBRESOURCE_DATA src{art.data(),td.Width*4,0};
+            ComPtr<ID3D11Texture2D> texture;
+            check(d->CreateTexture2D(&td,&src,&texture),"Window relief atlas");
+            Sample data{};
+            data.hud=frame;data.info.generation=frame->generation;data.info.cameraOnly=true;
+            data.info.width=frame->width;data.info.height=page;data.info.capturedMs=frame->time;
+            check(d->CreateShaderResourceView(texture.Get(),nullptr,&data.hudColor),"Window relief view");
+            Settings opt{};
+            opt.gameHud=true;opt.worldLabels=false;opt.worldScale=scale;opt.hudSize=100;
+            opt.hudCurve=curve;opt.skillDrop=P::defaultArc/P::rad;
+            opt.hudLift=opt.hudForward=opt.hudBulge=0;
+            auto pair=panels.prepare(c.Get(),data,opt,frame->time+1);
+            expect(pair.image && pair.hud && !pair.displayOnly && std::abs(pair.panel.sine)<1.e-5f,
+                   "Unusable or tilted relief fixture");
+            auto eyeAt=[&](float x) {
+                auto e=pose(x/scale);
+                e.right=.5f*W/focal;e.left=-e.right;e.up=.5f*rows/focal;e.down=-e.up;
+                return e;
+            };
+            const Eye desk[2]={eyeAt(-ipd*.5f),eyeAt(ipd*.5f)};
+            const WorldStereo world(desk[0],desk[1],gain);
+            Stereo pictures;
+            for(unsigned side=0;side<2;++side) {
+                constexpr float grey[4]{.04f,.04f,.04f,1};
+                c->ClearRenderTargetView(rt.Get(),grey);
+                expect(panels.draw(c.Get(),rt.Get(),W,rows,desk[side],world.eyes[side],frame->camera,
+                                  pair,world.offset(side).scene),"Window relief submission");
+                const D3D11_BOX box{0,0,0,W,rows,1};
+                c->CopySubresourceRegion(read.Get(),0,0,0,0,dst.Get(),0,&box);
+                auto& pixels=pictures[side];pixels.resize(W*rows);
+                D3D11_MAPPED_SUBRESOURCE map{};
+                check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&map),"Read relief eye");
+                for(unsigned y=0;y<rows;++y)
+                    std::memcpy(pixels.data()+y*W,static_cast<const char*>(map.pData)+y*map.RowPitch,4*W);
+                c->Unmap(read.Get(),0);
+            }
+            return pictures;
+        };
+        auto measure=[&](const Case& v,float curve,float ipd,const Stereo& pixels) {
+            double x[2][3]{};
+            for(unsigned side=0;side<2;++side) {
+                double weight[3]{},vertical[3]{};
+                int peak[3]{};
+                // .04 linear grey in the eye is ~56 sRGB, ~39 behind
+                // half-alpha primary black or ~23 behind a display-space dimmer.
+                const int background=v.lift==Lift::Early?39:v.lift==Lift::Late?23:56;
+                for(unsigned y=0;y<rows;++y)for(unsigned i=0;i<W;++i) {
+                    const auto rgba=pixels[side][W*y+i];
+                    const int rgb[3]{int(rgba&255),int((rgba>>8)&255),int((rgba>>16)&255)};
+                    for(unsigned k=0;k<3;++k) {
+                        if(y==5 || y==rows-6)
+                            expect(std::abs(rgb[k]-background)<=3,"Gap or repeated dimmer");
+                        const int a=std::max(0,rgb[k]-std::max(rgb[(k+1)%3],rgb[(k+2)%3]));
+                        peak[k]=std::max(peak[k],a);
+                        weight[k]+=a;x[side][k]+=a*(i+.5);vertical[k]+=a*(y+.5);
+                    }
+                }
+                for(unsigned k=0;k<3;++k) {
+                    const bool dim=v.lift==Lift::Late && (k==1 || (!k && !v.lateInk));
+                    expect(weight[k]>90000 && std::abs(peak[k]-(dim?127:255))<=3,"Wrong ink or dimmer layer");
+                    x[side][k]/=weight[k];
+                    expect(std::abs(vertical[k]/weight[k]-.5*rows)<.25,"Window moved vertically");
+                }
+            }
+            // No yaw or tilt. The marks have known physical ranges.
+            // Check both signs, both magnitudes, and both untouched neighbours.
+            const auto panel=P::fit(960.f/page,100,P::defaultArc/P::rad,curve);
+            const auto outside=panel.placed(592.f/960,.5f).z;
+            const double observed=x[0][0]-x[1][0],target=focal*ipd/(2.2*v.scale);
+            std::printf("Window %s curve %.0f IPD %.1f mm, measured %.3f expected %.3f px.\n",
+                        v.name,curve,1000*ipd,observed,target);
+            expect(std::abs(x[0][0]-.5*W-.5*target)<.13 && std::abs(x[1][0]-.5*W+.5*target)<.13 &&
+                   std::abs(observed-target)<.20,"Wrong physical window depth or shared eye shift");
+            expect(x[0][1]>.75*W && x[0][2]<.25*W,"Lost off-centre reference marks");
+            for(unsigned k:{1u,2u})
+                expect(std::abs(x[0][k]-x[1][k]-focal*ipd/outside)<.20,"Window relief moved a neighbour");
+        };
+        for(float curve:{0.f,100.f}) {
+            Stereo inventory;
+            for(const auto& v:views) {
+                const auto both=render(v,curve,true,.064f,1,100);
+                measure(v,curve,.064f,both);
+                if(v.lift==Lift::None && v.lateInk) {
+                    if(inventory[0].empty())inventory=both;
+                    else expect(inventory==both,"Closing a dialog left stale window relief");
+                }
+                if(v.scale==1)continue;
+                const auto mono=render(v,curve,true,0,1,100);
+                expect(mono[0]==mono[1] && mono==render(v,curve,false,0,1,100),
+                       "Zero IPD changed the original HUD image");
+                expect(both==render(v,curve,true,.064f,1,120),"World stereo gain changed menu depth");
+                expect(both==render(v,curve,true,.064f,2,100),"World scale changed physical relief");
+                measure(v,curve,.056f,render(v,curve,true,.056f,1,100));
+            }
+        }
     }
     void theaterNames() {
         // Project identical marks through the world shader and the label
@@ -2709,6 +2942,18 @@ struct Scene {
                "A real dimmer and buttons erased the interface");
         expect(latest.layout->over(405.f/w,286.f/h)==HudPlane::Panel &&
                latest.layout->over(.02f,.95f)==HudPlane::Panel,"Ground target leaked through modal UI");
+        {
+            const auto& relief=latest.layout->relief;
+            const auto& a=relief.regions[0];
+            const auto profile=latest.layout->profile();
+            expect(relief.count==1 && a.l==300 && a.r==660 &&
+                   a.t>=208 && a.t<=212 && a.b>=320 && a.b<=324 &&
+                   a.rise==(late?relief.dialogRise:-relief.dialogRise),
+                   "Confirmation relief missed the prompt or chose its other page");
+            expect(profile.scale(405.f/w,286.f/h)<1 && profile.scale(530.f/w,286.f/h)<1 &&
+                   profile.scale(82.f/w,92.f/h)==1 && profile.scale(440.f/w,500.f/h)==1,
+                   "Confirmation relief missed the buttons or lifted the scrim or skill strip");
+        }
         if(eyes)eyes->checkPanels(latest,true);
         D3D11_TEXTURE2D_DESC desc{};latest.color->GetDesc(&desc);
         desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
@@ -3257,6 +3502,341 @@ struct Scene {
         expect(!extract.current(1050,bridge.generation()).color,"Capture survived reset");
     }
 };
+
+// A compass cell can own opaque base art AND have a late control over it.
+// Force one SIMD chunk, a scalar tail, and a padding word that is never valid.
+void mapCellOwners() {
+    constexpr unsigned across=35,down=26,pitch=41;
+    for(unsigned variant=0;variant<3;++variant)for(unsigned bitset=0;bitset<4;++bitset) {
+        HudFrame f{};
+        f.width=139;f.height=104;f.extraRows=variant==2?32:f.height;
+        f.tileStats=variant==1;f.separateWindows=f.extraRows==f.height;
+        f.lens={1,.6f};f.time=1000;f.generation=1;
+        f.camera.front[2]=1;f.camera.up[1]=1;
+        std::vector<uint32_t> cells(pitch*down),stats(pitch*down);
+        for(unsigned y=0;y<down;++y)for(unsigned x=across;x<pitch;++x)
+            cells[y*pitch+x]=stats[y*pitch+x]=~0u;
+        const unsigned row=variant==2?6:20;
+        HudTiles mapTiles,lateTiles;
+        for(unsigned x:{3u,17u,33u}) {
+            const bool pane=x==17?(bitset&1)!=0:x==33 && (bitset&2)!=0;
+            cells[row*pitch+x]=((x==17?18u:17u)<<16)|(pane?1u<<30:0);
+            stats[row*pitch+x]=pane?16u<<21:0;
+            mapTiles.mark(x,row);
+            if(pane)lateTiles.mark(x,row);
+        }
+        const auto* mask=f.tileStats?stats.data():nullptr;
+        auto vector=f;
+        vector.window={f.width,f.height,0,0};vector.sparse=f.tileStats;
+        vector.coverage.resize(across*down);
+        vr::hud::Cells scan;
+        expect(scan.scan(vector,cells.data(),pitch,mask)==48,"Changed compass coverage total");
+        expect(scan.next(0,row,&vr::hud::Cells::Candidates::card)==int(across),
+               "A compass cell became a label candidate");
+        expect(HudLabels::separate(f,cells.data(),pitch,nullptr,{},mask),"Refused map-only compact input");
+        for(const auto* frame:{&f,&vector}) {
+            const bool visible=bitset && variant!=2;
+            expect(frame->compassTiles==3 && frame->darkTiles==1 && frame->lowerWindow==visible,
+                   "Changed map classification or dropped the late window flag");
+            if(visible) {
+                const auto& b=frame->window;
+                expect(b.l==((bitset&1)?68u:132u) && b.r==((bitset&2)?136u:72u) &&
+                       b.t==80 && b.b==84,"Missing vector or tail window bound");
+            }
+            for(unsigned x:{3u,17u,33u})
+                expect(frame->coverage[row*across+x]==0x50,"Lost saturated clickable compass coverage");
+            if(f.tileStats)expect(frame->artwork==mapTiles && frame->windows==lateTiles,
+                                 "Merged compass and late-window sparse blocks");
+        }
+    }
+}
+
+// Use the extracted texture in both the emitted sparse partition and a
+// deliberately full atlas. Compare the automatic profile with the same
+// texture at parent depth. Do not synthesize or repair the popup.
+void mapEyes(Fixture& fixture,const HudSource& src,bool tint) {
+    constexpr unsigned w=Scene::w,h=Scene::h,rows=288;
+    constexpr float focal=1280.f;
+    auto* c=fixture.c.Get();auto* d=fixture.d.Get();
+    D3D11_TEXTURE2D_DESC desc{};src.color->GetDesc(&desc);
+    desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+    Scene::Image copy;
+    check(d->CreateTexture2D(&desc,nullptr,&copy),"Map eye texture");
+    c->CopyResource(copy.Get(),src.color);
+    Sample data{};
+    check(d->CreateShaderResourceView(copy.Get(),nullptr,&data.hudColor),"Map eye view");
+    data.info.width=w;data.info.height=h;data.info.cameraOnly=true;
+    data.info.generation=src.layout->generation;data.info.capturedMs=src.layout->time;
+    Settings options{};
+    options.gameHud=true;options.worldLabels=false;options.worldScale=1;
+    options.hudSize=100;options.hudCurve=options.hudLift=options.hudBulge=options.hudForward=0;
+    options.skillDrop=P::defaultArc/P::rad;
+    HudDraw draw;
+    for(unsigned mode:{0u,1u,2u}) {
+        if(mode && !src.layout->profile().active())break;
+        auto f=std::make_shared<HudFrame>(*src.layout);
+        if(!mode)f->relief.clear();
+        if(mode==2){f->sparse=false;f->window={0,0,w,h};}
+        data.hud=f;
+        const auto pair=draw.prepare(c,data,options,f->decodedMs);
+        expect(pair.hud && pair.image && !pair.displayOnly,"Map pair rejected");
+        const auto aim=pair.panel.placed(864.f/w,432.f/h);
+        double x[2][2]{};
+        for(unsigned side=0;side<2;++side) {
+            auto e=pose(side?.032f:-.032f);
+            e.left=aim.x/aim.z-.5f*W/focal;e.right=e.left+W/focal;
+            e.down=aim.y/aim.z-.5f*rows/focal;e.up=e.down+rows/focal;
+            constexpr float black[]{0,0,0,1};
+            c->ClearRenderTargetView(fixture.rt.Get(),black);
+            expect(draw.draw(c,fixture.rt.Get(),W,rows,e,e,f->camera,pair,e.position[0]),"Map eye draw");
+            const D3D11_BOX box{0,0,0,W,rows,1};
+            c->CopySubresourceRegion(fixture.read.Get(),0,0,0,0,fixture.dst.Get(),0,&box);
+            D3D11_MAPPED_SUBRESOURCE m{};
+            check(c->Map(fixture.read.Get(),0,D3D11_MAP_READ,0,&m),"Read map eye");
+            double weight[2]{};
+            for(unsigned y=0;y<rows;++y) {
+                const auto* row=static_cast<const uint8_t*>(m.pData)+y*m.RowPitch;
+                for(unsigned i=0;i<W;++i)for(unsigned k=0;k<2;++k) {
+                    const int a=std::max(0,int(row[4*i+k])-std::max(row[4*i+1-k],row[4*i+2]));
+                    weight[k]+=a;x[side][k]+=a*(i+.5);
+                }
+            }
+            // Invert the independent flat desk projection at fixed eye pixels.
+            // The 40/144 stripe pattern belongs to the map, even through a
+            // raised window. Following the popup instead shifts this pattern
+            // about 0.17 source pixel at this eye separation.
+            int peak[3]{};
+            unsigned samples[3]{};
+            if(tint) {
+                const auto* line=static_cast<const uint8_t*>(m.pData)+(rows/2)*m.RowPitch;
+                const double pitch=2*focal*std::tan(35.75*P::rad)/h;
+                for(unsigned i=0;i<W;++i) {
+                    const double u=864+(i+.5-W*.5+focal*e.position[0]/2.2)/pitch;
+                    const unsigned patch=u>=910 && u<914?0:u>=811 && u<815?1:
+                                         u>=936 && u<942?2:3;
+                    if(patch==3)continue;
+                    const unsigned cell=unsigned(u-.5);
+                    const double mix=u-.5-cell;
+                    const double mapLevel=40+104*((cell&1)?1-mix:mix);
+                    const int target=int(std::lround(patch==0?110+.5*mapLevel:patch==1?.5*mapLevel:mapLevel));
+                    for(unsigned channel=0;channel<3;++channel)
+                        peak[patch]=std::max(peak[patch],std::abs(int(line[4*i+channel])-target));
+                    ++samples[patch];
+                }
+            }
+            c->Unmap(fixture.read.Get(),0);
+            if(tint) {
+                std::printf("Map transmission mode %u eye %u, peak sRGB errors %d bright %d dark %d uncovered.\n",
+                            mode,side,peak[0],peak[1],peak[2]);
+                for(unsigned j=0;j<3;++j)
+                    expect(samples[j]>=12 && peak[j]<=3,"Map transmission changed in eye space or followed the popup");
+            }
+            for(unsigned k=0;k<2;++k) {
+                expect(weight[k]>180000,"Missing popup or map mark in one eye");
+                x[side][k]/=weight[k];
+            }
+        }
+        const auto pane=x[0][0]-x[1][0],map=x[0][1]-x[1][1];
+        const double base=focal*.064/2.2;
+        std::printf("Map mode %u, red popup %.3f green map %.3f px.\n",mode,pane,map);
+        expect(std::abs(map-base)<.24 && std::abs(pane-base/(mode?.97:1))<.24,
+               "Popup stayed on minimap or unchanged map moved to popup depth");
+    }
+}
+
+// Send the same bracketed body even for the empty and seven-vote
+// negatives. Only the simulated post-window pixels vary in those cases.
+// No fallback to the late bounding box can pass the broad-atlas case.
+void mapTipSignature(ID3D11Device* d,ID3D11DeviceContext* c,bool complete) {
+    ComPtr<ID3D11RasterizerState> raster;
+    c->RSGetState(&raster);
+    constexpr UINT maximum=D3D11_VIEWPORT_AND_SCISSORRECT_OBJECT_COUNT_PER_PIPELINE;
+    D3D11_VIEWPORT saved[maximum]{};
+    UINT n=maximum;c->RSGetViewports(&n,saved);
+    const D3D11_VIEWPORT screen{0,0,float(Scene::w),float(Scene::h),0,1};
+    c->RSSetState(nullptr);c->RSSetViewports(1,&screen);
+    PlateDraws draws{d,c};
+    // Match the live GW2 paint order and transforms. A masked picture
+    // extends past the compass. Its visible body is still 800,376..928,488.
+    draws.send(Part::Fill,sprite(Part::Fill,767,350,234,210,800,488,1),false,false,1024,1024);
+    auto line=[&](int x,int y,int w,int h,bool turn=false) {
+        auto q=sprite(Part::Digit,x,y,w,h,800,488,1);
+        if(turn){std::swap(q.vs[16],q.vs[17]);std::swap(q.vs[20],q.vs[21]);}
+        draws.send(Part::Digit,q,false,false,512,16);
+    };
+    line(800,479,128,18);line(800,367,128,18);line(791,376,18,112,true);
+    if(complete)line(919,376,18,112,true);
+    c->RSSetViewports(n,saved);c->RSSetState(raster.Get());
+}
+
+// Drive the real minimap classifier and the three extraction moments. A
+// second far control can make the late bounding box span the compass even
+// when there is no window ink at all over the map.
+void mapTips(Fixture& eyes) {
+    constexpr unsigned w=Scene::w,h=Scene::h;
+    enum class Shape {Complete,Broken,Seven,Specks};
+    struct Case {const char* name;bool popup,wide,dark,tint,dot,skip;Shape shape=Shape::Complete;};
+    const Case cases[]={
+        {"map",false,false,false,false,false,false},
+        {"map only inside wide bounds",false,true,false,false,false,false},
+        {"opaque on dark map",true,false,true,false,false,false},
+        {"tint inside wide bounds",true,true,false,true,false,false},
+        {"late map change",false,false,false,false,true,false},
+        {"seven late cells under a border",false,true,false,false,false,false,Shape::Seven},
+        {"one pixel in every old sample",false,true,false,false,false,false,Shape::Specks},
+        {"incomplete border",true,true,false,true,false,false,Shape::Broken},
+        {"missing boundary",true,false,false,false,false,true}
+    };
+    auto* d=eyes.d.Get(); auto* c=eyes.c.Get();
+    for(const auto& test:cases) {
+        Scene s{d,c};
+        Scene::Target start,core,end;
+        constexpr auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        s.create(s.art.data(),format,&start);
+        for(unsigned y=336;y<528;++y)for(unsigned x=768;x<w;++x)
+            s.art[y*w+x]=test.dark?0xff000000u:((x&1)?0xff909090u:0xff282828u);
+        Fixture::fill(s.art,836,424,852,440,0xff00ff00u); // green map ink inside a transparent opening
+        const auto before=s.art;
+        s.create(before.data(),format,&core);
+        if(test.popup) {
+            for(unsigned y=376;y<488;++y)for(unsigned x=800;x<928;++x) {
+                if(x>=824 && x<864 && y>=412 && y<452)continue;
+                auto& p=s.art[y*w+x];
+                p=test.tint?0xff000000u|((p&0xfefefeu)>>1):0xffc0c0c0u;
+            }
+            Fixture::fill(s.art,876,424,892,440,0xff0000ffu); // red popup, fully opaque
+            // A one-texel opening on the transparent dimmer. Its 15
+            // neighbours in this 4x4 tile change. Do not carry this
+            // unchanged map texel as window pigment. The full-page
+            // leak check below also tests this case on the broken border.
+            if(test.tint)s.art[389*w+825]=before[389*w+825];
+            // A 50% neutral 220 foreground over the same striped backing.
+            if(test.tint)for(unsigned y=416;y<448;++y)for(unsigned x=896;x<928;++x) {
+                const auto level=110u+(before[y*w+x]&255u)/2;
+                s.art[y*w+x]=0xff000000u|level*0x10101u;
+            }
+        }
+        if(test.dot)Fixture::fill(s.art,876,424,880,428,0xff0000ffu);
+        // Exactly the first row of the 7 by 5 evidence grid. A full
+        // compass supplies hit coverage everywhere, never the eighth vote.
+        if(test.shape==Shape::Seven)for(unsigned x:{808u,824u,844u,864u,880u,900u,916u})
+            Fixture::fill(s.art,x,384,x+4,388,0xff0000ffu);
+        if(test.shape==Shape::Specks)for(unsigned j=0;j<5;++j)for(unsigned i=0;i<7;++i)
+            s.art[(376+(2*j+1)*112/10)*w+800+(2*i+1)*128/14]=0xff0000ffu;
+        if(test.wide) {
+            Fixture::fill(s.art,40,80,104,132,0xffffffffu);
+            Fixture::fill(s.art,936,240,956,260,0xffffffffu);
+            Fixture::fill(s.art,68,524,108,536,0xffffffffu);
+        }
+        s.create(s.art.data(),format,&end);
+        ComPtr<ID3D11ShaderResourceView> linear;
+        s.create(s.z.data(),DXGI_FORMAT_R32_FLOAT,nullptr,&linear);
+        good_render::Camera camera{};
+        camera.front[2]=1;camera.up[1]=1;camera.fov=1.1f;camera.aspect=float(w)/h;
+        good_render::Moment m{};
+        m.context=c;m.camera=&camera;m.linear_depth=linear.Get();m.z_far=1000;m.width=w;m.height=h;
+        Bridge bridge;
+        HudExtract extract;
+        HudSource src;
+        for(unsigned i=0;i<36 && !src.color;++i) {
+            c->OMSetRenderTargets(1,start.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_WORLD_FINISHED;
+            bridge.onWorld(m);extract.observe(m,bridge,1000+i);
+            c->OMSetRenderTargets(1,core.GetAddressOf(),nullptr);
+            PlateDraws{d,c}.send(Part::Fill,sprite(Part::Fill,768,336,192,192,768,528,1),true);
+            if(!test.skip) {
+                m.moment=good_render::MOMENT_BEFORE_WINDOWS;
+                extract.observe(m,bridge,1000+i);
+            }
+            c->OMSetRenderTargets(1,end.GetAddressOf(),nullptr);
+            if(!test.skip)mapTipSignature(d,c,test.shape!=Shape::Broken);
+            m.moment=good_render::MOMENT_UI_FINISHED;
+            extract.observe(m,bridge,1000+i);
+            c->Flush();
+            src=extract.current(1000+i,bridge.generation());
+            if(!src.color)Sleep(1);
+        }
+        c->OMSetRenderTargets(0,nullptr,nullptr);
+        expect(src.color && src.layout && !extract.counts().rejected,"No isolated map capture");
+        const auto& f=*src.layout;
+        const bool panes=!test.skip && (test.popup || test.dot || test.wide);
+        std::printf("Map %s, compass %u dark %u, window [%u,%u..%u,%u].\n",test.name,
+                    f.compassTiles,f.darkTiles,f.window.l,f.window.t,f.window.r,f.window.b);
+        expect(f.extraRows==h && f.sparse && f.separateWindows==!test.skip && !f.modal && f.labels.empty(),
+               "Map became a name, modal or incompatible atlas");
+        // A two-pixel inset admits exactly [772,956) x [340,524).
+        expect(f.compassTiles==46*46 && f.darkTiles==(test.dark?46*46-16:0) &&
+               extract.counts().compasses && bool(extract.counts().darkCompasses)==test.dark,
+               "Late popup changed base compass recognition or darkness");
+        expect(f.lowerWindow==panes,"Late map pixels missing from window bounds");
+        if(panes) {
+            const auto r=f.windowArea();
+            if(test.wide)expect(r.l==40 && r.t==80 && r.r==956 && r.b==536,"Lost wide window bounds");
+            else if(test.dot)expect(r.l==876 && r.t==424 && r.r==880 && r.b==428,"Expanded a map update");
+            else expect(r.l==800 && r.t==376 && r.r==928 && r.b==488,"Lost map-only popup bounds");
+        }
+        const bool raised=test.popup && !test.skip && test.shape==Shape::Complete;
+        if(raised) {
+            const auto& a=f.relief.regions[0];
+            expect(f.profile().active() && f.relief.count==1 && a.l==800 && a.t==376 &&
+                   a.r==928 && a.b==488 && a.rise==HudRelief::menuRise,
+                   "Lost automatic map popup or widened it to the late atlas");
+            expect(f.contactScale(844.5f/w,432.5f/h)==1 &&
+                   std::abs(f.contactScale(884.5f/w,432.5f/h)-.97f)<.00001f,
+                   "Ray moved off the visible ink at a map window opening");
+            expect(f.contactScale(796.5f/w,432.5f/h)==1,
+                   "A distant control lifted a base-only shoulder over the compass");
+        } else expect(!f.profile().active() && !f.relief.count,"Map detail or incomplete border gained relief");
+        expect(f.over(844.5f/w,432.5f/h)==HudPlane::Panel && f.over(884.5f/w,432.5f/h)==HudPlane::Panel &&
+               f.over(.5f,.5f)==HudPlane::None,"Map or gameplay input changed");
+        HudTiles expected;
+        if(!test.skip)for(unsigned y=0;y<h;++y)for(unsigned x=0;x<w;++x)
+            if(before[y*w+x]!=s.art[y*w+x])expected.mark(x/4,y/4);
+        expect(f.windows==expected,"Wrong sparse occupancy of map and window");
+
+        D3D11_TEXTURE2D_DESC desc{};src.color->GetDesc(&desc);
+        expect(desc.Width==w && desc.Height==f.rows(),"Incorrect map atlas geometry");
+        desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        Scene::Image read;
+        check(d->CreateTexture2D(&desc,nullptr,&read),"Map atlas staging");
+        c->CopyResource(read.Get(),src.color);
+        D3D11_MAPPED_SUBRESOURCE mapped{};
+        check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&mapped),"Read map atlas");
+        auto pixel=[&](unsigned x,unsigned y) {
+            const auto* row=static_cast<const uint8_t*>(mapped.pData)+mapped.RowPitch*y;
+            return reinterpret_cast<const UINT*>(row)[x];
+        };
+        unsigned wrongBase=0,leaks=0,missing=0,peak=0;
+        for(unsigned y=340;y<524;++y)for(unsigned x=772;x<956;++x) {
+            const auto base=pixel(x,y),pane=pixel(x,y+h),final=s.art[y*w+x],old=before[y*w+x];
+            wrongBase+=base!=(test.skip?final:old);
+            if(old==final || test.skip)leaks+=pane!=0;
+            else missing+=!(pane>>24);
+            for(unsigned shift:{0u,8u,16u}) {
+                const int shown=int(pane>>shift&255)+int(((base>>shift&255)*(255-(pane>>24))+127)/255);
+                peak=std::max(peak,unsigned(std::abs(shown-int(final>>shift&255))));
+            }
+        }
+        const auto center=pixel(480,270)|pixel(480,270+h),mark=pixel(884,432+h);
+        const auto a=pixel(812,392+h),b=pixel(813,392+h);
+        const auto bright=pixel(912,432+h),bright2=pixel(913,432+h);
+        c->Unmap(read.Get(),0);
+        expect(!center && !wrongBase && !leaks && !missing && peak<=2,
+               "Duplicated, lost or recoloured map / popup ink");
+        if(test.tint)for(auto shade:{a,b})
+            expect(std::abs(int(shade>>24)-128)<=2 && !(shade&0xfefefeu),
+                   "Translucent panel carried the map backing");
+        if(test.popup && !test.skip) {
+            expect(mark==0xff0000ffu,"Late mark not isolated");
+            if(test.tint)for(auto sample:{bright,bright2}) {
+                expect(std::abs(int(sample>>24)-128)<=2,"Bright map tint lost its opacity");
+                for(unsigned shift:{0u,8u,16u})
+                    expect(std::abs(int(sample>>shift&255)-110)<=2,"Map baked into window pigment");
+            }
+            mapEyes(eyes,src,test.tint);
+        }
+    }
+}
 }
 // A bubble as GW2 draws it: a background, then the words over it. Things that
 // already have a place in the world must not break it apart.
@@ -3321,7 +3901,9 @@ void bubbles() {
 int main(int argc,char** argv) try {
     panelTransition();sweepPanel();continuousDesk();placement();slide();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();headShake();emblems();unseenNames();floating();floating(2);bubbles();spriteChecks();
     Fixture f;
-    if(!f.open(test::software(argc,argv)))return 77;
+    const bool warp=test::software(argc,argv);
+    if(!f.open(warp))return 77;
+    f.windowRelief();mapCellOwners();mapTips(f);
     fullPass(f.d.Get(),f.c.Get());
     f.theaterNames();
     f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.nameUnderBar();f.tooMany();f.displacedCover();f.cover();f.sameAsGame();f.steadyCover(argc==1);f.slidingCover(argc==1);f.underWater();

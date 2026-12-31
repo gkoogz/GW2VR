@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.51.26 LANGUAGES C CXX RC ASM_MASM)
+project(GW2VR VERSION 0.9.51.27 LANGUAGES C CXX RC ASM_MASM)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -58,7 +58,7 @@ add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Projec
     src/Scene.cpp src/ReferenceFrame.cpp src/Survey.cpp src/CameraCheck.cpp
     src/Observer.cpp src/Surround.cpp src/ShaderLink.cpp src/SurfaceStereo.cpp src/ShadowDepth.cpp src/LightPatterns.cpp
     src/CurvedScreen.cpp src/PortraitStereo.cpp src/PortraitLighting.cpp src/MenuFeed.cpp src/FocusNotice.cpp src/EyeWarp.cpp
-    src/HudDraw.cpp src/HudExtract.cpp src/HudLabels.cpp src/HudQuads.cpp "${hud_dir}/HudPrograms.h"
+    src/HudDraw.cpp src/HudExtract.cpp src/HudLabels.cpp src/HudQuads.cpp src/HudWindows.cpp "${hud_dir}/HudPrograms.h"
     # Windows of the desktop inside VR.
     src/panes/Place.cpp src/panes/Types.cpp src/panes/WindowList.cpp src/panes/WindowCapture.cpp src/panes/PaneText.cpp
     src/panes/PanePainter.cpp src/panes/InputThread.cpp src/panes/DeskWorker.cpp src/panes/PaneRoom.cpp)
@@ -253,6 +253,7 @@ if(BUILD_TESTING)
     add_test(NAME CornerMotion COMMAND StrafeTests --corner)
     add_test(NAME PanBoundary COMMAND StrafeTests --pan-boundary)
     add_test(NAME PointerParity COMMAND StrafeTests --pointer-parity)
+    add_test(NAME RaisedOwner COMMAND StrafeTests --raised-owner)
     set_tests_properties(PanBoundary PROPERTIES LABELS "offline-vr" TIMEOUT 20)
     set_tests_properties(DisplayPan PresentedCamera DragRecovery LeftDrag MouseResponse MovingPan PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 90)
     set_tests_properties(Strafe HeadHold PROPERTIES TIMEOUT 20)
@@ -1069,6 +1070,16 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_compile_options(KeyFinderTests PRIVATE /W4)
     add_test(NAME KeyFinder COMMAND KeyFinderTests)
     add_executable(HudTests tests/HudTests.cpp)
+    add_executable(HudModalBoundsTests tests/HudModalBoundsTests.cpp)
+    target_include_directories(HudModalBoundsTests PRIVATE src)
+    target_compile_features(HudModalBoundsTests PRIVATE cxx_std_17)
+    target_compile_options(HudModalBoundsTests PRIVATE /W4)
+    add_test(NAME HudModalBounds COMMAND HudModalBoundsTests)
+    add_executable(HudWindowTests tests/HudWindowTests.cpp)
+    target_compile_options(HudWindowTests PRIVATE /W4)
+    target_link_libraries(HudWindowTests PRIVATE video)
+    add_test(NAME HudWindowsSoftware COMMAND HudWindowTests --warp)
+    set_tests_properties(HudWindowsSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 60)
     add_executable(HudFloodTests tests/HudFloodTests.cpp)
     target_compile_options(HudFloodTests PRIVATE /W4)
     add_test(NAME HudFlood COMMAND HudFloodTests)

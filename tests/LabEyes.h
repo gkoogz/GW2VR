@@ -2176,7 +2176,8 @@ public:
                const Sample* pointer,float eyeOffset,const HudDraw::Pair* overlay,const Eye* deskEye,
                float worldScale,bool displayed,bool late) {
         if(delayed_) pointer=nullptr;
-        const auto* control=pointer && overlay && deskEye ? overlay->control(pointer->info):nullptr;
+        HudPlacement contact;
+        const auto* control=pointer && overlay && deskEye ? overlay->contact(pointer->info,displayed,contact):nullptr;
         // A missing panel transfer cannot turn a HUD pick into a
         // terrain ray. Preserve the registered physical sheet.
         const bool hasSurface=control ? displayed || pointer->info.grid.route==PointerRoute::Panel :

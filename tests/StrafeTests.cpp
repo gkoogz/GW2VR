@@ -1227,7 +1227,12 @@ static void run() {
 #include "CornerMotion.inl"
 #include "PanBoundary.inl"
 #include "PointerParity.inl"
+#include "RaisedOwner.inl"
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="--raised-owner") {
+        replay::raised_owner::run();
+        return replay::failures?1:0;
+    }
     if(argc==2 && std::string(argv[1])=="--pointer-parity") {
         replay::pointer_parity::run();
         return replay::failures?1:0;

@@ -68,6 +68,17 @@ public:
             if(f.grid.route==PointerRoute::World)return nullptr;
             return over(f.grid.x,f.grid.y);
         }
+        // Only the visible end of the ray follows relief. Game input,
+        // the emitter and the world pick keep the registered client UV.
+        const HudPlacement* contact(const FrameInfo& f,bool shown,HudPlacement& local) const noexcept {
+            const auto* result=control(f);
+            if(!result || !shown || !hud || !image || !image->hud ||
+               !image->hud->relief.count || displayOnly)return result;
+            const float ratio=image->hud->contactScale(f.grid.x,f.grid.y,result);
+            if(ratio>=1.f)return result;
+            local=result->atRange(ratio);
+            return &local;
+        }
         bool onControl(FrameInfo& f) const noexcept {
             if(!control(f))return false;
             f.cursorX=f.grid.x;

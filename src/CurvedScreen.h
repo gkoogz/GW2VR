@@ -32,6 +32,9 @@ public:
                PanelLayers,unsigned width,unsigned height) noexcept;
     void reset() noexcept {*this={};}
     PanelLayers layers() const noexcept {return layers_;}
+    ID3D11ShaderResourceView* mapFor(unsigned w,unsigned h) const noexcept {
+        return layers_==PanelLayers::Map && w==width_ && h==height_ ? view_.Get():nullptr;
+    }
     ID3D11ShaderResourceView* view() const noexcept {return view_.Get();}
 private:
     Microsoft::WRL::ComPtr<ID3D11Texture2D> texture_;

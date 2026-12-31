@@ -394,7 +394,11 @@ void PaneRoom::publish(const Pair& p) noexcept {
         under_=hit(scene_,pointer_.sight);
         float u,v,range;
         if(under_)pointer_.range=under_.range;
-        else if(sheet_.meets(pointer_.sight,u,v,range))pointer_.range=range;
+        else if(sheet_.meets(pointer_.sight,u,v,range)) {
+            pointer_.range=range;
+            pointer_.gameSheet=menuHand && !free && !content && !under_.menu && !scene_.panel &&
+                               std::abs(u-p.u)<.0001f && std::abs(v-p.v)<.0001f;
+        }
         else pointer_.range=sheet_.distance;
     }
     shown_=scene_.count || pointer_.on;
@@ -497,6 +501,7 @@ void PaneRoom::dress(const Pair& p,float dt) {
         line(KeysOnly,L"Arrow keys choose, Enter opens, Esc closes.",Lettering::hint,wide);
 }
 void PaneRoom::update(const Pair& p) noexcept {
+    pointer_.gameSheet=false;
     if(!started_ || failed_)return;
     try {
         if(testFailure)throw std::runtime_error("test");

@@ -83,7 +83,7 @@ public:
     void panel(const Target&) const noexcept;
     // Our own pointer: beyond the game's rectangle, or on something of ours.
     // The ordinary one stays away while it is on.
-    struct Pointer{bool on{},dim{};Sight sight{};float range{},red{};};
+    struct Pointer{bool on{},dim{};Sight sight{};float range{},red{};bool gameSheet{};};
     const Pointer& pointer() const noexcept {return pointer_;}
 
     // For tests: windows that exist only in the test, and an error inside.

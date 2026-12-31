@@ -939,6 +939,78 @@ void testRelief(Gpu& gpu,unsigned w) {
     std::printf("Relief %u x %u: %u samples. Peak measured error %.3f px across %.3f px of relative motion.\n",w,h,checked,worst,largest);
     expect(checked==90 && worst<.6f && largest>2.f,"Depth mismatch or flat stack");
 }
+
+// A parent and a prompt both painted after the last atlas snapshot.
+// A prominent prompt can still share the parent depth. Check this
+// baseline and independently measure the two hand choices.
+void testPanelPopupDepth(Gpu& gpu) {
+    using L=PanelLayers;
+    constexpr unsigned w=640,h=360;
+    constexpr auto fmt=DXGI_FORMAT_B8G8R8A8_UNORM;
+    CurvedScreen screen;
+    expect(screen.init(gpu.device.Get()),"Popup sheet initialization");
+    Target out(gpu,1000,640);
+    for(const auto layers:{L::Map,L::Portrait,L::StereoPortrait}) {
+        std::vector<uint32_t> atlas(size_t(w)*h*unsigned(layers),0xff141414u);
+        std::vector<uint32_t> finalImage(size_t(w)*h,0xff141414u);
+        auto paint=[&](unsigned x,unsigned y,unsigned r,unsigned b,uint32_t color) {
+            for(;y<b;++y)std::fill_n(finalImage.data()+size_t(y)*w+x,r-x,color);
+        };
+        if(layers==L::Map) {
+            paint(134,174,146,186,0xffeeeeeeu);
+            std::copy(finalImage.begin(),finalImage.end(),atlas.begin()+w*h); // label in row 1
+        }
+        paint(210,110,476,248,0xff282828u);
+        paint(274,174,286,186,0xffeeeeeeu); // parent
+        paint(330,132,520,230,0xff383838u); // popup overlaps the parent
+        paint(414,174,426,186,0xffeeeeeeu); // active button over the parent
+        auto strip=gpu.texture(w,h*unsigned(layers),fmt,D3D11_BIND_SHADER_RESOURCE,atlas.data());
+        auto top=gpu.texture(w,h,fmt,D3D11_BIND_SHADER_RESOURCE,finalImage.data());
+        ComPtr<ID3D11ShaderResourceView> view;
+        expect(SUCCEEDED(gpu.device->CreateShaderResourceView(strip.Get(),nullptr,&view)),"Popup strip");
+        ScreenImage image;
+        PanelImages book;
+        expect(image.store(gpu.device.Get(),gpu.ctx.Get(),top.Get()) &&
+               book.store(gpu.device.Get(),gpu.ctx.Get(),view.Get(),layers,w,h),"Popup book");
+        CurvedScreen::Sheet sheet;
+        sheet.image=image.view();sheet.width=w;sheet.height=h;sheet.images=&book;
+        sheet.panel=PanelSurface::flat(float(w)/h,2.8f,2.2f,0);
+        const float front=layers==L::Map?2.044f:2.016f;
+        for(float lean:{-.24f,0.f,.24f}) {
+            Eye e{};e.position[0]=lean;
+            sheet.rightEye=lean>0;
+            out.clear();
+            expect(screen.sheet(gpu.ctx.Get(),out.view.Get(),out.w,out.h,e,sheet),"Popup sheet");
+            const auto pixels=out.read();
+            auto project=[&](unsigned x,float distance) {
+                return float(out.w)*(.5f+(float(x)/w-.5f)*(2.8f/4.4f)-.5f*lean/distance);
+            };
+            auto locate=[&](unsigned x,float distance) {
+                const float at=project(x,distance);
+                float total=0,sum=0;
+                for(int j=int(out.h/2)-10;j<int(out.h/2)+10;++j)
+                    for(int i=int(at)-12;i<int(at)+12;++i) {
+                        const auto sample=pixels.at(size_t(j)*out.w+i);
+                        const float weight=std::max(0.f,float(channel(sample,0))-95.f);
+                        total+=weight;sum+=(i+.5f)*weight;
+                    }
+                expect(total>500 && std::abs(sum/total-at)<.6f,"Incorrect popup or parent plane");
+                return sum/total;
+            };
+            if(layers==L::Map)locate(140,2.152f);
+            locate(280,front);
+            const float button=locate(420,front);
+            const auto direct=PanelSurface::hand(sheet.panel,layers,true);
+            const auto usual=PanelSurface::hand(sheet.panel,layers,false);
+            expect(std::abs(button-project(420,direct.metres))<.6f,"Front contact missed");
+            const float gap=std::abs(button-project(420,usual.metres));
+            if(layers==L::Map && lean!=0)
+                expect(gap>1.8f,"Map label and control depths were not distinguished");
+            else expect(gap<.6f,"Unexpected hand gap");
+        }
+    }
+}
+
 void testUnpaintedSky(Gpu& gpu) {
     // A complete middle coat replaces a sky painted only in the upper
     // half. The finished image is uniform, even at sub-pixel positions
@@ -1313,6 +1385,7 @@ int main(int argc,char** argv) try {
     portrait::test(game);
     testLayerDistances();
     for(unsigned w:{640u,480u,360u})testRelief(headset,w);
+    testPanelPopupDepth(headset);
     testUnpaintedSky(headset);
     testPlacement(headset);
     testRoom(headset);

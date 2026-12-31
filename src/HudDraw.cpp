@@ -309,7 +309,8 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
     const auto panel=theater?theater->panel:s.hudPlacement(aspect);
     ComPtr<ID3D11Device> d;c->GetDevice(&d);
     try {
-        if((!fresh && d.Get()!=device_.Get()) || !init(d.Get()) || !partition(c,hud,panel.mesh())) {++without;return {};}
+        if((!fresh && d.Get()!=device_.Get()) || !init(d.Get()) ||
+           !partition(c,hud,panel.mesh() || hud->profile().active())) {++without;return {};}
     } catch(...) {++without;return {};}
     if(fresh)lastFreshPair_=now;
     Pair result{&sample,panel,theater?theater->sceneScale:s.worldScale,enabled,labels,
@@ -328,7 +329,19 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     p.atlas[1]=frame_->extraRows/rows;
     p.atlas[2]=.5f/frame_->width;p.atlas[3]=.5f/rows;
     const bool valid=p.place(pair.panel,desk,pair.scale,pair.theater?pair.theater->center:nullptr);
+    if(valid && frame_->relief.count)p.raise(frame_->profile(),pair.panel);
     const bool panel=pair.hud && panels_ && valid;
+    const auto& map=frame_->compass;
+    if(panel && map.l<map.r && map.t<map.b && map.r<=frame_->width && map.b<=frame_->height &&
+       std::none_of(std::begin(p.relief.rise),std::end(p.relief.rise),[](float k){return k<0;})) {
+        // The complete bilinear footprint must lie on the opaque map. A
+        // raised primary page would require a different inverse projection.
+        p.mapUV[0]=(map.l+.5f)/frame_->width;p.mapUV[1]=(map.t+.5f)/rows;
+        p.mapUV[2]=(map.r-.5f)/frame_->width;p.mapUV[3]=(map.b-.5f)/rows;
+        p.mapOrigin[0]=.5f*w*(p.seatOrigin[3]+p.seatOrigin[0]);
+        p.mapOrigin[1]=.5f*h*(p.seatOrigin[3]-p.seatOrigin[1]);
+        p.mapOrigin[2]=p.seatOrigin[3];
+    }
     // Name measurements arrive asynchronously. Transform each contact
     // from its measured camera to this desktop image first. Only then
     // apply the physical eye baseline, exactly once, on the theater mesh.
@@ -399,7 +412,7 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     c->PSSetSamplers(0,1,sampler_.GetAddressOf());
     if(labels)c->DrawInstanced(4,words_,0,panels_);
     if(panel){
-        if(!pair.panel.mesh())c->DrawInstanced(4,panels_,0,0);
+        if(!curved_)c->DrawInstanced(4,panels_,0,0);
         else {
             UINT start=0;
             for(size_t i=0;i<columns.size();++i)if(bands_[i]){

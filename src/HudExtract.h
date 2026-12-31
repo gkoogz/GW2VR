@@ -25,6 +25,7 @@ public:
         unsigned tall{},strips{},neighbours{},underlays{},maxHeight{},maxWidth{};
         unsigned matchedViews{},correctedViews{},registeredViews{},textLagPercent{},compasses{},darkCompasses{};
         unsigned lettering{},textRuns{},modals{},maxDecode{};
+        unsigned raisedMenus{},raisedDialogs{},maxStack{},noOwner{};
         // What the headset does not get to show, and why.
         unsigned hiddenText{},coveredText{},duplicates{},unpaged{},looseInk{};
         unsigned border[4]{}; // left, top, right, bottom
@@ -68,7 +69,7 @@ private:
     Image resumedStart_,resumedEnd_;
     // Compare the same target on both sides of the name pass. Its
     // address is a transient equality token, never a borrowed reference.
-    uintptr_t target_{};
+    uintptr_t target_{},firstWindowTarget_{};
     DrawCamera::Ticket worldView_;
     bool namePass_{},resumed_{};
     static bool nameEdge(void*,ID3D11DeviceContext*,bool beginning,bool resumed) noexcept;
@@ -104,7 +105,7 @@ public:
     // omitted a HUD or UI moment during a map or focus transition.
     void finish() noexcept {
         native_.clear();worldView_.reset();
-        beforeWindows_=namePass_=resumed_=false;target_=0;
+        beforeWindows_=namePass_=resumed_=false;target_=firstWindowTarget_=0;
     }
     void reset() noexcept { finish();if(device_ || ctx_ || counts_.hud || counts_.ui)*this={};}
     HudSource current(uint64_t now,uint64_t generation) const noexcept {

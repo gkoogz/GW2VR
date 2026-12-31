@@ -362,6 +362,8 @@ struct Runtime {
         pane::Sight sight{};
         HudPlacement::Point emitter{};
         float range{},halfIpd{},scale{1},phase{};
+        float mapU{},mapV{},mapRatio{};
+        uint64_t mapSequence{},mapGeneration{};
         bool ready() const noexcept {return range>.01f;}
     } menuRay;
     SheetPointer sheetPointer(const HudPlacement& panel,const Eye& left,const Eye& right,
@@ -381,10 +383,16 @@ struct Runtime {
         at.scale=scale;at.phase=phase;
         return at;
     }
+    LitStereo::MapContact mapContact(const SheetPointer& at) const noexcept {
+        if(!(at.mapRatio>0) || at.mapSequence!=paneSequence || at.mapGeneration!=paneGeneration || !pane)return {};
+        return {pane.view(),paneImages.mapFor(pane.width(),pane.height()),pane.width(),pane.height(),
+                at.mapU,at.mapV,at.mapRatio};
+    }
     bool drawPointer(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& eye,unsigned i,
                      const SheetPointer& at) {
+        const auto map=mapContact(at);
         return at.ready() && paneTools && paneTools->pointer.surfacePointer(ctx.Get(),rt,w,h,eye,
-            i?at.halfIpd:-at.halfIpd,at.scale,at.sight,at.range,at.phase,0,at.emitter);
+            i?at.halfIpd:-at.halfIpd,at.scale,at.sight,at.range,at.phase,0,at.emitter,&map);
     }
     void preparePanes(const Settings& s) {
         if((!s.panes && !s.worldCursor) || s.demo || paneTools || pointerFailed)return;
@@ -434,6 +442,7 @@ struct Runtime {
         panePhase=float((when%6400000000LL)*(6.283185307179586/6400000000.));
         float u=-1,v=-1;
         const bool menu=!painting && windows.pointer(u,v);
+        float mapRatio=0;
         if(painting) {
             u=paneX;v=paneY;
             float mu,mv;
@@ -448,11 +457,18 @@ struct Runtime {
                     boxes.holds(u,v);
             }
 #endif
-            paneHud=PanelSurface::hand(panelPlacement(s,aspect),paneImages.layers(),onMenu);
+            const auto layout=panelPlacement(s,aspect);
+            paneHud=PanelSurface::hand(layout,paneImages.layers(),onMenu);
+            if(!onMenu && stage.pane>=1 && paneImages.layers()==PanelLayers::Map)
+                mapRatio=PanelSurface::ratio(layout,PanelLayers::Map,2)/PanelSurface::ratio(layout,PanelLayers::Map,1);
         }
         const bool screenHand=painting || menu;
         if(s.worldCursor && !theater && screenHand)
             menuRay=sheetPointer(paneHud,left,right,s.worldScale,u,v,panePhase);
+        if(menuRay.ready() && mapRatio>0 && mapRatio<1) {
+            menuRay.mapU=u;menuRay.mapV=v;menuRay.mapRatio=mapRatio;
+            menuRay.mapSequence=paneSequence;menuRay.mapGeneration=paneGeneration;
+        }
 #ifdef GW2VR_PANES
         if(!s.panes || !paneTools->windowsReady)return;
         pane::PaneRoom::Pair p;
@@ -494,8 +510,10 @@ struct Runtime {
         paneRoom.windows(target);
         paneRoom.panel(target);
         point();
+        const auto map=mapContact(menuRay);
         if(const auto& at=paneRoom.pointer();at.on && (at.dim ||
-           !paneTools->pointer.surfacePointer(ctx.Get(),rt,w,h,seat,eyeOffset,s.worldScale,at.sight,at.range,panePhase,at.red,paneEmitter))) {
+           !paneTools->pointer.surfacePointer(ctx.Get(),rt,w,h,seat,eyeOffset,s.worldScale,at.sight,at.range,
+                                            panePhase,at.red,paneEmitter,at.gameSheet?&map:nullptr))) {
             auto& painter=paneTools->painter;
             painter.begin(ctx.Get(),rt,w,h,seat,s.worldScale);
             painter.ring(at.sight,at.range,at.red,at.dim?.45f:1.f);
@@ -1437,9 +1455,22 @@ struct Runtime {
                         drawRoom(rt,w,h,seat,settings,{},false,side,depthPoint);
                     } else depthPoint();
 #endif
-                    if(needMark && settings.cursor && frame.info.cursorX>=0)
+                    if(needMark && settings.cursor && frame.info.cursorX>=0){
+                        auto point=theater.panel;
+#if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
+                        // Match the ray when using the simpler cursor too.
+                        // A desktop fallback or the add-on's own window
+                        // deliberately keeps the original sheet placement.
+                        if(split && !desktop && !overlay.displayOnly && settings.hud &&
+                           frame.hud && frame.hud->relief.count){
+                            float u=frame.info.cursorX,v=frame.info.cursorY;
+                            if(!windows.pointer(u,v) && frame.hud->over(u,v)!=HudPlane::None)
+                                point=point.atRange(frame.hud->contactScale(u,v,&point));
+                        }
+#endif
                         project.draw(ctx.Get(),rt,w,h,eye,frame,false,true,false,theater.aperture,
-                                     sceneScale,theater.center,&theater.panel,true);
+                                     sceneScale,theater.center,&point,true);
+                    }
 #ifdef GW2VR_EYE_AUDIT
                     if(seated && settings.hud && settings.cursor)
                         theaterAudit.theater(ctx.Get(),rt,i,frame.info,eye,theater.aperture);

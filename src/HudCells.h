@@ -93,7 +93,7 @@ public:
                 const auto darkMap=_mm_cmpeq_epi8(n,_mm_set1_epi8(18));
                 dark=_mm_add_epi32(dark,_mm_sad_epu8(_mm_and_si128(darkMap,one),z));
                 if(lower) {
-                    const auto bits=unsigned(_mm_movemask_epi8(_mm_andnot_si128(map,panel)));
+                    const auto bits=unsigned(_mm_movemask_epi8(panel));
                     if(bits) {
                         unsigned long first,last;
                         _BitScanForward(&first,bits);_BitScanReverse(&last,bits);
@@ -110,7 +110,7 @@ public:
                     if(f.sparse) {
                         const auto lo=upper(u,v),hi=upper(p,q);
                         if(_mm_movemask_epi8(_mm_or_si128(map,flags(lo,hi,31))))f.artwork.mark(x,y);
-                        if(_mm_movemask_epi8(_mm_andnot_si128(map,flags(lo,hi,0x3e0))))f.windows.mark(x,y);
+                        if(_mm_movemask_epi8(flags(lo,hi,0x3e0)))f.windows.mark(x,y);
                     }
                 }
                 out[x/16]=group;
@@ -127,11 +127,11 @@ public:
                 if(labels && f.namePass && (labels[x]&65535))group.loose|=bit;
                 if(f.sparse) {
                     if(map || ((labels[x]>>16)&31u))f.artwork.mark(x,y);
-                    if(!map && ((labels[x]>>21)&31u))f.windows.mark(x,y);
+                    if((labels[x]>>21)&31u)f.windows.mark(x,y);
                 }
                 f.compassTiles+=map;f.darkTiles+=n==18;
                 tail+=std::min(n,16u);
-                if(lower && !map && panel)extend(f,x,x,y);
+                if(lower && panel)extend(f,x,x,y);
                 cover[x]=uint8_t(std::min(n,16u)|((map || panel)?0x40:0));
             }
         }

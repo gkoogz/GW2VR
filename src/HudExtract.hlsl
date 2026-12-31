@@ -18,7 +18,7 @@ cbuffer Params:register(b0) {uint2 size; float farPlane; uint flags;}
 cbuffer Compass:register(b1) {float4 mapTransform[15];}
 // The minimap is an opaque, already-composited control. A subtraction
 // against the world can lose its dark roads and borders. Keep the
-// original colour of its interior, including any covering window.
+// original colour of its interior behind the separate window strip.
 bool compassTile(uint2 at) {
     if((flags&32)==0 || at.x<size.x/2) return false;
     float4 x=mapTransform[0],y=mapTransform[1],w=mapTransform[4],h=mapTransform[5];
@@ -480,10 +480,15 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
         float3 fixedColor=(flags&4)!=0 ? fixedHud.Load(int3(p,0)).rgb:a;
         float delta=peak(abs(fixedColor-a));
         bool window=delta>2./255.;
-        if(window){tags|=2;windowCount++;}
+        if(window)tags|=2; // unchanged game ownership, including a short strip
         if(p.y+extra>=size.y){
+            // Count only the pixels that can land on this page. A 4x4
+            // tile can straddle the first recorded window row.
+            if(window)windowCount++;
             float4 pane=0;
-            [branch] if(window || windowEvidence[(lane.y+2)*sharedTiles+lane.x+2].cover>.9){
+            // A matching compass texel already belongs to an opaque page.
+            // Keep it there even inside a mostly changed evidence tile.
+            [branch] if(window || (!compass && windowEvidence[(lane.y+2)*sharedTiles+lane.x+2].cover>.9)){
                 float alpha=opacity(p,origin,a,fixedColor,true,2./255.);
                 pane=float4(clamp(a-fixedColor*(1-alpha),0,alpha),alpha);
             }
@@ -491,10 +496,12 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
             a=fixedColor;
         }
         if(compass){
-            float3 panel=after.Load(int3(p,0)).rgb;
-            ink[p]=float4(panel,1);
-            if(p.y+extra>=size.y)ink[p+uint2(0,extra)]=0;
-            strongest=max(strongest,peak(panel));
+            // The opaque map is a backing, including for tooltips. Inside
+            // the late strip 'a' is the pre-window map and 'pane' above
+            // already contains the change. Outside it 'a' is the final
+            // colour. Never paste the final picture onto both surfaces.
+            ink[p]=float4(a,1);
+            strongest=max(strongest,peak(a));
             continue;
         }
         float change=peak(abs(a-b));

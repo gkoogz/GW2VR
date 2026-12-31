@@ -1,4 +1,5 @@
 #include "HudLabels.h"
+#include "HudModalBounds.h"
 #include "HudTrack.h"
 #ifdef GW2VR_TEST_HUD_SCAN
 #include "HudCells.h"
@@ -1028,6 +1029,13 @@ bool broadInterface(HudFrame& f,const Grid& g,const Cell* stats) {
     if(inside<std::max(8u,total/800))return false;
     for(auto n:quarters)if(n<total/80)return false;
     f.modal=true;
+    // A confirmed modal supersedes any popup recorded underneath it.
+    f.relief.clear();
+    if(const auto a=hud::modalBounds(stats,g.pitch,f.width,f.height,peak)){
+        const bool upper=(peak&32u)!=0;
+        if(f.relief.modal(a.l,a.t,a.r,a.b,upper) && !upper)
+            f.recordFront({a.l,a.t,a.r,a.b},stats,g.pitch);
+    }
     return true;
 }
 } // namespace
@@ -1044,6 +1052,8 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
                          const std::vector<WorldCaption>& quads,const uint32_t* nameMask) {
 #endif
     f.labels.clear();f.nativeLabels=0;f.tally={};f.coverage.clear();f.skills={};f.lowerWindow=f.modal=false;
+    f.front={};
+    f.relief.clear();
     if(!cells || !f.width || !f.height || f.extraRows>f.height || f.width>8192 || f.height>8192 || pitch<(f.width+3)/4)return false;
     const int w=int((f.width+3)/4),h=int((f.height+3)/4);
     if(w<16 || h<16)return false;
@@ -1066,11 +1076,11 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
         if(f.sparse) {
             const unsigned occupancy=nameMask[size_t(y)*pitch+x];
             if(map || ((occupancy>>16)&31))f.artwork.mark(x,y);
-            if(!map && ((occupancy>>21)&31))f.windows.mark(x,y);
+            if((occupancy>>21)&31)f.windows.mark(x,y);
         }
         f.compassTiles+=map;f.darkTiles+=n==18;
         changed+=std::min(n,16);
-        if(!map && (cell&window) && f.extraRows && unsigned(y*4+4)>f.height-f.extraRows){
+        if((cell&window) && f.extraRows && unsigned(y*4+4)>f.height-f.extraRows){
             f.lowerWindow=true;
             f.window.l=std::min(f.window.l,unsigned(x*4));
             f.window.r=std::max(f.window.r,std::min(f.width,unsigned(x*4+4)));
