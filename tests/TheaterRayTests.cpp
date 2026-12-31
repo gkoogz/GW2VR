@@ -162,6 +162,19 @@ struct Test {
                 require(f->front.bits.empty()==(body==Compass),"Wrong late witness allocation");
             }
             if(body==Dark)f->coverage[tile]=0;
+            if(body==Menu) {
+                // Keep some parent ink at the sides, but remove coverage
+                // under and around the hand, further than the gap search.
+                for(unsigned j=top/4;j<b/4;++j)
+                    std::fill_n(f->coverage.data()+j*(X/4)+(x-48)/4,24,0);
+                std::vector<uint32_t> stats(X/4*(Y/4));
+                stats[tile-16]=16u<<21;stats[tile-15]=16u<<21;
+                f->recordFront({l,top,r,b},stats.data(),X/4);
+                f->relief.regions[0].shortcut=true;
+                f->front.actions.push_back({l,y-12,r,y+12});
+                f->front.buttons=f->front.actions;
+                require(!f->front.present(x,y) && f->front.onAction(x,y),"Blank menu setup");
+            }
             std::vector<unsigned> art(X*f->rows());
             if(primary)std::fill_n(art.data(),X*Y,0x80000000u);
             const unsigned page=body==Compass?0u:f->extraRows;
@@ -171,6 +184,10 @@ struct Test {
                 std::fill_n(art.data()+X*(j+page)+x-1,3,0xff000000u);
             frame.hudColor=texture(DXGI_FORMAT_R8G8B8A8_UNORM,art.data(),X,f->rows());
             frame.hud=f;
+            if(body==Menu){
+                const auto gap=TheaterRay::pick(t,frame,(x+.5f)/X,(y+26.5f)/Y,false,true,true);
+                require(gap.layer==Layer::World && gap.contact==1,"Unproven list gap consumed terrain");
+            }
             const auto ray=pick(false,true,true),menu=pick(true,true,true);
             float k=ordinary;
             if(narrow && k<1){

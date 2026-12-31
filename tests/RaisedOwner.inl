@@ -19,7 +19,7 @@ static bool accept(HWND owner,UINT code,WPARAM,LPARAM point) {
     ax::panelInput.buttons=down?1u:0u;
     return true;
 }
-static std::array<LONG,6> handoff(bool orbit,bool raised) {
+static std::array<LONG,6> handoff(bool orbit,bool raised,bool sparse=false) {
     Rig r({"raised-owner"});
     pick_test::Pair a(x,y,.30f,1.f,orbit,g.time);
     pointer_parity::start(a);
@@ -44,12 +44,20 @@ static std::array<LONG,6> handoff(bool orbit,bool raised) {
     hud->coverage.resize(w*h/16);
     std::vector<uint32_t> cells(hud->coverage.size());
     for(unsigned j=t/4;j<bottom/4;++j)for(unsigned i=l/4;i<right/4;++i) {
+        if(sparse && i>=l/4+4)continue; // text far from the contact, same-colour fill
         hud->coverage[j*(w/4)+i]=0x40;
         cells[j*(w/4)+i]=16u<<21;
     }
     if(raised) {
         hud->recordFront(hud->window,cells.data(),w/4);
         check(!hud->front.bits.empty() && hud->relief.popup(l,t,right,bottom),"no supported popup");
+        if(sparse){
+            hud->relief.regions[0].shortcut=true;
+            hud->front.actions.push_back({l,y-11,right,y+12});
+            hud->front.buttons=hud->front.actions;
+            hud->coverage[y/4*(w/4)+x/4]=0x80; // earlier detached name, later menu
+            check(!hud->front.present(x,y) && hud->front.onAction(x,y),"sparse action setup");
+        }
     }
     ax::submitPointer(a.input,hud);
     vr::Sample image{};image.hud=hud;
@@ -225,11 +233,72 @@ static void queuedCamera() {
     }
     r.finish();
 }
+static void actionRelease(bool orbit) {
+    Rig r({"sparse action release"});
+    g.time+=500;
+    ax::validThrough=g.time+400;
+    pick_test::Pair a(x,y,.30f,1.f,orbit,g.time);
+    pointer_parity::start(a);
+    pointer_parity::submit(a.f,true);
+    auto hud=std::make_shared<vr::HudFrame>();
+    hud->width=w;hud->height=h;hud->lens=a.f.lens;hud->generation=a.f.generation;
+    hud->time=g.time;hud->sequence=a.f.sequence+1;
+    hud->lowerWindow=hud->separateWindows=true;hud->extraRows=h;
+    constexpr unsigned l=1128,t=876,right=1308,bottom=972;
+    hud->window={l,t,right,bottom};hud->coverage.resize(w*h/16);
+    std::vector<uint32_t> cells(hud->coverage.size());
+    for(int i=8;i<20;++i)cells[(y/4)*(w/4)+l/4+i/4]=16u<<21;
+    hud->recordFront(hud->window,cells.data(),w/4);
+    hud->relief.add(l,t,right,bottom,.03f,true,true);
+    hud->front.actions.push_back({l,y-11,right,y+12});
+    hud->front.buttons=hud->front.actions;
+    ax::submitPointer(a.input,hud);
+    auto owner=[&](int width=w){
+        return ax::pointerRoute(a.input,(x+.5f)/w,(y+.5f)/h,width,h,g.time,{});
+    };
+    check(owner()==PointerRoute::Panel,"No fresh action");
+    const MSG button{window,WM_RBUTTONDOWN,MK_RBUTTON,MAKELPARAM(x,y),DWORD(g.time),{x,y}};
+    expect(ax::under(window,button)==ax::Under::Panel,"Right click skipped a blank action");
+    expect(owner(w+100)==PointerRoute::World,"Changed client size accepted an old action");
+    auto old=a.input;++old.generation;
+    expect(ax::pointerRoute(old,(x+.5f)/w,(y+.5f)/h,w,h,g.time,{})==PointerRoute::FromOverlay,
+           "Action crossed a generation");
+    event(WM_MOUSEMOVE);drain();
+    r.dragLeft(true,0,0);r.dragLeft(false,0,0);
+    const auto before=ax::lastHover.load();
+    check(g.physicalLeft==1 && !g.look && before.x==x && before.y==y &&
+        ax::clickAnchor.load().panel,"A real row click went to the world");
+    ++g.time;
+    expect(owner()==PointerRoute::World,"Released action survived in an unchanged picture");
+    hud=std::make_shared<vr::HudFrame>(*hud);hud->time=g.time;++hud->sequence;
+    ax::submitPointer(a.input,hud);
+    check(owner()==PointerRoute::Panel,"A new action was blocked by the old one");
+    ++g.time;event(WM_KEYDOWN,VK_ESCAPE);drain();
+    ax::submitPointer(a.input,hud);
+    expect(owner()==PointerRoute::World,"Escape accepted an old row on late delivery");
+    expect(ax::under(window,button)==ax::Under::World,"New right grip latched a dismissed action");
+    expect(ax::pointerRoute(a.input,(x+.5f)/w,(y+.5f)/h,w,h,g.time,ax::clickAnchor.load())==
+           PointerRoute::World,"A click latch survived Escape");
+    ++g.time;event(WM_MOUSEMOVE);drain();
+    const auto next=ax::lastHover.load();
+    expect(next.x!=x || next.y!=y,"An ordinary hover retained the closed menu's pixel");
+    hud=std::make_shared<vr::HudFrame>(*hud);hud->time=++g.time;++hud->sequence;
+    ax::submitPointer(a.input,hud);
+    check(owner()==PointerRoute::Panel,"A new list did not reacquire the hand");
+    ax::rightClick.queued(window,MAKELPARAM(x,y),true);
+    check(owner()==PointerRoute::Panel,"An undelivered right tap stole its destination");
+    ax::rightClick.sent(window,MAKELPARAM(x,y));
+    expect(owner()==PointerRoute::World,"Delivered right tap retained the previous action");
+    ax::popup.clear();
+    pointer_parity::stop(r);
+}
 static void run() {
     queuedCamera();
     for(bool orbit:{false,true}) {
         const auto flat=handoff(orbit,false);
         check(handoff(orbit,true)==flat,"relief changed a delivered native pixel");
+        check(handoff(orbit,true,true)==flat,"blank control lost the native pixel");
+        actionRelease(orbit);
     }
 }
 } // namespace replay::raised_owner

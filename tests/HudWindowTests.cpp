@@ -281,7 +281,11 @@ void shortcuts(Device& d) {
             const bool caption=x>=11 && x<66 && y%28>=7 && y%28<16;
             if(rim || caption)d.stats[(737+y)/4*Device::pitch+(420+x)/4]+=1u<<21;
         }
-        const auto dark=show(stack);
+        auto dark=show(stack);
+        // This fixture resolves window geometry independently from the
+        // full HUD decoder. Supply a complete, empty difference mask so
+        // a missing feed is distinct from a proven unchanged pixel.
+        dark.coverage.resize(640*360);
         require(dark.relief.count==1 && dark.relief.regions[0].shortcut,
                 "The action frame itself was lost on black");
         for(unsigned row=0;row<rows;++row){
@@ -290,18 +294,21 @@ void shortcuts(Device& d) {
                 const float u=(x+.5f)/2560,v=(y+.5f)/1440;
                 const float target=bright.contactScale(u,v);
                 require(!dark.front.present(x,y) && target<.99f,"The control must be unpainted but supported");
+                require(dark.over(u,v)==HudPlane::Panel,"A confirmed action routed to a ground pick");
                 ++tested;
                 wrong+=std::abs(dark.contactScale(u,v)-target)>.00001f;
             }
         }
         auto missing=stack;
         missing[1+6+1+5+3].inkW=512; // the second bar has a different texture family
-        const auto gap=show(missing);
+        auto gap=show(missing);gap.coverage.resize(640*360);
+        require(gap.over(520.5f/2560,776.5f/1440)==HudPlane::None,"An absent row stole the terrain");
         require(gap.relief.count==1 && gap.contactScale(520.5f/2560,776.5f/1440)==1,
                 "A first action covered an unproven second row");
         for(unsigned i=0;i+1<rows;++i)for(unsigned j=23;j<28;++j){
             const float u=520.5f/2560,v=(737.5f+i*28+j)/1440;
             ++seams;
+            require(dark.over(u,v)==HudPlane::None,"A seam in the visual surface became a button");
             dips+=std::abs(dark.contactScale(u,v)-bright.contactScale(u,v))>.00001f;
         }
         require(gap.contactScale(520.5f/2560,763.5f/1440)==1,
@@ -320,7 +327,9 @@ void shortcuts(Device& d) {
         overlap.insert(overlap.end(),tip.begin(),tip.end());
         for(unsigned y=692/4;y<784/4;++y)for(unsigned x=544/4;x<786/4;++x)
             d.stats[y*Device::pitch+x]=16u<<21;
-        const auto partial=show(overlap);
+        auto partial=show(overlap);partial.coverage.resize(640*360);
+        require(partial.over(520.5f/2560,748.5f/1440)==HudPlane::Panel &&
+                partial.over(552.5f/2560,748.5f/1440)==HudPlane::None,"Covered button was still targeted");
         require(partial.relief.count==2 && partial.front.onAction(520,748) &&
                 !partial.front.onAction(552,748) && partial.contactScale(520.5f/2560,748.5f/1440)<.99f,
                 "A higher card interrupted the wrong part of a menu row");

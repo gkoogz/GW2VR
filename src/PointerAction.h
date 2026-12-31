@@ -84,7 +84,7 @@ struct PointerAction {
     std::atomic<unsigned> noField{},emptyField{},noHand{},noProjection{},noQueue{};
     // Key presses that went to the interface and not to the world, by the
     // reason (panelReason). `panels` counts their edges, down and up.
-    std::atomic<unsigned> panelWhy[6]{};
+    std::atomic<unsigned> panelWhy[7]{};
     bool miss(std::atomic<unsigned>& reason) noexcept {
         ++reason;++unavailable;return false;
     }

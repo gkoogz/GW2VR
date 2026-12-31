@@ -145,10 +145,11 @@ struct HudFrame {
     struct Front {
         Area cells{};
         std::vector<uint64_t> bits;
-        // Contact only, never used to route a click. Equal foreground and
-        // background colours can hide a portion of a proven action button
-        // from the difference mask. Keep the original observations intact.
+        // Keep the contact surface (including short seams) distinct
+        // from exact, clipped action buttons. Only the latter establish
+        // input ownership when fill matches the background.
         std::vector<Area> actions;
+        std::vector<Area> buttons;
         bool onAction(unsigned x,unsigned y) const noexcept {
             for(const auto& a:actions)
                 if(x>=a.l && x<a.r && y>=a.t && y<a.b)return true;
@@ -158,7 +159,7 @@ struct HudFrame {
             x/=4;y/=4;
             if(bits.empty() || x<cells.l || x>=cells.r || y<cells.t || y>=cells.b)return false;
             const unsigned i=(y-cells.t)*(cells.r-cells.l)+x-cells.l;
-            return ((bits[i/64]>>(i%64))&1)!=0;
+            return i/64<bits.size() && ((bits[i/64]>>(i%64))&1)!=0;
         }
     } front;
     bool windowVote(uint32_t sample,unsigned row,bool tags) const noexcept {
@@ -246,7 +247,22 @@ struct HudFrame {
     struct Tally {unsigned hidden{},covered{},duplicates{},loose{};} tally{};
     // Coverage only. No text, colours or identifiable game content.
     std::vector<uint8_t> coverage;
-    HudPlane over(float u,float v) const noexcept {
+    bool actionButton(unsigned x,unsigned y) const noexcept {
+        if(front.buttons.empty() || !lowerWindow || !extraRows || extraRows>height ||
+           front.bits.empty() || !relief.count || relief.count>HudRelief::limit)return false;
+        const auto strip=windowArea();
+        for(const auto& b:front.buttons){
+            if(x<b.l || x>=b.r || y<b.t || y>=b.b ||
+               b.l<strip.l || b.r>strip.r || b.t<strip.t || b.b>strip.b)continue;
+            for(unsigned i=0;i<relief.count;++i){
+                const auto& a=relief.regions[i];
+                if(a.shortcut && a.rise>0 && a.l<=b.l && b.r<=a.r && a.t<=b.t &&
+                   b.b<=a.b && a.r<=width && a.b<=height)return true;
+            }
+        }
+        return false;
+    }
+    HudPlane over(float u,float v,bool allowActions=true) const noexcept {
         if(!(u>=0 && u<1 && v>=0 && v<1) || !width || !height)return HudPlane::None;
         const unsigned w=(width+3)/4,h=(height+3)/4;
         if(coverage.size()!=size_t(w)*h)return HudPlane::None;
@@ -260,6 +276,9 @@ struct HudFrame {
         // pointer on the artwork while it crosses a one-cell gap, but
         // never pull a world pick onto the desk for a detached name.
         if(middle&0x40)return HudPlane::Panel;
+        // A proven menu button is painted over the scene and any
+        // detached name. A mere tooltip, rim or gap does not qualify.
+        if(allowActions && actionButton(x,y))return HudPlane::Panel;
         // A transparent inventory slot or the hole inside a button
         // can have no new pixels. Require a thick wall of *late window*
         // pixels on all four sides within one slot. Never bridge from

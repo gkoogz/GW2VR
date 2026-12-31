@@ -262,9 +262,14 @@ inline std::atomic<bool> menuPointer{};
 // or targeting is permitted to rewrite map/character selection input.
 inline std::atomic<bool> sheetInput{};
 inline std::atomic<PointerInput> pointerField{};
-// Immutable 4x4 hit coverage only. No D3D resources on the message queue.
+// Immutable 4x4 hit coverage and proven, exposed action rectangles.
+// No D3D resources on the message queue.
 // Re-test each actual mouse position, including the one just before a tap.
 inline std::shared_ptr<const HudFrame> pointerHud;
+// A button release or Escape may have removed a context list after
+// the capture but before its delayed decode. Suppress only the extra
+// button evidence until a later capture. Original ink remains valid.
+inline std::atomic<ULONGLONG> actionThrough{};
 inline std::atomic<ULONGLONG> fieldThrough{};
 // Last free hover actually forwarded by this hook, in client pixels.
 // A queued, cancelled or superseded correction does not count.
@@ -349,6 +354,7 @@ struct RightClick {
         // sampling. A late world release must never inherit a new menu.
         if(!p.usable(w,now) && (!p.interfaceHit || p.client!=up || GetForegroundWindow()!=w))return;
         RECT rc{};
+        if(p.interfaceHit)actionThrough=now;
         if(!menuGuard || !worldPointer || !GetClientRect(w,&rc) || rc.right<=0 || rc.bottom<=0)return;
         const float u=(short(LOWORD(p.client))+.5f)/rc.right,v=(short(HIWORD(p.client))+.5f)/rc.bottom;
         const auto hud=std::atomic_load(&pointerHud);
@@ -364,7 +370,7 @@ struct ClickAnchor {
     ULONGLONG through{};
     uint64_t generation{},epoch{};
     POINT client{};
-    bool orbit{},panel{},released{};
+    bool orbit{},panel{},released{},action{};
     bool live(const PointerInput& input,ULONGLONG now) const noexcept {
         return through && now<=through && generation==input.generation &&
                epoch==input.epoch && orbit==input.orbit;
@@ -400,6 +406,7 @@ inline void clearField(bool keepHand=false) noexcept {
     if(!keepHand) {hand.reset();splitHand=nullptr;rightClick.clear();}
     clickAnchor=ClickAnchor{};
     fieldThrough=0;
+    actionThrough=0;
     pointerField=PointerInput{};
     std::atomic_store(&pointerHud,std::shared_ptr<const HudFrame>{});
     lastHover=POINT{-1,-1};
@@ -419,20 +426,27 @@ inline void submitField(PointerField field,PointerProjection projection={}) noex
 // camera with a different origin. Keep a pressed control through its
 // own highlight/coverage change, even if the next HUD read misses it.
 inline PointerRoute pointerRoute(const PointerInput& input,float u,float v,int width,int height,
-                                 ULONGLONG now,const ClickAnchor& click) noexcept {
+                                 ULONGLONG now,const ClickAnchor& click,bool* onAction=nullptr) noexcept {
+    if(onAction)*onAction=false;
     if(click.panel && click.live(input,now) &&
        std::abs(u*width-click.client.x-.5f)<=ClickAnchor::radius &&
        std::abs(v*height-click.client.y-.5f)<=ClickAnchor::radius)return PointerRoute::Panel;
     const auto hud=std::atomic_load(&pointerHud);
     if(!hud || !hud->current(now,input.generation))return PointerRoute::FromOverlay;
-    return hud->over(u,v)==HudPlane::None ? PointerRoute::World:PointerRoute::Panel;
+    const bool allow=hud->time>actionThrough.load() && hud->width==unsigned(width) &&
+                     hud->height==unsigned(height);
+    if(hud->over(u,v,allow)==HudPlane::None)return PointerRoute::World;
+    if(onAction && allow && !hud->front.buttons.empty())
+        *onAction=hud->actionButton(std::min(unsigned(u*hud->width),hud->width-1),
+                                    std::min(unsigned(v*hud->height),hud->height-1));
+    return PointerRoute::Panel;
 }
 // Why that was Panel, for the log only, asked once per key that went there:
 // 1 a click on the interface there a moment ago, 2 a dialog is open, 3 the
 // interface is drawn at that pixel, 4 a faint cover on or around it, 5
-// neither: a gap walled in by interface on all four sides, or the picture
-// has changed since the route was decided (the walls are not looked at
-// again here). 0: no longer known.
+// neither: a walled gap or the picture has changed since the route was
+// decided (the walls are not looked at again here), 6 a proven action
+// without direct window ink. 0: no longer known.
 inline unsigned panelReason(HWND w,POINT client,const PointerInput& input,ULONGLONG now) noexcept {
     RECT r{};
     if(!GetClientRect(w,&r) || r.right<=0 || r.bottom<=0)return 0;
@@ -448,6 +462,8 @@ inline unsigned panelReason(HWND w,POINT client,const PointerInput& input,ULONGL
     const unsigned px=std::min(unsigned(u*hud->width),hud->width-1)/4,py=std::min(unsigned(v*hud->height),hud->height-1)/4;
     const unsigned middle=hud->coverage[size_t(py)*cw+px];
     if(middle&0x40)return 3;
+    if(hud->time>actionThrough.load() && hud->width==unsigned(r.right) && hud->height==unsigned(r.bottom) &&
+       hud->actionButton(unsigned(client.x),unsigned(client.y)))return 6;
     if(middle&0x80)return 5;
     unsigned total=0,n=0;
     for(unsigned j=py?py-1:0;j<std::min(py+2,ch);++j)
@@ -655,11 +671,12 @@ inline void beginClick(HWND window,const MSG& msg) noexcept {
         RECT rc{};
         if(GetClientRect(window,&rc) && PtInRect(&rc,p)) {
             const auto input=pointerField.load();
+            bool action=false;
             const bool ui=pointerRoute(input,(p.x+.5f)/rc.right,(p.y+.5f)/rc.bottom,
-                                       rc.right,rc.bottom,now,{})==PointerRoute::Panel;
+                                        rc.right,rc.bottom,now,{},&action)==PointerRoute::Panel;
             const auto client=p;
             if(ClientToScreen(window,&p))
-                click={p,now+180,input.generation,input.epoch,client,input.orbit,ui};
+                click={p,now+180,input.generation,input.epoch,client,input.orbit,ui,false,action};
         }
     }
     clickAnchor=click;
@@ -1657,6 +1674,8 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
     const auto eat=[&] {msg.message=WM_NULL;msg.wParam=0;msg.lParam=0;return true;};
     if(code==WM_KEYDOWN && msg.wParam==VK_ESCAPE) {
         leftStart={};leftOrbit.clear();
+        actionThrough=GetTickCount64();
+        if(clickAnchor.load().action)clickAnchor=ClickAnchor{};
         popup.clear();
         grip.native=false;grip.allow(false);grip.clear(w);return false;
     }
@@ -2472,6 +2491,8 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                 }
 #endif
             }
+            if(window && msg.hwnd==window && msg.message==WM_LBUTTONUP && clickAnchor.load().action)
+                actionThrough=GetTickCount64();
             if(window && msg.hwnd==window && msg.message==WM_RBUTTONUP)rightClick.sent(window,msg.lParam);
             return CallNextHookEx(nullptr,code,remove,data);
         };

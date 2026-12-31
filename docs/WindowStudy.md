@@ -300,10 +300,10 @@ of a few menus at one UI scale. No assertion about their colours follows.
   bounded by their own height. A higher card cuts off a covered end.
   A split row falls back to the original rules. Incomplete evidence
   on a new picture cannot carry an old hit forward.
-* `HudFrame::contactScale` runs after the route is chosen. The added
-  rectangles never write coverage, press coordinates, routing, the
-  game cursor, panel depth, or the graphic itself. Current relief and
-  its per-seat limit remain authoritative in both eyes.
+* In 8e67b4f, `HudFrame::contactScale` ran after the route was chosen.
+  The merged rectangles never changed routing. That left a hole in
+  the decision before contact. See the follow-up below. Current relief
+  and its per-seat limit remain authoritative in both eyes.
 
 Run `HudWindowTests --warp`. At 35f28aa plus the failing test, 1,230
 of 1,230 blank positions differed in synthetic dark action lists.
@@ -343,3 +343,34 @@ the original stream (e8b8ef047c9036f5) and the held ground skill stream
 339bf11b0e41a0a2 and 5c00c2c21d3962d1, including before and after
 using floating windows. Preserve all four on unrelated input changes.
 These replays do not prove which item a particular player clicked.
+
+### Q-021 · Contact and routing are separate decisions
+
+The 8e67b4f comparison used `contactScale` directly. A working pointer
+must first reach the HUD. The action list tests originally supplied
+window evidence but no coverage array. The theater test used an opaque
+parent behind the list. Neither could detect an otherwise empty row
+being routed to terrain before measuring contact.
+
+Draw-based action support now records two distinct areas. An exact,
+exposed button can own the hand. A short join between neighbouring
+buttons is a continuous visual surface only. A matched list needs its
+current window strip, a covered action draw and an interior witness.
+Unsupported siblings, cut portions beneath other cards and mere tooltip
+rectangles do not extend the native hit area. No synthetic click is
+issued. A detached name can lie behind a later button.
+
+The player route checks client dimensions and the time of the native
+release or Escape before using additional button evidence. A stale
+effective action must not capture the next grip. A press reserved for
+possible steering cannot dismiss its own destination. The original
+coverage and ordinary click hold keep their existing rules.
+
+`RaisedOwner` tests two distinct real-world projections against an
+unchanged simulated hand, a sparse action and a covered name, followed
+by a click, Escape, a delayed picture and a new right grip. The Fixed
+case starts with terrain at (1298,656) and Orbit at (1396,819). Both
+must return the native button at (1241,924), then resume world picks.
+`HudWindowsSoftware` checks row bodies, edges, seams and partial cover.
+`TheaterRaySoftware` verifies the whole dispatch to both eyes, including
+a blank button on an otherwise uncovered section of a menu.
