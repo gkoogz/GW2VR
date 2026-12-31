@@ -173,6 +173,19 @@ constexpr bool decision(const Draw* d,unsigned n,const Box& port,Box& result) no
     return false;
 }
 
+// GW2 draws the full-width action itself independently of its lettering.
+// A matching first row proves the kind of list. It does not establish
+// ownership of any other row.
+constexpr bool actionRow(const Draw& d,const Box& screen,const Box& body,
+                         float unit,bool first,Box& row) noexcept {
+    if(d.stride!=80 || d.indices!=6 || d.inkW!=256 || d.inkH!=32 ||
+       !screen.inside(d.clip,.5f) || !d.clip.inside(screen,.5f) ||
+       !landing(d,screen,row))return false;
+    const float room=2+2*(unit>1?unit:1);
+    return away(row.l,body.l)<=room && away(row.r,body.r)<=room &&
+           (first?away(row.t,body.t)<=room:row.t>=body.t-room) && row.b<=body.b+room;
+}
+
 // Bordered boxes by signature, whether or not they could be placed. Report
 // it: tips without bodies means the constants did not arrive.
 // Unproven above zero means they arrived and the geometry is a new one.
@@ -215,13 +228,9 @@ constexpr unsigned locate(const Draw* draws,unsigned n,float w,float h,Body (&ou
         }
         // A right-click menu goes on with its first row, a 256x32 bar over the
         // full width from the top. A 4x4 picture alone could be any plain box.
-        const bool actionRows=[&] {
-            Box row{};
-            if(kind!=Fill::Menu || !edges || !quad(i+5,80) || draws[i+5].inkW!=256 || draws[i+5].inkH!=32 ||
-               !landing(draws[i+5],full,row))return false;
-            const float unit=.5f*d.vs[0]*w,room=2+2*(unit>1?unit:1);
-            return away(row.l,body.l)<=room && away(row.r,body.r)<=room && away(row.t,body.t)<=room && row.b<=body.b+room;
-        }();
+        Box row{};
+        const bool actionRows=kind==Fill::Menu && edges && i+5<n &&
+            actionRow(draws[i+5],full,body,.5f*d.vs[0]*w,true,row);
         const bool bordered=edges || (run && !read && lines==4);
         Body found{};
         found.first=found.last=i;found.list=kind==Fill::List || actionRows;found.context=actionRows;

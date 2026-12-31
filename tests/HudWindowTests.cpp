@@ -266,6 +266,116 @@ void shortcuts(Device& d) {
         broken.resize(first);
         require(!show(broken).relief.count,"Empty frame was mistaken for an action menu");
     }
+    // The game can paint a short caption on a fill identical to the
+    // inventory below. The unpainted half still belongs to this action.
+    // Compare against the same draws over a contrasting background.
+    unsigned tested=0,wrong=0,seams=0,dips=0;
+    for(unsigned rows:{2u,6u})for(float scale:{.75f,1.f,1.11f,1.5f,2.f}){
+        const unsigned width=rows==2?144:260,height=28*rows-5;
+        const auto stack=make(rows,scale,false);
+        std::fill(d.stats.begin(),d.stats.end(),16u<<21);
+        const auto bright=show(stack);
+        std::fill(d.stats.begin(),d.stats.end(),0);
+        for(unsigned y=0;y<height;++y)for(unsigned x=0;x<width;++x){
+            const bool rim=!y || !x || y+1==height || x+1==width;
+            const bool caption=x>=11 && x<66 && y%28>=7 && y%28<16;
+            if(rim || caption)d.stats[(737+y)/4*Device::pitch+(420+x)/4]+=1u<<21;
+        }
+        const auto dark=show(stack);
+        require(dark.relief.count==1 && dark.relief.regions[0].shortcut,
+                "The action frame itself was lost on black");
+        for(unsigned row=0;row<rows;++row){
+            const unsigned y=737+row*28+11;
+            for(unsigned x=420+88;x<420+width-20;x+=4){
+                const float u=(x+.5f)/2560,v=(y+.5f)/1440;
+                const float target=bright.contactScale(u,v);
+                require(!dark.front.present(x,y) && target<.99f,"The control must be unpainted but supported");
+                ++tested;
+                wrong+=std::abs(dark.contactScale(u,v)-target)>.00001f;
+            }
+        }
+        auto missing=stack;
+        missing[1+6+1+5+3].inkW=512; // the second bar has a different texture family
+        const auto gap=show(missing);
+        require(gap.relief.count==1 && gap.contactScale(520.5f/2560,776.5f/1440)==1,
+                "A first action covered an unproven second row");
+        for(unsigned i=0;i+1<rows;++i)for(unsigned j=23;j<28;++j){
+            const float u=520.5f/2560,v=(737.5f+i*28+j)/1440;
+            ++seams;
+            dips+=std::abs(dark.contactScale(u,v)-bright.contactScale(u,v))>.00001f;
+        }
+        require(gap.contactScale(520.5f/2560,763.5f/1440)==1,
+                "Joined a gap without a supported second row");
+        if(rows==6){
+            auto tall=stack;
+            tall[1+6+1+5+3]=sprite({420,765,680,844},80,256,32,scale);
+            const auto stretched=show(tall);
+            require(stretched.relief.count==1 && !stretched.front.onAction(520,776),
+                    "Stretched bar was mistaken for a group of actions");
+        }
+        // A tooltip covers the far end only. Its own surface owns that
+        // end, but must not suppress the exposed portion of an action.
+        auto overlap=stack;
+        auto tip=card({544,692,786,784},false,scale);
+        overlap.insert(overlap.end(),tip.begin(),tip.end());
+        for(unsigned y=692/4;y<784/4;++y)for(unsigned x=544/4;x<786/4;++x)
+            d.stats[y*Device::pitch+x]=16u<<21;
+        const auto partial=show(overlap);
+        require(partial.relief.count==2 && partial.front.onAction(520,748) &&
+                !partial.front.onAction(552,748) && partial.contactScale(520.5f/2560,748.5f/1440)<.99f,
+                "A higher card interrupted the wrong part of a menu row");
+    }
+    // Numeric geometry from two observed list layouts. Vary actual pixel
+    // dimensions as well as the UI transform. In particular the first
+    // bar can start one pixel above its body. No item image or text.
+    unsigned scanned=0;
+    for(unsigned rows:{2u,6u})for(float scale:{.75f,1.f,1.25f,1.5f,2.f}){
+        const float left=421,top=737;
+        const auto px=[&](int a){return std::round(scale*a);};
+        const Box list{left,top,left+px(rows==2?139:262),top+px(rows==2?50:162)};
+        auto stack=card(list,true,scale);
+        stack.pop_back();
+        stack.front()=sprite(list,56,4,4,scale);
+        const int positions[]={0,28,56,84,111,139};
+        std::fill(d.stats.begin(),d.stats.end(),16u<<21);
+        for(unsigned i=0;i<rows;++i){
+            const float y=top+px(positions[i]-(rows==2?1:0));
+            stack.push_back(sprite({left,y,list.r,y+px(23)},80,256,32,scale));
+            stack.push_back({32,18,screen,256,256});
+        }
+        const auto dense=show(stack);
+        std::fill(d.stats.begin(),d.stats.end(),0);
+        for(unsigned y=unsigned(top);y<unsigned(list.b);++y)
+            for(unsigned x=unsigned(left);x<unsigned(list.r);++x){
+                const bool rim=x==left || x+1==list.r || y==top || y+1==list.b;
+                bool letters=false;
+                for(unsigned i=0;i<rows;++i){
+                    const float line=top+px(positions[i]+6);
+                    letters|=x>left+px(10) && x<left+px(55) && y>=line && y<line+px(10);
+                }
+                if(rim || letters)d.stats[y/4*Device::pitch+x/4]+=1u<<21;
+            }
+        const auto sparse=show(stack);
+        require(dense.relief.count==1 && sparse.relief.count==1 && sparse.front.actions.size()==1,
+                "Supported actions did not form one surface at the new scale");
+        const float u=(list.r-px(25)+.5f)/2560;
+        for(unsigned y=unsigned(top)+1;y+1<unsigned(list.b);++y){
+            const float v=(y+.5f)/1440;
+            require(std::abs(dense.contactScale(u,v)-sparse.contactScale(u,v))<.00001f,
+                    "Moving down the right edge of the action list changed depth with background");
+            ++scanned;
+        }
+        require(!sparse.front.onAction(unsigned(list.l)-1,unsigned(top)+5) &&
+                !sparse.front.onAction(unsigned(list.r),unsigned(top)+5) &&
+                !sparse.front.onAction(unsigned(list.r)-7,unsigned(list.b)),
+                "Action ownership extended beyond the menu");
+    }
+    std::fill(d.stats.begin(),d.stats.end(),16u<<21);
+    std::printf("Scaled list sweep, %u contact checks.\n",scanned);
+    std::printf("Shortcut blank area depth mismatches %u/%u.\n",wrong,tested);
+    std::printf("Shortcut inter-row depth mismatches %u/%u.\n",dips,seams);
+    require(seams && !dips,"The pointer fell between proven adjacent actions");
+    require(tested && !wrong,"The gold contact dropped between the icon and the end of the same action");
     std::puts("Shortcut rows, inflated icon, tooltip, field and unproven row cases passed.");
 }
 

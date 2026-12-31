@@ -145,6 +145,15 @@ struct HudFrame {
     struct Front {
         Area cells{};
         std::vector<uint64_t> bits;
+        // Contact only, never used to route a click. Equal foreground and
+        // background colours can hide a portion of a proven action button
+        // from the difference mask. Keep the original observations intact.
+        std::vector<Area> actions;
+        bool onAction(unsigned x,unsigned y) const noexcept {
+            for(const auto& a:actions)
+                if(x>=a.l && x<a.r && y>=a.t && y<a.b)return true;
+            return false;
+        }
         bool present(unsigned x,unsigned y) const noexcept {
             x/=4;y/=4;
             if(bits.empty() || x<cells.l || x>=cells.r || y<cells.t || y>=cells.b)return false;
@@ -188,7 +197,7 @@ struct HudFrame {
             // A dark button can contain small unchanged islands. Do not
             // pull an unrelated base hit up a shoulder, or bridge an open
             // hole to a different surface just because both are clickable.
-            bool visible=front.bits.empty() || front.present(x,y);
+            bool visible=front.bits.empty() || front.present(x,y) || front.onAction(x,y);
             if(!visible){
                 for(unsigned i=0;i<HudRelief::limit && p.rise[i]!=0;++i){
                     const auto& a=p.box[i];

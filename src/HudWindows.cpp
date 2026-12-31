@@ -53,6 +53,74 @@ bool paintedFrame(const uint32_t* stats,unsigned pitch,unsigned w,unsigned h) no
     return false;
 }
 
+// A border, one stray dot or a neighbouring row cannot vouch for a
+// blank button. Require current evidence in two interior columns.
+bool insideInk(const HudFrame::Front& front,const HudFrame::Area& a) noexcept {
+    const unsigned left=(a.l+7)/4,right=a.r/4;
+    unsigned first=right;
+    for(unsigned y=(a.t+7)/4;y+1<a.b/4;++y)
+        for(unsigned x=left;x+1<right;++x){
+            if(!front.present(x*4,y*4))continue;
+            if(first<right && x!=first)return true;
+            first=x;
+        }
+    return false;
+}
+
+void supportActions(HudFrame& f,const Draw* draws,unsigned count,const panels::Body* bodies,
+                    const unsigned* levels,unsigned n) {
+    const auto late=f.windowArea();
+    // A dark action against an equally dark window can have a
+    // visible outline and text but no changed pixels at the tip.
+    // A confirmed sibling cannot vouch for this row. Bound each
+    // span to the same body, strip and source picture. The tile votes
+    // establish late paint, while only the draw identifies the button.
+    const Box port{0,0,float(f.width),float(f.height)};
+    for(unsigned k=0;k<n;++k){
+        const auto& body=bodies[k];
+        if(!levels[k] || !body.context)continue;
+        const float unit=.5f*draws[body.first].vs[0]*port.width();
+        const auto stop=k+1<n?bodies[k+1].first:count;
+        const auto begin=f.front.actions.size();
+        float height=0;
+        for(unsigned i=body.first+5;i<=body.last && i<stop;++i){
+            Box row{};
+            if(!panels::actionRow(draws[i],port,body.at,unit,i==body.first+5,row))continue;
+            if(i==body.first+5)height=row.height();
+            if(!(height>0) || panels::away(row.height(),height)>2*std::max(1.f,unit))continue;
+            // Preserve the exposed end when another card covers just
+            // one side. A split row needs direct evidence at the tip.
+            for(unsigned j=k+1;j<n;++j){
+                const auto& other=bodies[j].at;
+                if(!levels[j] || !other.meets(row))continue;
+                if(other.l<=row.l)row.l=other.r;
+                else if(other.r>=row.r)row.r=other.l;
+                else {row={};break;}
+            }
+            const float l=std::max({row.l,body.at.l,float(late.l)});
+            const float t=std::max({row.t,body.at.t,float(late.t)});
+            const float r=std::min({row.r,body.at.r,float(late.r)});
+            const float b=std::min({row.b,body.at.b,float(late.b)});
+            if(r-l<=8 || b-t<=8)continue;
+            const HudFrame::Area a{unsigned(std::ceil(l-.01f)),unsigned(std::ceil(t-.01f)),
+                                   unsigned(std::floor(r+.01f)),unsigned(std::floor(b+.01f))};
+            if(!insideInk(f.front,a))continue;
+            // The paper continues between equally wide actions. Merge
+            // only neighbours in this list over a fractional row, never
+            // a missing row, another list or a clipped column.
+            if(f.front.actions.size()>begin){
+                auto& prev=f.front.actions.back();
+                if(a.l==prev.l && a.r==prev.r && a.t>=prev.b &&
+                   a.t-prev.b<=std::min(16.f,std::ceil(.25f*height)+1)){
+                    prev.b=a.b;
+                    continue;
+                }
+            }
+            f.front.actions.push_back(a);
+        }
+    }
+}
+
 // Only viewport-wide quads can start a new floating surface. Clipped
 // content and text still establish painting order and ownership.
 bool viewport(ID3D11DeviceContext* c,float w,float h,Box& box,bool& full) noexcept {
@@ -328,7 +396,11 @@ WindowResult HudWindows::resolve(HudFrame& f,
     }
     try{
         f.recordFront(bounds,votes,pitch,!windowStats);
-        if(!f.front.bits.empty()){f.relief=result;return WindowResult::Placed;}
+        if(!f.front.bits.empty()){
+            supportActions(f,run.draws,run.count,bodies,levels,n);
+            f.relief=result;
+            return WindowResult::Placed;
+        }
     } catch(...) {f.front={};}
     return WindowResult::NoInk;
 }

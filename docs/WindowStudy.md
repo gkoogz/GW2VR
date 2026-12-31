@@ -273,3 +273,43 @@ queries. Use the counters only on the build that reports them.
 * Z has none of these detail fields. Do not backfill missing evidence
   with zeroes. A full-frame veil, an accepted rectangle and a rendered
   eye are three different observations.
+
+## Action row contact after Z
+
+Q-021, Q-024, IF-012. A matching background can erase differences
+between letters without removing the action itself. The measured card
+can lift while the gold ring returns to its parent. The reference for
+each sample is the same menu, pose and contact on a contrasting
+background. Require equal depth where action content is present. Leave each
+background’s routing decisions and own raw front mask untouched. Never infer an interactive item from a card outline.
+
+In the archived numeric geometry, a full-width 256 by 32 texture after
+the menu paper and border described buttons 23 pixels high. One trace
+had 15 samples with two rows on a 139 by 50 body. Two others had 56 and
+59 samples with six on a 262 by 162 body. Recorded first offsets were
+−1 or 0, with gaps of four or five pixels. These are repeated observations
+of a few menus at one UI scale. No assertion about their colours follows.
+
+* `PanelLocator::actionRow` checks each bar's transform, texture family,
+  viewport and width. A recognized first row proves the list type only.
+  `supportActions` requires a consistent height, placement in the same
+  body and late strip, and support from at least two interior columns.
+  Votes show late paint and may include the parent underneath.
+* Only a supported row can extend the existing visual contact to blank
+  parts of that row. Adjacent matching spans join across a short gap
+  bounded by their own height. A higher card cuts off a covered end.
+  A split row falls back to the original rules. Incomplete evidence
+  on a new picture cannot carry an old hit forward.
+* `HudFrame::contactScale` runs after the route is chosen. The added
+  rectangles never write coverage, press coordinates, routing, the
+  game cursor, panel depth, or the graphic itself. Current relief and
+  its per-seat limit remain authoritative in both eyes.
+
+Run `HudWindowTests --warp`. At 35f28aa plus the failing test, 1,230
+of 1,230 blank positions differed in synthetic dark action lists.
+The follow-up obtained zero differences there and at 150 positions
+between actions. A second synthetic sweep checked 1,360 points with
+the measured layouts at five sizes. Negative cases include an absent
+second bar, a stretched bar, a partial cover and the menu's outer edge.
+These are software graphics tests. A physical check still needs a real
+open list, an observed native highlight and a cancellation.
