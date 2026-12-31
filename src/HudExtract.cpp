@@ -259,8 +259,14 @@ void HudExtract::collect(uint64_t now) {
         } cleanup{ctx_.Get(),s.read.Get()};
         if(result.RowPitch%4 || result.RowPitch<(width_+3)/4*4)continue;
         std::vector<WorldCaption> labels;
-        // The two staging resources form a single frame. A busy quad
-        // readback must not publish an empty, detached name layer.
+        // One generation owns these tiles, name quads and window draws.
+        // Try each buffer once before changing counts, labels or layout.
+        // A newer ready slot can supersede this one on the next collect.
+        if(!s.quads.windows.prepare(ctx_.Get())){
+            ++counts_.windowBusy;
+            s.pending=true;
+            continue;
+        }
         HudQuadBatch::Rejects rejects{};
 #ifdef GW2VR_TEST_POST_COST
         PostCost::Scope quadCost(PostCost::HudQuads);
@@ -301,7 +307,7 @@ void HudExtract::collect(uint64_t now) {
 #ifdef GW2VR_TEST_POST_COST
             labelCost.finish();
 #endif
-            s.quads.windows.resolve(ctx_.Get(),*s.layout,cells,pitch,s.layout->tileStats?names:nullptr);
+            s.quads.windows.resolve(*s.layout,cells,pitch,s.layout->tileStats?names:nullptr);
             if(s.layout->relief.count){
                 ++(s.layout->modal?counts_.raisedDialogs:counts_.raisedMenus);
                 counts_.maxStack=std::max(counts_.maxStack,s.layout->relief.count);

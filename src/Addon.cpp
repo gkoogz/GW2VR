@@ -1504,8 +1504,8 @@ struct Addon {
                         c.hud,c.ui,c.submitted,c.masks,c.ready,c.rejected,c.withLabels,c.mostLabels,c.quads,c.nativeLabels,c.compasses,c.darkCompasses,
                         c.modals,c.maxDecode,xr.bridge.hudQueued.load(),xr.bridge.hudAdvanced.load(),xr.bridge.hudFallback.load(),xr.bridge.busyWriter.load());
                     api->Log(LOGL_INFO,title,msg);
-                    snprintf(msg,sizeof msg,"HUD depth. Frames with menus %u, confirmations %u, most simultaneous panels %u. Changed window targets %u.",
-                        c.raisedMenus,c.raisedDialogs,c.maxStack,c.noOwner);
+                    snprintf(msg,sizeof msg,"HUD depth. Frames with menus %u, confirmations %u, most simultaneous panels %u. Changed window targets %u. Window reads deferred %u.",
+                        c.raisedMenus,c.raisedDialogs,c.maxStack,c.noOwner,c.windowBusy);
                     api->Log(LOGL_INFO,title,msg);
                     snprintf(msg,sizeof msg,"Nameplates. Early passes %u, isolated %u, stabilized %u, grouped %u, tall %u, thin %u, later rows below %u, covered %u, largest width %u and height %u. Individual text runs %u/%u."
                         " Text hidden by the game %u, partly hidden about %u, same place twice %u, across left %u top %u right %u bottom %u, without letters %u. Draws over the limit %u, after both runs %u. Rejected faded %u, layout %u, range %u, shape %u, size %u, digit %u. Loose ink %u. Layouts replaced %u, expired %u, refreshes without one %u.",

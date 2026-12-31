@@ -106,6 +106,28 @@ void detect() {
     std::printf("Paint lists, four sides, control exclusions and field ownership passed.\n");
 }
 
+void delayedRead() {
+    WindowReadback slot;
+    unsigned calls=0;
+    auto read=[&]() noexcept {return ++calls<=2?DXGI_ERROR_WAS_STILL_DRAWING:S_OK;};
+    require(slot.prepare(read) && !calls && !slot.consume(),"Empty slot attempted a read");
+    slot.submit(true);
+    require(!slot.prepare(read) && calls==1 && !slot.consume() && slot.pending(),"Busy window was consumed or polled");
+    require(!slot.prepare(read) && calls==2 && slot.pending(),"Second busy pass lost the slot");
+    require(slot.prepare(read) && calls==3 && !slot.pending(),"Window did not recover");
+    require(slot.prepare(read) && calls==3 && slot.consume() && !slot.consume(),"Quad delay reread a ready menu");
+    slot.submit(true);
+    require(slot.prepare([]{return E_FAIL;}) && !slot.pending() && !slot.consume(),"Permanent failure held the HUD");
+    slot.submit(true);
+    require(!slot.prepare([]{return DXGI_ERROR_WAS_STILL_DRAWING;}),"Pending check");
+    slot.submit(false);
+    require(slot.prepare(read) && calls==3 && !slot.consume(),"Canceled menu leaked into next generation");
+    slot.submit(true);
+    require(slot.prepare(read),"New slot should be ready");
+    slot.submit(false);
+    require(!slot.consume(),"Retired ready slot published");
+    std::puts("Readback deferral, retry, quad delay, error and replacement passed.");
+}
 struct Device {
     ComPtr<ID3D11Device> d;
     ComPtr<ID3D11DeviceContext> c;
@@ -118,8 +140,9 @@ struct Device {
     std::vector<uint32_t> stats=std::vector<uint32_t>(pitch*360,16u<<21);
     std::vector<uint32_t> primary=std::vector<uint32_t>(pitch*360,1u<<30);
     explicit Device(bool warp) {
-        require(test::create(warp,nullptr,0,&d,&c),"Cannot create test adapter");
-        if(!warp)require(test::hardware(d.Get()),"Expected hardware adapter");
+        const bool created=test::create(warp,nullptr,0,&d,&c);
+        if(!warp && (!created || !test::hardware(d.Get()))){d.Reset();return;}
+        require(created,"Cannot create software adapter");
         D3D11_TEXTURE2D_DESC b{};
         b.Width=2560;b.Height=1440;b.MipLevels=b.ArraySize=b.SampleDesc.Count=1;
         b.Format=DXGI_FORMAT_B8G8R8A8_UNORM;b.BindFlags=D3D11_BIND_RENDER_TARGET;
@@ -167,13 +190,22 @@ struct Device {
         while(c->GetData(fence.Get(),nullptr,0,D3D11_ASYNC_GETDATA_DONOTFLUSH)!=S_OK){
             require(GetTickCount64()-t<4000,"GPU not ready");Sleep(1);
         }
+        // The event may be signaled while a nonblocking Map still reports
+        // WAS_STILL_DRAWING. Model later collection attempts on this slot.
+        unsigned busy=0;
+        while(!queued.windows.prepare(c.Get())){
+            ++busy;
+            require(GetTickCount64()-t<4000,"Window transform buffer never became readable");
+            Sleep(1);
+        }
+        if(busy)std::printf("Window read deferred %u times and recovered.\n",busy);
     }
     HudFrame finish(bool valid=true,bool modal=false,bool shortStrip=false){
         close(valid);ready();
         HudFrame f;f.width=2560;f.height=1440;f.extraRows=shortStrip?480:1440;
         f.lowerWindow=true;f.window={200,shortStrip?960u:80u,2200,1300};f.modal=modal;
         if(modal)f.relief.modal(970,600,1430,900,true);
-        queued.windows.resolve(c.Get(),f,primary.data(),pitch,stats.data());
+        queued.windows.resolve(f,primary.data(),pitch,stats.data());
         return f;
     }
 };
@@ -253,7 +285,7 @@ void tipFallback(Device& d) {
             cells[i]=1u<<30;
             stats[i]+=1u<<21;
         }
-        d.queued.windows.resolve(d.c.Get(),f,cells.data(),Device::pitch,stats.data());
+        d.queued.windows.resolve(f,cells.data(),Device::pitch,stats.data());
         return f.relief;
     };
     const auto placed=test(1199,601,true),unknown=test(1199,601,false);
@@ -336,7 +368,7 @@ void confirmations(Device& d) {
         HudFrame f;f.width=2560;f.height=1440;f.extraRows=1440;
         f.lowerWindow=f.separateWindows=true;f.window={0,0,2560,1440};
         f.modal=modal;f.windowModal=late && modal;
-        d.queued.windows.resolve(d.c.Get(),f,d.primary.data(),Device::pitch,d.stats.data());
+        d.queued.windows.resolve(f,d.primary.data(),Device::pitch,d.stats.data());
         return f;
     };
     for(float unit:{.75f,1.f,1.11f,1.5f,2.f})for(unsigned n:{1u,2u,3u}) {
@@ -424,7 +456,9 @@ int main(int argc,char** argv) try {
     if(argc==2 && std::string_view(argv[1])=="--shapes")return replay::windows();
     detect();
     leaning();
+    delayedRead();
     Device d{vr::test::software(argc,argv)};
+    if(!d.d){std::puts("Physical D3D11 adapter unavailable.");return 77;}
     lifetime(d);
     tipFallback(d);
     shortcuts(d);

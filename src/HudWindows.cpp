@@ -87,22 +87,24 @@ struct HudWindows::List {
         c->CopySubresourceRegion(read.Get(),0,matrices*step,0,0,vs.Get(),0,nullptr);
         index[matrices++]=count-1;
     }
-    bool load(ID3D11DeviceContext* c) noexcept {
-        if(!matrices)return true;
+    HRESULT load(ID3D11DeviceContext* c) noexcept {
+        if(!matrices)return S_OK;
+        if(!c || !read)return E_POINTER;
         D3D11_MAPPED_SUBRESOURCE data{};
-        if(!c || !read || FAILED(c->Map(read.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&data)))return false;
+        const auto hr=c->Map(read.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&data);
+        if(FAILED(hr))return hr;
         for(unsigned i=0;i<matrices;++i){
             auto& d=draws[index[i]];
             std::memcpy(d.vs,static_cast<const char*>(data.pData)+step*i,sizeof(d.vs));
             d.read=true;
         }
         c->Unmap(read.Get(),0);
-        return true;
+        return S_OK;
     }
 };
 
 void HudWindows::clear() noexcept {
-    width_=height_=0;complete_=false;
+    width_=height_=0;readback_={};
     if(list_){
         list_->count=list_->matrices=0;
         list_->owner=0;list_->overflow=false;
@@ -135,25 +137,27 @@ void HudWindows::draw(ID3D11DeviceContext* c,unsigned n,bool quad) noexcept {
         list_->record(c,n,quad && n==6 && full,box);
 }
 void HudWindows::stop(ID3D11Texture2D* final) noexcept {
-    complete_=width_ && list_ && final && list_->count && !list_->overflow &&
-        list_->owner==reinterpret_cast<uintptr_t>(static_cast<ID3D11Resource*>(final));
+    readback_.submit(width_ && list_ && final && list_->count && !list_->overflow &&
+        list_->owner==reinterpret_cast<uintptr_t>(static_cast<ID3D11Resource*>(final)));
     width_=height_=0;
 }
 void HudWindows::transfer(HudWindows& to) noexcept {
     to.clear();
-    if(complete_){list_.swap(to.list_);to.complete_=true;}
+    if(readback_.pending()){list_.swap(to.list_);to.readback_.submit(true);}
     clear();
+}
+bool HudWindows::prepare(ID3D11DeviceContext* c) noexcept {
+    return readback_.prepare([&]() noexcept {return list_?list_->load(c):E_POINTER;});
 }
 
 // A shape proves what the control is. The current tile evidence can veto
 // absent ink, but cannot by itself tell a tooltip from a small inventory.
-void HudWindows::resolve(ID3D11DeviceContext* c,HudFrame& f,
+void HudWindows::resolve(HudFrame& f,
                          const uint32_t* cells,unsigned pitch,const uint32_t* windowStats) noexcept {
-    if(!complete_ || !list_)return;
-    complete_=false;
+    if(!readback_.consume() || !list_)return;
     if((f.modal && (!f.windowModal || !windowStats || !f.separateWindows)) ||
        !f.lowerWindow || !f.extraRows || f.extraRows>f.height ||
-       !cells || pitch<(f.width+3)/4 || !list_->load(c))return;
+       !cells || pitch<(f.width+3)/4)return;
     const auto& run=*list_;
     panels::Body bodies[16]{};
     panels::Seen seen{};
