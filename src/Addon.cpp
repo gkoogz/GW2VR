@@ -1409,9 +1409,11 @@ struct Addon {
         // Menu lifetime belongs to the painted HUD, not to successful
         // terrain picks. Check before the first possible camera press.
         if(settings.menuGuard && settings.gameHud && !sheet && axisWindow &&
-           labControl.wantsGeometry() && wantsHud()){
+           labControl.wantsGeometry() && wantsHud() && GetForegroundWindow()==axisWindow){
             const auto now=GetTickCount64();
             axis::popup.observe(hud.current(now,xr.bridge.generation()).layout,now);
+        } else if(settings.menuGuard) {
+            axis::popup.leave();
         }
         labControl.steer(api,projected,settings.lockHeading && settings.desk,exclusiveMenu);
         if(api->Log && (head.on() || reportedHead) && (reportedHead!=head.on() || reportedHeadState!=head.message())) {

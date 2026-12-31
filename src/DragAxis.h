@@ -2364,7 +2364,7 @@ inline void focusLost(HWND w) noexcept {
     if(!w || (game && game!=w))return;
     panelInput.leave();
     leftStart={};leftOrbit.clear();
-    popup.clear();
+    popup.leave();
     grip.native=false;grip.allow(false);grip.clear(w);
     if(settle.due)startCast(w);
     castPoint.clear();clearField();pendingMouse.abandon();tap.clear();ringHold.clear();
@@ -2847,14 +2847,14 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
 // Once per game frame, from the settings.
 inline void choose(bool guard,bool wait) noexcept {
     menuGuard=guard;aimSettle=wait;
-    if(!guard)popup.clear();
+    if(!guard)popup.leave();
 }
 inline void enableFor(HWND window,bool sheet=false) noexcept {
     const bool changed=window!=gameWindow.load();
     const bool routeChanged=sheetInput.exchange(window && sheet)!=(window && sheet);
     if(changed || routeChanged) {
         panelInput.leave();
-        tap.abandon();popup.clear();
+        tap.abandon();popup.leave();
         if(settle.due)startCast(settle.window());
         actions.gameplay=false;
         leftStart={};leftOrbit.clear();

@@ -1202,13 +1202,36 @@ void menuEvidence() {
     require(start.blocks(44440) && !start.blocks(44880),"Map entry or stale menu");
     vr::PopupGuard empty;
     empty.observe(rows(1,45200,false),45230);
+    require(!empty.blocks(45231),"Entry hold delayed an ordinary turn");
+    empty.observe(rows(1,45200,false),45240);
     empty.observe(rows(2,45300,true),45330);
-    require(!empty.blocks(45340),"An unrelated panel captured the camera mid-session");
+    require(empty.blocks(45340),"A repeated first picture consumed the entry window");
+    empty.clear();empty.observe(rows(3,45400,true),45410);
+    require(!empty.blocks(45411),"Escape did not return the camera");
+    empty.leave();empty.observe(rows(9,45500,true),45510);
+    require(empty.blocks(45520),"Same-map focus return missed a still-open menu");
+    empty.leave();
+    empty.observe(rows(10,45600,false),45640);
+    empty.observe(rows(11,45700,false),45740);
+    empty.observe(rows(12,45800,true),45840);
+    require(!empty.blocks(45850),"An unrelated panel captured the camera mid-session");
     empty.arm(nullptr,u,v,47000);
     empty.observe(rows(3,47100,true),47130);
     empty.observe(rows(4,47400,true),47420);
-    require(empty.opened==1 && empty.blocks(47520) && !empty.blocks(47860),
+    require(empty.opened==3 && empty.blocks(47520) && !empty.blocks(47860),
             "A tap preceding the first hand sample lost the visible list or ignored expiry");
+    // HudExtract::reset() resets its own counter. A late high sequence
+    // after this restart must never displace the fresh low numbers.
+    vr::PopupGuard reset;
+    auto item=rows(812,48000,true);item->capturedSeconds=10.0;
+    reset.observe(item,48020);
+    auto second=rows(1,48350,true);second->capturedSeconds=10.35;
+    reset.observe(second,48370);
+    require(reset.blocks(48500),"A same-world reader reset dropped an active list");
+    auto old=rows(814,48600,true);old->capturedSeconds=9.99;
+    reset.observe(old,48620);
+    require(!reset.blocks(48850),"A backwards picture extended a list");
+    std::puts("PASS: immediate clear view, resumed focus, missed first picture, duplicate and restarted reader.");
     std::puts("PASS: pre-existing menu, no pointer samples, click priority, one adoption and fresh map.");
     std::puts("PASS: painted shortcut, dropped evidence, stale HUD, physical press, tooltip, far list and travel.");
     std::puts("PASS: menu coverage, highlight, bag window, press, map change and Escape.");

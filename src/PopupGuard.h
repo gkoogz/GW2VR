@@ -76,7 +76,16 @@ class PopupGuard {
     unsigned peak_{};
     bool open_{},unsure_{},looked_{};
     std::atomic<bool> live_{};
-    uint64_t visited_{}; // Render thread only. A click must not rearm the entry check.
+    double capture_{}; // Steady clock. HudExtract can reset its sequence without a new map.
+    std::atomic<bool> revisit_{true};
+    // Only the render thread consumes the first two usable pictures after
+    // entry. A missing transform in either one must not decide the other.
+    uint64_t visited_{},first_{};
+    double firstTime_{};
+    unsigned seen_{};
+    static bool newer(const HudFrame& f,uint64_t seq,double time) noexcept {
+        return f.capturedSeconds>0 && time>0 ? f.capturedSeconds>time : f.sequence>seq;
+    }
     void finish() noexcept {live_=false;before_.reset();}
 public:
     static constexpr uint64_t opening=450; // click, menu and its picture
@@ -87,10 +96,15 @@ public:
         if(!live_)return;
         std::lock_guard hold(lock_);finish();
     }
+    void leave() noexcept {
+        clear();
+        revisit_=true;
+    }
     void arm(std::shared_ptr<const HudFrame> before,float u,float v,uint64_t now) noexcept {
         std::lock_guard hold(lock_);
         before_=std::move(before);u_=u;v_=v;since_=now;end_=now+longest;peak_=0;
         sequence_=before_?before_->sequence:0;
+        capture_=before_?before_->capturedSeconds:0.;
         visibleAt_=0;absent_=0;pressed_=false;
         // Over a bag, missing row proof leaves coverage undecidable.
         const auto still=before_?PopupChange::compare(*before_,*before_,u,v):PopupChange{};
@@ -110,8 +124,8 @@ public:
             before_=hud;
         }
         if(hud->generation!=before_->generation) {finish();return;}
-        if(hud->sequence<=sequence_)return;
-        sequence_=hud->sequence;
+        if(!newer(*hud,sequence_,capture_))return;
+        sequence_=hud->sequence;capture_=hud->capturedSeconds;
         // Repeated presentation is not a new sighting. A physical press
         // must always win, even if a delayed picture still shows the menu.
         if(hud->time>=since_ && hud->time<=now && now-hud->time<opening &&
@@ -143,15 +157,20 @@ public:
         if(hud->time>=since_+150 && hud->time<=now)looked_=true;
     }
     void observe(const std::shared_ptr<const HudFrame>& hud,uint64_t now) noexcept {
-        // The first available HUD after joining a world can already contain
+        // The first available HUD after entering the game can already contain
         // a native action menu. No click necessarily passed through us.
-        // Adopt only positive row evidence, once per bridge generation.
+        // Adopt only positive row evidence. Do not delay a clear picture
+        // to wait for the next, or let a renderer polling twice count twice.
         if(!hud || !hud->generation || !hud->sequence || !hud->time ||
            hud->time>now || now-hud->time>=opening)return;
-        const bool entering=visited_!=hud->generation;
-        visited_=hud->generation;
+        if((revisit_.load() && revisit_.exchange(false)) || visited_!=hud->generation){
+            visited_=hud->generation;seen_=0;
+        }
         update(hud,now);
-        if(!entering || live_ || hud->modal || !hud->width || !hud->height ||
+        if(seen_>=2 || (seen_ && !newer(*hud,first_,firstTime_)))return;
+        ++seen_;first_=hud->sequence;firstTime_=hud->capturedSeconds;
+        if(live_){seen_=2;return;}
+        if(hud->modal || !hud->width || !hud->height ||
            hud->relief.count>HudRelief::limit)return;
         for(unsigned i=0;i<hud->relief.count;++i){
             const auto& a=hud->relief.regions[i];
@@ -165,6 +184,7 @@ public:
             since_=visibleAt_=hud->time;
             end_=visibleAt_+opening;sequence_=hud->sequence;
             peak_=absent_=0;pressed_=unsure_=looked_=false;
+            capture_=hud->capturedSeconds;seen_=2;
             open_=true;live_=true;++inherited;++opened;
             return;
         }
