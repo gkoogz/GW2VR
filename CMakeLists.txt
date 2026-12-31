@@ -787,6 +787,7 @@ if(BUILD_TESTING)
     target_include_directories(HeadPaceTests PRIVATE src)
     target_compile_options(HeadPaceTests PRIVATE /W4)
     add_test(NAME HeadPace COMMAND HeadPaceTests)
+    add_test(NAME HeadPacePressure COMMAND HeadPaceTests --pressure)
 
     add_executable(HeadThreadTests tests/LabTests.cpp src/Session.cpp tests/FakeXR.cpp)
     target_include_directories(HeadThreadTests PRIVATE tests ${openxr_SOURCE_DIR}/include)

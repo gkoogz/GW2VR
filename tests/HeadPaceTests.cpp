@@ -1,5 +1,6 @@
 // Deterministic pacing tests and optional replay of local motion-host timings.
 #include "HeadPace.h"
+#include "PressureStudy.h"
 #include "DisplayRetirement.h"
 #include "PairExchange.h"
 #include "WorldInbox.h"
@@ -296,9 +297,10 @@ void replay(const std::filesystem::path& path,unsigned hz) {
 int wmain(int argc,wchar_t** argv) {
     try {
         if(argc==1)tests();
+        else if(argc==2 && std::wstring(argv[1])==L"--pressure")pressure::report();
         else if(argc==2 && std::wstring(argv[1])==L"--idle")idleReport();
         else {
-            require(argc>=4 && std::wstring(argv[1])==L"--replay","expected --idle or --replay hz pace-file ...");
+            require(argc>=4 && std::wstring(argv[1])==L"--replay","expected --pressure, --idle or --replay hz pace-file ...");
             for(int i=3;i<argc;++i)replay(argv[i],std::stoul(argv[2]));
         }
         return 0;
