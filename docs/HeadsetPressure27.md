@@ -42,6 +42,11 @@ nor evidence of pixel alignment or of the owner's perception. They omit
 unrecognized dimming. Ordinary counters did not establish which action
 was right-clicked. Keep diagnostics separate from placement.
 
+From the optional `MeasureMenus.py --intervals` read, those differences
+fell in reports ending at 32 (352 prepared HUDs over 10,250 ms) and 148
+(525 over 10,022 ms), respectively. Neither interval tells us where
+the flat samples occurred, or whether every rectangle was a dialog.
+
 Private receipt P27A is a numeric digest of ten timing sections and 150
 paired menu counter reports through the first stop, reader
 `b49650a5453be7218914923b0667299e9b10a298`. It is tied to a prefix

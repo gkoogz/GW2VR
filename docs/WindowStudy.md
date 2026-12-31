@@ -171,7 +171,14 @@ ownership of a larger stack can be represented in both eyes and input.
 
 ## Ordinary player counters
 
-Use `python -B tools/MeasureMenus.py "path/to/GW2VR.log"`. The reader
+Use `python -B tools/MeasureMenus.py <add-on-folder>` to follow the
+three retained logs. A rotation at 5 MiB can split a single snapshot.
+Alternatively supply specific logs in chronological order. An optional
+`--intervals` list describes deltas between adjacent matched reports
+8–13 s apart from the same section with positive decoded counts.
+Do not divide a classified count by the headset rate to infer how long
+a prompt was visible. Even the rate of prepared HUDs can vary within
+one interval. The reader
 resets at the latest standalone launch, including a launch without a
 headset. A prior study with the same version string is never a substitute.
 Zero reports means no complete pair of messages has arrived. The last

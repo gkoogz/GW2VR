@@ -1,9 +1,11 @@
 """Ordinary log fixtures, no game or device required."""
 import unittest
+from pathlib import Path
+from tempfile import TemporaryDirectory
 if __package__:
-    from .MeasureMenus import read
+    from .MeasureMenus import read,records
 else:
-    from MeasureMenus import read
+    from MeasureMenus import read,records
 
 def row(s,channel='GW2 VR',time='19:53:55.386'):
     return f'2026-12-30 {time}  [{channel}]        [INFO]      {s}\r\n'
@@ -27,6 +29,36 @@ PROOF=row('Dialog depth. Shape 6, tiles 4. Flat primary 1, missing list 0, page 
           'bounds 0, ink 2. Drops 4, one-frame dips 2.')
 
 class Reports(unittest.TestCase):
+    @staticmethod
+    def next_sample():
+        later=BEFORE.replace('19:53:55','19:54:05').replace('ready 78','ready 85').replace('Modals 17','Modals 22')
+        relief=AFTER.replace('19:53:55','19:54:05').replace('confirmations 10','confirmations 14')
+        return [later,relief]
+
+    def test_rotation_inside_pair(self):
+        with TemporaryDirectory() as temp:
+            p=Path(temp)
+            for name,body in [('GW2VR.2.log',START+BEFORE+AFTER),('GW2VR.1.log',START+BEFORE),
+                              ('GW2VR.log',AFTER+''.join(self.next_sample())+'secret')]:
+                (p/name).write_bytes(body.encode())
+            r=read(records([p]),intervals=True)
+            self.assertEqual((r['reports'],r['unpaired']),(2,0))
+            self.assertEqual(r['intervals'],[dict(group=0,endReport=2,ms=10000,ready=7,menu=0,modal=5,prompt=4)])
+            self.assertNotIn('secret',str(r))
+            self.assertNotIn('intervals',read(records([p])))
+
+    def test_intervals_require_a_valid_pair(self):
+        later=self.next_sample()
+        for middle,tail in [([row('Game phase loading, was world.')],later),
+                            ([row('True VR interface. malformed')],later),
+                            ([BEFORE,CLICK],later),([AFTER],later),
+                            ([],[s.replace('19:54:05','19:54:15') for s in later]),
+                            ([],[s.replace('ready 85','ready 80') for s in later]),
+                            ([],[s.replace('confirmations 14','confirmations 16') for s in later])]:
+            r=read([START,BEFORE,AFTER,*middle,*tail],intervals=True)
+            self.assertEqual(r['intervals'],[])
+        self.assertEqual(read([START,BEFORE,AFTER,*later,START],intervals=True)['intervals'],[])
+
     def test_dialog_matching(self):
         r=read([START,BEFORE,AFTER,PROOF])
         p=r['groups'][0]['proof']

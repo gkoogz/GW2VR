@@ -10,6 +10,10 @@ import argparse
 import json
 from pathlib import Path
 import re
+if __package__:
+    from .RecoveryReport import records
+else:
+    from RecoveryReport import records
 
 LINE=re.compile(r'^(\d{4}-\d\d-\d\d \d\d:\d\d:\d\d\.\d{3})\s+\[(Host|GW2 VR)\]\s+\[INFO\]\s+(.*)$')
 START=re.compile(r'GW2VR (\d+(?:\.\d+){2,3}) starts on its own\.')
@@ -47,12 +51,13 @@ def counts(keys,values):
         raise ValueError('Counter exceeds the expected unsigned range')
     return out
 
-def read(lines):
+def read(lines, *, intervals=False):
     result=None
     pending=None
     window=None
     boundary='launch'
     extra=None
+    last_stamp=None
     for line in lines:
         if not line.endswith('\n'):continue  # An active log may end mid-write.
         match=LINE.fullmatch(line.rstrip('\r\n'))
@@ -63,6 +68,9 @@ def read(lines):
             result={'version':run[1],'groups':[],'unpaired':0,'reports':0,'holds':None,'holdReports':0,
                     'gestureReports':0,'invalid':0,'clicks':None,'stops':0} if run else None
             pending=window=extra=None
+            last_stamp=None
+            if intervals and result is not None:
+                result['intervals']=[]
             boundary='launch'
             continue
         if result is None or channel!='GW2 VR':continue
@@ -104,7 +112,9 @@ def read(lines):
         previous=pending
         if pending:
             pending=None
-            if not depth:result['unpaired']+=1
+            if not depth:
+                result['unpaired']+=1
+                last_stamp=None
         if s.startswith(STOPS):
             window=None
             boundary='stop'
@@ -120,14 +130,18 @@ def read(lines):
         if s.startswith('True VR interface.'):
             row=HUD.fullmatch(s)
             if row:pending=(ts,row.groups())
-            else:result['invalid']+=1
+            else:
+                result['invalid']+=1
+                last_stamp=None
         if not depth:continue
         row=RELIEF.fullmatch(s)
         if not row:
             result['invalid']+=1
+            last_stamp=None
             continue
         if previous is None:
             result['unpaired']+=1
+            last_stamp=None
             continue
         # Two writes from one HUD report must be adjacent. Reject a late
         # orphan even if no other recognized message intervened.
@@ -136,9 +150,11 @@ def read(lines):
             lag=(stamp-datetime.fromisoformat(previous[0])).total_seconds()
         except ValueError:
             result['invalid']+=1
+            last_stamp=None
             continue
         if not 0<=lag<=1:
             result['unpaired']+=1
+            last_stamp=None
             continue
         latest=counts(KEYS,previous[1]+row.groups())
         if (latest['prompt']>latest['modal'] or latest['modal']+latest['menu']>latest['ready']
@@ -156,6 +172,16 @@ def read(lines):
         if window is None:
             window=dict(first=latest,last=latest,samples=0,boundary=boundary)
             result['groups'].append(window)
+        elif intervals and last_stamp is not None:
+            # Only adjacent snapshots near the ten second reporting period.
+            # Modal is a classification, never the length of a popup.
+            ms=round((stamp-last_stamp).total_seconds()*1000)
+            delta={k:latest[k]-window['last'][k] for k in ('ready','menu','modal','prompt')}
+            if (8000<=ms<=13000 and delta['ready'] and
+                delta['prompt']<=delta['modal'] and delta['modal']+delta['menu']<=delta['ready']):
+                result['intervals'].append(dict(group=len(result['groups'])-1,
+                    endReport=result['reports']+1,ms=ms,**delta))
+        last_stamp=stamp
         window['last']=latest
         # Do not inherit a reason from an older report or impute a zero
         # to a player that predates these counters.
@@ -169,9 +195,14 @@ def read(lines):
 
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('log',type=Path)
+    parser.add_argument('paths',nargs='+',type=Path,help='Add-on folder or log files oldest first')
+    parser.add_argument('--intervals',action='store_true',help='Also report adjacent ten-second counter changes')
     args=parser.parse_args()
-    with args.log.open('r',encoding='utf-8-sig',errors='replace') as source:
-        print(json.dumps(read(source),sort_keys=True))
+    try:
+        print(json.dumps(read(records(args.paths),intervals=args.intervals),sort_keys=True))
+    except OSError:
+        parser.error('Cannot read the requested logs.')
+    except ValueError as exc:
+        parser.error(f'{exc}. Include the previous log if the file rotated.')
 
 if __name__=='__main__':main()
