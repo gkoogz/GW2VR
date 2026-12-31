@@ -15,18 +15,29 @@ from BenchScore import desktop_limit, display_jobs, motion_windows, trace_qualit
 
 class WindowReader(unittest.TestCase):
     def test_sequence_and_pending(self):
-        import contextlib
-        import io
         from BenchWindows import summarize
-        raw = "1 101 D10,10,200,90\n2 412 D10,10,200,90\n3 705 incomplete\n"
-        tail = "eligible=2 samples=3 pending=1"
-        with contextlib.redirect_stdout(io.StringIO()) as stream:
-            summarize(raw+tail)
-        self.assertIn("1..2 (2)",stream.getvalue())
-        self.assertIn("3..3 (1)",stream.getvalue())
-        for bad in ("",raw,raw+tail+"0",raw+tail.replace("2","3"),raw.replace("2 412","3 412")+tail):
+        raw=("1 101 ok 30 4 12 42 1 D10,10,200,90\n2 412 ok 30 5 0 30 1 D10,10,200,90\n"
+             "3 705 invalid 0 0 0 0 0\n4 1104 limit 130 129 0 130 0\n"
+             "5 1365 empty 0 0 5 5 0\n6 1630 refused 0 0 0 0 0\n")
+        tail="samples=6 pending=1 version=3"
+        report=summarize(raw+tail,details=True)
+        self.assertIn("1..2 (2) at 101..412 max-step-ms=311 ok",report)
+        self.assertIn("ok=2 refused=1 limit=1 invalid=1 empty=1 unresolved=0 other-target-draws=17",report)
+        self.assertIn("peak-transforms=129 max-step-ms=399",report)
+        self.assertIn("4 1104 limit 130 129",report)
+        for bad in ("",raw,raw+tail+"0",raw+tail.replace("6","5"),raw.replace("2 412","3 412")+tail,
+                    raw.replace("2 412","2 100")+tail,raw.replace("2 412","2 101")+tail,
+                    raw.replace(" D10,10,200,90","")+tail,raw.replace("D10","T10")+tail,
+                    raw.replace("1 D10","0 D10")+tail,raw.replace("limit 130","ok 130")+tail,
+                    raw.replace("12 42","12 39")+tail,raw.replace("0 5 5","3 5 5")+tail):
             with self.assertRaises(ValueError):
                 summarize(bad)
+
+    def test_empty_and_clock_wrap(self):
+        from BenchWindows import summarize
+        report=summarize("1 4294967196 empty 0 0 0 0 0\n2 160 empty 0 0 0 0 0\nsamples=2 pending=0 version=2")
+        self.assertIn("No accepted geometry",report)
+        self.assertIn("max-step-ms=260",report)
 
     def test_arm_is_not_a_closed_take(self):
         from BenchWindows import tables

@@ -11,6 +11,11 @@ struct WindowShapeTest {
         shapes.armed_=true;shapes.left_=WindowShapes::budget;shapes.serial_=0;
     }
     static void run(bool warp) {
+        float words[]{.25f,NAN,-INFINITY,100001.f};
+        if(WindowShapes::word(words,sizeof(words),0)!=.25f || WindowShapes::word(words,4,1)!=0 ||
+           WindowShapes::word(words,1024,0)!=0 || WindowShapes::word(words,sizeof(words),1)!=100000 ||
+           WindowShapes::word(words,sizeof(words),2)!=100000 || WindowShapes::word(words,sizeof(words),3)!=100000)
+            throw std::runtime_error("Missing and rejected transforms merged");
         Microsoft::WRL::ComPtr<ID3D11Device> device;
         Microsoft::WRL::ComPtr<ID3D11DeviceContext> ctx;
         if(!test::create(warp,nullptr,D3D11_CREATE_DEVICE_SINGLETHREADED,&device,&ctx))
@@ -20,9 +25,15 @@ struct WindowShapeTest {
         Microsoft::WRL::ComPtr<ID3D11Buffer> constants;
         if(FAILED(device->CreateBuffer(&desc,nullptr,&constants)))throw std::runtime_error("Missing test constants");
         ctx->VSSetConstantBuffers(0,1,constants.GetAddressOf());
+        D3D11_RASTERIZER_DESC clip{};
+        clip.CullMode=D3D11_CULL_NONE;clip.FillMode=D3D11_FILL_SOLID;clip.ScissorEnable=TRUE;
+        Microsoft::WRL::ComPtr<ID3D11RasterizerState> state;
+        if(FAILED(device->CreateRasterizerState(&clip,&state)))throw std::runtime_error("Missing test rasterizer");
+        ctx->RSSetScissorRects(0,nullptr);
         WindowCopies game;
         if(!shapes.retire(game))throw std::runtime_error("Empty retirement");
         for(unsigned pass=0;pass!=8;++pass) {
+            ctx->RSSetState(pass%2?state.Get():nullptr);
             arm(shapes);
             shapes.draw(ctx.Get(),3,6); // a late draw, before the fresh boundary
             if(shapes.writing_ || game.owner)throw std::runtime_error("Prior run still armed");
@@ -30,6 +41,8 @@ struct WindowShapeTest {
             shapes.draw(ctx.Get(),3,6);
             if(!game.staging || !shapes.writing_ || shapes.count_!=1 || shapes.rows_[0].cb!=desc.ByteWidth)
                 throw std::runtime_error("No queued copy");
+            if(bool(shapes.rows_[0].scissor)!=bool(pass%2))
+                throw std::runtime_error("Enabled empty scissor became a full viewport");
             if(pass&1)shapes.boundary(game,ctx.Get(),5,false);
             else if(pass&4) {
                 shapes.cancelSpan();

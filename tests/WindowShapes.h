@@ -68,6 +68,12 @@ class WindowShapes {
         if(n>0 && n<int(sizeof(line)) && std::fwrite(line,1,n,file_)==unsigned(n))left_-=unsigned(n)+1;
         else left_=0;
     }
+    static float word(const float* v,unsigned bytes,unsigned j) noexcept {
+        if(bytes<4*(j+1) || bytes>step)return 0;
+        // The locator rejects |v| >= 100000. A zero here would
+        // silently repair an invalid transform in a later replay.
+        return std::isfinite(v[j]) && std::abs(v[j])<100000 ? v[j]:100000;
+    }
     void submit(WindowCopies& game) noexcept {
         if(!writing_)return;
         D3D11_MAPPED_SUBRESOURCE map{};
@@ -79,8 +85,7 @@ class WindowShapes {
         for(unsigned i=0;i<count_ && left_>=1100;++i) {
             const Row& r=rows_[i];
             auto v=reinterpret_cast<const float*>(static_cast<const char*>(map.pData)+i*step);
-            auto at=[&](unsigned j)->double{return r.cb>=4*(j+1) && r.cb<=step &&
-                std::isfinite(v[j]) && std::abs(v[j])<=100000 ? v[j]:0;};
+            auto at=[&](unsigned j)->double{return word(v,r.cb,j);};
             write("D %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %u %ld %ld %ld %ld "
                 "%.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g "
                 "%.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g %.7g "
@@ -102,7 +107,7 @@ public:
         if(file_ || fopen_s(&file_,name,"wbx") || !file_)return false;
         left_=budget;
         serial_=0;
-        write("window-shapes-v2\n");
+        write("window-shapes-v3\n");
         armed_=true;
         return true;
     }
@@ -172,6 +177,7 @@ public:
         if(count_>=capacity){++lost_;return;}
         auto& r=rows_[count_];r={};r.kind=kind;r.n=n;r.first=first;r.base=base;
         UINT ports=1;c->RSGetViewports(&ports,&r.port);
+        if(ports!=1)r.port={};
         Ptr<ID3D11Buffer> vb,vs,pc;
         UINT offset=0;c->IAGetVertexBuffers(0,1,&vb,&r.stride,&offset);
         r.vb=token(vb.Get());
@@ -203,7 +209,10 @@ public:
         Ptr<ID3D11RasterizerState> rs;c->RSGetState(&rs);
         if(rs){
             D3D11_RASTERIZER_DESC d{};rs->GetDesc(&d);
-            if(d.ScissorEnable){r.scissor=1;c->RSGetScissorRects(&r.scissor,&r.rect);}
+            if(d.ScissorEnable){
+                r.scissor=1;c->RSGetScissorRects(&r.scissor,&r.rect);
+                if(r.scissor!=1)r.scissor=2; // enabled without a usable clip
+            }
         }
         Ptr<ID3D11BlendState> blend;c->OMGetBlendState(&blend,nullptr,nullptr);
         if(blend){

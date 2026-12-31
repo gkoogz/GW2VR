@@ -40,6 +40,7 @@ def parse(argv):
             cmd.add_argument("--glance",action="store_true",help="Look and stop at three calibrated speeds")
         if name=="windows":
             cmd.add_argument("names",nargs="+",help="Closed window study ID in the lab")
+            cmd.add_argument("--samples",action="store_true",help="Include per-sample transform demand and draw counts")
         if name in ("check","arm","replay","windows"):
             cmd.add_argument("--jobs",type=int,default=3)
         if name in ("check","arm","plan"):

@@ -15,27 +15,33 @@ apart. A read that would block defers publication. A final pending frame may
 be missing. It cannot be used as evidence that a menu was closed.
 
 Keep the numeric files private. `shapes-NN.tsv` is space-delimited ASCII.
-The header is `window-shapes-v2`. F records give sequence, local tick in
+The current header is `window-shapes-v3`. Version 2 remains readable. F records give sequence, local tick in
 ms, draw count, overflow count and whether the matching end callback ran.
 Inspect only complete frames with no overflow and exactly that many D
 records. The end record gives the last sequence and pending flag. No
 names, pixels, text, pointer values or inputs are serialized.
 
-In version 2 each F has an M record before its D rows. It gives the
+From version 2 each F has an M record before its D rows. It gives the
 target token, width, height and DXGI format at both callbacks, in that
 order. Unknown targets use zeros. The same tokens apply on D rows.
 
 D fields in paint order are the draw kind, draw count, vertex stride,
 vertex buffer token, VS and PS constant sizes in bytes, pixel shader
 token, texture width, height, DXGI format and token, target token, width,
-height, scissor count, blend code, four integer scissor edges, vertex
+height, scissor state, blend code, four integer scissor edges, vertex
 constants at float slots 0 through 23 and 32 35 37 39 40 41, then
 viewport x y width height and the signed first index and base vertex
 for kind 3 (both −1 otherwise). Version 1 omits M, first and base, and
 only has slots 0 3 5 7 16 19 21 23 32 35 37 39 40 41. It cannot
 distinguish rotated borders. Tokens are equality hints in this interval.
-Unavailable, nonfinite or out-of-range constants are serialized as zeros.
-Do not use them to prove that an unread matrix is an identity.
+Version 3 marks an enabled scissor without one usable rectangle as 2.
+It records a zero viewport if the producer has no usable viewport. A
+zero-instance draw has count zero. A missing VS word is zero, but an
+invalid word has magnitude 100000, outside the accepted open interval.
+Version 2 could map a rejected constant to zero and could lose the
+distinction between absent scissor and enabled empty scissor. Its
+instanced draw counts did not carry zero instances. No replay can
+recover those facts. Rounded transforms remain a source of error.
 
 Compare a closed and open control over the same owner. Check the actual
 render target, geometry, clips and later painting outside it. Include a
@@ -69,21 +75,53 @@ and canceled draw spans, late callbacks, idempotent close and restart.
 From the repository, with the private lab selected and no active trial,
 run `python -B tools/Bench.py windows --lab "$lab" <closed-id> [more-ids]`.
 It verifies each closed study, builds the current detector, then feeds
-version 2 draw records to `HudWindowTests --shapes` on standard input.
+version 2 or 3 draw records to `HudWindowTests --shapes` on standard input.
 It needs no game process, headset or D3D device. It writes no new take.
 Keep the receipt, raw file hash, detector revision, worktree digest and
 executable hash together. Results describe the **current** locator on
 those bytes. They do not identify what the older binary decided.
 
-Each consecutive interval includes first and last sample, count and
-32-bit game ticks. Compare intervals with observed actions and live
-producer counts. T is a tooltip, R an action list, L a dropdown, D a
-decision frame. Bounds are client pixels with the origin at the top left.
-A dash means no candidate. An incomplete sample has no verdict. The last
-pending record is excluded. The reader rejects truncation and counts a
-target change, unknown owner or exceeded resource limit as incomplete.
-Recorded transforms are rounded. A fit cannot prove colour coverage,
-actual menu visibility, a click, stereo contact or a delivery time.
+Add `--samples` to list each source tick, status, draw count after
+filtering, transform demand, draws ignored at other sizes, recorded
+draws, dimmer hint and geometric candidates. The reader reconstructs
+the input list from metadata. It calls the source tree's actual locator
+but never executes the live D3D hooks, colour tests or readback timing.
+A demand above 128 describes the requested transforms, even though
+the ordinary player would already have stopped copying them.
+
+* `ok` means the current locator could evaluate a nonempty list. A dash
+  means no geometric candidate under that interpretation.
+* `empty` means no usable draw on this target. `invalid` means lost
+  evidence, an unknown owner or an unfinished window phase. Neither
+  establishes a missing panel. Report both counts.
+* `unresolved` means the dimmer has no matching decision geometry.
+  Suppress the lists beneath it. Treat this as a geometric miss when
+  checking a known confirmation. The live colour path might still
+  recover it. The observations cannot establish whether that happened.
+* `limit` means the transform budget refused a window. `refused`
+  means competing owners or rejection by the locator. Count both
+  as flat outcomes when checking a known open menu. The recorder
+  itself can truncate at 768 draws. A nonzero lost count then makes
+  the sample invalid because later draw ownership is unknown. Draws
+  at the final target size must share that target. A different binding
+  before the first draw alone does not establish a conflict.
+* T, R and L stand for tooltip, action list and dropdown. D requires the
+  decision frame and a matching full-view dimmer hint. D? marks frame
+  geometry without this clue. Only the live tile tests can prove which
+  branch applies. A dimmer alone proves no decision.
+* Coordinates are client pixels from the top left. The final pending
+  sample contributes nothing. The clock is unsigned milliseconds with
+  forward wrap and a 260 ms minimum step. A summary includes the largest
+  step within each group and over the whole take. A panel present in
+  every sample may still have disappeared between observations.
+
+Use `python -B tools/TestWindowReplay.py path/to/HudWindowTests.exe` to
+exercise the compiled reader against synthetic binary and malformed
+records. Run `python -B -m unittest TestBench` from tools for the envelope,
+ownership and receipt checks. A changed reader, source change, malformed
+row, incomplete take or trailing bytes withhold the combined verdict.
+A result cannot prove colour coverage, visible text, click registration,
+stereo contact or delivery to a wearer.
 
 The production dialog path additionally needs a separately retained
 window page, a full-screen dimmer accepted on that page, current late

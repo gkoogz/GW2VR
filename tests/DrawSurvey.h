@@ -569,7 +569,7 @@ inline void STDMETHODCALLTYPE many(ID3D11DeviceContext* c,UINT n,UINT copies,UIN
     if(!inDraw)vr::audit::PanelAudit::draw(c,1,n,start,int(base));
 #endif
 #ifdef GW2VR_TEST_WINDOW_SHAPES
-    if(!inDraw)vr::audit::windowShapes.draw(c,1,n);
+    if(!inDraw)vr::audit::windowShapes.draw(c,1,copies?n:0);
 #endif
 #ifdef GW2VR_LAB
     if(!inDraw)vr::HudQuads::boundary(c,copies?n:0);
@@ -588,7 +588,7 @@ inline void STDMETHODCALLTYPE instanced(ID3D11DeviceContext* c,UINT n,UINT copie
     if(!inDraw)vr::audit::PanelAudit::draw(c,2,n,first,base);
 #endif
 #ifdef GW2VR_TEST_WINDOW_SHAPES
-    if(!inDraw)vr::audit::windowShapes.draw(c,2,n);
+    if(!inDraw)vr::audit::windowShapes.draw(c,2,copies?n:0);
 #endif
 #ifdef GW2VR_LAB
     if(!inDraw)vr::HudQuads::boundary(c,copies?n:0);
