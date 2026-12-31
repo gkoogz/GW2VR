@@ -70,6 +70,12 @@ same spot. A physical controller can still encounter inaccurate depth,
 an out-of-frame target, tracking error or rejected native input. Test
 those separately. No live hand clicks are inferred from a binding file.
 
+The [continuous handoff trial](ControllerSequence31.md) subsequently
+joined the synthetic OpenXR action, beam, selection and hidden input
+window in one sequence. It covers mouse interruption with the trigger
+held, focus return and a rejected submission on both hands. Its checks
+use the same player code as this candidate.
+
 ## Q-030 · What the .30 session showed
 
 The original report and its stable segments are unchanged. The additional

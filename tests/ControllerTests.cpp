@@ -21,6 +21,7 @@ std::map<XrSpace,std::pair<XrAction,unsigned>> spaces;
 unsigned calls{},attachments{},syncs{},drops{};
 bool missing{},rejectTrigger{},loseHand{},missingRightAim{};
 bool active[2]{true,true},trigger[2]{},lostFocus{},inactiveButton{};
+float handX[2]{-.15f,.15f};
 XrResult XRAPI_CALL path(XrInstance x,const char* s,XrPath* p) {
     REQUIRE(x==instance && s && *s=='/');
     for(const auto& [key,value]:paths)if(s==value) {*p=key;return XR_SUCCESS;}
@@ -75,7 +76,7 @@ XrResult XRAPI_CALL locate(XrSpace p,XrSpace base,XrTime t,XrSpaceLocation* a) {
     REQUIRE(base==room && t>0);
     const auto [name,right]=spaces.at(p);
     a->pose.orientation.w=1;
-    a->pose.position={right?.15f:-.15f,names.at(name)=="aim"?-.20f:-.35f,-.3f};
+    a->pose.position={handX[right],names.at(name)=="aim"?-.20f:-.35f,-.3f};
     a->locationFlags=XR_SPACE_LOCATION_ORIENTATION_VALID_BIT|XR_SPACE_LOCATION_ORIENTATION_TRACKED_BIT|
                      XR_SPACE_LOCATION_POSITION_VALID_BIT|XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
     if(loseHand && right)a->locationFlags&=~XR_SPACE_LOCATION_POSITION_TRACKED_BIT;
@@ -505,6 +506,85 @@ void windowQueue() {
     raw(2,0);
     REQUIRE(currentPointerRig(GetTickCount64()).origin[0]==base.origin[0]);
     REQUIRE(drain().empty());
+    // Join the action, surface, emitter and hidden input queue. No direct
+    // HandContact construction from this point. The frame of reference is
+    // a stationary, recentered seated headset. Use the application's
+    // world units in the test anchor and real metres at the hand.
+    struct Seated {
+        Eye relative(const XrView& v,const Settings& s) const {
+            const auto& p=v.pose.position;
+            const auto& q=v.pose.orientation;
+            return {{q.x,q.y,q.z,q.w},{p.x/s.worldScale,p.y/s.worldScale,p.z/s.worldScale}};
+        }
+    };
+    a::worldPointer=false;a::menuPointer=true;
+    a::enableFor(w,true);
+    fake::profiles.clear(); // independent instance after the binding fallback tests
+    fake::missing=fake::missingRightAim=fake::rejectTrigger=false;
+    fake::trigger[0]=fake::trigger[1]=false;
+    ControllerActions input;
+    input.bind(fake::instance,true);
+    REQUIRE(input.prepare(fake::session));
+    XrTime stamp=200;
+    Settings sessionSettings;
+    TrackedHands stream;
+    for(float scale:{.5f,1.f,2.f})for(unsigned side:{1u,0u}) {
+        sessionSettings.worldScale=scale;
+        const float sign=side?1.f:-1.f;
+        fake::handX[side]=sign*.15f;
+        const auto sheet=handSurface(0,2);
+        auto frame=[&](unsigned age=0,bool submitted=true) {
+            stream.begin();
+            stream.sample(input.aim(fake::session,fake::room,++stamp),Seated{},sessionSettings);
+            stream.meet(shape,sheet,GetTickCount64()-age);
+            if(!submitted)REQUIRE(stream.aimed().side==side+1 && stream.aimed().down);
+            HudPlacement::Point emitter{};
+            stream.paint(emitter,left,right,scale);
+            stream.finish(submitted);
+            return emitter;
+        };
+        // Decreasing age gives strictly ordered samples. At each end
+        // of the gesture, span the 90 ms mouse guard without sleeping.
+        frame(235);frame(130);
+        REQUIRE(drain().empty() && !controllers.active());
+        fake::handX[side]=sign*.218f;
+        frame(125);
+        const auto hover=take(WM_MOUSEMOVE);
+        const auto owner=controllers.displayed.load();
+        REQUIRE(owner.side==side+1 && owner.surface==sheet && owner.mouse==controllers.mouse());
+        const auto emitter=frame(123);
+        REQUIRE(take(WM_MOUSEMOVE).lParam==hover.lParam);
+        REQUIRE(stream.visible().side==side+1 && controllers.triggerHands==3);
+        REQUIRE(std::abs(emitter.x-sign*.218f)<.00001f && std::abs(emitter.y-.20f)<.00001f &&
+                std::abs(emitter.z-.30f)<.00001f);
+        fake::trigger[side]=true;
+        frame(121);
+        REQUIRE(take(WM_LBUTTONDOWN).lParam==hover.lParam);
+        fake::handX[side]=sign*.30f;
+        frame(119);
+        REQUIRE(drain().empty() && controllers.gameButton);
+        raw(4,2);
+        REQUIRE(take(WM_LBUTTONUP).lParam==hover.lParam);
+        REQUIRE(!controllers.gameButton && !controllers.active());
+        // Reconnect with the trigger still held. Only a new deliberate
+        // movement or press can acquire the pointer again.
+        fake::lostFocus=true;frame(115);
+        REQUIRE(drain().empty() && !controllers.available);
+        fake::lostFocus=false;
+        frame(110);frame(14);
+        REQUIRE(drain().empty() && !controllers.active() && controllers.available);
+        fake::trigger[side]=false;
+        frame(7);
+        REQUIRE(drain().empty());
+        fake::trigger[side]=true;
+        frame(0,false); // A dropped submission must never become a click.
+        REQUIRE(drain().empty() && !controllers.active() && !controllers.available);
+        fake::trigger[side]=false;
+        stream.close();
+    }
+    input.close();
+    REQUIRE(!controllers.active() && !controllers.gameButton && !a::trigger.load().window);
+    std::puts("Six continuous XR-to-window handoffs. Both hands, three scales, mouse during press, lost focus and dropped pair.");
     REQUIRE(!inputs && !passedThrough);
     a::enableFor(nullptr);
     REQUIRE(UnhookWindowsHookEx(a::messages));
