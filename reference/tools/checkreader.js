@@ -32,7 +32,7 @@ for(const k of ['Q-021','HUD-18/busy','HUD-19*a','RELIEF@3','IF-053','D092I','CL
     assert.ok(app.search(k,1)[0]===k,k);
     if(app.tab[k].route!==k)assert.equal(app.view(k).anchor,'ref-'+k);
 }
-for(const q of ['WAS_STILL_DRAWING','HudWindows.cpp','11 fps','Map','zoom','water','Q-024','controller']){
+for(const q of ['WAS_STILL_DRAWING','HudWindows.cpp','11 fps','Map','zoom','water','Q-024','controller','Depth Orbit','Q-025','Q-026']){
     assert.ok(app.search(q).length,q);
 }
 assert.equal(app.view('__proto__').title,'Overview');

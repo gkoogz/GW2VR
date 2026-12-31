@@ -1,4 +1,6 @@
-# GW2VR system reference · 1.1
+# GW2VR system reference · 1.2
+
+**Fourth mode and preview ownership.** Use [Q-026 · Depth Orbit](../docs/DepthOrbit.md), DEP-09 and CTL-21 for the player candidate G29, seated screen, input order and return after a camera turn. USER-03 describes the earlier three-mode baseline. [Q-025 · Hero equipment preview](../docs/HeroPreview.md) and HUD-21 document a separate deferred study excluded from the normal player. Look up MENU27 for the ordinary launch, DO29 for the simulator controls and DO29V for the [verified candidate package](events/theater-playtests.jsonl). These records establish no headset result for G29.
 
 **Offline readers.** The [portable guide](PORTABLE.md) describes the indexed print edition, offline search, SQLite graph, individual source locators and integrity check. Use an existing sealed copy directly. The [publisher](tools/publish.py) is for an editorial workstation with all named Git revisions. The checkout CLI below requires no PDF or browser.
 
@@ -10,7 +12,7 @@
 
 ## Start in under one context window
 
-1. Read [the question list](data/questions.psv) or search a symptom. For an unresolved result, record the exact missing measurement. For a bounded or rejected result, keep the applicability conditions and do not repeat the experiment unchanged.
+1. Read [the question list](data/questions.psv) and [theater additions](data/questions-theater.psv) or search a symptom. For an unresolved result, record the exact missing measurement. For a bounded or rejected result, keep the applicability conditions and do not repeat the experiment unchanged.
 2. Open one question, one matching interface and the single most relevant topic/claim. Follow the local [*letter] to the receipt, API or function. Each source key belongs to its page. The address OXR-07*c means source c on the clock page. An address with a slash selects one proposition.
 3. Check the counter, clock, route, build and prerequisites before generalizing. An observation in a simulated runtime, a successful local fixture and a result on the physical headset require different evidence.
 4. Preserve contradictory evidence. For a new experiment, supply a decision that changes, paired conditions, the actual counter and clock, acceptance and stopping rules, preflight permissions and a tested way back.

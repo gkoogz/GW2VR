@@ -245,3 +245,39 @@ CODE.history[c,d,h] Seated rendering disables useHistory and resets heading. Sur
 LIMIT.fixture[c,i,j] ProjectionTests contains a camera-turn experiment expecting remembered scenes and active heading. That target builds a separate Session with FakeXR. GW2VRCore adds GW2VR_LAB in its renderer function. Applying the nonscreen history expectation directly to a player theater with a valid fit would contradict the seated gate.
 
 CHECK.compare[a,c,d,f,g] For a performance comparison keep game dimensions, submitted eye sizes, headset cadence and scene fixed. Collect distinct source sequences, actual eye submissions, camera-only versus full packets, HUD retries and GPU durations separately. Vary curved mesh and coverage one at a time. A faster capture path can coexist with a more expensive projection pass. Source counts alone cannot rank wall time.
+
+# DEP-09 | Depth Orbit steers the view inside a fixed theater
+> mixed | depth orbit head turns fixed theater anchor receipt recovery controller dashboard mode startup | DEP-01 DEP-02 DEP-06 DEP-07 USER-03 USER-08 CTL-21 OXR-05
+@a G29 src/PlayMode.h 4-27
+@b G29 src/VrMenu.cpp 428-454,539-555,566-608
+@c G29 src/Session.cpp 783-800,1288-1301,1509-1515,2265-2281
+@d G29 src/Session.cpp 1658-1680,1944-1964,2229-2259
+@e G29 src/DepthOrbit.h 9-65
+@f G29 src/Addon.cpp 1362-1399,1408-1446,2294-2328,2446-2458
+@g G29 tests/PaneSessionTests.cpp 811-877
+@h E DO29
+@i E DO29V
+
+## What moved
+
+CODE.choice[a,b,f] The fourth controller in G29 uses persisted mode 3. The visible order and cycle are Depth, Depth Orbit, True VR Orbit, True VR Fixed. Retain 0, 1 and 2 for old preferences. Use theaterMode for settings and renderingGeometry for an active world. A positive integer can no longer decide this. A failed geometry request cannot opt anyone into head-driven steering.
+
+CODE.picture[b,c] Theater.fit still receives the regular recentered eyes, world scale, aspect and Depth layout. The two theater modes share size, shape, stereo depth and label preferences. A change in the source camera can change every world pixel inside this surface. A head turn also changes where its edges land in each eye.
+
+CODE.center[c,e] Locate VIEW at the predicted display time. Keep pitch and roll in the original sample, using anchor yaw for the seat. Measure the center pitch of the submitted sheet from its placed midpoint after lift and slide. Send that angle with the receipt. A lowered screen should leave the head resting zone near its center even when the user is facing below the horizon.
+
+## Positive evidence before camera input
+
+CODE.give[c,d,e] Require a seated render, both eyes, the requested controller, an ordinary world panel, usable depth and a current generation after successful submission. A flat card, an ordinary projection or waiting for True VR grants nothing. Refreshing a picture updates submission time while leaving its capture time unchanged.
+
+CODE.time[e,f] In milliseconds, submission and game-world callback age must each be below 150. The source can be at most 250 old. Reject time reversal. A prior valid hand can survive one late frame for less than 300 with the same generation. It cannot authorize a camera step. World, foreground and menu checks can revoke it sooner.
+
+CODE.attention[d,f] In one continuous visible interval, after acquiring XR focus, dropping to visible yields to the dashboard. Hiding completely clears this history. A new visible interval can present without waiting for controller focus. GW2 still needs the foreground, a fresh world and a usable pose. The whole-screen shortcut parks the controller. An explicit stop or a new mode ends it.
+
+## Discriminating observation
+
+MEASURE.pair[g,h] With an identical source and pose, compare the left image across the two modes, then the right image across modes. Both matched under both head-thread settings in the software test. The skill row moved over five pixels when the simulated viewer turned. Equal pictures between modes at one pose alone would also pass for a head-locked screen.
+
+RECORD.package[i] The release candidate passed 68 selected offline checks. Rehearsal in an isolated directory verified all five managed files across an upgrade from .27, a rollback, a second upgrade and removal. The player build excludes the simulator and the deferred Hero diagnostic. Use the installer hash to identify the files. A fixture result cannot establish a live upgrade or a human viewing result.
+
+LIMIT.input[g,h] The software display tests dashboard, hidden return and expired images. It cannot confirm native free-look capture on a particular driver, runtime focus sequence or game preference. Evaluate the actual camera separately from the visibility of the menu. Leave ordinary Depth available as the immediate opt-out.

@@ -652,3 +652,34 @@ LIMIT.coverage[e,f,h] A fullscreen viewport is compatible with a tiny quad. Its 
 PROPOSE.appearance[e,f,g,h] To discriminate the missing case, independently check a proven preceding quad's geometry and visible opacity, the complete decision frame and live ink on its buttons. Check a scene fade and an ordinary small plain rectangle as negatives. Keep appearance independent of input and measure incremental copies and time before considering this observation on a busy client.
 
 OPEN.other[e,g,i] No second family of prompt, no black-background headset verdict and no causal explanation for any separate loss of focus follow from this test. A map prompt or match offer needs independent evidence. Cancel or decline explicitly and only with permission. Never accept a real match or spend currency to prove appearance.
+
+# HUD-21 | What can prove depth in the Hero equipment window
+> mixed | H Hero panel Equipment preview model depth stereo rotation ready deferred trace | LIFE-05 HUD-16 HUD-17 HUD-18 HUD-20 DEP-06 CTL-21
+@a H28 docs/HeroPreview.md 7-54,57-98
+@b H28 CMakeLists.txt 952-969
+@c H28 tests/HeroStudy.h 1-49,54-91
+@d H28 tests/HeroTrace.h 12-50,100-130,160-197
+@e H28 tools/ReadHero.py 80-124,125-167,168-212
+@f G29 tools/MeasureMenus.py 57-103,168-221
+@g G29 src/HudFrame.h 239-289
+@h G29 tests/TheaterRayTests.cpp 151-199
+@i E MENU27
+@j Z src/HudExtract.cpp 305-315,388-393
+
+## Separate observations
+
+RECORD.baseline[f,i] One ordinary .27 session crossed two log files. It provided 211 paired reports and 14 distinct groups. In one group the counters reached 903 menu frames, 154 modal detections, 145 raised dialog frames and a stack of three. Another reached 1207 menu frames, three levels and zero modal detections. The latter alone would have missed evidence from earlier in the launch. Never equate frames or interval endpoints with a count of user actions.
+
+MEASURE.period[f,i,j] Of 195 adjacent reporting periods that passed the interval checks, only two gained modal frames. One added 10 detections and 9 raises over 10250 ms. The other added 154 detections and 145 raises over 10022 ms. Z counts prepared layouts on the same decode path. These periods locate the differences without establishing whether the missed frames clustered at an edge or flickered in the middle.
+
+LIMIT.model[a,f,i] These counters give neither model depth nor button visibility. The player used regular Depth and True VR Fixed. No observation in this launch can establish that Depth Orbit worked. No evidence here identifies a texture slot or lens for the preview. The two intervals contain ten unmatched layouts. The counts do not tell us which reached the headset.
+
+CODE.surface[g,h] A supported menu can supply a contact across a join while leaving a nearby button boundary strict. Test blank underlying coverage, the contact inside a proven list and the action test at the seam. Agreement on the parent layer and its aiming coordinates alone says nothing about a 3D figure rendered behind the menu.
+
+## An unrun study
+
+CODE.scope[b,c,d] The stand-alone diagnostic target is excluded from the default build. A dedicated request file, configured data root, valid storage budget, owner thread and exclusive output are separate requirements. The diagnostic ends on an XR session, unavailable context, overflow and other interruptions. It samples up to 32 records at intervals of at least 1250 ms. The product does not arm this probe.
+
+CHECK.separate[a,d,e] Only when requested, compare closed, open Equipment, rotation, closed in one in-world session. Distinguish local depth-tested geometry on a target later sampled into the panel from a small viewport in a client-sized target. Record unresolved copy paths and cached art. A bound resource offers a candidate dependency. The binding does not prove the shader sampled it. A token has only frame-local meaning.
+
+OPEN.accept[a,e] With no unambiguous producer or final composite path, preserve the native panel. Before replacing it, require two depths within the character to give different stereo offsets in both centered and leaned views. Check partial coverage, weapons, hair, transparency and immediate close. Preserve hit coordinates and higher popups. A single card lifted forward cannot establish model relief. This question remains open pending a separate decision to resume.

@@ -602,3 +602,33 @@ CODE.loss[e,f] View loss clears the world rig, the presented contact and the hea
 MEASURE.green[g,h] The G test uses the shared hand refresh and explicit invalidation. All four raw-advance controls used the shown pixel and retained its point. All four invalidation checks rejected stale world delivery. The test also rejects false ownership after a return to the same coordinate, a pending count without its point, a newer epoch, a preview or an incompatible field.
 
 CHECK.exposure[c,e,g,h] For a live report align the game sample, raw move, actual accepted hand point and ordinal, panel ownership, grid handed to each eye, display result and input event. A scene sequence advancing while the displayed world ID stays constant establishes a chance for reordering. It does not establish a user click, much less a missed cast. Regression tests must keep the explicit return-to-coordinate rejection and prove the first genuinely new movement can still steer the next target.
+
+# CTL-21 | Depth Orbit distinguishes manual turns from camera lag
+> mixed | Depth Orbit follow turn key press order strafe click E hand camera delay walking edge stop pitch | DEP-09 CTL-01 CTL-02 CTL-04 CTL-20 USER-03 DEP-06
+@a G29 src/DepthOrbit.h 68-111,113-165
+@b G29 tests/LabHeadInput.h 491-510,519-578,782-833,958-1008
+@c G29 src/CameraDrive.h 391-423,517-530,581-606
+@d G29 src/DragAxis.h 494-514,884-912,1018-1058,2574-2593
+@e G29 tests/DepthOrbitTests.inl 113-149,150-229,231-323,324-411
+@f G29 tests/StrafeTests.cpp 1-15,168-192,343-373,402-438
+@g E DO29
+
+## Center and ownership
+
+CODE.offset[a,b] Place a copy of the VIEW sample. Subtract head offset from the current camera once to preserve the view on entry. Measure subsequent native rotation. Ignore up to 150 ms of a borrowed command's remaining response when inferring a new center. Keep the center when a menu, missed pose, map overlay or temporary whole-screen view interrupts steering. A new map starts its own center.
+
+MATH.turn[a] Discard the first 1.5 degrees per axis. Over the next 3 degrees ramp the derivative from zero to the full gain. Beyond that multiply the remaining magnitude above 3 by 0.55 in yaw or 0.5 in pitch. A 33 degree horizontal look requests 16.5 degrees. Cap added yaw at 36 and pitch at 24. The fixed screen itself receives no such transform.
+
+CODE.native[a,b] Arrow input yields the camera. A or D alone can mean strafe. Require a corresponding measured rotation of the body before assigning that key a turn. Carry the same measured body contribution for the gesture. Swapping back to trailing camera deltas early can count one stretch twice. A held mouse is independent. Body motion without the key cannot authorize overriding the free-look guard.
+
+CODE.limit[a,b,c] Preserve the native elevation on a steep view. Let the viewer turn inward from it. Two consistent stalls in one pitch direction limit further effort there until the user returns or the game passes the edge. The control loop tracks the current goal without the geometry visibility lead. At rest it can relinquish its borrowed button while the character continues walking.
+
+CODE.edges[d] The theater returns the native client pixel. A quick cast cannot pass a held selection or a queued down behind the free hover. Keep the handoff order across the transfer and pending tap. Leave the movement keys, modifiers and repeats alone. A correct target coordinate does not establish that the selected target reached the game first.
+
+## Reproductions
+
+MEASURE.order[d,e,f,g] With a borrowed drag, a left press or click and an immediate E, all sixteen original overlapping examples put the key first. Four delays with and without an intervening queue drain now preserve edge order. Four isolated casts also pass. This observation is about delivered messages in a sentinel window.
+
+MEASURE.motion[e,f,g] At 60 game and 90 XR ticks per second with a five-tick camera tail, using two different witnesses produced 13.70 degrees of neutral error. Twenty rehearsals cover two key choices, immediate or delayed feedback and five turns each. The revised worst tilted error stayed below 0.3 degrees. A simulated two-degree-per-second scan moved at most 0.65 degrees in 100 ms.
+
+OPEN.walk[b,e,g] Verify whether the game recenters on a moving avatar when the borrowed button comes up. Measure world picture eligibility, pose, ownership and native yaw together. A log of starts alone cannot localize the failure. Stop on unintended character rotation, lost input or an unsafe press site.

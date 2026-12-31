@@ -161,7 +161,7 @@ function openReference(d) {
               '<div class="call"><b>Player identity</b><p>Day zero is '+link('PKG26','P · 0.9.51.26')+
               '. The later installation receipt is '+link('PKG27','Z · 0.9.51.27')+
               '. Drafts, simulators and follow-up candidates have separate revision pins. Verify what is loaded before applying a result.</p></div>'+
-              heading('First decisions')+rows(['Q-019','Q-021','Q-024','Q-002','Q-014','Q-023'])+
+              heading('First decisions')+rows(['Q-026','Q-025','Q-019','Q-021','Q-024','Q-002','Q-014','Q-023'])+
               heading('Three clocks')+rows(['PATH','CLOCK','FEEDBACK'])+heading('Reading a record')+
               para('Use / to search. HUD-18/busy selects one claim. HUD-18*b selects one proof. RELIEF@3 selects one handoff. Open a source line for its pinned revision. The outside links require a connection, the index works offline.')+
               '<table>'+entries(d.kinds).map(([t,c])=>'<tr><th>'+esc(t)+'</th><td>'+esc(c)+'</td></tr>').join('')+'</table>';
