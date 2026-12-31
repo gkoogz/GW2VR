@@ -151,13 +151,23 @@ void HudWindows::resolve(ID3D11DeviceContext* c,HudFrame& f,
                          const uint32_t* cells,unsigned pitch,const uint32_t* windowStats) noexcept {
     if(!complete_ || !list_)return;
     complete_=false;
-    if(f.modal || !f.lowerWindow || !f.extraRows || f.extraRows>f.height ||
+    if((f.modal && (!f.windowModal || !windowStats || !f.separateWindows)) ||
+       !f.lowerWindow || !f.extraRows || f.extraRows>f.height ||
        !cells || pitch<(f.width+3)/4 || !list_->load(c))return;
     const auto& run=*list_;
     panels::Body bodies[16]{};
     panels::Seen seen{};
-    auto n=panels::locate(run.draws,run.count,float(f.width),float(f.height),bodies,&seen);
-    if(n==panels::refused)return;
+    unsigned n=0;
+    if(f.modal){
+        // Tile contrast admits the veil and chooses its page. Only the
+        // matching late frame can refine the bounds. No underlying tips.
+        if(!panels::decision(run.draws,run.count,{0,0,float(f.width),float(f.height)},bodies[0].at))return;
+        bodies[0].proof=panels::Proof::Edges;
+        n=1;
+    } else {
+        n=panels::locate(run.draws,run.count,float(f.width),float(f.height),bodies,&seen);
+        if(n==panels::refused)return;
+    }
     const auto late=f.windowArea();
     const auto* votes=windowStats?windowStats:cells;
 
@@ -223,10 +233,14 @@ void HudWindows::resolve(ID3D11DeviceContext* c,HudFrame& f,
             level=std::max(level,levels[j]+unsigned(!same));
         }
         levels[k]=level;
-        const float rise=std::min(HudRelief::dialogRise,HudRelief::menuRise+.01f*(level-1));
+        const float rise=f.modal?HudRelief::dialogRise:
+            std::min(HudRelief::dialogRise,HudRelief::menuRise+.01f*(level-1));
         if(!result.add(l,t,r,b,rise,true,body.context))return;
     }
     if(!result.count)return;
+    // broadInterface owns the modal input and already consumes the
+    // backdrop. No per-pixel front map of the full-screen dimmer is needed.
+    if(f.modal){f.relief=result;return;}
     HudFrame::Area bounds{f.width,f.height,0,0};
     for(unsigned i=0;i<result.count;++i){
         const auto& a=result.regions[i];

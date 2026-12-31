@@ -63,3 +63,30 @@ command with `--partial`, and verify the player files and settings. Never
 use existing display queue counts to infer what happened on a different
 device. `WindowOwnerTests --warp` exercises the two stop orders, dangling
 and canceled draw spans, late callbacks, idempotent close and restart.
+
+## Recheck a panel after a code change
+
+From the repository, with the private lab selected and no active trial,
+run `python -B tools/Bench.py windows --lab "$lab" <closed-id> [more-ids]`.
+It verifies each closed study, builds the current detector, then feeds
+version 2 draw records to `HudWindowTests --shapes` on standard input.
+It needs no game process, headset or D3D device. It writes no new take.
+Keep the receipt, raw file hash, detector revision, worktree digest and
+executable hash together. Results describe the **current** locator on
+those bytes. They do not identify what the older binary decided.
+
+Each consecutive interval includes first and last sample, count and
+32-bit game ticks. Compare intervals with observed actions and live
+producer counts. T is a tooltip, R an action list, L a dropdown, D a
+decision frame. Bounds are client pixels with the origin at the top left.
+A dash means no candidate. An incomplete sample has no verdict. The last
+pending record is excluded. The reader rejects truncation and counts a
+target change, unknown owner or exceeded resource limit as incomplete.
+Recorded transforms are rounded. A fit cannot prove colour coverage,
+actual menu visibility, a click, stereo contact or a delivery time.
+
+The production dialog path additionally needs a separately retained
+window page, a full-screen dimmer accepted on that page, current late
+ink and a closed frame with a decision button. Its decorative allowance
+is three bevel widths, clipped to the backing. No translated label,
+item ID, game position or absolute screen coordinate selects a menu.

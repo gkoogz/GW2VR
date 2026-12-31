@@ -13,6 +13,30 @@ from BenchRun import Trial, checked_id, progress, request
 from BenchScore import desktop_limit, display_jobs, motion_windows, trace_quality
 
 
+class WindowReader(unittest.TestCase):
+    def test_sequence_and_pending(self):
+        import contextlib
+        import io
+        from BenchWindows import summarize
+        raw = "1 101 D10,10,200,90\n2 412 D10,10,200,90\n3 705 incomplete\n"
+        tail = "eligible=2 samples=3 pending=1"
+        with contextlib.redirect_stdout(io.StringIO()) as stream:
+            summarize(raw+tail)
+        self.assertIn("1..2 (2)",stream.getvalue())
+        self.assertIn("3..3 (1)",stream.getvalue())
+        for bad in ("",raw,raw+tail+"0",raw+tail.replace("2","3"),raw.replace("2 412","3 412")+tail):
+            with self.assertRaises(ValueError):
+                summarize(bad)
+
+    def test_arm_is_not_a_closed_take(self):
+        from BenchWindows import tables
+        for variant,state in (("same","finished"),("windowstudy","finishing")):
+            with patch("BenchWindows.diagnostic",return_value=({"trial":{"takes":[1],"variant":variant}},b"",{})),\
+                    patch("BenchWindows.progress",return_value=(state,1)):
+                with self.assertRaises(ValueError):
+                    list(tables(None))
+
+
 class HudParity(unittest.TestCase):
     def test_original_host(self):
         from BenchEvidence import identities

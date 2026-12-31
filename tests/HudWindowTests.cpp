@@ -3,6 +3,7 @@
 #include "HudQuads.h"
 #include "HudProjection.h"
 #include "PanelLocator.h"
+#include "WindowReplay.h"
 #include "TestDevice.h"
 #include <algorithm>
 #include <cmath>
@@ -306,6 +307,68 @@ void leaning() {
                 "Ray and guarded surface disagree");
     }
 }
+// A dark, streaked prompt can have no continuous solid line across its
+// centre. Its inner frame still has a complete nine-slice and its own
+// row of action buttons. No pixels, exact account data or translations.
+void confirmations(Device& d) {
+    const auto make=[](float unit,unsigned buttons) {
+        const float half=310*unit,high=92*unit,step=8*unit;
+        const float x[]={1280-half,1280-half+step,1280+half-step,1280+half};
+        const float y[]={720-high,720-high+step,720+high-step,720+high};
+        std::vector<Draw> p{sprite(owner),{32,6,screen,4,4},
+            sprite({x[0]-28*unit,y[0]-29*unit,x[3]+61*unit,y[3]+60*unit},80,1024,1024,unit)};
+        for(unsigned j=0;j<3;++j)for(unsigned i=0;i<3;++i)
+            p.push_back(sprite({x[i],y[j],x[i+1],y[j+1]},56,512,512,unit));
+        p.push_back(sprite({x[0]+16*unit,704,x[3]-16*unit,742},56,512,128,unit));
+        p.push_back({32,24,screen,256,256});
+        for(unsigned i=0;i<buttons;++i) {
+            const float l=1280+unit*(142.f*(i+.5f-buttons*.5f)-59);
+            const Box button{l,720+48*unit,l+118*unit,720+68*unit};
+            auto strokes=card(button,false,unit);
+            strokes[0]=sprite({l,button.t,l+248*unit,button.b},80,512,256,unit);
+            if(i==1)p.push_back(strokes[0]); // highlight coat
+            p.insert(p.end(),strokes.begin(),strokes.end());
+        }
+        return p;
+    };
+    const auto submit=[&](const std::vector<Draw>& p,bool modal=true,bool late=true) {
+        d.begin();d.paint(p);d.close();d.ready();
+        HudFrame f;f.width=2560;f.height=1440;f.extraRows=1440;
+        f.lowerWindow=f.separateWindows=true;f.window={0,0,2560,1440};
+        f.modal=modal;f.windowModal=late && modal;
+        d.queued.windows.resolve(d.c.Get(),f,d.primary.data(),Device::pitch,d.stats.data());
+        return f;
+    };
+    for(float unit:{.75f,1.f,1.11f,1.5f,2.f})for(unsigned n:{1u,2u,3u}) {
+        const auto a=submit(make(unit,n));
+        require(a.relief.count==1 && a.modal && a.contactScale(.50f,.50f)<.956f &&
+            a.contactScale(.05f,.22f)==1 && !a.relief.regions[0].shortcut,
+            "Accepted nine-slice dialog did not rise as one unit");
+        const auto& box=a.relief.regions[0];
+        require(std::abs(box.l-(1280-334*unit))<=1 &&
+            std::abs(box.b-(720+116*unit))<=1 &&
+            a.contactScale((1280+321*unit)/2560,.5f)<.96f,
+            "The painted rim curled back or the oversized masked texture defined the dialog");
+    }
+    const auto base=make(1,3);
+    auto tip=base;
+    auto coat=card({400,288,660,414});
+    tip.insert(tip.end(),coat.begin(),coat.end());
+    require(submit(tip).contactScale(.5f,.5f)<.956f,"A tooltip flattened the accepted prompt");
+    require(!submit(base,false).relief.count && !submit(base,true,false).relief.count,
+        "The wrong dimmer or a modeless window became a late confirmation");
+    require(!submit(make(1,0)).relief.count,"Background without a decision rose");
+    auto cut=base;cut[6].vs[19]+=9;
+    require(!submit(cut).relief.count,"Broken nine-slice accepted");
+    auto clip=base;clip[8].clip=owner;
+    require(!submit(clip).relief.count,"A partial viewport proved a frame");
+    auto later=base;later.push_back(sprite(owner));
+    require(!submit(later).relief.count,"A later window inherited a hidden prompt");
+    std::fill(d.stats.begin(),d.stats.end(),0);
+    require(!submit(base).relief.count,"A layer without window ink rose");
+    std::fill(d.stats.begin(),d.stats.end(),16u<<21);
+    std::puts("PASS: late prompts, 1/2/3 decisions, five scales, cuts, cover, dimmer and window ownership.");
+}
 void lifetime(Device& device) {
     auto& d=device;
     const auto at=[](const HudFrame& f,float x,float y){return f.contactScale(x/2560,y/1440);};
@@ -358,12 +421,14 @@ void lifetime(Device& device) {
 }
 }
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string_view(argv[1])=="--shapes")return replay::windows();
     detect();
     leaning();
     Device d{vr::test::software(argc,argv)};
     lifetime(d);
     tipFallback(d);
     shortcuts(d);
+    confirmations(d);
     return 0;
 } catch(const std::exception& e){
     std::fprintf(stderr,"Window check failed: %s\n",e.what());return 1;

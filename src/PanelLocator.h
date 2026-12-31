@@ -109,6 +109,70 @@ constexpr Fill fill(const Draw& d) noexcept {
     if(is(56,16,32) || is(56,256,16))return Fill::Bar;
     return Fill::Other;
 }
+// An already admitted late dimmer can cover a dark, patterned confirmation.
+// On those, colour cannot delimit the controls. The game frames the visible
+// body with nine contiguous pieces in paint order. Derive it from their
+// shared seams, never the masked paper, the text or the monitor centre.
+constexpr bool decision(const Draw* d,unsigned n,const Box& port,Box& result) noexcept {
+    if(!d || n<15 || port.empty())return false;
+    const auto quad=[&](unsigned i,unsigned stride) {
+        return i<n && d[i].stride==stride && d[i].indices==6 &&
+               d[i].clip.inside(port,.5f) && port.inside(d[i].clip,.5f);
+    };
+    // A later top-level frame could otherwise borrow the first one's depth.
+    unsigned i=n;
+    while(i){
+        --i;
+        if(!quad(i,80) || fill(d[i])!=Fill::Panel)continue;
+        // A framed tooltip above this prompt is harmless. Any later
+        // unframed window still invalidates the earlier candidate.
+        Box tip{};
+        if(quad(i+1,56) && quad(i+2,56) && quad(i+3,56) && quad(i+4,56) &&
+           border(d+i+1,port,tip))continue;
+        break;
+    }
+    Box paper{};
+    if(n-i<15 || !quad(i,80) || fill(d[i])!=Fill::Panel || !landing(d[i],port,paper))return false;
+    const float unit=.5f*d[i].vs[0]*port.width(), room=unit>1?unit+1:2;
+    Box q[9]{};
+    for(unsigned j=0;j<9;++j){
+        const unsigned k=i+1+j;
+        if(!quad(k,56) || d[k].inkW!=512 || d[k].inkH!=512 ||
+           !landing(d[k],port,q[j]) || !q[j].inside(port,.5f))return false;
+        const auto& col=q[j%3];const auto& row=q[j-j%3];
+        if(away(col.l,q[j].l)>.6f || away(col.r,q[j].r)>.6f ||
+           away(row.t,q[j].t)>.6f || away(row.b,q[j].b)>.6f ||
+           (j%3 && away(q[j-1].r,q[j].l)>.6f) ||
+           (j>=3 && away(q[j-3].b,q[j].t)>.6f))return false;
+    }
+    const Box body{q[0].l,q[0].t,q[8].r,q[8].b};
+    if(!body.inside(paper,room) || !paper.inside(body,100*unit+room) ||
+       q[4].width()<60 || q[4].height()<28 ||
+       q[0].width()>18*unit+room || q[0].height()>18*unit+room ||
+       q[8].width()>18*unit+room || q[8].height()>18*unit+room ||
+       !(body.width()>body.height() && body.width()<=.85f*port.width() &&
+         body.height()<=.75f*port.height()))return false;
+    // A button's fill may extend well past its own mask. Use all four
+    // strokes. Allow any number of choices, hover coats and translated text.
+    for(unsigned k=i+10;k+4<n;++k){
+        Box button{};
+        if(!quad(k,80) || fill(d[k])!=Fill::Button ||
+           !quad(k+1,56) || !quad(k+2,56) || !quad(k+3,56) || !quad(k+4,56) ||
+           !border(d+k+1,port,button))continue;
+        if(button.inside(q[4],room) && button.t>=.5f*(body.t+body.b)-room){
+            // The grid is the inner bevel. Carry the decorative rim on
+            // the same plane with a margin derived from its own thickness.
+            // Cap it at the backing paper and avoid the masked overhang.
+            const float dx=3*(q[0].width()+q[8].width())*.5f;
+            const float dy=3*(q[0].height()+q[8].height())*.5f;
+            result={body.l-dx>paper.l?body.l-dx:paper.l,body.t-dy>paper.t?body.t-dy:paper.t,
+                    body.r+dx<paper.r?body.r+dx:paper.r,body.b+dy<paper.b?body.b+dy:paper.b};
+            return true;
+        }
+    }
+    return false;
+}
+
 // Bordered boxes by signature, whether or not they could be placed. Report
 // it: tips without bodies means the constants did not arrive.
 // Unproven above zero means they arrived and the geometry is a new one.

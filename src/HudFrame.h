@@ -106,6 +106,7 @@ struct HudFrame {
     // both eyes without ever refreshing the original capture timestamp.
     uint64_t decodedMs{};
     bool tileStats{},modal{},sparse{};
+    bool windowModal{}; // the accepted full-screen dimmer belongs to the late window page
     HudTiles artwork,windows;
     // Sub-tick intervals for label fitting. The integer clock still
     // governs expiry, and sequence distinguishes frames within a tick.

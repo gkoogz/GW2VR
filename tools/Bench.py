@@ -18,6 +18,7 @@ def parse(argv):
             ("plan","Preview the exact conditions without writing files"),
             ("check","Build and run the small offline C++ and Python suite"),
             ("replay","Build the lighting replay, measure known local pictures and check their output"),
+            ("windows","Replay completed late window studies without launching the game"),
             ("arm","Check and stage one pinned player-to-simulator swap with GW2 closed"),
             ("run","Run the remaining takes in the current manual game launch"),
             ("status","Show progress without issuing any request"),
@@ -37,7 +38,9 @@ def parse(argv):
             cmd.add_argument("--reverse",action="store_true",help="Reverse each pair")
             cmd.add_argument("--orbit",action="store_true")
             cmd.add_argument("--glance",action="store_true",help="Look and stop at three calibrated speeds")
-        if name in ("check","arm","replay"):
+        if name=="windows":
+            cmd.add_argument("names",nargs="+",help="Closed window study ID in the lab")
+        if name in ("check","arm","replay","windows"):
             cmd.add_argument("--jobs",type=int,default=3)
         if name in ("check","arm","plan"):
             cmd.add_argument("--player",metavar="COMMIT",help="Run the minimal comparison on a trusted player revision")
@@ -131,6 +134,10 @@ def main(argv):
 
 def command(lab, args, plan):
     cmd=args.command
+    if cmd=="windows":
+        from BenchWindows import replay
+        replay(lab, args)
+        return
     if cmd=="replay":
         from BenchReplay import replay
         replay(lab, args)

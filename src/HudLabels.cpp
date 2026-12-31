@@ -1029,10 +1029,11 @@ bool broadInterface(HudFrame& f,const Grid& g,const Cell* stats) {
     if(inside<std::max(8u,total/800))return false;
     for(auto n:quarters)if(n<total/80)return false;
     f.modal=true;
+    f.windowModal=(peak&32u)!=0;
     // A confirmed modal supersedes any popup recorded underneath it.
     f.relief.clear();
     if(const auto a=hud::modalBounds(stats,g.pitch,f.width,f.height,peak)){
-        const bool upper=(peak&32u)!=0;
+        const bool upper=f.windowModal;
         if(f.relief.modal(a.l,a.t,a.r,a.b,upper) && !upper)
             f.recordFront({a.l,a.t,a.r,a.b},stats,g.pitch);
     }
@@ -1052,6 +1053,7 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
                          const std::vector<WorldCaption>& quads,const uint32_t* nameMask) {
 #endif
     f.labels.clear();f.nativeLabels=0;f.tally={};f.coverage.clear();f.skills={};f.lowerWindow=f.modal=false;
+    f.windowModal=false;
     f.front={};
     f.relief.clear();
     if(!cells || !f.width || !f.height || f.extraRows>f.height || f.width>8192 || f.height>8192 || pitch<(f.width+3)/4)return false;
