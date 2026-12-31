@@ -178,7 +178,10 @@ Zero reports means no complete pair of messages has arrived. The last
 partial line in an active log is ignored. The reader emits no UI text,
 paths, scene identifiers, coordinates or wall-clock timestamps.
 
-* Groups separate stops, falling counters and changes in counter format.
+* Groups separate stops, falling counters, changes in counter format,
+  game phases, render states and stereo activations. The latest split
+  reason is in `boundary`. A split marks an observation boundary. A scale
+  or mode change can keep previous counts even when a new group starts.
   First and last values are snapshots. Do not add snapshots or infer an
   event count from them. A reset between messages can go undetected.
 * `modal` counts the broad screen decision. `prompt` requires a surface
@@ -191,3 +194,9 @@ paths, scene identifiers, coordinates or wall-clock timestamps.
 * Collecting an observation requires the HUD enabled and the reporting
   path to run. The normal cadence is over ten seconds. An interaction
   near shutdown can be absent. Ask what the wearer actually saw.
+* `holds` is the last available release report for split right turns.
+  It distinguishes press origins on the interface and in the world,
+  with motion and tap counts kept separate. A session with many turns
+  in the world can have no interface presses in this path. An absent
+  report is null. Short taps, another input path or a late release can
+  escape this report. It cannot identify an item or confirm a selection.

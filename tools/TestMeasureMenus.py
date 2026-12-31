@@ -18,7 +18,36 @@ AFTER=row('HUD depth. Frames with menus 21, confirmations 10, most simultaneous 
 CLICK=row('Right clicks. Watched for a menu 1, seen open 1, seen closed 1, head camera waited 109 frames. '
           'Cursor polls during a click 4, free 3, moved to the hover 1. Already open on entry 1.')
 
+HOLD=row('Right holds. Reserved 9, taps 2, unarmed 0, other button or modifier 0, busy 0, '
+         'other cursor capture 0. Began on interface 0 (of these beside its text 0), world 9 '
+         '(of these with no picture to ask 1). Not a click: moved 7, cursor moved 0, too long 0 '
+         '(longest 0 ms), not isolated 0, queue 0. Turn inside click tolerance 1.')
+
 class Reports(unittest.TestCase):
+    def test_turns_are_not_panel_checks(self):
+        r=read([START,HOLD,HOLD])
+        self.assertEqual(r['holdReports'],2)
+        self.assertIsNone(r['clicks'])
+        self.assertEqual((r['holds']['world'],r['holds']['interface'],r['holds']['moved']),(9,0,7))
+        self.assertEqual(r['holds']['taps'],2)
+        self.assertIsNone(read([START,HOLD,START])['holds'])
+        broken=read([START,HOLD,CLICK,HOLD.replace('taps 2','taps ?')])
+        self.assertEqual((broken['holds'],broken['invalid'],broken['clicks']['opened']),(None,1,1))
+
+    def test_boundary_without_decrease(self):
+        # A hidden HUD may have caught up between periodic snapshots.
+        for reason,msg in [('phase','Game phase loading, was world.'),
+                           ('state','Render state orbit, selected True VR Orbit, paused 0.'),
+                           ('stereo','OpenXR stereo active at 1000 x 1000 per eye.')]:
+            r=read([START,BEFORE,AFTER,row(msg+' private details'),BEFORE,AFTER.replace('menus 21','menus 23')])
+            a,b=r['groups']
+            self.assertEqual((a['last']['menu'],b['first']['menu'],b['boundary']),(21,23,reason))
+            self.assertNotIn('private details',str(r))
+
+    def test_boundaries_cannot_complete_prior_sample(self):
+        r=read([START,BEFORE,row('Game phase map, was world.'),AFTER])
+        self.assertEqual((r['reports'],r['unpaired']),(0,2))
+
     def test_latest(self):
         r=read([START,BEFORE,AFTER,CLICK,START])
         self.assertEqual((r['version'],r['reports'],r['clicks']),('0.9.51.27',0,None))

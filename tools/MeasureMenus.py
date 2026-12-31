@@ -24,6 +24,14 @@ RELIEF=re.compile(
 INPUT=re.compile(
     r'Right clicks\. Watched for a menu (\d+), seen open (\d+), seen closed (\d+), head camera waited (\d+) frames\. '
     r'Cursor polls during a click \d+, free \d+, moved to the hover \d+\.(?: Already open on entry (\d+)\.)?')
+# Split right presses come from a separate release-time report. Most can
+# be world turns. An aggregate is never proof of an inventory interaction.
+HOLDS=re.compile(
+    r'Right holds\. Reserved (\d+), taps (\d+), unarmed \d+, other button or modifier \d+, busy \d+, '
+    r'other cursor capture \d+\. Began on interface (\d+) \(of these beside its text (\d+)\), '
+    r'world (\d+) \(of these with no picture to ask (\d+)\)\. Not a click: moved (\d+), cursor moved (\d+), '
+    r'too long (\d+) \(longest \d+ ms\), not isolated \d+, queue \d+\. Turn inside click tolerance \d+\.')
+RESERVED=('reserved','taps','interface','beside','world','unseen','moved','cursorMoved','tooLong')
 STOPS=('VR capture stopped.', 'Depth fallback.')
 KEYS=('before','ui','submitted','masks','ready','rejected','modal','maxAgeMs',
       'menu','prompt','maxStack','changedTargets','deferred')
@@ -39,6 +47,7 @@ def read(lines):
     result=None
     pending=None
     window=None
+    boundary='launch'
     for line in lines:
         if not line.endswith('\n'):continue  # An active log may end mid-write.
         match=LINE.fullmatch(line.rstrip('\r\n'))
@@ -46,11 +55,17 @@ def read(lines):
         ts,channel,s=match.groups()
         if channel=='Host' and s.startswith('GW2VR ') and ' starts' in s:
             run=START.fullmatch(s)
-            result={'version':run[1],'groups':[],'unpaired':0,'reports':0,
+            result={'version':run[1],'groups':[],'unpaired':0,'reports':0,'holds':None,'holdReports':0,
                     'gestureReports':0,'invalid':0,'clicks':None,'stops':0} if run else None
             pending=window=None
+            boundary='launch'
             continue
         if result is None or channel!='GW2 VR':continue
+        if s.startswith('Right holds.'):
+            held=HOLDS.fullmatch(s)
+            result['holds']=counts(RESERVED,held.groups()) if held else None
+            if held:result['holdReports']+=1
+            else:result['invalid']+=1
         if s.startswith('Right clicks.'):
             click=INPUT.fullmatch(s)
             if click:
@@ -66,7 +81,16 @@ def read(lines):
             if not depth:result['unpaired']+=1
         if s.startswith(STOPS):
             window=None
+            boundary='stop'
             result['stops']+=1
+        # HudExtract can be cleared at a map or loading screen before
+        # any periodic report sees the smaller numbers. Mode and scale can
+        # instead preserve old counts. Split evidence at observed boundaries
+        # and keep the actual snapshots. Never synthesize a zero baseline.
+        if s.startswith(('Game phase ', 'Render state ', 'OpenXR stereo active at ')):
+            window=None
+            boundary='phase' if s.startswith('Game phase ') else (
+                'state' if s.startswith('Render state ') else 'stereo')
         if s.startswith('True VR interface.'):
             row=HUD.fullmatch(s)
             if row:pending=(ts,row.groups())
@@ -94,14 +118,16 @@ def read(lines):
             or latest['maxStack']>4 or latest['ready']>latest['submitted']):
             result['invalid']+=1
             window=None
+            boundary='invalid'
             continue
         if window is not None:
             prior=window['last']
             if any((latest[k] is None)!=(prior[k] is None) or
                    (latest[k] is not None and latest[k]<prior[k]) for k in KEYS):
                 window=None
+                boundary='counter'
         if window is None:
-            window=dict(first=latest,last=latest,samples=0)
+            window=dict(first=latest,last=latest,samples=0,boundary=boundary)
             result['groups'].append(window)
         window['last']=latest
         window['samples']+=1
