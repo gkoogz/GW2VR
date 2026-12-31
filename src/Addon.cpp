@@ -2299,6 +2299,11 @@ struct Addon {
         const bool served=slot && good_render::served(*link.block);
         const bool world=sawWorld.exchange(false),ui=sawUi.exchange(false);
         const auto before=phase.phase(),where=phase.update(now,game,GetCurrentProcessId(),world,ui,served);
+#ifdef GW2VR_TEST_HERO_STUDY
+        hero::study.post(static_cast<IDXGISwapChain*>(api->SwapChain),
+            drawsurvey::installed && drawsurvey::plainAddress && drawsurvey::manyAddress &&
+            drawsurvey::instancedAddress,served && world && ui && phase.playing(),active,now);
+#endif
 #ifdef GW2VR_MOTION_AUDIT
         measureSupply(active,world,now);
 #endif
@@ -2427,7 +2432,7 @@ struct Addon {
 #endif
         perf.sample(now,in);
 
-#if !defined(GW2VR_EYE_AUDIT) && !defined(GW2VR_MOTION_AUDIT)
+#if !defined(GW2VR_EYE_AUDIT) && !defined(GW2VR_MOTION_AUDIT) && !defined(GW2VR_TEST_HERO_STUDY)
         AutoStart::Input status;
         status.now=now;status.enabled=settings.autoStart;status.sign=headset.sign();
         status.ready=where==Phase::CharacterSelect || phase.playing();
@@ -2450,6 +2455,9 @@ gw2vr::Instance instance; // our own host claims it for the whole process
 void world(const good_render::Moment* moment) {
     auto& a = *addon;
     if (!moment) return;
+#ifdef GW2VR_TEST_HERO_STUDY
+    if(!drawsurvey::inDraw)hero::study.marker(moment->context,unsigned(moment->moment),moment->map!=nullptr);
+#endif
 #ifdef GW2VR_TEST_POST_COST
     PostCost::Scope worldClock(PostCost::World);
 #endif
@@ -2838,6 +2846,9 @@ void load(AddonAPI_t* api) {
 }
 void unload() {
     if (!addon) return;
+#ifdef GW2VR_TEST_HERO_STUDY
+    hero::study.close();
+#endif
     auto& a = *addon;
     auto* api = a.api;
 #ifdef GW2VR_LAB

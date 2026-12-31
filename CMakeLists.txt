@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.51.27 LANGUAGES C CXX RC ASM_MASM)
+project(GW2VR VERSION 0.9.51.28 LANGUAGES C CXX RC ASM_MASM)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -952,6 +952,23 @@ if(BUILD_TESTING)
         target_sources(${target} PRIVATE tests/CaptureStorage.cpp)
         target_compile_definitions(${target} PRIVATE GW2VR_CAPTURE_ROOT="${gw2vr_data}" GW2VR_AUDIT_DIR="${output}")
     endfunction()
+    # Standalone diagnostic. Separate output and no dependency in Setup or
+    # GW2VRCore. Only active with an explicit, local, one-shot request.
+    add_library(GW2VRHeroStudy SHARED EXCLUDE_FROM_ALL "${CMAKE_CURRENT_BINARY_DIR}/version/BuildRelease.cpp")
+    gw2vr_renderer(GW2VRHeroStudy)
+    target_compile_definitions(GW2VRHeroStudy PRIVATE GW2VR_PLAYER_RELEASE GW2VR_DISTRIBUTION
+        GW2VR_STANDALONE GW2VR_TEST_HERO_STUDY)
+    target_link_libraries(GW2VRHeroStudy PRIVATE PlayerMenu distribution GW2VRHost imgui video OpenXR::openxr_loader)
+    gw2vr_version(GW2VRHeroStudy "GW2VR Hero study (local only)" GW2VR.dll)
+    set_target_properties(GW2VRHeroStudy PROPERTIES OUTPUT_NAME GW2VR
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/hero-study"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/hero-study")
+    gw2vr_capture_storage(GW2VRHeroStudy frame-audit)
+    add_executable(HeroTraceTests tests/HeroTraceTests.cpp)
+    target_link_libraries(HeroTraceTests PRIVATE d3d11 dxgi d3dcompiler)
+    target_compile_options(HeroTraceTests PRIVATE /W4)
+    add_test(NAME HeroTraceSoftware COMMAND HeroTraceTests --warp)
+    set_tests_properties(HeroTraceSoftware PROPERTIES LABELS "offline-vr" TIMEOUT 60)
     target_sources(LitStereoTests PRIVATE tests/CaptureStorage.cpp)
     target_compile_definitions(LitStereoTests PRIVATE GW2VR_CAPTURE_ROOT="${gw2vr_data}")
     if(GW2VR_SIM_EYE_PAIRS)

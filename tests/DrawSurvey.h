@@ -21,6 +21,9 @@
 #include "CollectionCost.h"
 #endif
 #include "HudQuads.h"
+#ifdef GW2VR_TEST_HERO_STUDY
+#include "HeroStudy.h"
+#endif
 #ifdef GW2VR_TEST_WINDOW_SHAPES
 #include "WindowShapes.h"
 #endif
@@ -546,6 +549,9 @@ inline UINT passed([[maybe_unused]] ID3D11DeviceContext* c,UINT n,[[maybe_unused
     return n;
 }
 inline void STDMETHODCALLTYPE plain(ID3D11DeviceContext* c,UINT n,UINT start) {
+#ifdef GW2VR_TEST_HERO_STUDY
+    if(!inDraw)vr::hero::study.draw(c,0,n);
+#endif
 #ifdef GW2VR_FRAME_AUDIT
     if(!inDraw)vr::audit::PanelAudit::draw(c,0,n,start,0);
 #endif
@@ -565,6 +571,9 @@ inline void STDMETHODCALLTYPE plain(ID3D11DeviceContext* c,UINT n,UINT start) {
     originalPlain(c,passed(c,n),start);
 }
 inline void STDMETHODCALLTYPE many(ID3D11DeviceContext* c,UINT n,UINT copies,UINT start,UINT base) {
+#ifdef GW2VR_TEST_HERO_STUDY
+    if(!inDraw && copies)vr::hero::study.draw(c,1,n);
+#endif
 #ifdef GW2VR_FRAME_AUDIT
     if(!inDraw)vr::audit::PanelAudit::draw(c,1,n,start,int(base));
 #endif
@@ -584,6 +593,9 @@ inline void STDMETHODCALLTYPE many(ID3D11DeviceContext* c,UINT n,UINT copies,UIN
     originalMany(c,passed(c,n,copies),copies,start,base);
 }
 inline void STDMETHODCALLTYPE instanced(ID3D11DeviceContext* c,UINT n,UINT copies,UINT first,INT base,UINT start) {
+#ifdef GW2VR_TEST_HERO_STUDY
+    if(!inDraw && copies)vr::hero::study.draw(c,2,n);
+#endif
 #ifdef GW2VR_FRAME_AUDIT
     if(!inDraw)vr::audit::PanelAudit::draw(c,2,n,first,base);
 #endif
@@ -617,6 +629,9 @@ inline bool portraitPrograms(ID3D11VertexShader* vs,ID3D11PixelShader* ps,vr::Po
 }
 #endif
 inline void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c,UINT n,UINT first,INT base) {
+#ifdef GW2VR_TEST_HERO_STUDY
+    if(!inDraw)vr::hero::study.draw(c,3,n);
+#endif
 #ifdef GW2VR_FRAME_AUDIT
     if(!inDraw)vr::audit::PanelAudit::draw(c,3,n,first,base);
 #endif
