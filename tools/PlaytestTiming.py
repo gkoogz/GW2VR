@@ -8,8 +8,10 @@ from __future__ import annotations
 from argparse import ArgumentParser
 from dataclasses import dataclass, field
 from datetime import datetime
+import json
 from pathlib import Path
 import re
+from statistics import median
 
 from RecoveryReport import LOG, START, VIEW, records
 
@@ -48,9 +50,13 @@ class Launch:
     geometry: tuple = ()
     memory: tuple = ()
     last: int = 0
+    sections: list = field(default_factory=list)
+    last_pair: int | None = None
+    mixed: int = 0
 
     def cut(self):
         self.previous = self.geometry = self.memory = self.delivered = ()
+        self.last_pair = None
 
     def observe(self, time, msg):
         at = round((time - self.start).total_seconds() * 1000)
@@ -136,7 +142,7 @@ class Launch:
         if (worker != self.mode.endswith("-thread") or min(w, h) <= 0 or
                 not 1 < period < 100 or not 0 <= fraction <= 1):
             return
-        self.delivered = (at, counters, period, self.previous[3])
+        self.delivered = (at, counters, period, self.previous[3], (w, h))
         if not old or abs(old[2] - period) > .05 * period:
             return
         ms, views, fresh, scenes, age, light, heavy, missed = (
@@ -153,6 +159,43 @@ class Launch:
                 period, span, fraction, interval, latency, warp)
         self.rows.append((at, self.mode, (w, h), "World", ms,
                           scenes * 1000 / ms, fresh * 1000 / ms, info))
+        # An explicit state or game phase, a missed report, or changed
+        # refresh/eye dimensions separates two runs even if they later
+        # return to identical settings. Never divide by time spent paused.
+        if old[4] != (w, h) or old[2] != period:
+            self.mixed += 1
+            self.last_pair = None
+            return
+        key = (self.mode, self.size, (w, h), period)
+        if not self.sections or self.last_pair != old[1][0] or self.sections[-1][0] != key:
+            self.sections.append((key, []))
+        self.sections[-1][1].append((ms, self.rows[-2][6], self.rows[-1][6],
+                                     self.rows[-1][5], info[0], info[1], info[2], missed, span,
+                                     interval, views, heavy))
+        self.last_pair = counters[0]
+
+    def summary(self):
+        """Pair the two clocks only inside an uninterrupted True VR exposure."""
+        def distribution(values):
+            return [round(f(values), 2) for f in (min, median, max)] if values else None
+        sections = []
+        for (mode, xr, world, period), samples in self.sections:
+            ms, pairs, fresh, scenes, ages, light, heavy, missed, spans, waits, views, full = zip(*samples)
+            # Both are end samples. A ratio is defined only when both
+            # clocks have cost evidence. Don't divide the two medians.
+            ratios = [b / a for a,b in zip(spans, waits) if a > 0 and b > 0]
+            sections.append(dict(mode=mode, xrEye=xr, worldEye=world, periodMs=period,
+                                 intervals=len(samples), observedMs=sum(ms),
+                                 projectionsPerSec=distribution(pairs), freshPerSec=distribution(fresh),
+                                 scenesPerSec=distribution(scenes), meanAgeMs=distribution(ages),
+                                 easedPct=distribution(light), fullEasePct=distribution(heavy),
+                                 fullyEased=sum(a == b for a,b in zip(views, full)),
+                                 missedSteps=sum(missed), sampledSpanMs=distribution(spans),
+                                 sampledIntervalMs=distribution(waits), ratios=len(ratios),
+                                 intervalToSpan=distribution(ratios)))
+        return dict(version=self.version, simulatorMarkers=self.simulated,
+                    rejectedRecords=self.rejected, mixedIntervals=self.mixed,
+                    distribution=['minimum', 'median', 'maximum'], segments=sections)
 
     def capture(self, at, serial, eligible, staged):
         old = self.geometry
@@ -223,15 +266,23 @@ if __name__ == "__main__":
     parser = ArgumentParser(description=__doc__)
     parser.add_argument("paths", type=Path, nargs="+")
     parser.add_argument("--all", action="store_true", help="Show each launch separately, oldest first")
+    parser.add_argument("--segments", action="store_true", help="One JSON line per launch, paired True VR samples only")
     args = parser.parse_args()
+    def report(result):
+        if args.segments:
+            print(json.dumps(result.summary(), allow_nan=False))
+        else:
+            print(*result.describe(), sep="\n")
+            if args.all:
+                print()
     result = None
     try:
         for result in launches(records(args.paths)):
             if args.all:
-                print(*result.describe(), "", sep="\n")
+                report(result)
     except OSError:
         parser.error("Cannot read the requested logs.")
     if result is None:
         parser.error("No launch found. Include the previous log if the file rotated.")
     if not args.all:
-        print(*result.describe(), sep="\n")
+        report(result)

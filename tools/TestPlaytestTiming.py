@@ -21,6 +21,14 @@ def xr(seconds, frames=900, submitted=900, pixels=1800000000):
 def scene(n):
     return f"Geometry {n}. Eligible 224, unfamiliar 2, staged 128, inputs 225."
 
+def paired(i, eye="900x850", span=30, interval=60, period=11.11):
+    t=10*i+1
+    world=(f"World totals at {t*1000} ms. Views {900*i}, fresh {180*i}, scenes {120*i}, "
+           f"age sum {90000*i} ms, eased 0/{900*i}, missed {7*i}. Worker 1, eye {eye}, "
+           f"period {period:.2f}, span {span:.2f}, cost fraction 0.560, interval {interval:.2f}, "
+           "latency 42.52, warp 1.01 ms.")
+    return [(t,xr(t,i*900,i*900,i*1800000000)),(t,world)]
+
 
 def parse(events, read=latest):
     lines = [f"2026-11-09 14:03:{t:02}.000  [GW2 VR] [INFO]   {body}\n" for t, body in events]
@@ -28,6 +36,40 @@ def parse(events, read=latest):
 
 
 class PlaytestTimingTest(unittest.TestCase):
+    def test_groups_preserve_segmentation_and_clocks(self):
+        r=parse(SETUP + paired(0) + paired(1) + [(12, "private detail")] +
+                paired(2,span=10,interval=40) + [(22, WORLD)] + paired(3) + paired(4))
+        summary=r.summary()
+        self.assertNotIn("private detail",str(summary))
+        self.assertNotIn("2026",str(summary))
+        a,b=summary["segments"]
+        self.assertEqual(a["intervals"],2)
+        self.assertEqual(a["fullyEased"],2)
+        self.assertEqual(a["observedMs"],20000)
+        self.assertEqual(a["missedSteps"],14)
+        self.assertEqual(a["intervalToSpan"],[2,3,4])
+        self.assertEqual(a["projectionsPerSec"],[90,90,90])
+        self.assertEqual(a["freshPerSec"],[18,18,18])
+        self.assertEqual(a["scenesPerSec"],[12,12,12])
+        self.assertEqual((b["intervals"],b["xrEye"],b["worldEye"]),(1,(1000,1000),(900,850)))
+
+    def test_worker_resizes_and_rate_changes(self):
+        r=parse(SETUP+paired(0)+paired(1)+paired(2,eye="860x740")+
+                paired(3,eye="860x740",period=11.2)+paired(4,eye="860x740",period=11.2,span=0))
+        summary=r.summary()
+        self.assertEqual(summary["mixedIntervals"],2)
+        a,b=summary["segments"]
+        self.assertEqual((a["intervals"],b["intervals"]),(1,1))
+        self.assertEqual(b["worldEye"],(860,740))
+        self.assertIsNone(b["intervalToSpan"])
+        self.assertEqual(b["ratios"],0)
+
+    def test_unsupported_endpoints_do_not_bridge_earlier_segments(self):
+        for bad in ([(21,xr(21,1800,1800,123))],paired(2)[:1],[]):
+            r=parse(SETUP+paired(0)+paired(1)+bad+paired(3)+paired(4))
+            self.assertEqual([d["intervals"] for d in r.summary()["segments"]],[1,1])
+        self.assertFalse(parse(SETUP+paired(0)+paired(1)[:1]).summary()["segments"])
+
     def test_distinguish_scene_draw_and_head_refresh(self):
         def data(second, views, fresh, scenes, age, light, heavy, missed):
             return (f"World totals at {second*1000} ms. Views {views}, fresh {fresh}, scenes {scenes}, "

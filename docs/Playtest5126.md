@@ -99,3 +99,33 @@ logs when using individual files, oldest first.
 
 For detailed frame histories, keep using the separate timing host.
 The player does not have the per-frame tracing hooks.
+
+### Segmenting later playtests
+
+`python tools/PlaytestTiming.py --segments <log>` emits a JSON object
+for the latest launch. Add `--all` for one object per launch. The usual
+human-readable output remains available without `--segments`.
+
+* Each record in `segments` pairs two valid cumulative snapshots using
+  a shared XR and world clock. Map or render-state transitions, size
+  and period changes and missing intervals cut continuity. Eye sizes
+  are kept separately for the runtime and world. An interval spanning
+  changed worker dimensions or a small period change is omitted from
+  the rollup and included in `mixedIntervals`. Serial-only rows and
+  Depth submissions cannot supply world rates.
+* Each triple gives the minimum, median and maximum across intervals.
+  These are ordinary observations of one run. Adjacent intervals are
+  correlated. This is not a randomized comparison. In particular,
+  loading a new area at a different scale changes two things at once.
+* `fullyEased` counts intervals where every reported world view was
+  at level two. `missedSteps` counts gaps in predicted display time.
+  Neither number identifies the workload causing a miss. The time
+  between stereo starts and the GPU timestamp span are sampled at the
+  end of each interval. `intervalToSpan` summarizes paired positive
+  observations and `ratios` counts them. A median around two alongside
+  sustained level two is consistent with [the pacing rule](../src/WorldPace.h).
+  The span includes other work. A shorter timer alone does not guarantee
+  delivery of a fresher scene or a comfortable display.
+
+See [display recovery](DisplayRecovery.md) for the distinction between
+relieving a continuing overload and recovering from one.
