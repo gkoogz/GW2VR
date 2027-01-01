@@ -11,7 +11,7 @@ SIZE=640
 MARKS=(6.,9.56,10.12,11.94,15.41,21.38,22.63,27.72)
 
 
-def proof(path):
+def proof(path, *, strict_owner=False):
     if path.stat().st_size!=HEADER.size+16*SIZE*SIZE:
         raise ValueError("Incomplete world proof")
     raw=path.read_bytes()
@@ -49,13 +49,26 @@ def proof(path):
                 coreArea=round(100*float(core.mean()),3),center=share(center,fraction),
                 feather=round(float(feather.mean())*100,3),change=share(core,delta>8),
                 outerDiff=share(fraction==0,delta>1),blendShift=share(feather,delta>64))
+    if strict_owner:
+        # Independent angular classification. Ignore only boundaries
+        # where a float32 dot product can disagree with the float64 oracle.
+        inside=(ray[2]>.001)&(aperture<.5-1.e-6)
+        outside=(ray[2]<=0)|((ray[2]>.001)&(aperture>.5+1.e-6))
+        bad_inner=inside & (mask.min(axis=2)!=255)
+        bad_outer=outside & ((abs(mask).max(axis=2)!=0)|(delta>1))
+        record.update(interior=int(inside.sum()), exterior=int(outside.sum()),
+                      edge=int((~(inside|outside)).sum()), oldInside=int(bad_inner.sum()),
+                      newOutside=int(bad_outer.sum()))
+        if np.any(bad_inner|bad_outer):
+            raise ValueError(f"Ownership mismatch in {path.name}: {record['oldInside']} inside, "
+                             f"{record['newOutside']} outside")
     return record,a,b,fraction
 
 
-def inspect(folder):
+def inspect(folder, *, strict_owner=False):
     run=json.loads((folder/"Run.json").read_text(encoding="utf-8-sig"))
     trial=run["trial"]
-    if trial["variant"]!="tdinspect" or trial["takes"][-1]["arm"]!="V":
+    if trial["variant"] not in ("tdinspect","tdcheck") or trial["takes"][-1]["arm"]!="V":
         raise ValueError("No independent untimed take requested")
     n=len(trial["takes"])
     paths=[folder/f"center-{n:02}-{m:02}-{i}.tdp" for m in range(len(MARKS)) for i in range(2)]
@@ -63,11 +76,16 @@ def inspect(folder):
         raise ValueError("Unexpected or missing stereo samples")
     records=[]
     for j,path in enumerate(paths):
-        r=proof(path)[0]
+        r=proof(path,strict_owner=strict_owner or trial["variant"]=="tdcheck")[0]
         if (r["mark"]!=j//2 or r["eye"]!=j%2 or
                 (j%2 and r["seconds"]!=records[-1]["seconds"])):
             raise ValueError("Unpaired display poses")
         records.append(r)
+    if strict_owner or trial["variant"]=="tdcheck":
+        for side in (0,1):
+            for key in ("interior","exterior"):
+                if not any(r[key]>0 for r in records if r["eye"]==side):
+                    raise ValueError(f"Missing {key} evidence for eye {side}")
     return records
 
 
@@ -75,5 +93,6 @@ if __name__=="__main__":
     import argparse
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument("directory",type=Path)
+    parser.add_argument("--strict-owner",action="store_true",help="Reject any cross-fade or older picture inside")
     args=parser.parse_args()
-    print(json.dumps(inspect(args.directory),indent=2,allow_nan=False))
+    print(json.dumps(inspect(args.directory,strict_owner=args.strict_owner),indent=2,allow_nan=False))

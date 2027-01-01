@@ -170,7 +170,7 @@ struct Stream{                             // one window on its way to the heads
     PairExchange<Slot,2> pairs;
     std::atomic<Id> id{};
     std::atomic<Refusal> why{};
-    std::atomic<bool> live{};
+    std::atomic<bool> live{},browser{};
     bool is(HWND w,DWORD p,DWORD t) const noexcept {return window==w && pid==p && tid==t;}
 };
 struct Face{HWND window{};DWORD pid{},tid{};std::shared_ptr<const Bitmap> icon;};
@@ -250,6 +250,7 @@ class Worker{
     }
     void close(Work& w) noexcept {
         w.session.reset();
+        w.stream->browser=false;
         w.stream->live=false;
     }
     void takeWishes() {
@@ -282,6 +283,7 @@ class Worker{
                 w.pace.restart();
                 w.stream->why=Refusal::None;
                 w.stream->live=false;
+                w.stream->browser=false;
                 w.stream->id=thumb?0:wish.id;
             }
             w.want=wish;
@@ -367,6 +369,10 @@ class Worker{
                     if(why==Refusal::NoPicture || why==Refusal::Gone)why=Refusal::None;
                     if(!w.any && w.session && !w.want.thumb && !w.state.iconic && now-w.opened>3000)why=Refusal::Failed;
                     w.stream->live=w.session && w.any && !w.state.iconic;
+                    // A fully covered browser can stop before its first frame.
+                    // Only an open capture of a pinned window qualifies.
+                    w.stream->browser=w.session && w.state.browser && !w.state.iconic &&
+                        !w.want.thumb && w.want.id && w.want.id<menuIds;
                 }
             }
         }
@@ -819,7 +825,18 @@ public:
         s.iconic=IsIconic(window)!=FALSE;
         s.guarded=protectedPicture(window);
         RECT r{};
-        if(GetWindowRect(window,&r)) {s.width=unsigned(std::max(0L,r.right-r.left));s.height=unsigned(std::max(0L,r.bottom-r.top));}
+        if(GetWindowRect(window,&r)) {
+            s.width=unsigned(std::max(0L,r.right-r.left));s.height=unsigned(std::max(0L,r.bottom-r.top));
+            // On this capture worker only, once per health check. No title,
+            // URL or process lookup. Ignore unrelated displays and apps.
+            const HWND game=hub.game;
+            RECT area{},overlap{};
+            if(!s.iconic && !s.guarded && game && game!=window && IsWindowVisible(window) &&
+               GetWindowRect(game,&area) && IntersectRect(&overlap,&area,&r)) {
+                wchar_t kind[64]{};
+                s.browser=GetClassNameW(window,kind,64)>0 && !wcscmp(kind,L"Chrome_WidgetWin_1");
+            }
+        }
         return s;
     }
     std::unique_ptr<Session> open(HWND window,bool& refused) noexcept override {
@@ -1123,6 +1140,7 @@ Picture WindowCapture::Reader::window(Id id) const noexcept {
         const bool dead=kept_->core->dead;
         if(!p.view && w.stream)if(const auto* little=kept_->little(w.stream->window))p=little->picture();
         p.stale=dead || !w.view.view || !w.stream || !w.stream->live;
+        p.browser=!dead && !w.failed && w.stream && w.stream->id==id && w.stream->browser;
         p.why=dead || w.failed?Refusal::Failed:w.stream?w.stream->why.load():Refusal::None;
         return p;
     }

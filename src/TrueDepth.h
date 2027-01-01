@@ -18,12 +18,12 @@ struct TrueDepth {
            f.generation!=generation || !f.sequence || f.panel!=GamePanel::Ordinary ||
            !f.lens.valid() || !(f.zFar>.08f) || !std::isfinite(f.zFar) ||
            !f.capturedMs || f.capturedMs>now)return {};
-        // A missed handoff must not flicker. If the game really stops
-        // advancing, withdraw the whole source before Reader's hard expiry.
+        // Keep one opaque pair while waiting for the next game post.
+        // A temporal crossfade shows two poses of every moving object.
+        // Withdraw both eyes together on expiry, travel or a mode change.
         const auto age=now-f.capturedMs;
         if(age>=500)return {};
-        const float t=age>250 ? float(500-age)/250.f : 1.f;
-        return {{post.world.Get(),post.depth.Get(),{},f.lens,f.zFar,t*t*(3-2*t)},
+        return {{post.world.Get(),post.depth.Get(),{},f.lens,f.zFar,1.f},
                 f.camera,f.sequence,f.capturedMs};
     }
     // Both eyes, labels and pointer have already been placed relative to

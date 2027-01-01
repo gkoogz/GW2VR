@@ -42,10 +42,18 @@ generation discard the old orbit history.
   A rigid transform into that exact packet's camera then gives the origin
   and ray for each eye. The shader solves for a source texel at its own
   distance. The source is a perspective image, never a rectangular HUD.
-* The shader tests a round trip and the local depth footprint. Unobserved
-  pixels, invalid samples and disocclusions use True VR. At the edges the
-  two pictures can mix only at comparable depths. Conflicting surfaces have
-  one owner. The winning depth feeds HUD visibility. Draw the HUD once.
+* From 0.9.51.39 a valid native stereo pair owns the whole original GW2
+  camera rectangle. Each eye projects its ray into that lens, independently
+  of chat, HUD scale and curvature. There is no overlap fade. A hidden
+  sliver takes another sample from the same current frame. Missing Z
+  contributes color at infinity. Approaching a lens boundary gradually
+  limits parallax travel to avoid smearing its last pixel.
+* Only rays outside the lens use the older True VR scene. Glass can
+  consult the replay depth behind a registered surface for label visibility.
+  Neither its color nor its moving outline can blend into the center.
+  Draw HUD and pointer once. The perspective center shares the game's
+  source with Depth Mode. It still requires rendering the surround, so
+  matching Depth Mode's frame rate is a separate performance question.
 * Menus, map transitions, a stale source and a changed generation cannot
   inject old world color. Full peripheral coverage remains available even
   when the center packet disappears. No permanent hole in either eye.
@@ -96,3 +104,59 @@ where the far ray exits before the finite contact. Keep both validity
 boundaries soft when surfaces agree. A newly visible surface without
 source pixels still requires geometry. Even 100% of frames offering a
 new center does not establish full pixel coverage.
+
+## TD-03 · One image inside the game lens
+
+Q-039 follows Q-037, IF-033, CENTER37, SESSION37 and FIXED38. G38 draws a
+complete older view underneath the current one. Its tests explicitly require
+that an uncovered strip in the middle reveal that earlier view. G38 camera
+translation and depth checks can also put a fading boundary across the
+interior, even though neither mask corresponds to the actual screen boundary.
+The previous simulated run stopped without the ownership take. Counters
+establish different source clocks, never the number of affected pixels.
+
+Test the G38 shader first. Independently color the new view and the
+surround, then alternate a nearer actor and a far wall in the source.
+Measure the fraction and location of older color on core rays, and repeat
+across shifts, source age, bad depth, a translated pair and a no-source
+control. If it leaks, give the whole original perspective cone one color
+owner, borrowing a farther sample from that same packet across an occlusion
+edge. Test that a moving, colored silhouette stays single in both eyes. One
+test must be able to fail even when the rest of the current view is valid.
+
+Reject old color at any interior sample, a stale visit, a missed peripheral
+view, color spilling behind the user, repeated silhouettes or a stereo
+disparity regression. Check occlusion and the production shader on both
+the worker and direct paths. Keep the 500 ms whole-pair expiry and the
+existing panel and generation rules. Compare the same stationary eyes in
+the separately authorized 60 percent untimed take if available. Record
+unavailable conditions. Stop for missing pairs, foreground loss, map change,
+device error or storage failure. Limit the visual evidence to eight pairs
+(108 MiB extra) and the whole trial to its guarded estimate under the
+workstation budget. Restore the clean, hash-checked G38 player and
+preferences before any player upgrade. Do not draw timing conclusions
+from visual readbacks.
+
+### Verification and remaining limits
+
+The G38 control showed older color at 76,357 of 144,000 inside samples per
+path across the five dyed stereo pairs. G39 removed the age fade and the
+per-pixel handoff to the older view. The first revision still flattened
+a colored strip against missing Z in 36 of 108 cases. Seeding even across
+missing Z and treating its color as infinitely far restored separation.
+Tests cover the worker and direct shaders separately. This does not recover
+surfaces invisible to GW2. Large camera offsets can still stretch a thin
+feature or create a seam at the boundary. A whole-pair loss still falls
+back to the available surround, including at 500 ms or a changed scene.
+
+For a single authorized scene check, choose `tdcheck --strict --glance`
+on the 60 percent Frame, adding `--orbit` only for that seat. One 30 s
+untimed worker take saves eight paired marks. The tool checks black and
+white substitutions with the real world, pose and lens held fixed. Every
+interior color channel must change by 255 and every exterior channel by
+zero. Real exterior RGB must match the plain surround within one code.
+Floating point ties at the edge are counted separately. Missing or
+unpaired eyes fail. Report the test independently of speed, controls,
+and the question of whether motion looks right to a person in a headset.
+The older `tdinspect` receipts can still be read without this stricter
+gate. See `tools/BenchCenterProof.py --help` and reference Q-039.

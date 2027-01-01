@@ -19,7 +19,7 @@ struct Wish{Id id{};HWND window{};DWORD pid{},tid{};uint8_t perSecond{};uint8_t 
 // their alpha means nothing. Icons and text are premultiplied in linear light.
 // width and height are what the program shows, also if the picture is smaller.
 struct Picture{ID3D11ShaderResourceView* view{};float uv[4]{0,0,1,1};unsigned width{},height{};
-               int64_t time{};bool stale{};Refusal why{};};  // time: SystemRelativeTime. stale: nothing newer is coming now
+               int64_t time{};bool stale{};Refusal why{};bool browser{};};  // time: SystemRelativeTime. stale: nothing newer is coming now
 
 // The inner parts. Only tests use them directly.
 namespace feed {
@@ -33,7 +33,7 @@ public:
     virtual bool resize(unsigned width,unsigned height) noexcept=0; // the next frame may still be an old one, see its time
 };
 struct Bitmap{unsigned width{},height{};std::vector<uint32_t> pixels;}; // with all its smaller copies behind it
-struct State{bool alive{},iconic{},guarded{};unsigned width{},height{};};
+struct State{bool alive{},iconic{},guarded{};unsigned width{},height{};bool browser{};};
 // What the worker asks of Windows. Tests bring their own.
 class Desktop{
 public:

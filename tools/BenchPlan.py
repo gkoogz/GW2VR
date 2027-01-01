@@ -1,4 +1,4 @@
-"""Finite stationary trials. Only tdinspect adds a separate local world-image take."""
+"""Finite stationary trials. Only tdinspect and tdcheck take local world images."""
 from dataclasses import asdict, dataclass
 from MotionTiming import DISPLAY_RATES
 from SessionEvidence import RIGS
@@ -25,6 +25,7 @@ VARIANTS = {**{name:("lightmarks",) for name in STAGE_TESTS}, "same": (), "one":
             "hudproof": ("hudproof",),
             "truedepth": ("truedepth",),
             "tdinspect": ("truedepth",),
+            "tdcheck": ("truedepth",),
             "windowstudy": ("windowstudy",),
             "both": ("singlelead", "slotbudget"),
             **{name:(marker,) for name,(marker,_) in DESKTOP_TESTS.items()}}
@@ -70,11 +71,13 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
         raise ValueError("Unknown trial or suite")
     if player and variant!="same":
         raise ValueError("A player comparison uses a single committed renderer for the whole launch")
-    hybrid=variant in ("truedepth","tdinspect")
+    hybrid=variant in ("truedepth","tdinspect","tdcheck")
     if views is not None and (suite != "quick" or not 1 <= len(views) <= 3):
         raise ValueError("Choose one suite or one to three explicit views")
     specs = [View.parse(x) for x in (views if views is not None else SUITES[suite])]
-    pictures=variant=="tdinspect"
+    pictures=variant in ("tdinspect","tdcheck")
+    if variant=="tdcheck" and (repeat or reverse):
+        raise ValueError("One untimed center check only")
     if pictures and (list(map(str,specs))!=["frame:90:60"] or not (strict and glance)):
         raise ValueError("Center inspection requires a single 60% Frame with --strict and --glance")
     if len(set(specs)) != len(specs) or (repeat and len(specs) != 1):
@@ -100,7 +103,9 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
         markers.append("tdcompare")
     for index, view in enumerate(pairs):
         order="V" if proof else "BA" if bool(index % 2) != reverse else "AB"
-        if pictures and index==len(pairs)-1:
+        if variant=="tdcheck":
+            order="V"
+        elif pictures and index==len(pairs)-1:
             order+="V"
         for arm in order:
             flags = ([] if player else list(BASE)) + [RATE_TAG[view.hz], f"scale{view.scale}"]
@@ -162,6 +167,8 @@ def describe(plan):
         arms="inspect late interface geometry only, no timing verdict"
     if plan['variant']=='desktop22':
         arms="A stock / B 22 ms, camera handoffs in both, diagnostic only"
+    if plan["variant"]=="tdcheck":
+        arms="True Depth local stereo only, no timed takes, strict ownership"
     if plan['variant']=='tdinspect':
         arms="True VR / True Depth + separate V local pre-HUD images, excluded from timing"
     print(f"{MODEL}  map {plan['requestedMap']}  {'Orbit' if plan['orbit'] else 'Fixed'}  "

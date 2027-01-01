@@ -1,151 +1,161 @@
-// One eye, one display pose. The live game camera need not coincide with
-// either eye. Leave the complete stereo picture behind the live surface.
+// Both paths give the same whole angular rectangle to the current GW2
+// image. Only the lens decides ownership. In particular a hole in Z is
+// never a request for an older picture of the character.
 #include "EyeWarp.hlsl"
 
 cbuffer LiveCamera:register(b1) {
     float4 deskX,deskY,deskZ; // current eye right, up, forward in GW2 space
-    float4 film;              // .5/tanX, -.5/tanY, zFar, freshness
+    float4 film;              // .5/tanX, -.5/tanY, zFar, reserved
 };
 Texture2D<float4> gameImage:register(t4);
 Texture2D<float> gameZ:register(t5);
 
 struct Surface {
     float3 color; // linear
-    float cover;
+    float cover;  // 1 inside the original camera, 0 outside
     float z;      // reversed eye depth, like reached. 0 is sky
 };
 float sourceZ(float2 p,int2 extent) {
     float v=gameZ.Load(int3(clamp(int2(p),0,extent-1),0));
-    return v>0 && v<=1.00001?v*film.z:0;
+    // A color with missing Z is a candidate at infinity. Treating
+    // it as failure and snapping to base would pin a foreground actor
+    // to the middle eye as soon as it crossed sky or a depth hole.
+    return v>0 && v<=1.00001 && v*film.z>=.08?v*film.z:film.z;
 }
 float3 decode(float3 rgb) {
     // Same transfer function as the theater. The replay SRV already
     // decodes sRGB, but the paired pre-HUD image is ordinary UNORM.
-    return lerp(rgb/12.92,pow((rgb+.055)/1.055,2.4),step(.04045,rgb));
+    return lerp(rgb/12.92,pow(max(0,(rgb+.055)/1.055),2.4),step(.04045,rgb));
 }
 float2 eyeSlope(float2 uv) {
     return float2(lerp(fresh.x,fresh.y,uv.x),lerp(fresh.w,fresh.z,uv.y));
 }
+// Inverse depth makes a straight line of every epipolar search. At
+// the side of a shifted camera, part of that line can leave the image.
+// Contract its travel toward the frame boundary. Keeping half of the
+// local margin prevents a strip of clamped border texels or a jump back
+// to the unshifted image. Ordinary rays retain their exact parallax.
+float2 contact(float2 base,float2 shift,float limit,float z) {
+    return z>=.99999*film.z?base:base+shift/max(z,limit);
+}
 Surface liveSurface(float2 uv) {
-    Surface empty=(Surface)0;
     float2 xy=eyeSlope(uv);
     float3 ray=deskX.xyz*xy.x+deskY.xyz*xy.y+deskZ.xyz;
-    if(!(ray.z>.05))return empty;
+    Surface result=(Surface)0;
+    if(!(ray.z>0))return result;
+    float2 slope=ray.xy/ray.z;
+    float2 frame=.5+slope*film.xy;
+    if(!all(frame>=0 && frame<1))return result;
+
+    // From this point onwards *every* color sample is from the matching
+    // pre-HUD packet. Missing Z contributes color at infinite depth.
+    result.cover=1;
     uint w,h;
     gameZ.GetDimensions(w,h);
     int2 extent=int2(w,h);
     float2 dims=float2(w,h);
+    float2 base=frame*dims;
     float3 origin=float3(deskX.w,deskY.w,deskZ.w);
-    float2 slope=ray.xy/ray.z;
-    // A ray intersects a source depth plane d at base + stepPx/d.
-    // Work in source texels even if UI and render resolutions differ.
-    float2 base=(.5+slope*film.xy)*dims;
-    float2 stepPx=(origin.xy-slope*origin.z)*film.xy*dims;
-    if(any(base<0) || any(base>=dims))return empty;
+    float2 shift=(origin.xy-slope*origin.z)*film.xy*dims;
+    float2 margin=max(min(base,dims-base),.001);
+    float2 guard=2*abs(shift)/margin;
+    float limit=max(.08,max(guard.x,guard.y));
     float first=sourceZ(base,extent);
-    if(first<.08)return empty;
-    float seed=first;
-    // A foreground surface can cover a perfectly valid background root.
-    // Check intermediate positions, as in Depth. The final point still
-    // has to project onto its own ray, in front of the viewer.
-    [branch] if(max(abs(stepPx.x),abs(stepPx.y))>1) {
-        float a=sourceZ(base+stepPx*.25,extent);
-        float b=sourceZ(base+stepPx*.5,extent);
-        float c=sourceZ(base+stepPx,extent);
-        if(a>=.08)seed=min(seed,a);
-        if(b>=.08)seed=min(seed,b);
-        if(c>=.08)seed=min(seed,c);
+    float2 at=base;
+    float hit=first;
+
+    // As in Depth, seed the inverse lookup toward the near surface.
+    // A near and a far surface can both project to the same eye pixel.
+    [branch] if(max(abs(shift.x),abs(shift.y))>.001) {
+        float seed=first;
+        [branch] if(max(abs(shift.x),abs(shift.y))>1) {
+            float a=sourceZ(contact(base,shift,limit,4),extent);
+            float b=sourceZ(contact(base,shift,limit,2),extent);
+            float c=sourceZ(contact(base,shift,limit,1),extent);
+            seed=min(min(first,a),min(b,c));
+        }
+        at=contact(base,shift,limit,seed);
+        hit=sourceZ(at,extent);
+        // A foreground/background cycle is an unobserved sliver in the
+        // new eye. Depth fills it from the farther current color. Take
+        // color AND occlusion from that sample, never its opposite edge.
+        float previous=seed;
+        [unroll] for(int i=0;i<3;++i) {
+            float2 next=contact(base,shift,limit,hit);
+            if(all(int2(next)==int2(at))) {at=next;break;}
+            float z=sourceZ(next,extent);
+            // Nearest Z is deterministic. A repeated input Z returns to
+            // exactly the previous lookup, even for a subpixel motion
+            // straddling a texel edge. Keep the far side of this cycle.
+            if(z==previous) {
+                if(z>hit) {hit=z;at=next;}
+                break;
+            }
+            previous=hit;
+            at=next;
+            hit=z;
+        }
     }
-    float2 at=base+stepPx/seed;
-    float z=sourceZ(at,extent);
-    if(z<.08)return empty;
-    float2 next=base+stepPx/z;
-    [branch] if(any(abs(next-at)>.25)) {
-        at=next;
-        z=sourceZ(at,extent);
-        if(z<.08)return empty;
-        next=base+stepPx/z;
+    if(!(hit>=.08 && hit-origin.z>.08*ray.z)) {
+        // Unusable Z is still a perfectly good pixel of the current
+        // color image. Never let a bad denominator affect either eye.
+        at=base;
+        hit=0;
     }
-    float measured=sourceZ(next,extent);
-    if(measured<.08 || measured-origin.z<=.08*ray.z)return empty;
-    // No clamped edge, invented backdrop or stretched foreground over
-    // a hole. Require a forward round trip at *this* texel's depth.
-    float2 error=abs(stepPx*(rcp(measured)-rcp(z)));
-    if(any(error>.85))return empty;
-    // Two projection tests bound the valid footprint. In a fixed seat the
-    // infinite ray can leave the source while the finite contact remains
-    // well inside it. Fade toward whichever boundary is closer.
-    float2 edge=min(min(base,dims-base),min(next,dims-next));
-    if(any(edge<1.5))return empty;
-    float2 inset=smoothstep(1.5,1.5+.085*min(w,h),edge);
-    float confidence=inset.x*inset.y*film.w;
-    // Recover colour only from the same surface. Reject a crossing if
-    // most of the colour footprint comes from a different depth layer.
-    float4 samples=gameZ.GatherRed(smooth,(floor(next-.5)+1)/dims)*film.z;
-    float4 same=step(abs(samples-measured),max(.035,.035*measured));
-    float share=dot(same,footprint(frac(next-.5)));
-    if(!(share>=.55))return empty;
     float3 rgb;
-    [branch] if(share>.999)rgb=gameImage.SampleLevel(smooth,next/dims,0).rgb;
-    else rgb=gameImage.Load(int3(int2(next),0)).rgb;
-    Surface result;
+    [branch] if(hit>0) {
+        // Snap to the selected surface at a silhouette. Bilinear color
+        // across unlike depths can draw a second, translucent contour.
+        float4 z=gameZ.GatherRed(smooth,(floor(at-.5)+1)/dims)*film.z;
+        bool empty=hit>=.99999*film.z && !any(z>=.08 && z<.99999*film.z);
+        [branch] if(empty || all(abs(z-hit)<=max(.035,.035*hit)))
+            rgb=gameImage.SampleLevel(smooth,at/dims,0).rgb;
+        else rgb=gameImage.Load(int3(clamp(int2(at),0,extent-1),0)).rgb;
+        result.z=hit>=.99999*film.z?0:.08*ray.z/(hit-origin.z);
+    } else rgb=gameImage.SampleLevel(smooth,frame,0).rgb;
     result.color=decode(rgb);
-    result.cover=confidence;
-    result.z=(measured>=.99999*film.z)?0:.08*ray.z/(measured-origin.z);
     return result;
 }
-// Do not mix separate silhouettes or a moving character with old sky.
-// Feather only where both images can represent the same surface.
-float chooseCover(Surface live,float other) {
-    if(live.cover<=0)return 0;
-    if(other<0)return 1;
-    float error=abs(other-live.z);
-    float tolerance=max(2.e-6,.075*max(other,live.z));
-    return error<=tolerance?live.cover:step(.5,live.cover);
-}
-// Check water and glass only near the reprojected sample. Keep names
-// visible through clear material without paying for a second ray walk.
-bool seeThrough(float2 uv,float z) {
-    if(clear.x==0 || !(z>0))return false;
+// Preserve the existing transparent-label exception. Consult only the
+// replay depth buffers, and only at a registered water/glass surface.
+// No color or motion from that older view enters the game rectangle.
+float labelDepth(float2 uv,float z) {
+    if(clear.x==0 || !(z>0))return z;
     float2 xy=eyeSlope(uv);
     float3 dir=xy.x*across.xyz+xy.y*up.xyz-back.xyz;
     float3 p=dir+float3(across.w,up.w,back.w)*(z/.08);
-    if(-p.z<=.01)return false;
+    if(-p.z<=.01)return z;
     float2 at=(p.xy/(-p.z)-drawn.xw)*size.zw/float2(drawn.y-drawn.x,drawn.z-drawn.w);
-    if(any(at<0) || any(at>=size.zw))return false;
+    if(any(at<0) || any(at>=size.zw))return z;
     int3 loc=int3(at,0);
     float top=depth.Load(loc);
-    return solid.Load(loc)<top && abs(top*(-p.z)-z)<.08*z;
+    if(abs(top*(-p.z)-z)>=.08*z)return z;
+    float behind=solid.Load(loc);
+    float divisor=1+back.w*behind/.08;
+    return behind<top && divisor>0 ? max(0,-dir.z*behind/divisor):z;
 }
 float4 trueDepth(float4 pos:SV_Position,out float reached:SV_Target1):SV_Target0 {
     float2 uv=pos.xy/size.xy;
     Surface live=liveSurface(uv);
-    bool glass=live.cover>0 && seeThrough(uv,live.z);
-    [branch] if(live.cover>=1 && !glass) {
-        reached=live.z;
+    [branch] if(live.cover>0) {
+        reached=labelDepth(uv,live.z);
         return float4(live.color,1);
     }
-    float4 old=warp(pos,reached);
-    float alpha=chooseCover(live,reached);
-    if(alpha>=.5 && !glass)reached=live.z;
-    return float4(lerp(old.rgb,live.color,alpha),1);
+    return warp(pos,reached);
 }
 
-// When the game and headset share the display thread, geometry is
-// already in the target. Blend *only* target 0. Target 1 receives the
-// visibility depth of the winning sample including untouched margins.
+// Direct rendering has already filled the target. Target zero uses
+// binary coverage. Target one always receives the visible label depth.
 float4 liveOver(float4 pos:SV_Position,out float reached:SV_Target1):SV_Target0 {
     float2 uv=pos.xy/size.xy;
     Surface live=liveSurface(uv);
-    float top=-1;
-    reached=-1;
-    if(clear.y>0) {
+    reached=live.cover>0?live.z:-1;
+    [branch] if(clear.y>0 && (live.cover==0 || clear.x>0)) {
         uint w,h;depth.GetDimensions(w,h);
         int3 loc=int3(uv*float2(w,h),0);
-        top=depth.Load(loc);
-        reached=clear.x>0?solid.Load(loc):top;
+        float top=depth.Load(loc);
+        float behind=clear.x>0?solid.Load(loc):top;
+        if(live.cover==0 || (behind<top && abs(top-live.z)<.08*top))reached=behind;
     }
-    float alpha=chooseCover(live,top);
-    if(alpha>=.5 && !(reached<top && abs(top-live.z)<.08*top))reached=live.z;
-    return float4(live.color,alpha);
+    return float4(live.color,live.cover);
 }

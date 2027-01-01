@@ -196,7 +196,7 @@ def summarize(folder, *, stages=False):
             raise ValueError("Incomplete request history")
     admission = stages and plan["variant"]=="lightmarksAdmission"
     analyzer = measure
-    pictures=plan and plan["variant"]=="tdinspect"
+    pictures=plan and plan["variant"] in ("tdinspect","tdcheck")
     if not pictures and any(folder.glob("center-*.tdp")):
         raise ValueError("Unexpected center picture record")
     if pictures:
@@ -253,6 +253,9 @@ def summarize(folder, *, stages=False):
         if len(data["takes"])!=len(plan["takes"]) or len(blocks)!=len(data["takes"]):
             raise ValueError("Missing distinct visual take")
         probe=data["takes"].pop()
+        if plan["variant"]=="tdcheck":
+            from BenchCenterProof import inspect
+            data["ownership"]=inspect(folder,strict_owner=True)
         data["visualOnly"]=dict(file=probe["file"],sha256=probe["sha256"],
                                 images=len(list(folder.glob("center-*.tdp"))))
     if observed:

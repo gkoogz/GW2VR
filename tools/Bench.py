@@ -95,6 +95,12 @@ def main(argv):
             import json
             print(json.dumps(score(args.directory[0]),indent=2,allow_nan=False))
             return
+        if load_json(args.directory[0]/"Run.json").get("trial",{}).get("variant")=="tdcheck":
+            if len(args.directory)!=1:
+                raise ValueError("Inspect one stereo ownership run at a time")
+            import json
+            print(json.dumps(summarize(args.directory[0]),indent=2,allow_nan=False))
+            return
         if load_json(args.directory[0]/"Run.json").get("trial",{}).get("variant")=="hudproof":
             if len(args.directory)!=1:
                 raise ValueError("HUD verification covers one closed run")
@@ -186,6 +192,10 @@ def command(lab, args, plan):
                 show([directory])
                 return
             run = summarize(directory)
+            if run["variant"]=="tdcheck":
+                write_json(directory/"stereo-ownership.json",run)
+                print("Stereo ownership passed for",len(run["ownership"]),"images. No speed score.")
+                return
             write_json(directory/"score.json",dict(runs=[run],comparison=decide([run])))
             table([run])
 

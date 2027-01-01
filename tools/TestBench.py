@@ -14,6 +14,20 @@ from BenchScore import center_stats, desktop_limit, display_jobs, motion_windows
 
 
 class TrueDepthDelivery(unittest.TestCase):
+    def test_one_visual_check_without_timing_arms(self):
+        for orbit in (True,False):
+            p=design(350,"tdcheck",strict=True,glance=True,orbit=orbit)
+            validate(p)
+            self.assertEqual([c["arm"] for c in p["takes"]],["V"])
+            self.assertEqual([60],p["scalePercent"])
+            self.assertIn("tdpixels-01",p["markers"])
+            self.assertIn("truedepth-01",p["markers"])
+            self.assertEqual(p["maxBytes"],196*1024**2)
+        for bad in (dict(repeat=True),dict(reverse=True),dict(strict=False),dict(glance=False),
+                    dict(views=["frame:90:100"]),dict(player=True)):
+            with self.assertRaises(ValueError):
+                design(350,"tdcheck",**{**dict(strict=True,glance=True),**bad})
+
     def test_both_eyes_and_distinct_packets(self):
         fixed=design(350,"truedepth",repeat=True)
         validate(fixed)

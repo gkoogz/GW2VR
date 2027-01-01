@@ -18,6 +18,9 @@
 #include "PerfMonitor.h"
 #include "HudPlacement.h"
 #include "AspectWindow.h"
+#ifdef GW2VR_LAB
+#include "panes/BrowserCover.h"
+#endif
 #include "good_render.h"
 #ifdef GW2VR_LAB
 #include "LabControl.h"
@@ -76,11 +79,13 @@ constexpr char title[] = "GW2 VR";
 Hotkeys hotkeys;
 AspectWindow aspectWindow;
 #ifdef GW2VR_LAB
+pane::BrowserCover browserCover;
 FlatNotice flatNotice;
 #endif
 UINT message(HWND window,UINT msg,WPARAM w,LPARAM l) {
     if(aspectWindow.message(window,msg,w,l))return 0;
 #ifdef GW2VR_LAB
+    if(browserCover.message(window,msg))return 0;
     if(pane::withhold(window,msg,w,l)) return 0; // keys of the row of windows
     flatNotice.message(msg,l);
     axis::windowMessage(window,msg);
@@ -421,6 +426,7 @@ struct Addon {
     SceneOpportunity sceneOpportunity;
     FocusReport focusReport;
     unsigned reportedClicks{},reportedXrLosses{};
+    pane::BrowserCover::Status reportedCover{};
     bool reportedMouse{};
     // Coalesce scroll activity and focus changes. The headset build logs
     // only distances and counts. Never log raw input or application names.
@@ -926,6 +932,15 @@ struct Addon {
 #endif
         if(char line[200];focusReport.step(xr.focus(),GetTickCount64(),lab::shown,line,sizeof line) && api->Log)
             api->Log(LOGL_INFO,title,line);
+        // Report the game window hint only. A successful request does
+        // not tell us what the other application is drawing or playing.
+        if(const auto state=browserCover.status();state!=reportedCover) {
+            reportedCover=state;
+            if(api->Log)api->Log(LOGL_INFO,title,
+                state==pane::BrowserCover::Status::Applied?"Pinned video. Game window hint active.":
+                state==pane::BrowserCover::Status::Refused?"Pinned video. Game window hint unavailable.":
+                                                        "Pinned video. Game window hint released.");
+        }
         const unsigned returned=pane::hub.directReturns.load()+pane::hub.returnFailures.load();
         const unsigned lost=pane::hub.xrLosses.load();
         if(reportedClicks!=returned || reportedXrLosses!=lost){
@@ -2487,6 +2502,11 @@ struct Addon {
         const auto pressed=[&](KeyAction k) {return (keys&Hotkeys::bit(k))!=0;};
         if(pressed(KeyAction::Recenter)) recenter();
 #ifdef GW2VR_LAB
+        const bool watching=active && !stopping && windowsEnabled() && desc.Windowed &&
+            window && api->WndProc_Register && api->WndProc_Deregister && pane::hub.awake &&
+            pane::hub.game==window && pane::Lease::fresh(pane::hub.browserSeen,now,500) &&
+            IsWindowVisible(window) && !IsIconic(window);
+        browserCover.update(window,watching,now);
         if(windowsEnabled()) {
             pane::hub.lease.game=now;
             pane::hub.menuOpen=visible;
@@ -2824,6 +2844,9 @@ void load(AddonAPI_t* api) {
 #endif
     hotkeys.reset();
     aspectWindow.start();
+#ifdef GW2VR_LAB
+    browserCover.start();
+#endif
     auto& a = *(addon = new Addon);
     a.api = api;
     a.settings.immersive = true;
@@ -2951,6 +2974,7 @@ void unload() {
     gw2vr::hostlink::saveSettings=nullptr;
 #ifdef GW2VR_LAB
     livePointer=nullptr;
+    browserCover.stop();
     axis::detach(api);
 #endif
     aspectWindow.stop();

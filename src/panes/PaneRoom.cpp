@@ -144,6 +144,7 @@ void PaneRoom::beat(const Beat& b) noexcept {
 }
 // Everybody else sees at once that nothing of ours is there.
 void PaneRoom::home() noexcept {
+    hub.browserSeen=0;
     hub.awake=hub.live=hub.roomEye=hub.under=hub.panel=hub.pinned=false;
     focus_={};
     scene_={};
@@ -329,8 +330,10 @@ void PaneRoom::follow(const Pair& p,float dt) {
     const auto list=capture_.list();
     struct Seen{Id id{};bool gone{},known{},iconic{},live{};float aspect{},width{};} seen[maxPanes]{};
     unsigned n=0;
+    bool browser=false;
     for(const auto& w:shelf_.all()) {
         const auto picture=reader_.window(w.id);
+        browser|=picture.browser;
         const auto* e=known(list,w.entry);
         auto& s=seen[n++];
         s.id=w.id;s.gone=picture.why==Refusal::Gone;
@@ -347,6 +350,7 @@ void PaneRoom::follow(const Pair& p,float dt) {
         if(s.live) {shelf_.minimized(s.id,false);shelf_.shape(s.id,s.aspect,s.width);}
         else if(s.known)shelf_.minimized(s.id,s.iconic);
     }
+    hub.browserSeen=browser?p.now:0;
     shelf_.tick(ring_.sight(),view_,curve_,hudNear_,p.now,dt);
     Request r;
     bool asked=false;

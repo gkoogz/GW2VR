@@ -1,11 +1,14 @@
 // Pictures of windows for the headset: which windows, how often, and that
 // nothing gets lost. Only windows that this program makes itself are ever
-// looked at. It takes neither the foreground nor the mouse.
+// looked at. The manual-only --video fixture takes focus for a local
+// movie and test cover. The normal test takes neither focus nor the mouse.
 //   (nothing)   everything that needs no spectator, about 15 s
 //   --fakes     the same without the real window at the end
 //   --gates     G7 and G8: covers the whole screen for some seconds
 //   --window    the window of another program, started by the test itself
 #include "panes/PaneText.h"
+#include "panes/BrowserCover.h"
+#include "panes/Board.h"
 #include <d3d11.h>
 #include <dwmapi.h>
 #include <dxgi1_5.h>
@@ -78,7 +81,7 @@ HWND handle(int n) {return reinterpret_cast<HWND>(INT_PTR(0x7f000000+16*n));}
 struct FakeWindow{
     unsigned width=96,height=64;uint32_t colour=0x204060;
     bool repeats=true;                     // Windows 10 draws still windows again and again
-    bool alive=true,iconic{},guarded{},refused{},broken{};
+    bool alive=true,iconic{},guarded{},refused{},broken{},browser{};
     int opened{},open{},resized{};
     double openedAt{};
 };
@@ -112,7 +115,7 @@ struct FakeDesktop:feed::Desktop{
         std::lock_guard g(lock);
         const auto& w=all[h];
         // A minimized window is 160 x 28 for Windows, PROBES.md section 1.
-        return {w.alive,w.iconic,w.guarded,w.iconic?160u:w.width,w.iconic?28u:w.height};
+        return {w.alive,w.iconic,w.guarded,w.iconic?160u:w.width,w.iconic?28u:w.height,w.browser};
     }
     std::unique_ptr<feed::Session> open(HWND,bool&) noexcept override;
     void compose();                        // one refresh of the monitor
@@ -412,6 +415,10 @@ void pauses() {
     rig.wishes={wish(1,30)};
     rig.start();
     require(rig.until(1,0x204060,12)>0,"First picture");
+    require(!rig.reader.window(1).browser,"An ordinary window asked to stay visible");
+    rig.desk->all[h].browser=true;
+    for(int i=0;i<12;++i)rig.refresh();
+    require(rig.reader.window(1).browser,"A pinned, unfocused browser needs to stay visible");
     // Out of view: two a second, closed after ten seconds, last picture kept.
     rig.wishes={wish(1,2)};
     int count=0;
@@ -421,6 +428,7 @@ void pauses() {
     require(count>=8 && count<=22,"About two a second out of view");
     for(int i=0;i<500;++i)rig.refresh();
     require(rig.desk->all[h].open==0 && rig.reader.window(1).view && rig.reader.window(1).stale,"Closed after ten seconds, picture kept");
+    require(!rig.reader.window(1).browser,"Parking did not remove the request");
     change(*rig.desk,h,0x80a010);
     rig.wishes={wish(1,30)};
     require(rig.until(1,0x80a010,8)>0 && !rig.reader.window(1).stale && rig.desk->all[h].opened==2,"Back in view it starts again");
@@ -437,12 +445,14 @@ void pauses() {
     rig.desk->all[h].iconic=true;
     for(int i=0;i<20;++i)rig.refresh();
     auto p=rig.reader.window(1);
+    require(!p.browser,"Minimized window kept the browser hint");
     require(p.view && p.stale && p.why==Refusal::None && rig.capture.list()->front().iconic,"Minimized: last picture, and the list says so");
     rig.desk->all[h].iconic=false;
     for(int i=0;i<20;++i)rig.refresh();
     require(!rig.reader.window(1).stale && rig.desk->all[h].opened==2,"Restored with the same capture");
     rig.desk->all[h].guarded=true;
     for(int i=0;i<20;++i)rig.refresh();
+    require(!rig.reader.window(1).browser,"A protected window kept the browser hint");
     require(rig.reader.window(1).why==Refusal::NoPicture && rig.desk->all[h].open==0,"No capture of a window that forbids it");
     rig.desk->all[h].alive=false;
     for(int i=0;i<20;++i)rig.refresh();
@@ -1069,6 +1079,7 @@ int gates() {
     }
     return 0;
 }
+#include "PanePlayback.h"
 } // namespace
 
 int main(int argc,char** argv) {
@@ -1078,6 +1089,7 @@ int main(int argc,char** argv) {
     SetProcessDpiAwarenessContext(DPI_AWARENESS_CONTEXT_PER_MONITOR_AWARE_V2);
     CoInitializeEx(nullptr,COINIT_MULTITHREADED);
     if(kind=="--gates")return gates();
+    if(kind=="--video")return playback::run();
     const double from=ms();
     const auto passed=[&](const char* what) {std::printf("PASS: %s (%.0f s)\n",what,(ms()-from)/1000);};
     rules();owners();recent();passed("which windows, in which order.");

@@ -39,7 +39,9 @@ An outside click makes one direct request to bring GW2 forward. If Windows decli
 
 ## What to expect
 
-* A browser or Discord may stop refreshing its own picture while Guild Wars 2 covers it on the monitor. Its window in VR then stands still too. Leave part of such a window visible on the monitor to keep it moving.
+* To watch YouTube while playing, leave the video as the selected tab of a separate browser window. Start playback, pin the window here, then click back in GW2. An in-view window continues to request up to 30 pictures per second without taking game controls. You can use view-only mode.
+* GW2VR helps a covered Chromium window keep drawing while pinned. It adjusts the shape Windows reports for the game outside its last visible pixel. No part of the browser has to stick out. This can also let other Chromium windows behind the game refresh and cost some GPU time. Close the pane to release the request. [Playback check and limits](PinnedPlayback.md)
+* Keep the browser unminimized. Another program covering it, a different tab, a site that pauses on loss of focus, or a browser's power saver can still interrupt playback. If needed, leave part of the browser visible on a second monitor. GW2VR cannot resume playback for a site or capture protected video.
 * A minimized window has no moving picture. Choosing it brings it back behind the game.
 * Some programs forbid pictures of their windows. Their card says so.
 * On character select, the world map and loading screens, you can reach a window with the same 3D pointer. A click inside the game still belongs to GW2 when no window covers it. During a game stall the headset can keep drawing the pointer even if GW2 cannot respond.

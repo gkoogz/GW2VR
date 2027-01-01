@@ -117,6 +117,7 @@ struct Check {
     Sample post;
     EyeWarp renderer;
     Eye base;
+    uint64_t now=229;
     std::vector<Rgba> image;
     std::vector<float> occlusion;
     Check(ID3D11Device* dev,ID3D11DeviceContext* ctx):d(dev),c(ctx) {
@@ -145,7 +146,7 @@ struct Check {
         require(renderer.summarize(c,oldZ.view.Get(),{W,H},nearest.target.Get()),"Tile depths");
     }
     void draw(Eye eye,bool direct=false,bool glass=false,bool wantSource=true) {
-        const auto live=TrueDepth::acquire(post,4,229).from(camera());
+        const auto live=TrueDepth::acquire(post,4,now).from(camera());
         auto* behind=glass?solid.view.Get():nullptr;
         seen.clear(c,-9);
         if(direct) {
@@ -177,7 +178,7 @@ struct Check {
             require(std::abs(p.r+p.b-1)<.002f && p.g<.001f,"Black line or added energy at seam");
             if(x)require(image[center+x-1].r+.001f>=p.r,"Jagged transition");
         }
-        require(soft>=4,"A hard rectangular seam remains");
+        require(!soft,"A replay crossfade leaked into the game lens");
         draw(base,direct,true);
         require(std::abs(occlusion[center]-.005f)<1e-5f,"Water covered a label");
         sourceZ.clear(c,.02f);draw(base,direct);
@@ -187,13 +188,13 @@ struct Check {
         require(occlusion[center]==0 && image[center].r>.99f,"Fresh sky retained a foreground silhouette");
         for(float z:{0.f,-1.f,1.7f,std::numeric_limits<float>::quiet_NaN()}) {
             sourceZ.clear(c,z);draw(base,direct);
-            require(image[center].b>.99f && std::abs(occlusion[center]-.02f)<1e-5f,"Invalid depth hid the world");
+            require(image[center].r>.99f && occlusion[center]==0,"Invalid depth revealed the previous world");
         }
         std::printf("%s. %u intermediate edge pixels. Occlusion, glass, invalid and sky checks passed.\n",direct?"Direct":"Worker",soft);
     }
     void displaced(bool direct) {
-        // The Fixed seat need not be at GW2's orbit origin. Both the far
-        // ray and the solved contact have to leave the frame smoothly.
+        // A translated camera must preserve exactly one continuous
+        // field of game color all the way to the original lens edge.
         colors();
         for(float x:{-.9f,.9f}){
             post.info.camera=camera(0,0,x);
@@ -212,7 +213,8 @@ struct Check {
                 }
                 std::printf("%s. Offset %+.1f m, side %+d, %d edge samples, peak color step %.3f.\n",
                             direct?"Direct":"Worker",x,side,soft,maxStep);
-                require(before<.01f && soft>=4 && maxStep<.24f,"Displaced camera has a hard edge");
+                require(before<.01f && !soft && image[center+(side<0?-80:79)].r>.99f && image[center+(side<0?-81:80)].b>.99f,
+                        "Displaced camera lost its full opaque area");
             }
         }
         post.info.camera=camera();
@@ -244,13 +246,120 @@ struct Check {
         }
         std::printf("%s. Six player updates over one surround, %.2f px disparity.\n",direct?"Direct":"Worker",centers[0]-centers[1]);
     }
+    // G38 allowed previously drawn geometry to show through a silhouette.
+    // Dye the complete live source red and the older view blue. A time
+    // mismatch cannot be hidden by a small visual difference in real art.
+    bool ownership(bool direct) {
+        unsigned leaks=0,outside=0,losers=0,inspect=0;
+        const auto inspectPair=[&](const char* label) {
+            unsigned inner=0,old=0,partial=0,core=0,leak=0;
+            for(float hand:{-.032f,.032f}) {
+                auto eye=base;
+                eye.position[0]=hand;
+                draw(eye,direct);
+                const auto fresh=image;
+                const auto liveZ=occlusion;
+                // Camera travel can make the outermost replay texels dark.
+                // Compare to this exact eye with the center absent.
+                if(!direct) {
+                    post.info.trueDepth=false;
+                    draw(eye,false,false,false);
+                    post.info.trueDepth=true;
+                }
+                const auto& surround=image;
+                for(int y=0;y<int(H);y++)for(int x=0;x<int(W);x++){
+                    const float u=(x+.5f)/W,v=(y+.5f)/H;
+                    const float a=std::abs((eye.right-eye.left)*u+eye.left)/post.info.lens.tanX;
+                    const float b=std::abs((eye.down-eye.up)*v+eye.up)/post.info.lens.tanY;
+                    const auto p=fresh[y*W+x];
+                    if(std::max(a,b)<1.f) {
+                        ++inner;
+                        if(std::max(a,b)<.76f) {++core;if(!(p.r>.999f && p.b<.001f))++leak;}
+                        if(!(p.r>.999f && p.b<.001f && p.g<.001f))++old;
+                        if(p.r>.001f && p.r<.999f)++partial;
+                        if(!(std::isfinite(liveZ[y*W+x]) && liveZ[y*W+x]>=0))++losers;
+                    } else {
+                        const auto ref=direct?Rgba{0,0,1,1}:surround[y*W+x];
+                        if(!(std::abs(p.b-ref.b)<.001f && p.r<.001f && p.g<.001f))++outside;
+                    }
+                }
+            }
+            std::printf("%s ownership %s, older color %u of %u inside (%u partial), central %u / %u.\n",
+                        direct?"Direct":"Worker",label,old,inner,partial,leak,core);
+            leaks+=old;inspect+=inner;
+        };
+        colors();
+        inspectPair("flat");
+        std::vector<float> z(U*V,.12f);
+        for(unsigned y=0;y<V;y++)for(unsigned x=0;x<U;x++) {
+            auto& t=z[y*U+x];
+            if((x/21)%2)t=.014f;
+            if((y/15)%2)t*=.6f;
+        }
+        sourceZ.set(c,z);inspectPair("foliage");
+        for(auto& t:z)if(t<.02f)t=0;
+        sourceZ.set(c,z);inspectPair("holes");
+        post.info.camera=camera(0,0,.9f,-.25f,.11f);
+        sourceZ.clear(c,.04f);inspectPair("translated");
+        post.info.camera=camera();
+        now=575;inspectPair("delayed");now=229;
+        std::printf("Depth core %s, %u leaks / %u samples, %u outside and %u invalid occlusions.\n",
+                    direct?"Direct":"Worker",leaks,inspect,outside,losers);
+        return inspect>0 && !leaks && !outside && !losers;
+    }
+    bool silhouette(bool direct) {
+        // Uniform Z cannot catch a second copy of the same current actor.
+        // Move a nearer strip against a wall, sky and missing background Z.
+        // Check both edges, not just the centroid of a symmetrical double.
+        colors();
+        unsigned errors=0,missing=0,extra=0,copies=0,stains=0,samples=0;
+        for(float background:{.08f,1.f,0.f})for(float meters:{1.f,1.35f,2.f,2.7f,3.4f,4.f,5.6f})
+            for(int frame:{-2,0,2}) {
+                const int middle=int(U)/2+frame*12;
+                std::vector<uint32_t> actor(U*V,0xff0000ffu);
+                std::vector<float> z(U*V,background);
+                for(unsigned y=0;y<V;++y)for(int x=middle-12;x<middle+12;++x) {
+                    actor[y*U+x]=0xff00ff00u;
+                    z[y*U+x]=.01f*meters;
+                }
+                ++post.info.sequence;
+                source.set(c,actor);sourceZ.set(c,z);
+                for(float x:{-.08f,-.032f,.032f,.08f}) {
+                    auto pose=base;pose.position[0]=x;
+                    draw(pose,direct);
+                    float low=1e6f,high=-1e6f;
+                    bool previous=false;
+                    int runs=0;
+                    for(int n=-44;n<44;++n) {
+                        const auto& p=image[center+n];
+                        const bool green=p.g>.5f;
+                        if(green && !previous)++runs;
+                        if(green) {low=std::min(low,float(n));high=std::max(high,float(n+1));}
+                        if(p.b>.01f || p.g+p.r<.98f)++stains;
+                        previous=green;
+                    }
+                    const float middleEye=6.f*frame-100*x/meters;
+                    const bool bad=std::abs(low-middleEye+6)>.54f || std::abs(high-middleEye-6)>.54f;
+                    if(bad || runs!=1) {
+                        if(errors<3)std::printf("  Fail Z=%.2f, near %.1f, eye %.3f, wanted %.2f, got %.1f..%.1f, %d runs.\n",
+                                               background,meters,x,middleEye,low,high,runs);
+                        ++errors;
+                        missing+=high-low<11.5f;extra+=high-low>12.5f;copies+=runs>1;
+                    }
+                    ++samples;
+                }
+            }
+        std::printf("Depth silhouette %s. %u/%u misplaced, %u thin, %u wide, %u copies, %u discolored pixels.\n",
+            direct?"Direct":"Worker",errors,samples,missing,extra,copies,stains);
+        return !errors && !stains;
+    }
     void quality() {
         colors(0xff808080u,0xff808080u);
         draw(base);
         for(const auto& p:image)require(std::abs(p.r-.21586f)<.002,"Mismatched sRGB or brightness seam");
         // A 1 m foreground ends abruptly halfway across the projection.
         // From the right eye, a strip of background hidden in the source
-        // has no inverse. It must expose stereo geometry, never the pole.
+        // has no inverse. Only the farther CURRENT wall may fill it.
         colors();
         std::vector<float> Z(U*V,.08f);
         for(unsigned y=0;y<V;++y)std::fill_n(Z.begin()+y*U,U/2,.01f);
@@ -258,7 +367,8 @@ struct Check {
         auto pose=base;pose.position[0]=.08f;
         draw(pose);
         require(image[center-10].r>.99f && image[center+2].r>.99f,"Valid foreground or background lost");
-        for(int x=-7;x<-2;++x)require(image[center+x].b>.99f,"A disocclusion stretched the live image");
+        for(int x=-7;x<-2;++x)require(image[center+x].r>.99f && std::abs(occlusion[center+x]-.01f)<1e-5f,
+                "Disocclusion revealed the older view or widened the near pole");
         // The other side of the occluder must retain the nearer solution.
         pose.position[0]=-.08f;draw(pose);
         for(int x=2;x<7;++x)require(std::abs(occlusion[center+x]-.08f)<1.e-5f,"Background won in front of a pole");
@@ -271,7 +381,7 @@ struct Check {
     }
     void gate() {
         const auto ok=[&](uint64_t gen,uint64_t at){return TrueDepth::acquire(post,gen,at).image.weight;};
-        require(ok(4,205)==1 && ok(4,560)>0 && ok(4,560)<1 && ok(4,700)==0,"Expiry");
+        require(ok(4,205)==1 && ok(4,560)==1 && ok(4,699)==1 && ok(4,700)==0,"Expiry");
         require(!ok(4,199) && !ok(7,205),"Future post or stale visit");
         post.info.panel=GamePanel::Loading;require(!ok(4,205),"Load scene mixed with world");
         post.info.panel=GamePanel::Ordinary;
@@ -290,8 +400,12 @@ int main(int argc,char** argv) try {
     ComPtr<ID3D11Device> gpu;ComPtr<ID3D11DeviceContext> ctx;
     if(!test::create(warp,nullptr,0,&gpu,&ctx) || (!warp && !test::hardware(gpu.Get())))return 77;
     Check check(gpu.Get(),ctx.Get());
+    const auto threaded=check.ownership(false),directOK=check.ownership(true);
+    require(threaded && directOK,"Replayed picture entered the Depth cone");
     check.gate();
     for(bool direct:{false,true}){check.basic(direct);check.displaced(direct);check.movement(direct);}
+    const auto single=check.silhouette(false),directSingle=check.silhouette(true);
+    require(single && directSingle,"A moving actor must have one silhouette in each eye");
     check.quality();
     std::puts("True Depth passed.");
     return 0;

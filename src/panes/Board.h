@@ -144,6 +144,7 @@ struct Hub{
     std::atomic<unsigned> contentPresses{},useRequests{},useAccepted{},useRefused{},sheetStalls{};
     std::atomic<unsigned> directReturns{},returnFailures{},xrLosses{};
     std::atomic<uint64_t> lastReturn{};
+    std::atomic<uint64_t> browserSeen{};   // headset thread. Active WGC sessions only, never tiles
     // The runtime can revoke input focus while continuing to display
     // both eyes. Count a following transition once, without assuming why.
     void lostXR(uint64_t now) noexcept {

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.51.38 LANGUAGES C CXX RC ASM_MASM)
+project(GW2VR VERSION 0.9.51.39 LANGUAGES C CXX RC ASM_MASM)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -298,7 +298,7 @@ if(BUILD_TESTING)
 
     # Windows of the desktop inside VR. None of these programs sends input,
     # takes the foreground or looks at the player's own windows.
-    set(pane_tests PanePlace PaneBoard PaneCapture PaneLook PaneKeys PaneUse PanePointer PaneSession)
+    set(pane_tests PanePlace PaneBoard PaneBrowser PaneCapture PaneLook PaneKeys PaneUse PanePointer PaneSession)
     foreach(t ${pane_tests})
         add_executable(${t}Tests tests/${t}Tests.cpp)
         target_include_directories(${t}Tests PRIVATE tests)
@@ -322,7 +322,7 @@ if(BUILD_TESTING)
     set_tests_properties(PanePointer PaneSession PROPERTIES RUN_SERIAL TRUE)
     # Every header has to stand on its own.
     set(pane_headers)
-    foreach(h Place Types Board WindowList WindowCapture PaneText PanePainter Switcher PaneLook KeyGate InputThread
+    foreach(h Place Types Board BrowserCover WindowList WindowCapture PaneText PanePainter Switcher PaneLook KeyGate InputThread
               DeskWorker MouseGate SurfaceHand Ring Shelf PaneRoom)
         set(file "${CMAKE_CURRENT_BINARY_DIR}/pane-headers/${h}.cpp")
         file(CONFIGURE OUTPUT "${file}" CONTENT "#include \"panes/${h}.h\"\n")
