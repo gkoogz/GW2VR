@@ -21,6 +21,9 @@
 #include "CollectionCost.h"
 #endif
 #include "HudQuads.h"
+#ifdef GW2VR_TEST_PANEL_MAPS
+#include "PanelMap.h"
+#endif
 #ifdef GW2VR_TEST_HERO_STUDY
 #include "HeroStudy.h"
 #endif
@@ -641,6 +644,9 @@ inline void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c,UINT n,UINT first,INT 
 #ifdef GW2VR_LAB
     if(!inDraw){
         vr::PanelCapture::observe(c,n,{originalDraw,portraitPrograms,first,base});
+#ifdef GW2VR_TEST_PANEL_MAPS
+        if(n==6)vr::paneltest::draw(c);
+#endif
         if(n==6)vr::HudQuads::observe(c,first,base);
         else vr::HudQuads::boundary(c,n);
     }

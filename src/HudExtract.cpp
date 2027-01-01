@@ -1,4 +1,7 @@
 #include "HudExtract.h"
+#ifdef GW2VR_TEST_PANEL_MAPS
+#include "PanelMap.h"
+#endif
 #include "ComputeBindings.h"
 #include <chrono>
 #include "HudLabels.h"
@@ -172,6 +175,9 @@ bool HudExtract::resize(unsigned w,unsigned h) {
     }
     auto ink=map;
     ink.Width=w;ink.Height=h+extraRows_+nameRows_+letterRows_;ink.Format=DXGI_FORMAT_R8G8B8A8_UNORM;
+#ifdef GW2VR_TEST_PANEL_MAPS
+    ink.BindFlags|=D3D11_BIND_SHADER_RESOURCE;
+#endif
     map.BindFlags=0;map.Usage=D3D11_USAGE_STAGING;map.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
     for(auto& s:slots_)
         if(FAILED(d->CreateTexture2D(&ink,nullptr,&s.color)) ||
@@ -432,6 +438,9 @@ void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint6
 #ifdef GW2VR_TEST_HUD_SCAN
             prepareLayout(now,bridge.generation());
 #endif
+#ifdef GW2VR_TEST_PANEL_MAPS
+            paneltest::begin(m.context,bridge.generation());
+#endif
             worldView_=view;
             native_.begin(m.context,this,nameEdge);
         }
@@ -452,6 +461,9 @@ void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint6
     if(m.moment==good_render::MOMENT_BEFORE_WINDOWS){
 #ifdef GW2VR_TEST_HUD_SCAN
         prepareLayout(now,bridge.generation());
+#endif
+#ifdef GW2VR_TEST_PANEL_MAPS
+        paneltest::windows();
 #endif
         beforeWindows_=panels_.copy(device_.Get(),m.context,color.Get());
         firstWindowTarget_=beforeWindows_?reinterpret_cast<uintptr_t>(image.Get()):0;
@@ -590,6 +602,10 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
         }
 #endif
     }
+#ifdef GW2VR_TEST_PANEL_MAPS
+    paneltest::offer(slot->color.Get(),world_.view.Get(),final_.view.Get(),
+                     windows?panels_.view.Get():nullptr,width_,height_,k.flags);
+#endif
     provenAt_^=1;provenValid_=true;provenTime_=now;
     c->CopyResource(slot->read.Get(),grid_.Get());
     native_.transfer(c,view.farMetres,slot->quads);

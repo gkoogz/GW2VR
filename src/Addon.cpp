@@ -26,6 +26,9 @@
 #include "LabControl.h"
 #include "OrderTrial.h"
 #include "HudExtract.h"
+#ifdef GW2VR_TEST_PANEL_MAPS
+#include "PanelMap.h"
+#endif
 #include "MenuCapture.h"
 #include "FlatNotice.h"
 #include "DragAxis.h"
@@ -2056,6 +2059,9 @@ struct Addon {
         const auto packet=xr.bridge.pickSource();
 #endif
 #ifdef GW2VR_LAB
+#ifdef GW2VR_TEST_PANEL_MAPS
+        paneltest::present(!hideWorld && panel==GamePanel::Ordinary ? back.Get():nullptr);
+#endif
         showMenus(current.Get(),back.Get(),swap,projected);
 #endif
 #ifdef GW2VR_TEST_POST_COST
@@ -2869,6 +2875,9 @@ void load(AddonAPI_t* api) {
 #else
     constexpr auto legacyScreen=Settings::LegacyScreen::Preserve;
 #endif
+#ifdef GW2VR_TEST_PANEL_MAPS
+    paneltest::start();
+#endif
     ImGui::SetCurrentContext(static_cast<ImGuiContext*>(api->ImguiContext));
     ImGui::SetAllocatorFunctions(reinterpret_cast<void*(*)(size_t,void*)>(api->ImguiMalloc),
                                  reinterpret_cast<void(*)(void*,void*)>(api->ImguiFree));
@@ -2971,6 +2980,9 @@ void unload() {
     if (!addon) return;
 #ifdef GW2VR_TEST_HERO_STUDY
     hero::study.close();
+#endif
+#ifdef GW2VR_TEST_PANEL_MAPS
+    paneltest::close();
 #endif
     auto& a = *addon;
     auto* api = a.api;

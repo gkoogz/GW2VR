@@ -993,6 +993,26 @@ if(BUILD_TESTING)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/hero-study"
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/hero-study")
     gw2vr_capture_storage(GW2VRHeroStudy frame-audit)
+    # Local, reduced coverage study only. No output option on player binaries.
+    add_library(GW2VRPanelStudy SHARED EXCLUDE_FROM_ALL "${CMAKE_CURRENT_BINARY_DIR}/version/BuildRelease.cpp")
+    gw2vr_renderer(GW2VRPanelStudy)
+    target_sources(GW2VRPanelStudy PRIVATE tests/PanelMap.cpp src/HudExtract.cpp "${hud_dir}/HudPrograms.h")
+    target_include_directories(GW2VRPanelStudy PRIVATE "${hud_dir}")
+    target_compile_definitions(GW2VRPanelStudy PRIVATE GW2VR_PLAYER_RELEASE GW2VR_DISTRIBUTION
+        GW2VR_STANDALONE GW2VR_TEST_PANEL_MAPS)
+    target_link_libraries(GW2VRPanelStudy PRIVATE PlayerMenu distribution GW2VRHost imgui video OpenXR::openxr_loader)
+    gw2vr_version(GW2VRPanelStudy "GW2VR panel study (local only)" GW2VR.dll)
+    set_target_properties(GW2VRPanelStudy PROPERTIES OUTPUT_NAME GW2VR
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/panel-study"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/panel-study")
+    gw2vr_capture_storage(GW2VRPanelStudy frame-audit)
+    add_executable(PanelMapTests tests/PanelMapTests.cpp)
+    target_include_directories(PanelMapTests PRIVATE src)
+    target_compile_definitions(PanelMapTests PRIVATE GW2VR_TEST_PANEL_MAPS GW2VR_PANEL_FIXTURE)
+    target_compile_options(PanelMapTests PRIVATE /W4)
+    target_link_libraries(PanelMapTests PRIVATE d3d11 dxgi d3dcompiler)
+    add_test(NAME PanelMapSoftware COMMAND PanelMapTests)
+    set_tests_properties(PanelMapSoftware PROPERTIES LABELS "offline-vr" TIMEOUT 50)
     add_executable(HeroTraceTests tests/HeroTraceTests.cpp)
     target_link_libraries(HeroTraceTests PRIVATE d3d11 dxgi d3dcompiler)
     target_compile_options(HeroTraceTests PRIVATE /W4)
