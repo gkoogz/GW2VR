@@ -594,7 +594,7 @@ MEASURE.start[g,i] Four old startup checks looked for an obsolete fourth button.
 
 CHECK.boundaries[f,g,h] Change both gains independently, stop and re-enter each mode. Preserve resolution, world size, camera adjustments, HUD, controls and controller enablement across an Advanced reset. A change to the head worker requires cycling the session. Evaluate joint splitting separately from the rate of scenery arrival.
 # USER-19 | GW2VR wordmark, launcher and Pro Forever status
-> player | cyan VR icon top left logo bar quick Settings Update Pro Forever paid badge missing preview entitlement launcher menu desktop | USER-04 USER-18 BOOT-10 PKG-11 PKG-12 PKG-13
+> player | white headset icon cyan VR top left logo bar quick Settings Update Pro Forever paid badge missing preview entitlement launcher menu desktop | USER-04 USER-18 BOOT-10 PKG-11 PKG-12 PKG-13
 @a G35 src/Brand.h 1-109
 @b G35 src/VrMenu.cpp 117-178,332-364,405-427
 @c G35 src/VrMenu.cpp 1000-1056,1088-1138
@@ -612,12 +612,15 @@ CHECK.boundaries[f,g,h] Change both gains independently, stop and re-enter each 
 @o E PKG35
 @p G35 assets/brand/GW2VR.svg 1-12
 @q G35 assets/brand/ProForever.svg 1-18
+@r G36 src/VrMenu.cpp 1002-1090,1121-1140
+@s G36 tests/ProMenuTests.cpp 128-182
+@t E ICON36
 
 ## Account status and display are independent
 
 CODE.status[d,e,f] The host publishes a view. Only Access::ProForever earns the gold PRO FOREVER tag. Existing and ProForever both count as owned for window eligibility. A preview can allow windows without any purchase. The approved-sales predicate, available update, pending license selection and receipt of a purchase request are separate facts. Use the resulting access value after verification.
 
-CODE.same[a,b,c] The upper left of every Settings tab, character-select quick menu, shortcut menu and launcher tooltip use the same mark. A verified license adds the tag directly after it. The icon itself always uses the two cyan letters. Its status dot still reports activity or a warning. The optional free reminder uses the plain mark. No additional window enters the game.
+CODE.same[a,b,c,r,s] The upper left of every Settings tab, character-select quick menu, shortcut menu and launcher tooltip use the same mark. A verified license adds the tag directly after it. G35 used a cyan VR button. G36 restores the light headset, brighter on hover or while open. Its status dot still reports activity or a warning. The optional free reminder uses the plain mark. No additional window enters the game.
 
 CODE.input[a,b,c,d] The existing GW2 VR window identity still anchors saved positions, tab IDs, Escape and the native X. The backdrop covers the ordinary caption within the bar. Reserve the close target on the right. Drawing adds no input item to the title. Compact menus reserve a row. Keep the existing icon position, modifier and drag policy.
 
@@ -629,6 +632,8 @@ CODE.change[a,g] A license transition changes the geometry and therefore the men
 
 MEASURE.eyes[h,i,j,n] The private ImGui test covers active and inactive access, restoration of external style, dragging, closing and the small menus. Two software devices pass an actual caption through MenuCapture and MenuFeed to a curved sheet. At ±32 mm both eyes show cyan. Gold appears only in the middle state of Free, ProForever and Existing. Each state produced one update across three draws 30 ms apart. Display previews also exercise production font choices. No purchase or player profile was involved.
 
-CHECK.regress[h,i,j,k,l] For art changes regenerate the mesh and installer icon, then check small and large type, full words, clear letter holes, the X, drag and right-click. Use a mock owner for a positive badge check. Do not modify a player's license or infer a permanent grant from available desktop windows.
+MEASURE.icon[r,s,t] G36 draws the same headset as G34. The idle and hover checks reject a logo over the visor. Twelve checks passed. The installed files matched the rollback rehearsal. No physical headset check.
+
+CHECK.regress[h,i,j,k,l,r,s] For art changes regenerate the mesh and installer icon, then check small and large type, full words, clear letter holes, the X, drag and right-click. Use a mock owner for a positive badge check. Do not modify a player's license or infer a permanent grant from available desktop windows.
 
 LIMIT.package[n,o] The installed G35 preview has no commercial checkout or license key configured. Its plain title is expected. Separate installed file identity, synthetic two-eye delivery and a wearer seeing small text under a particular lens and scale. No live commercial activation or physical readability has been established.

@@ -1,4 +1,6 @@
-# GW2VR system reference · 1.7
+# GW2VR system reference · 1.7.1
+
+**Which icon opens Settings?** G36 restores the light headset in the game. The Settings header keeps the wordmark and Setup keeps its own square icon. See USER-19 and [ICON36](events/controls-playtests.jsonl).
 
 **Where is the Pro Forever tag?** Start at [Q-036](data/questions-controls.psv), USER-19 and [the status guide](../docs/ProMode.md). The [art sources](../assets/brand/README.md) and [software checks](events/controls-playtests.jsonl) document what draws in the title, launcher and headset. Free preview access to desktop windows is independent of a lifetime badge.
 
