@@ -233,7 +233,7 @@ int wmain(int argc,wchar_t** argv) try {
                 if(w->ScrollbarY) std::printf("Scrolls: %ls%ls\n",name.c_str(),suffix.c_str());
                 canvas.save(out/(name+suffix+L".png"),unsigned(std::max(0.f,w->Pos.x-8)),unsigned(std::max(0.f,w->Pos.y-8)),
                             unsigned(w->Size.x+16),unsigned(w->Size.y+16),zoom);
-            } else canvas.save(out/(name+suffix+L".png"),0,0,460,200,zoom);
+            } else canvas.save(out/(name+suffix+L".png"),0,0,460,x.quick?320:200,zoom);
             ++written;
         };
         const auto playing=[](Scene& x) {
@@ -292,6 +292,18 @@ int wmain(int argc,wchar_t** argv) try {
                 page("Interface",prefix+L"-interface",prepare);
                 page("Picture",prefix+L"-picture",prepare);
                 page("Update / Pro Mode",prefix+L"-update",prepare);
+                const auto saveHeader=[&](const wchar_t* name) {
+                    const auto* menu=find("GW2 VR");
+                    auto* bar=ImGui::GetCurrentContext()->TabBars.GetByKey(ImHashStr("##Tabs",0,menu->ID));
+                    canvas.save(out/(prefix+name+L".png"),unsigned(menu->Pos.x),unsigned(menu->Pos.y),
+                                unsigned(menu->Size.x),unsigned(bar->BarRect.Max.y-menu->Pos.y+6),1);
+                    ++written;
+                };
+                saveHeader(L"-title");
+                page("Update / Pro Mode",prefix+L"-licensed",[&](Scene& x){
+                    prepare(x);x.v.pro.access=pro::Access::ProForever;
+                });
+                saveHeader(L"-title-licensed");
             }
             ImGui::DestroyContext();
             break;
@@ -335,6 +347,9 @@ int wmain(int argc,wchar_t** argv) try {
         },[&]{unfold("Other experiments");});
         page("Advanced",L"6-advanced-open",playing,[&]{unfold("Picture details");unfold("Flat game screen");unfold("Rendering");});
         page("Update / Pro Mode",L"7-update",playing);
+        page("Update / Pro Mode",L"7-licensed",[&](Scene& x){
+            playing(x);x.v.pro.access=pro::Access::ProForever;
+        });
         {
             Scene x;
             x.open=false;x.monitor=true;playing(x);previewSize(x);
@@ -347,6 +362,9 @@ int wmain(int argc,wchar_t** argv) try {
             shoot(x,L"7-icon-alone",nullptr,2,false);
             x.quick=true;x.s.mode=1;
             shoot(x,L"8-quick",nullptr,2);
+            x.v.pro.access=pro::Access::ProForever;
+            shoot(x,L"8-quick-licensed","##GW2VRQuick",2);
+            x.v.pro.access=pro::Access::Unknown;
             x.v.countdown=2.4f;
             shoot(x,L"8-quick-countdown",nullptr,2);
             x.v.countdown=0;x.v.busy=true;x.v.title="Waiting for the world";

@@ -1,0 +1,18 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 1130 190" width="2260" height="380" role="img" aria-label="PRO FOREVER">
+  <title>PRO FOREVER</title>
+  <g transform="translate(35 0) skewX(-10)">
+    <path fill="#ffc764" d="M27 0H1068Q1095 0 1095 27V163Q1095 190 1068 190H27Q0 190 0 163V27Q0 0 27 0Z"/>
+    <g transform="translate(65 45)" fill="#111e2a" fill-rule="evenodd">
+      <path d="M0 0H56Q85 0 85 28V42Q85 70 56 70H25V100H0ZM25 22V48H50Q60 48 60 39V31Q60 22 50 22Z"/>
+      <path transform="translate(95 0)" d="M0 0H56Q84 0 84 27V39Q84 58 67 64L88 100H59L40 68H25V100H0ZM25 22V46H50Q59 46 59 38V30Q59 22 50 22Z"/>
+      <path transform="translate(190 0)" d="M31 0H60Q91 0 91 31V69Q91 100 60 100H31Q0 100 0 69V31Q0 0 31 0ZM36 22Q25 22 25 33V67Q25 78 36 78H55Q66 78 66 67V33Q66 22 55 22Z"/>
+      <path transform="translate(321 0)" d="M0 0H77V22H25V41H69V63H25V100H0Z"/>
+      <path transform="translate(405 0)" d="M31 0H60Q91 0 91 31V69Q91 100 60 100H31Q0 100 0 69V31Q0 0 31 0ZM36 22Q25 22 25 33V67Q25 78 36 78H55Q66 78 66 67V33Q66 22 55 22Z"/>
+      <path transform="translate(507 0)" d="M0 0H56Q84 0 84 27V39Q84 58 67 64L88 100H59L40 68H25V100H0ZM25 22V46H50Q59 46 59 38V30Q59 22 50 22Z"/>
+      <path transform="translate(604 0)" d="M0 0H77V22H25V39H69V60H25V78H77V100H0Z"/>
+      <path transform="translate(687 0)" d="M0 0H27L46 71 66 0H93L61 100H30Z"/>
+      <path transform="translate(787 0)" d="M0 0H77V22H25V39H69V60H25V78H77V100H0Z"/>
+      <path transform="translate(875 0)" d="M0 0H56Q84 0 84 27V39Q84 58 67 64L88 100H59L40 68H25V100H0ZM25 22V46H50Q59 46 59 38V30Q59 22 50 22Z"/>
+    </g>
+  </g>
+</svg>

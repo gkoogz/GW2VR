@@ -102,7 +102,7 @@ Message explain(const Outcome& o,Mode mode) {
             if(!o.plan.restored.empty()) m.text=L"The files from before are back:\n"+plain(joined(o.plan.restored,L"\n"));
         } else {
             m.title=L"GW2VR is ready";
-            m.text=o.plan.ops.empty()?L"Everything was already in place.":L"Start your headset, then the game. Click the headset icon at the top of the game screen.";
+            m.text=o.plan.ops.empty()?L"Everything was already in place.":L"Start your headset, then the game. Click the cyan VR icon at the top of the game screen.";
             if(o.unregistered) m.text+=L"\n\nWindows did not add GW2VR to its list of apps. Run this setup again when you want to remove it.";
         }
         if(o.recovered) m.text+=L"\n\nAn earlier setup run was interrupted. Its changes were undone first.";

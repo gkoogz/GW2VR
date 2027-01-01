@@ -1,5 +1,6 @@
 // Private ImGui context. No game window, system input, file dialog or service.
 #include "VrMenu.h"
+#include "Brand.h"
 #include "imgui.h"
 #include "imgui_internal.h"
 #include <cstdio>
@@ -75,6 +76,96 @@ struct Desk {
         io.MousePos={-1,-1};
     }
 };
+
+void branding() {
+    Desk d;
+    auto& v=d.view.pro;
+    auto& io=ImGui::GetIO();
+    auto& style=ImGui::GetStyle();
+    style.WindowTitleAlign={1,.75f}; // an external host can right-align its titles
+    const auto pad=style.FramePadding;
+    auto* w=ImGui::FindWindowByName(title);
+    require(w && w->Active,"Missing branded window");
+    const auto id=w->ID;
+    v.preview=true;
+    d.settle();
+    const auto size=w->Size;
+    for(auto access:{pro::Access::Unknown,pro::Access::Free,pro::Access::Existing,
+                     pro::Access::ProForever,pro::Access::Free,pro::Access::ProForever}) {
+        v.access=access;
+        d.frame();
+        require(w->ID==id && w->Active && w->Size.x==size.x && w->Size.y==size.y,"Brand moved a control");
+        require(style.FramePadding.x==pad.x && style.FramePadding.y==pad.y &&
+                style.WindowTitleAlign.x==1 && style.WindowTitleAlign.y==.75f,"Brand changed the host style");
+        float last=0,first=io.DisplaySize.x;
+        int game=0,cyan=0,gold=0,dark=0;
+        for(const auto& vertex:w->DrawList->VtxBuffer) {
+            const auto c=vertex.col;
+            if(c==brand::gameColor || c==brand::vrColor) {
+                last=std::max(last,vertex.pos.x);
+                game+=c==brand::gameColor;cyan+=c==brand::vrColor;
+            } else if(c==brand::plateColor || c==brand::lettersColor) {
+                first=std::min(first,vertex.pos.x);
+                gold+=c==brand::plateColor;dark+=c==brand::lettersColor;
+            } else continue;
+            require(vertex.pos.x>w->Pos.x && vertex.pos.x<w->Pos.x+w->Size.x-3*io.Fonts->Fonts[0]->FontSize &&
+                    vertex.pos.y>w->Pos.y && vertex.pos.y<w->InnerRect.Min.y,"Wordmark escaped the title bar");
+        }
+        require(game && cyan && last<first,"Missing wordmark or overlapping tag");
+        if(access==pro::Access::ProForever)require(gold && dark,"License did not display the whole tag");
+        else require(!gold && !dark,"Preview or legacy access claimed Pro Forever");
+    }
+    const auto pos=w->Pos;
+    io.MousePos={pos.x+35,pos.y+14};d.frame();
+    io.MouseDown[0]=true;d.frame();
+    io.MousePos.x+=26;io.MousePos.y+=18;d.frame();
+    io.MouseDown[0]=false;d.frame();
+    require(w->Pos.x==pos.x+26 && w->Pos.y==pos.y+18,"Dragging the logo no longer moves the window");
+    d.click(title,{"#CLOSE"},Action::None);
+    require(!d.open,"The close button was covered");
+}
+
+void launchers() {
+    Desk d;
+    auto& io=ImGui::GetIO();
+    const IconRect icon{20,30,38,38};
+    const auto draw=[&] {
+        MenuWish wish{};
+        ImGui::NewFrame();
+        d.menu.icon(icon,1,false,d.settings,d.view,wish);
+        d.menu.quick(icon,d.settings,d.view,wish);
+        ImGui::Render();
+        require(!wish.toggle && !wish.changed && !wish.start && wish.pro==Action::None,"Launcher took action on hover");
+    };
+    const auto check=[](ImGuiWindow* w,bool caption,bool gold) {
+        require(w && w->Active && !w->Hidden,"Launcher surface missing");
+        bool word=false,vr=false,badge=false;
+        for(const auto& v:w->DrawList->VtxBuffer) {
+            word|=v.col==brand::gameColor;
+            vr|=v.col==brand::vrColor;
+            badge|=v.col==brand::plateColor;
+        }
+        require(word==caption && vr && badge==gold,"Incorrect launcher artwork or entitlement");
+    };
+    io.MousePos={39,49};
+    d.view.pro.access=pro::Access::ProForever;
+    for(int i=0;i<5;++i)draw();
+    check(ImGui::FindWindowByName("##GW2VRIcon"),false,false);
+    check(ImGui::FindWindowByName("##GW2VRQuick"),true,true);
+    ImGuiWindow* tip=nullptr;
+    for(auto* w:ImGui::GetCurrentContext()->Windows)
+        if(w->Active && !w->Hidden && (w->Flags&ImGuiWindowFlags_Tooltip))tip=w;
+    check(tip,true,true);
+    io.MouseDown[1]=true;draw();
+    io.MouseDown[1]=false;draw();draw();draw();
+    auto& stack=ImGui::GetCurrentContext()->OpenPopupStack;
+    require(stack.Size==1,"Right-click menu was lost");
+    check(stack[0].Window,true,true);
+    d.view.pro.access=pro::Access::Free;draw();draw();
+    require(stack.Size==1,"Changing a badge closed the context menu");
+    check(stack[0].Window,true,false);
+    check(ImGui::FindWindowByName("##GW2VRQuick"),true,false);
+}
 
 void settings() {
     Desk d;
@@ -153,6 +244,6 @@ void reminders() {
 } // namespace
 
 int main() {
-    settings();reminders();
+    branding();launchers();settings();reminders();
     std::puts("PASS: gated Pro menu, update and activation requests, safe reminder controls.");
 }

@@ -42,7 +42,7 @@ Names and damage numbers with a reliable depth estimate appear in stereo near th
 
 ## Choose a view
 
-Click the headset icon at the top of the game screen, or press **Ctrl+Alt+V**. On **Start**, choose **Depth** or **True VR** to start or switch. The **Orbit** switch carries over between them. You can prepare it while stopped. **Next mode** changes just the primary mode.
+Click the cyan **VR** icon at the top of the game screen (a headset on older releases), or press **Ctrl+Alt+V**. On **Start**, choose **Depth** or **True VR** to start or switch. The **Orbit** switch carries over between them. You can prepare it while stopped. **Next mode** changes just the primary mode.
 
 | Mode | What you see |
 | --- | --- |

@@ -4,6 +4,8 @@ The [settings panel](../src/VrMenu.cpp) is a local preview. VR stays free with u
 
 ## What a player sees
 
+The GW2VR wordmark sits at the top left of Settings. A gold **PRO FOREVER** tag follows it when the host reports a verified Pro Forever license. The quick menu, icon tooltip and shortcut menu show the same status. You can still drag the window by the logo. Preview access to desktop windows and an existing multitasking entitlement do not display a lifetime license badge.
+
 * In a preview build, the last tab explains that multitasking is included. If a local verifier is connected, **Activate from file...** requests a file picker for the signed `.gw2vrlicense` attachment. The panel never asks for an account, email address or pasted key.
 * A verified owner sees **Pro Forever is active**. An unreadable key suppresses sales prompts until the player can check their copy.
 * An unsigned, invalid or unreadable file produces a short explanation. A failed replacement must preserve any previously verified access. Closing the picker changes nothing.

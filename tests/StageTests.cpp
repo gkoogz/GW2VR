@@ -1,6 +1,7 @@
 // The map, loading pictures and Nexus windows inside the headset. Uses two
 // software devices and no headset, game or Nexus.
 #include "CurvedScreen.h"
+#include "Brand.h"
 #include "FlatNotice.h"
 #include "MenuCapture.h"
 #include "MenuFeed.h"
@@ -1253,6 +1254,55 @@ void testMenuSources(Gpu& game,Gpu& headset) {
     expect(local.reader.sheet(local.sheet),"Closing one producer hid another");
     std::puts("PASS: distinct contexts need distinct sources. Explicit overlay reached the second device.");
 }
+// Rotate the same window through the three access states. A changed
+// badge must reach both eyes and an unchanged one must remain cacheable.
+void testBrand(Gpu& game,Gpu& headset) {
+    constexpr unsigned w=1280,h=720,size=1000;
+    Gui gui(game,float(w),float(h));
+    ImGui::GetIO().FontGlobalScale=2;
+    MenuFeed feed;
+    MenuCapture capture;
+    MenuFeed::Reader reader;
+    CurvedScreen screen;
+    expect(screen.init(headset.device.Get()),"Brand screen");
+    Target target(headset,size,size);
+    bool open=true;
+    pro::View status{};
+    const auto draw=[&] {
+        ImGui::SetNextWindowPos({436,313});
+        ImGui::SetNextWindowSize({540,130});
+        brand::begin(open,status);
+        ImGui::End();
+    };
+    gui.frame(draw);
+    uint64_t now=1000;
+    for(auto access:{pro::Access::Free,pro::Access::ProForever,pro::Access::Existing}) {
+        const auto before=capture.updates();
+        status.access=access;
+        for(int i=0;i<3;++i) {
+            now+=30;
+            capture.update(game.device.Get(),game.ctx.Get(),gui.frame(draw),w,h,feed,now);
+            reader.update(feed,headset.device.Get(),headset.ctx.Get());
+        }
+        expect(capture.updates()==before+1,"Stale or continually redrawn title bar");
+        CurvedScreen::Sheet sheet;
+        expect(reader.sheet(sheet),"Missing title bar on second device");
+        sheet.panel=HudPlacement::fit(float(w)/h,100,HudPlacement::defaultDrop);
+        for(float x:{-.032f,.032f}) {
+            target.clear();
+            expect(screen.sheet(headset.ctx.Get(),target.view.Get(),size,size,eye(0,-.25f,x),sheet),"Title sheet");
+            unsigned cyan=0,gold=0;
+            for(auto p:target.read()) {
+                const auto r=channel(p,0),g=channel(p,1),b=channel(p,2);
+                cyan+=b>180 && g>155 && r+65<b;
+                gold+=r>200 && g>140 && b+80<r;
+            }
+            std::printf("Title, eye %.3f: %u cyan and %u gold pixels.\n",x,cyan,gold);
+            expect(cyan>30,"VR mark lost in the headset");
+            expect(access==pro::Access::ProForever?gold>30:!gold,"Wrong Pro Forever state in the headset");
+        }
+    }
+}
 void testMenus(Gpu& game,Gpu& headset) {
     constexpr unsigned w=1280,h=720;
     Gui gui(game,float(w),float(h));
@@ -1431,6 +1481,7 @@ int main(int argc,char** argv) try {
     testPlacement(headset);
     testRoom(headset);
     testMenus(game,headset);
+    testBrand(game,headset);
     testMenuSources(game,headset);
     testMenuOwner(game,headset);
     return 0;
