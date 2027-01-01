@@ -1,3 +1,7 @@
+// HeadView::place uses the player renderer's seat and world-pair types.
+#ifndef GW2VR_LAB
+#define GW2VR_LAB
+#endif
 #include "WalkAnchor.h"
 #include "PointerRig.h"
 #include "EyeWarp.h"
@@ -7,8 +11,11 @@
 #include "CameraTrack.h"
 #include "ViewHistory.h"
 #include "ConeOverlap.h"
+#include "HeadView.h"
 #include <cstdio>
+#include <cstring>
 #include <limits>
+#include <memory>
 #include <stdexcept>
 
 namespace {
@@ -1776,6 +1783,233 @@ XMVECTOR project(const good_render::Camera& c,const Eye& e,FXMVECTOR point,const
     return XMVector4Transform(clip,XMLoadFloat4x4(&rows));
 }
 
+// A visible turn can reach the angular guard during one long exposure.
+// Restrict any hold to the same reference, direction and submission.
+void cumulativeTurn() {
+    const WalkAvatar actor{{0,0,0},true};
+    const auto source=camera(actor,0,0,14);
+    for(float sign:{-1.f,1.f})for(float start:{0.f,2.7f}) {
+        const float drawn=sign*start;
+        WalkAnchor anchor;
+        const auto seat=anchor.measure(source,actor,14,2,drawn);
+        PanWindow picture{100,1000,995};
+        picture.dragging=true;
+        const auto target=[&](double time,double packet,float delta) {
+            TrackedView t{};
+            t.valid=true;
+            t.desk=std::remainder(drawn+sign*delta,XM_2PI);
+            t.turn={100,time,packet};t.turn.dragging=true;
+            return t;
+        };
+        const auto display=[&](PairTurn& latch,const TrackedView& sample,double request=1,float room=1.44f) {
+            auto placed=seat;
+            auto yaw=drawn;
+            const auto view=latch.forDisplay(request,picture,sample,true,drawn);
+            placed.presentPan(source,picture,view,yaw,room);
+            const auto turn=std::remainder(yaw-drawn,XM_2PI);
+            latch.submitted(turn);
+            return sign*turn;
+        };
+        PairTurn latch;
+        const auto shown=display(latch,target(1087,1075,.5499f));
+        require(shown>.065f && shown<.07f,"Missing initial turn near the guard");
+        const auto pastLimit=target(1099,1098,.5501f);
+        require(display(latch,pastLimit)==shown,"Angle snapped at the guard");
+        auto probe=latch;
+        const auto more=target(1111,1098,.61f);
+        require(display(probe,more)==shown,"Same picture changed beyond the guard");
+        probe=latch;
+        require(display(probe,target(1111,1098,-.015f))<-.014f,"Skipped a genuine reversal");
+        probe=latch;
+        require(display(probe,target(1111,1098,-.61f))==0,"Opposite target retained the turn");
+        probe=latch;
+        require(display(probe,more,2)==0,"New pair inherited the old projection");
+        probe=latch;probe.submitted(0);
+        require(display(probe,more)==0,"Unsubmitted eyes held a turn");
+        probe=latch;
+        require(display(probe,target(1095,1094,.050f))==0,"Stale input changed a limited picture");
+        probe=latch;
+        require(display(probe,target(1170,1168,.7f))==shown,"Expired image rewound a turn");
+        auto overdue=target(1182,1168,.7f);
+        overdue.turn.dragging=false;
+        require(display(probe,overdue)==0,"An over-age drag authorized its release");
+        probe=latch;
+        require(!probe.forDisplay(1,picture,more,false,drawn).valid && display(probe,more)==0,
+                "Inactive seat held a turn");
+        probe=latch;
+        auto cut=more;cut.turn.clock=1100;
+        require(display(probe,cut)==0,"New input clock held a turn");
+        probe={};
+        auto release=pastLimit;release.turn.dragging=false;
+        require(display(probe,release)==0,"Release started a new hold");
+        probe=latch;
+        release=more;release.turn.dragging=false;
+        require(display(probe,release)==shown,"Release moved a limited picture");
+        release.turn.sample+=12;release.turn.drag-=1;
+        require(display(probe,release)==0,"Wrong released drag held a turn");
+        probe=latch;
+        auto late=target(1168,0,0);
+        late.turn.clock=1167;late.turn.dragging=false;late.retiredDrag=1098;
+        require(display(probe,late)==shown,"Late release moved a limited picture");
+        probe=latch;late.retiredDrag=1075;
+        require(display(probe,late)==0,"Retired the earlier drag instead of the held packet");
+        // Shrinking room or a new obstruction must win. Recovering
+        // clearance cannot increase an already spent correction.
+        probe=latch;
+        const float narrow=display(probe,more,1,.10f);
+        require(narrow>0 && narrow<shown && display(probe,target(1122,1119,.69f))==narrow,
+                "Prior turn gained room as the head moved back");
+        probe=latch;picture.turnArc=.01f;
+        const float wall=display(probe,more);
+        require(wall>0 && wall<.01f,"Prior turn exceeded wall clearance");
+        picture.turnArc=0;
+        require(display(probe,target(1122,1119,.69f))==0,"A blocked camera kept turning");
+    }
+}
+
+// The previous submission and the first projection of a new worker pair
+// are different decisions. Change the time the worker sampled the camera
+// independently of the XR refresh which first gets the result. Use a real
+// final placement for both eyes, including when the drag ended in between.
+void successorPicture() {
+    constexpr float degree=XM_PI/180;
+    constexpr double start=1200;
+    const WalkAvatar actor{{0,0,0},true};
+    const OrbitSample arm{14,1.9f,0,true};
+    const auto marker=XMVectorSet(0,2,14,0);
+    Eye eyes[2]{};
+    eyes[0].position[0]=-.032f;eyes[1].position[0]=.032f;
+    struct Result {float yaw,desk,screen[2];};
+    for(unsigned mode:{0u,2u})for(float rate:{0.f,34.f,100.f,200.f,400.f})for(bool release:{false,true}) {
+        if(release && rate!=200)continue;
+        float maxError=0,maxReverse=0,maxSlide=0,maxJump=0,maxRewind=0;
+        unsigned samples=0,retired=0,crossings=0;
+        for(float sign:{-1.f,1.f})for(double hz:{80.,90.}) {
+            const double period=1000/hz,game=release?25.:1000./42;
+            // Rebuild only up to the requested time. The worker never
+            // gets to see a game post from a later display observation.
+            const auto read=[&](double t) {
+                CameraTrack track;
+                for(int i=-7;i*game<=t && (!release || i<=0);++i) {
+                    const float desk=sign*rate*degree*float(i*game*.001);
+                    const auto c=camera(actor,0,-desk,14);
+                    const double at=start+i*game;
+                    track.record(1,at,c.position,desk,.5f,.5f,actor.position,uint64_t(at),c.front,i>-7);
+                }
+                if(release && t>=65.01) {
+                    const auto c=camera(actor,0,0,14);
+                    track.record(1,start+65.01,c.position,0,.5f,.5f,actor.position,1265,c.front,false);
+                }
+                return track.at(1,start+t);
+            };
+            const auto draw=[&](WorldPair& pair,double t) {
+                const auto pose=read(t);
+                auto& s=pair.seat;
+                // Let the scene camera lag the latest tracked heading.
+                const double frame=std::floor(t/game)-1;
+                s.source=camera(actor,0,-sign*rate*degree*float((release?std::min(frame,0.):frame)*game*.001),14);
+                s.turn=pose.turn;s.desk=pose.desk;
+                pair.requestMs=start+t;
+                WalkAnchor anchor;
+                SeatFit fit;
+                s.observer=anchor.measure(s.source,actor,2.8f,1.9f,s.desk,mode,pose.position);
+                require(pose.valid && pose.hasFeet && s.observer.valid &&
+                        (mode || fit.apply(s.source,s.observer,arm)),"Invalid successor seat");
+                if(mode)s.orbit=arm;
+                s.observer.pan(s.source,s.turn.advance(60),s.desk);
+                auto placed=s.observer;
+                if(mode)require(placed.orbit(s.source,arm,eyes[0],eyes[1]),"Missing worker orbit");
+                for(int i=0;i<2;++i) {
+                    s.placed[i]=pair.seats[i]=eyes[i];
+                    require(placed.apply(s.source,s.placed[i]),"Missing worker eye");
+                }
+            };
+            auto old=std::make_unique<WorldPair>();
+            draw(*old,0);
+            for(double source:{2*period,4*period,5*period,6*period}) {
+                auto next=std::make_unique<WorldPair>();
+                draw(*next,source);
+                for(double first:{65.02,65.02+period,65.02+2*period,65.02+3*period,65.02+4*period}) {
+                    if(rate<400 && first>65.02+3*period)continue;
+                    if(first-source<20)continue;
+                    PairTurn latch;
+                    const auto show=[&](const WorldPair& pair,double t,bool fresh) {
+                        const auto& s=pair.seat;
+                        const auto latest=read(t);
+                        if(fresh)latch.submitted(0);
+                        const auto turn=latch.forDisplay(pair.requestMs,s.turn,latest,true,s.desk);
+                        Result result{s.desk,latest.desk,{}};
+                        Eye placed[2]{};
+                        WalkObserver observer;
+                        require(latest.valid && HeadView::place(pair,eyes,placed,observer,turn,&result.yaw)==bool(mode)
+                                && observer.valid,"Successor lost paired placement");
+                        const auto shift=std::remainder(result.yaw-s.desk,XM_2PI);
+                        require(std::abs(shift)<=4.001f*degree,"Successor exceeded turn allowance");
+                        if(fresh && s.turn.clock!=latest.turn.clock) {
+                            require(!turn.valid && shift==0,"Retired turn transferred to a successor");
+                            ++retired;
+                        }
+                        // Project the same static contact from a newer HUD
+                        // camera through the world's actual final eye.
+                        const auto hud=camera(actor,.08f,-latest.desk,14);
+                        CameraDelta delta{};
+                        require(relativeCamera(hud,s.source,delta),"No HUD camera delta");
+                        const float y=std::tan(.5f*hud.fov),x=y*hud.aspect;
+                        const auto d=XMVectorSubtract(marker,vec(hud.position));
+                        const auto up=vec(hud.up),forward=vec(hud.front);
+                        const auto contact=XMVectorSet(XMVectorGetX(XMVector3Dot(d,XMVector3Cross(up,forward)))/x,
+                            XMVectorGetX(XMVector3Dot(d,up))/y,1,XMVectorGetX(XMVector3Dot(d,forward)));
+                        for(int i=0;i<2;++i) {
+                            const auto p=project(s.source,placed[i],marker,nullptr);
+                            float matrix[16];
+                            require(eyePointMatrix({{x,y},1,0,.08f},placed[i],matrix,&delta),"No HUD projection");
+                            const XMFLOAT4X4 rows(matrix);
+                            const auto q=XMVector4Transform(contact,XMLoadFloat4x4(&rows));
+                            require(XMVectorGetW(p)>0 && XMVectorGetW(q)>0,"Marker behind successor");
+                            const auto pixel=[](FXMVECTOR v){return 1518*XMVectorGetX(v)/XMVectorGetW(v);};
+                            result.screen[i]=pixel(p);
+                            const float dy=1518*(XMVectorGetY(p)/XMVectorGetW(p)-XMVectorGetY(q)/XMVectorGetW(q));
+                            maxSlide=std::max(maxSlide,std::hypot(pixel(q)-pixel(p),dy));
+                        }
+                        latch.submitted(shift);
+                        return result;
+                    };
+                    Result before{};
+                    bool prior=false;
+                    for(int i=4;i>0;--i)if(first-i*period>=20) {
+                        const auto held=show(*old,first-i*period,false);
+                        if(!release && prior && sign*(held.desk-before.desk)>0) {
+                            if(std::abs(before.desk-old->seat.desk)<.55f &&
+                               std::abs(held.desk-old->seat.desk)>=.55f)++crossings;
+                            maxRewind=std::max(maxRewind,sign*(before.yaw-held.yaw)/degree);
+                        }
+                        before=held;
+                        prior=true;
+                    }
+                    const auto after=show(*next,first,true);
+                    const float step=sign*(after.yaw-before.yaw)/degree;
+                    const float target=sign*(after.desk-before.desk)/degree;
+                    maxReverse=std::max(maxReverse,-step);
+                    maxError=std::max(maxError,std::abs(step-target));
+                    for(int i=0;i<2;++i)maxJump=std::max(maxJump,std::abs(after.screen[i]-before.screen[i]));
+                    ++samples;
+                }
+            }
+        }
+        std::printf("successor mode %u rate %.0f release %d samples %u cut %u max step error %.4f deg reverse %.4f deg marker %.3f px HUD residual %.5f px\n",
+                    mode,rate,int(release),samples,retired,maxError,maxReverse,maxJump,maxSlide);
+        require(samples>=30 && (!release || retired),"Missing successor handoff cases");
+        require(maxSlide<.01f,"A held contact drifted relative to its fixed world point");
+        if(!release)require(maxReverse<.001f && maxRewind<.001f,"Continuous drag moved backwards");
+        if(rate<=34)require(maxError<.001f,"Small turn stepped at a pair change");
+        if(rate==400) {
+            std::printf("held mode %u crossings %u max rewind %.4f deg\n",mode,crossings,maxRewind);
+            require(crossings,"Missing long-exposure pan boundary");
+        }
+    }
+    cumulativeTurn();
+}
+
 void orbit() {
     WalkAnchor lock;
     constexpr float heading=1.17f;
@@ -1838,8 +2072,11 @@ void orbit() {
     }
 }
 }
-int main() {
-    try {boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();nativeRange();cameraModes();playerCamera();orbitLimits();lateOrbitLimits();turnBetweenPairs();retiredPicture();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();}
+int main(int argc,char** argv) {
+    try {
+        if(argc==2 && std::strcmp(argv[1],"--successor")==0) {successorPicture();return 0;}
+        boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();nativeRange();cameraModes();playerCamera();orbitLimits();lateOrbitLimits();turnBetweenPairs();retiredPicture();successorPicture();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();
+    }
     catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
     std::puts("WalkAnchor passed 360 headings, paired orbit projections, camera cone overlap and avatar travel bounds");
 }

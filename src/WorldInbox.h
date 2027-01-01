@@ -8,7 +8,8 @@
 
 namespace vr {
 // One headset producer, one scene consumer. New poses replace pending
-// poses. An in-progress stereo pair keeps its own request until take().
+// poses. A recenter or loss of projection invalidates earlier poses, but
+// an in-progress stereo pair keeps its own request until the next take().
 // Only the slot indices and commands move under the packet publisher's
 // lock, so there is no per-refresh shared_ptr allocation or destruction
 // of settings under that lock.
@@ -37,6 +38,7 @@ public:
     void recenter() {
         {
             std::lock_guard guard(lock_);
+            posted_=false;
             commands_.recenter=true;
         }
         wake_.notify_all();
@@ -45,6 +47,7 @@ public:
         uint64_t serial;
         {
             std::lock_guard guard(lock_);
+            posted_=false;
             commands_.missing=true;commands_.screen=screen;commands_.lock=heading;
             serial=++serial_;
         }
@@ -60,10 +63,18 @@ public:
     }
     bool stopping() const noexcept {return stopping_;}
     const Request& take(Commands& commands) {
-        std::lock_guard guard(lock_);
-        if(std::exchange(posted_,false))std::swap(reading_,pending_);
-        commands=std::exchange(commands_,{});
-        commands.serial=serial_;
+        bool clear=false;
+        {
+            std::lock_guard guard(lock_);
+            // A post after the last command belongs to the new room. In
+            // its absence, even the reader's previous pose is obsolete.
+            // Never issue it under the new projection serial on a retry.
+            if(std::exchange(posted_,false))std::swap(reading_,pending_);
+            else clear=commands_.recenter || commands_.missing;
+            commands=std::exchange(commands_,{});
+            commands.serial=serial_;
+        }
+        if(clear)slots_[reading_]=Request{};
         return slots_[reading_];
     }
     // Consumer only, while holding lock_ immediately before waiting.

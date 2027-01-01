@@ -43,6 +43,9 @@ struct TravelEvidence {
 };
 struct Registration {
     unsigned examined{},matrices{},absolute{},relative{},inliers{},corrected{};
+    // Calibrated direct votes verified this scene's unchanged camera.
+    // Unlike travel.aligned, this includes a player standing still.
+    unsigned aligned{};
     float displacement{},degrees{};
     // How far the camera's pivot in the draws is from the reported player.
     // The two reports can be a tick apart while he runs. Only measured,
@@ -247,7 +250,7 @@ struct Evidence {
         fallback+=e.fallback;pressured+=e.pressured;
         fit.examined+=e.fit.examined;fit.matrices+=e.fit.matrices;
         fit.absolute+=e.fit.absolute;fit.relative+=e.fit.relative;
-        fit.inliers+=e.fit.inliers;fit.corrected+=e.fit.corrected;
+        fit.inliers+=e.fit.inliers;fit.corrected+=e.fit.corrected;fit.aligned+=e.fit.aligned;
         fit.conflict+=e.fit.conflict;fit.withheld+=e.fit.withheld;
         fit.displacement=std::max(fit.displacement,e.fit.displacement);
         fit.degrees=std::max(fit.degrees,e.fit.degrees);

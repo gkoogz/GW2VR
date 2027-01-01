@@ -70,7 +70,7 @@ struct HeadInputWindows {
     static bool keyTap() {return axis::keyTap.holds(now());}
     // Ctrl is down and the camera drag the game already has goes on under it.
     static bool underCtrl(HWND w) {return ImGui::GetIO().KeyCtrl && axis::underCtrl(w);}
-    static bool targeting(HWND w) {return axis::settleDue || axis::actions.current(w,now());}
+    static bool targeting(HWND w=axis::gameWindow.load()) {return axis::settleDue || axis::actions.current(w,now());}
     // A ring that waits for a click is treated as an open menu: no new camera
     // press, and no look at the picture for a place to press either.
     static bool menuOpen() {return axis::popup.blocks(now()) || axis::ringHold.holds(now());}
@@ -442,14 +442,17 @@ public:
     bool mousePan() const noexcept {return rightPan_ || sharingLeft;}
     float takeDeskMotion() {const float v=deskMotion;deskMotion=0;return v;}
     OrbitSites& orbitSites() noexcept {return sites;}
-    bool needsPatch() const {return automatic && needPatch;}
+    // A skill can return the camera between steering and the readback.
+    // Check the target at the probe, and again when the pixels arrive.
+    // A blocked press needs neither a GPU read nor a 55 ms retry delay.
+    bool needsPatch() const {return automatic && needPatch && !Platform::targeting();}
     // A clear-world decision is a single use result. The caller runs the
     // game/UI checks again immediately, in this same source presentation.
     bool patch(bool clear) {
         const bool requested=needsPatch();
         needPatch=false;
         clearPatch=requested && clear;
-        nextPatch=Platform::now()+(clearPatch ? 0 : 55);
+        if(requested)nextPatch=Platform::now()+(clearPatch ? 0 : 55);
         return clearPatch;
     }
     bool handlesLeft() const noexcept {return sharingLeft;}
@@ -791,7 +794,7 @@ public:
             else if(unsteered.count) finishQuiet(host);
         } else if(!gripping && trace.count) finishTrace(host);
         if(picking) {
-            needPatch=true;
+            needPatch=now>=nextPatch;
             status="Aiming.";
             return;
         }

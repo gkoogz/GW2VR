@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <limits>
 #include <stdexcept>
+#include <string_view>
 #include <vector>
 
 using namespace vr;
@@ -886,79 +887,228 @@ void floating(unsigned mode=1){
     }
     std::puts("Floating cards. Bubble with its speaker, prompt in one piece, new items and party frames flat.");
 }
+// Four moving names can agree with one another while the scene and a
+// fifth name stay fixed. Check the shared name/bar contact in world space
+// against a stationary observer, including the frame the crowd leaves.
+void fixedNameInCrowd(){
+    constexpr float focal=1024,depth=20;
+    const auto packet=[](unsigned tick,int move,int pan,bool known,bool alone=false){
+        HudFrame f;
+        f.width=2560;f.height=1440;f.generation=2;f.time=1000+20*tick;f.sequence=tick+1;
+        f.lens={1.25f,.703125f};f.viewKnown=known;
+        f.camera.front[2]=1;f.camera.up[1]=1;
+        f.camera.position[0]=pan*depth/focal;
+        for(unsigned k=0;k<(alone?1u:5u);++k){
+            const unsigned x=unsigned(1280+int(k)*180+(k?move:0));
+            WorldCaption name{x-40,696,x+40,712,depth};
+            name.region=100+k;name.isolated=true;
+            WorldCaption bar{x-45,712,x+45,720,depth};
+            bar.kind=WorldCaption::Kind::Fill;bar.isolated=true;
+            f.labels.push_back(name);f.labels.push_back(bar);
+        }
+        f.nativeLabels=unsigned(f.labels.size());
+        return f;
+    };
+    const auto error=[](const HudFrame& f){
+        const auto& a=f.labels[0];
+        const auto& b=f.labels[1];
+        expect(a.sameSpot(b) && a.contact.dx==b.contact.dx && a.contact.dy==b.contact.dy,
+               "Name separated from its health bar");
+        const auto& c=f.camera;
+        const float x=(a.contact.x+a.contact.dx-1280)/focal;
+        const float y=(720-a.contact.y-a.contact.dy)/focal;
+        float p[3];
+        for(int i=0;i<3;++i){
+            const int j=(i+1)%3,k=(i+2)%3;
+            const float right=c.up[j]*c.front[k]-c.up[k]*c.front[j];
+            p[i]=c.position[i]+a.metres*(c.front[i]+x*right+y*c.up[i]);
+        }
+        return focal*std::hypot(p[0],p[1])/p[2];
+    };
+    auto prior=packet(0,0,0,true);
+    HudTrack::stabilize(prior,nullptr);
+    float worst=0;
+    constexpr int motion[]{4,8,12,8,4,0,-4,-8,-12,-8,-4,0,4,8};
+    unsigned tick=0;
+    for(int move:motion){
+        auto f=packet(++tick,move,0,true);
+        HudTrack::stabilize(f,&prior);
+        worst=std::max(worst,error(f));
+        prior=std::move(f);
+    }
+    auto alone=packet(++tick,0,0,true,true);
+    HudTrack::stabilize(alone,&prior);
+    worst=std::max(worst,error(alone));
+    std::printf("Confirmed stationary camera, four moving labels. Fixed name and bar peak %.3f px.\n",worst);
+    expect(worst<.05f,"A moving crowd shifted a fixed name in a confirmed camera");
+
+    // An unconfirmed camera report really can be a tick out. Preserve
+    // recovery by the names, and a known quarter-frame text delay.
+    prior=packet(0,0,0,true);
+    HudTrack::stabilize(prior,nullptr);
+    auto missing=packet(1,0,8,false);
+    HudTrack::stabilize(missing,&prior);
+    expect(missing.registered && error(missing)<.1f,"Lost recovery of an unconfirmed view");
+    for(bool sparseBefore:{false,true})for(bool sparseNow:{false,true}){
+        prior=packet(0,0,0,true,sparseBefore);
+        HudTrack::stabilize(prior,nullptr);
+        prior.textLag=.25f;
+        auto delayed=packet(1,0,8,true,sparseNow);
+        for(auto& a:delayed.labels){a.left-=6;a.right-=6;}
+        HudTrack::stabilize(delayed,&prior);
+        expect(error(delayed)<.05f,"A confirmed view lost the measured text delay");
+    }
+    // Readback can pick the latest complete HUD and retire one or two
+    // intermediate captures. Text still trails a quarter of ONE game
+    // frame. A moving neighbour must keep all seven pixels of its motion.
+    for(unsigned span:{2u,3u})for(int step:{-8,8})for(bool sparse:{false,true}){
+        prior=packet(0,0,0,true,sparse);
+        HudTrack::stabilize(prior,nullptr);
+        prior.textLag=.25f;prior.lagTop=7;prior.lagBase=125;
+        const auto shifted=[&](unsigned tick,int angle,int velocity){
+            auto f=packet(tick,7,angle,true,sparse);
+            for(auto& a:f.labels){
+                a.left=unsigned(int(a.left)-angle+velocity/4);
+                a.right=unsigned(int(a.right)-angle+velocity/4);
+            }
+            return f;
+        };
+        const int pan=int(span)*step;
+        auto next=shifted(span,pan,step);
+        if(sparse){
+            // Distinct captures within one Windows clock tick.
+            prior.capturedSeconds=12;next.capturedSeconds=12+.004*span;
+            next.time=prior.time;
+        }
+        HudTrack::stabilize(next,&prior);
+        expect(error(next)<.05f,"Skipped HUD captures multiplied a one-frame text delay");
+        expect(next.textLag==prior.textLag && next.lagTop==prior.lagTop && next.lagBase==prior.lagBase,
+               "Skipped HUD captures taught the tracker a false delay");
+        if(!sparse){
+            const auto& p=next.labels[2].contact;
+            const auto& fixed=next.labels[0].contact;
+            expect(std::abs(p.x+p.dx-fixed.x-fixed.dx-(180+7))<.05f,"Skipped HUD captures erased real motion");
+            auto resume=shifted(span+1,pan+step,step);
+            HudTrack::stabilize(resume,&next);
+            expect(error(resume)<.05f && resume.lagBase==next.lagBase && resume.lagTop==next.lagTop,
+                   "A skipped capture was treated as zero camera motion");
+            auto reverse=shifted(span+2,pan,-step);
+            HudTrack::stabilize(reverse,&resume);
+            expect(error(reverse)<.05f && reverse.lagBase>resume.lagBase,
+                   "Text timing failed to resume after consecutive captures");
+        }
+    }
+    // An invalid capture history cannot define a span or pass a learned
+    // delay on to the next frame, even if the same regions reappear.
+    for(unsigned mode=0;mode<7;++mode){
+        prior=packet(0,0,0,true);
+        prior.capturedSeconds=12;
+        auto next=packet(2,0,16,true);
+        next.capturedSeconds=12.04;
+        switch(mode){
+        case 0: ++next.generation;break;
+        case 1: next.sequence=prior.sequence;break;
+        case 2: prior.sequence=~uint64_t(0);next.sequence=0;break;
+        case 3: prior.sequence=~uint64_t(0);break;
+        case 4: next.time=prior.time-1;break;
+        case 5: next.capturedSeconds=prior.capturedSeconds;break;
+        case 6: next.capturedSeconds=prior.capturedSeconds-.01;break;
+        }
+        HudTrack::stabilize(prior,nullptr);
+        prior.textLag=.25f;prior.lagTop=7;prior.lagBase=125;
+        HudTrack::stabilize(next,&prior);
+        expect(next.camera.position[0]==next.drawn.position[0] && !next.textLag && !next.lagTop &&
+               !next.lagBase && next.labels[0].sight.weight==1,"Invalid capture history biased a new HUD");
+    }
+}
 // A crowd of names while the wearer looks around. The camera is reported
 // a tick late now and then, the text can trail the picture slightly, and
 // a third of the crowd walks. Fixed names must stay still in the world.
-void headShake(){
+// Registration patterns exercise measured draws, individual misses, bursts,
+// intermittent outages, and reports alone. The last case has no anchor to
+// identify accumulated drift. Its jitter test is deliberately separate.
+void trackingSweep(float fps,float delay,int kind,float amp,bool skipped,bool grid){
     struct Actor {float x,y,z,vx,vz;};
     std::vector<Actor> crowd;
     for(int i=0;i<18;++i)crowd.push_back({-14.f+float((i*37)%29),1.6f+.3f*float(i%5),9.f+float((i*53)%31),
         i%3==1?3.f*float(i%2?1:-1):0.f,i%3==1?float(i%4)-1.5f:0.f});
-    for(int kind=0;kind<4;++kind) {
-        const bool late=kind==1 || kind==3,trailing=kind>=2;
-        double total=0,worst=0,steps=0;unsigned count=0,refined=0;
-        std::vector<std::array<float,2>> before(crowd.size(),{1.e9f,0});
-        HudFrame old;
-        const auto camera=[&](float i){
-            const float t=i/30.f,yaw=.36f*std::sin(5.1f*t),pitch=-.12f+.09f*std::sin(7.3f*t);
-            good_render::Camera c{};
-            c.front[0]=std::sin(yaw)*std::cos(pitch);c.front[1]=std::sin(pitch);c.front[2]=std::cos(yaw)*std::cos(pitch);
-            c.up[0]=-std::sin(yaw)*std::sin(pitch);c.up[1]=std::cos(pitch);c.up[2]=-std::cos(yaw)*std::sin(pitch);
-            // The boom swings around the player, who also runs.
-            c.position[0]=-7*std::sin(yaw);c.position[1]=3;c.position[2]=-7*std::cos(yaw)+2.f*t;
-            return c;
-        };
-        for(int i=0;i<300;++i) {
-            HudFrame f;
-            f.width=2560;f.height=1440;f.generation=2;f.time=1000+33*i;f.sequence=i+1;f.capturedSeconds=1+i/30.;
-            f.lens=Lens::perspective(1.22f,16/9.f);
-            const bool miss=late && (i*7)%13<2;
-            const auto drawn=camera(trailing?std::max(0.f,i-.25f):float(i));
-            f.camera=camera(float(miss?i-1:i));
-            f.viewKnown=!miss;
-            std::vector<int> who;
-            for(size_t k=0;k<crowd.size();++k) {
-                const auto& a=crowd[k];
-                const float t=i/30.f,p[3]{a.x+a.vx*std::sin(t)-drawn.position[0],a.y-drawn.position[1],a.z+a.vz*std::sin(t)-drawn.position[2]};
-                float side[3];for(int j=0;j<3;++j){const int m=(j+1)%3,n=(j+2)%3;side[j]=drawn.up[m]*drawn.front[n]-drawn.up[n]*drawn.front[m];}
-                const auto dot=[&](const float* v){return p[0]*v[0]+p[1]*v[1]+p[2]*v[2];};
-                const float z=dot(drawn.front),u=(1+dot(side)/(z*f.lens.tanX))*1280,v=(1-dot(drawn.up)/(z*f.lens.tanY))*720;
-                if(!(z>1 && u>80 && u<2480 && v>40 && v<1400))continue;
-                const unsigned l=unsigned(std::round(u)),b=unsigned(std::round(v)),half=30+unsigned(k);
-                WorldCaption q{l-half,b-15,l+half,b,z};
-                q.region=500+k;q.kind=WorldCaption::Kind::Text;q.isolated=true;
-                f.labels.push_back(q);who.push_back(int(k));
-            }
-            f.nativeLabels=unsigned(f.labels.size());
-            HudTrack::stabilize(f,i?&old:nullptr);
-            refined+=f.registered;
-            // Where does each fixed name appear to a seat that does not move?
-            const float eye[3]{0,3.2f,-7+2.f*i/30.f};
-            for(size_t n=0;n<who.size();++n) {
-                const auto k=size_t(who[n]);const auto& a=crowd[k];
-                if(a.vx || a.vz)continue;
-                const auto& q=f.labels[n];const auto& c=f.camera;
-                const float x=(2*(q.contact.x+q.contact.dx)/f.width-1)*f.lens.tanX*q.metres;
-                const float y=(1-2*(q.contact.y+q.contact.dy)/f.height)*f.lens.tanY*q.metres;
-                float w[3];
-                for(int j=0;j<3;++j){const int m=(j+1)%3,o=(j+2)%3;w[j]=c.position[j]+x*(c.up[m]*c.front[o]-c.up[o]*c.front[m])+y*c.up[j]+q.metres*c.front[j]-eye[j];}
-                const float truth[3]{a.x-eye[0],a.y-eye[1],a.z-eye[2]};
-                const float du=57.3f*(std::atan2(w[0],w[2])-std::atan2(truth[0],truth[2]));
-                const float dv=57.3f*(std::atan2(w[1],std::hypot(w[0],w[2]))-std::atan2(truth[1],std::hypot(truth[0],truth[2])));
-                if(i>20) {
-                    total+=du*du+dv*dv;worst=std::max<double>(worst,std::hypot(du,dv));
-                    if(before[k][0]<1.e8f)steps+=std::pow(du-before[k][0],2)+std::pow(dv-before[k][1],2);
-                    ++count;
-                }
-                before[k]={du,dv};
-            }
-            old=std::move(f);
+    double total=0,worst=0,steps=0;unsigned count=0,refined=0;
+    std::vector<std::array<float,2>> before(crowd.size(),{1.e9f,0});
+    HudFrame old;
+    const auto camera=[&](float i){
+        const float t=i/fps,yaw=amp*.36f*std::sin(5.1f*t),pitch=-.12f+amp*.09f*std::sin(7.3f*t);
+        good_render::Camera c{};
+        c.front[0]=std::sin(yaw)*std::cos(pitch);c.front[1]=std::sin(pitch);c.front[2]=std::cos(yaw)*std::cos(pitch);
+        c.up[0]=-std::sin(yaw)*std::sin(pitch);c.up[1]=std::cos(pitch);c.up[2]=-std::cos(yaw)*std::sin(pitch);
+        // The boom swings around the player, who also runs.
+        c.position[0]=-7*std::sin(yaw);c.position[1]=3;c.position[2]=-7*std::cos(yaw)+2.f*t;
+        return c;
+    };
+    for(int i=0;i<int(fps*(grid?7:10));++i) {
+        HudFrame f;
+        f.width=2560;f.height=1440;f.generation=2;f.time=1000+uint64_t(i*1000./fps);f.sequence=i+1;f.capturedSeconds=1+i/double(fps);
+        f.lens=Lens::perspective(1.22f,16/9.f);
+        if(skipped && i>1 && (i*3)%19<2)continue;
+        const bool miss=kind==1?(i*7)%13<2:kind==2?(i%71>=28 && i%71<33):
+                        kind==3?i%141>53:kind==4 && i>1;
+        const auto drawn=camera(std::max(0.f,i-delay));
+        f.camera=camera(float(miss && kind<=3?i-1:i));
+        f.viewKnown=!miss;
+        std::vector<int> who;
+        for(size_t k=0;k<crowd.size();++k) {
+            const auto& a=crowd[k];
+            const float t=i/fps,p[3]{a.x+a.vx*std::sin(t)-drawn.position[0],a.y-drawn.position[1],a.z+a.vz*std::sin(t)-drawn.position[2]};
+            float side[3];for(int j=0;j<3;++j){const int m=(j+1)%3,n=(j+2)%3;side[j]=drawn.up[m]*drawn.front[n]-drawn.up[n]*drawn.front[m];}
+            const auto dot=[&](const float* v){return p[0]*v[0]+p[1]*v[1]+p[2]*v[2];};
+            const float z=dot(drawn.front),u=(1+dot(side)/(z*f.lens.tanX))*1280,v=(1-dot(drawn.up)/(z*f.lens.tanY))*720;
+            if(!(z>1 && u>80 && u<2480 && v>40 && v<1400))continue;
+            const unsigned l=unsigned(std::round(u)),b=unsigned(std::round(v)),half=30+unsigned(k);
+            WorldCaption q{l-half,b-15,l+half,b,z};
+            q.region=500+k;q.kind=WorldCaption::Kind::Text;q.isolated=true;
+            f.labels.push_back(q);who.push_back(int(k));
         }
-        const double rms=std::sqrt(total/count),step=std::sqrt(steps/count);
-        std::printf("Head sweep %s%s. Fixed names off by %.3f deg RMS, %.3f peak, shaking %.3f deg per frame. Refined %u/300.\n",
-                    late?"with late camera reports":"with exact reports",trailing?", text a quarter frame behind":"",rms,worst,step,refined);
-        expect(trailing || (rms<.03 && step<.01),"Names shake with the headset");
+        f.nativeLabels=unsigned(f.labels.size());
+        HudTrack::stabilize(f,i?&old:nullptr);
+        refined+=f.registered;
+        // Where does each fixed name appear to a seat that does not move?
+        const float eye[3]{0,3.2f,-7+2.f*i/fps};
+        for(size_t n=0;n<who.size();++n) {
+            const auto k=size_t(who[n]);const auto& a=crowd[k];
+            if(a.vx || a.vz)continue;
+            const auto& q=f.labels[n];const auto& c=f.camera;
+            const float x=(2*(q.contact.x+q.contact.dx)/f.width-1)*f.lens.tanX*q.metres;
+            const float y=(1-2*(q.contact.y+q.contact.dy)/f.height)*f.lens.tanY*q.metres;
+            float w[3];
+            for(int j=0;j<3;++j){const int m=(j+1)%3,o=(j+2)%3;w[j]=c.position[j]+x*(c.up[m]*c.front[o]-c.up[o]*c.front[m])+y*c.up[j]+q.metres*c.front[j]-eye[j];}
+            const float truth[3]{a.x-eye[0],a.y-eye[1],a.z-eye[2]};
+            const float du=57.3f*(std::atan2(w[0],w[2])-std::atan2(truth[0],truth[2]));
+            const float dv=57.3f*(std::atan2(w[1],std::hypot(w[0],w[2]))-std::atan2(truth[1],std::hypot(truth[0],truth[2])));
+            if(i>(grid?fps*1.5f:20)) {
+                total+=du*du+dv*dv;worst=std::max<double>(worst,std::hypot(du,dv));
+                if(before[k][0]<1.e8f)steps+=std::pow(du-before[k][0],2)+std::pow(dv-before[k][1],2);
+                ++count;
+            }
+            before[k]={du,dv};
+        }
+        old=std::move(f);
     }
+    const double rms=std::sqrt(total/count),step=std::sqrt(steps/count);
+    std::printf("Head sweep hz=%.0f lag=%.2f miss=%d amplitude=%.2f skip=%d RMS=%.6f step=%.6f peak=%.6f solved=%u\n",
+                fps,delay,kind,amp,int(skipped),rms,step,worst,refined);
+    expect(count>0 && std::isfinite(rms) && std::isfinite(step),"No fixed name observations");
+    if(kind<3) {
+        expect(rms<.10 && step<.055 && worst<.35,"A label jumped during a head sweep");
+        if(delay<=.02f)expect(rms<.03 && step<.01,"Names shake with the headset");
+    } else expect(step<.10,"Long registration outage made the labels shake");
+}
+void headShake(){
+    fixedNameInCrowd();
+    for(int kind:{0,1})for(float delay:{0.f,.25f})trackingSweep(30.f,delay,kind,1.f,false,false);
+}
+void trackingMatrix(){
+    for(float fps:{30.f,42.f,60.f,90.f})for(float lag:{0.f,.02f,.25f,.70f})
+        for(int kind=0;kind<5;++kind)for(float amp:{.18f,1.f})for(bool skipped:{false,true})
+            trackingSweep(fps,lag,kind,amp,skipped,true);
 }
 void turning(){
     // Keep one world point fixed while GW2 yaws, pitches, dollies,
@@ -1076,6 +1226,31 @@ void sourceCadence(){
         backwards.sequence=prior.sequence-1;
         HudTrack::stabilize(backwards,&prior);
         expect(backwards.labels[0].sight.weight==1,"An old sequence inherited a newer label");
+    }
+    // A wider title leads the group until it disappears. The surviving
+    // name must carry its own distance to the pivot, including when the
+    // health row then hides, returns, and loses some of its fill.
+    auto crossing=row(0,true);
+    WorldCaption other{1181,765,1380,781,19.001f};
+    other.region=588;
+    crossing.labels.push_back(other);++crossing.nativeLabels;
+    HudTrack::stabilize(crossing,nullptr);
+    expect(crossing.labels[0].contact.y==771 && crossing.labels[1].contact.y==771 &&
+           crossing.labels[2].contact.y==781,"A second actor passing at almost the same depth stole the name or bar");
+    auto titled=row(0,true);
+    WorldCaption title{1170,735,1391,751,19};
+    title.contact={1280.5f,751.125f};title.region=332;
+    titled.labels.push_back(title);++titled.nativeLabels;
+    HudTrack::stabilize(titled,nullptr);
+    const auto fixed=titled.labels[0].contact;
+    for(unsigned i=1;i<=3;++i){
+        auto next=row(i*2,i!=2);
+        if(i==3)next.labels.back().right-=8;
+        HudTrack::stabilize(next,&titled);
+        for(const auto& a:next.labels)
+            expect(std::abs(a.contact.y+a.contact.dy-fixed.y)<.01f &&
+                   std::abs(a.contact.x+a.contact.dx-fixed.x)<.01f,"Changing title lead moved a fixed name or bar");
+        titled=std::move(next);
     }
 }
 // Use a visibility depth calculated at the feet, but a projected point
@@ -1931,6 +2106,52 @@ struct Fixture {
     }
     static void fill(std::vector<UINT>& art,unsigned l,unsigned t,unsigned r,unsigned b,UINT shade) {
         for(unsigned y=t;y<b;++y)std::fill(art.begin()+960*y+l,art.begin()+960*y+r,shade);
+    }
+    // A tiny source-camera translation across a pixel boundary must not
+    // move the ink in either eye when viewing the same stationary point.
+    // The native quad centre is fractional, the pixels in the atlas are not.
+    void fractionalPlate(){
+        Result prior[2]{};
+        float word=0,bar=0;
+        std::shared_ptr<HudFrame> previous;
+        for(unsigned step=0;step<2;++step){
+            auto hud=nameFrame();
+            hud->time+=20*step;hud->decodedMs=hud->time;hud->sequence=1+step;
+            const float phase=step?.51f:.49f;
+            const unsigned x=480+step,y=270+step;
+            hud->camera.position[0]=-phase*20/480;
+            hud->camera.position[1]=phase*20/480;
+            hud->viewKnown=true;
+            hud->labels={
+                plate(x-40,y-24,x+40,y-8,20,Part::Text,480+phase,262+phase),
+                plate(x-45,y-8,x+45,y,20,Part::Fill,480+phase,270+phase)};
+            hud->labels[0].region=21;
+            hud->labels[0].ink={16,20,1};
+            hud->nativeLabels=2;
+            HudTrack::stabilize(*hud,previous.get());
+            std::vector<UINT> art(960*hud->rows());
+            fill(art,x-40,540+y-24,x+40,540+y-8,0xff00ff00);
+            fill(art,x-45,540+y-8,x+45,540+y,0xffff0000);
+            fill(art,16,1080+20,96,1080+36,0xff00ff00);
+            const auto pair=present(hud,art);
+            for(unsigned i=0;i<2;++i){
+                auto e=narrow();
+                e.position[0]=i?.032f:-.032f;
+                const auto result=eye(e,e,f->camera,pair,true,e.position[0]);
+                expect(result.nearName.count && result.farName.count,"Missing name or bar across a texel");
+                if(step){
+                    const auto shift=[](const Color& a,const Color& b){
+                        return std::hypot(a.cx()-b.cx(),a.cy()-b.cy());
+                    };
+                    word=std::max(word,shift(result.nearName,prior[i].nearName));
+                    bar=std::max(bar,shift(result.farName,prior[i].farName));
+                }
+                prior[i]=result;
+            }
+            previous=std::move(hud);
+        }
+        std::printf("Fixed plate over a source texel boundary, 4x magnification. Name %.3f px, bar %.3f px.\n",word,bar);
+        expect(word<.51f && bar<.51f,"Artwork moved around a stationary plate contact");
     }
     // A name reaches into the bar below it, and the marker around the
     // selected target covers the bars of others. Neither may cut a bar.
@@ -3910,6 +4131,7 @@ void bubbles() {
     std::puts("Speech bubbles. Tail, border, emblem, number, own words, low name and window. Whole at the speaker.");
 }
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string_view(argv[1])=="--tracking"){trackingMatrix();return 0;}
     panelTransition();sweepPanel();continuousDesk();placement();slide();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();headShake();emblems();unseenNames();floating();floating(2);bubbles();spriteChecks();
     Fixture f;
     const bool warp=test::software(argc,argv);
@@ -3917,7 +4139,7 @@ int main(int argc,char** argv) try {
     f.windowRelief();mapCellOwners();mapTips(f);
     fullPass(f.d.Get(),f.c.Get());
     f.theaterNames();
-    f.run();f.billboard();f.minification();f.lettering();f.overlaps();f.foreignNames();f.nameUnderBar();f.tooMany();f.displacedCover();f.cover();f.sameAsGame();f.steadyCover(argc==1);f.slidingCover(argc==1);f.underWater();
+    f.run();f.billboard();f.minification();f.lettering();f.fractionalPlate();f.overlaps();f.foreignNames();f.nameUnderBar();f.tooMany();f.displacedCover();f.cover();f.sameAsGame();f.steadyCover(argc==1);f.slidingCover(argc==1);f.underWater();
     Scene{f.d.Get(),f.c.Get()}.tally(argc==1);
     Scene{f.d.Get(),f.c.Get()}.softArt();
     Scene{f.d.Get(),f.c.Get()}.tintedText();

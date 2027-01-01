@@ -1572,6 +1572,10 @@ struct Addon {
                     snprintf(msg,sizeof msg,"Label detail. Health fills %u, attached to text %u. Combat glyphs %u, grouped into %u hits with %u glyphs placed. Resumed passes %u. Matched views %u, corrected %u, steadied by names %u. Text trails picture by %u%% of a frame.",
                         c.bars,c.attached,c.digits,c.numbers,c.placedDigits,c.resumed,c.matchedViews,c.correctedViews,c.registeredViews,c.textLagPercent);
                     api->Log(LOGL_INFO,title,msg);
+                    const auto& v=c.camera;
+                    snprintf(msg,sizeof msg,"Label cameras. Unmatched at decode with no ticket %u, no result yet %u. Reported misses (may overlap) scene %u, pose unavailable %u, few matrices %u, weak vote %u, scale %u, different %u, conflicting %u. Confirmed by slot reuse %u of %u.",
+                        v.absent,v.quiet,v.scene,v.invalid,v.sparse,v.split,v.scale,v.different,v.conflict,v.late,v.checked);
+                    api->Log(LOGL_INFO,title,msg);
                 }
                 const auto cone=lab::coneReading.load();
                 snprintf(msg,sizeof msg,"Geometry %u. Eligible %u, unfamiliar %u, staged %u, inputs %u, calibrated %u, replay %u, prepare failures %u. Paired %u, full scan %u, recovered eye area per thousand L %d R %d (-1 unavailable). Effects tested %u, staged %u, submitted %u. Head steering %u, overlap %.2f/%.2f.",

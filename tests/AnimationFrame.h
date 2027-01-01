@@ -602,8 +602,10 @@ struct AnimationFeed {
     scenery::ViewRegistration::Metric metric{};
     std::vector<scenery::ViewRegistration::Vote> views;
     scenery::Rigid measured{}; // what the last packet's draws agreed on
-    scenery::Registration registerView(AnimationFrame& f) {
+    scenery::Registration registerView(AnimationFrame& f,DrawCamera::Miss* reason=nullptr) {
         using Match=scenery::ViewRegistration;
+        using Miss=DrawCamera::Miss;
+        if(reason)*reason=Miss::Pose;
         scenery::Registration stats;
         f.registered=f.conflict=false;
         const auto step=scenery::Point::read(f.player.step);
@@ -626,6 +628,7 @@ struct AnimationFeed {
             Match::project(views,reported,local.model,w.binding,w.program);
         }
         stats.absolute=unsigned(views.size());
+        if(reason)*reason=stats.absolute<12?Miss::Matrices:Miss::Consensus;
         scenery::Rigid pose;
         if(Match::consensus(views,true,pose,stats.inliers)) {
             const bool calibrated=metric.adjust(pose,reported,orbit,reference.unitsPerMeter,
@@ -661,6 +664,8 @@ struct AnimationFeed {
             // contradict the report. Missing witnesses alone are harmless.
             f.conflict=calibrated && stats.inliers>=12 && !f.registered &&
                        !pose.agrees(reported,.0003f,.012f);
+            if(reason && stats.inliers>=12 && !f.registered)
+                *reason=!calibrated ? Miss::Scale : (f.conflict?Miss::Conflict:Miss::Different);
         }
         return stats;
     }
@@ -780,8 +785,12 @@ struct AnimationFeed {
         // The metric was copied when this scene began, perhaps before the
         // previous one had learned it.
         if(overlapped && front && !metric.known(reference.unitsPerMeter)) metric=front->metric;
-        const auto stats=registerView(*frame);
-        if(view && frame->capture!=Capture::Early && frame->registered && !frame->conflict)view->publish(frame->camera,stats.corrected!=0);
+        DrawCamera::Miss why{};
+        const auto stats=registerView(*frame,&why);
+        if(view && frame->capture!=Capture::Early){
+            if(frame->registered && !frame->conflict)view->publish(frame->camera,stats.corrected!=0);
+            else view->note(why);
+        }
         frame->travel=stats.travel;
         scenery::Point::read(stats.pivot).write(frame->pivot);
 #ifdef GW2VR_FRAME_AUDIT

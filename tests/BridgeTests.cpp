@@ -166,6 +166,29 @@ void cursorReadback(Device& game) {
     waitFor([&]{return depth.collect(now+70,.5f,.5f)>0;},"Missing registration blocked input");
     expect(depth.fallback==1 && depth.sample.relative.position[0]==-13,
            "Unregistered image inherited the previous camera");
+
+    // A vertical face at 10 m, with a floor 1.5 m below the centre ray.
+    // Keep one read while moving away and back, then let its lease expire.
+    depth.clear();
+    now+=100;
+    for(int j=0;j<height;++j) {
+        const float down=(2*(j+.5f)/height-1)*.6f;
+        const float z=down>.15f ? 1.5f/down:10.f;
+        std::fill_n(pattern.data()+j*width,width,z/100);
+    }
+    game.ctx->UpdateSubresource(raw.Get(),0,nullptr,pattern.data(),width*sizeof(float),0);
+    sample=PointerSample::capture(camera,{1,.6f},feet,.5f,.5f,.5f,.5f,depth.submitted+1,arm);
+    depth.begin(game.gpu.Get(),raw.Get(),now,sample,100);
+    game.ctx->Flush();
+    waitFor([&]{return depth.collect(now+1,.5f,.5f)>0;},"Missing ground depth");
+    const auto floor=depth.drop(9);
+    expect(floor.generation==9 && std::abs(floor.metres-1.5f)<.1f,"Missing ground under face");
+    expect(depth.collect(now+20,.7f,.5f)<0 && !depth.patch() && !depth.drop(9),
+           "Ground from a different hand position remained usable");
+    expect(depth.collect(now+90,.5f,.5f)>0 && depth.patch() && depth.drop(9).metres==floor.metres,
+           "Returning to the face lost an unexpired read");
+    expect(depth.collect(now+91,.5f,.5f)<0 && !depth.patch() && !depth.drop(9),
+           "Expired depth still lowered a skill");
 }
 
 void pressPairs() {

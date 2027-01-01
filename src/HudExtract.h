@@ -24,6 +24,7 @@ public:
         unsigned bars{},attached{},digits{},numbers{},placedDigits{},resumed{};
         unsigned tall{},strips{},neighbours{},underlays{},maxHeight{},maxWidth{};
         unsigned matchedViews{},correctedViews{},registeredViews{},textLagPercent{},compasses{},darkCompasses{};
+        DrawCamera::Coverage camera{};
         unsigned lettering{},textRuns{},modals{},maxDecode{};
         unsigned raisedMenus{},raisedDialogs{},maxStack{},noOwner{},windowBusy{};
         DialogEvidence dialogs{};
@@ -50,7 +51,7 @@ private:
         std::shared_ptr<HudFrame> layout;
         HudQuadBatch quads;
         DrawCamera::Ticket view;
-        bool pending{};
+        bool pending{},unconfirmed{};
 #if defined(GW2VR_TEST_COPY_TIME) && defined(GW2VR_TEST_HUD_BLANK)
         unsigned jobRun{},jobId{};
 #endif

@@ -97,16 +97,34 @@ void worldInbox() {
     // Between taking the old pose and acquiring the publication lock to sleep.
     inbox.post({1,1});
     inbox.post({2,2});
-    inbox.recenter();
-    require(inbox.missingProjection(true,false)==1 && inbox.missingProjection(false,true)==2,"lost visit");
     {
         std::unique_lock guard(lock);
         require(inbox.pendingLocked() && !opening.tick,"missed wake or overwrote the active pose");
     }
     const auto& active=inbox.take(commands);
-    require(active.tick==2 && commands.serial==2 && commands.recenter && commands.missing &&
+    require(active.tick==2 && !commands.serial,"did not receive the newest pose");
+    // The old pose may have been read while a pair was still in flight.
+    // A pending pose from the same room cannot replace it after the cutoff.
+    inbox.post({3,3});
+    require(inbox.missingProjection(true,false)==1 && active.tick==2,"reset touched a running pair");
+    require(!inbox.take(commands).tick && commands.missing && commands.serial==1 &&
+            commands.screen && !commands.lock,"pending pose crossed a projection loss");
+    require(!inbox.take(commands).tick && !commands.missing && commands.serial==1,
+            "retried an old pose under the new serial");
+    inbox.post({4,4});
+    inbox.recenter();
+    require(!inbox.take(commands).tick && commands.recenter && commands.serial==1,
+            "recenter kept an old pending pose");
+    // A pose posted after the last command must survive command coalescing.
+    inbox.recenter();
+    inbox.post({5,5});
+    require(inbox.missingProjection(false,true)==2,"lost visit");
+    inbox.post({6,6});
+    inbox.post({7,7});
+    const auto& fresh=inbox.take(commands);
+    require(fresh.tick==7 && commands.serial==2 && commands.recenter && commands.missing &&
             !commands.screen && commands.lock,"pose replacement lost a command");
-    require(&inbox.take(commands)==&active && !commands.recenter && !commands.missing &&
+    require(&inbox.take(commands)==&fresh && !commands.recenter && !commands.missing &&
             commands.serial==2,"replayed a command in the next poll");
     // Prove that an actual sleeper gets a command even without a new pose.
     const auto wakes=[&](auto send) {
@@ -118,19 +136,19 @@ void worldInbox() {
         sender.join();
         return signalled;
     };
-    require(wakes([&]{inbox.recenter();}) && inbox.take(commands).tick==2 &&
+    require(wakes([&]{inbox.recenter();}) && !inbox.take(commands).tick &&
             commands.recenter && !commands.missing,"recenter did not wake idle thread");
-    require(wakes([&]{inbox.post({3,3});}) && inbox.take(commands).tick==3,"new pose did not wake idle thread");
-    require(wakes([&]{inbox.missingProjection(true,true);}) && inbox.take(commands).tick==3 &&
+    require(wakes([&]{inbox.post({8,8});}) && inbox.take(commands).tick==8,"new pose did not wake idle thread");
+    require(wakes([&]{inbox.missingProjection(true,true);}) && !inbox.take(commands).tick &&
             commands.serial==3 && commands.missing,"lost transition without a new pose");
     // Many replacements while the consumer retains an immutable stereo pair.
-    constexpr unsigned last=100003;
+    constexpr unsigned last=100008;
     std::thread producer([&]{
-        for(unsigned i=4;i<=last;++i)inbox.post({i,i});
+        for(unsigned i=9;i<=last;++i)inbox.post({i,i});
         inbox.stop();
     });
     bool intact=true;
-    unsigned seen=3;
+    unsigned seen=0;
     while(!inbox.stopping()) {
         const auto& pose=inbox.take(commands);
         const unsigned tick=pose.tick;

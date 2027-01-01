@@ -322,6 +322,7 @@ void HudExtract::collect(uint64_t now) {
                 (!s.layout->labels.empty()?16u:0u));
 #endif
             counts_.matchedViews+=view!=DrawCamera::Result::Unavailable;
+            s.unconfirmed=!s.layout->viewKnown && counts_.camera.missed(s.view);
             counts_.correctedViews+=view==DrawCamera::Result::Corrected;
             counts_.registeredViews+=s.layout->registered;
             counts_.textLagPercent=unsigned(100*s.layout->textLag+.5f);
@@ -500,6 +501,7 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
            input(desc.Format)==DXGI_FORMAT_UNKNOWN)mask=nullptr;
     }
     slot->layout=std::make_shared<HudFrame>();
+    counts_.camera.recycle(slot->view,slot->unconfirmed);
     slot->view=worldView_;
     auto& f=*slot->layout;
     f.width=width_;f.height=height_;f.time=now;f.sequence=++sequence_;

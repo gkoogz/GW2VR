@@ -142,6 +142,44 @@ void repeat(Stats& out,int variation,bool frameGap) {
         publish(poll());
     }
 }
+// Windows already includes the final camera movement when the release
+// reaches the window. A stereo pair can land before the matching raw up.
+void releasePreview() {
+    unsigned jumps=0;
+    float peak=0;
+    for(int sign:{-1,1}) for(bool rawFirst:{false,true}) {
+        const POINT start{552,336};
+        reset(start);
+        physicalRight=true;
+        packet(0,0,RI_MOUSE_RIGHT_BUTTON_DOWN);
+        REQUIRE(send(WM_RBUTTONDOWN,MK_RBUTTON).empty() && grip.owns(w));
+        cursorPos.x+=sign*96;
+        packet(sign*96,0);
+        REQUIRE(grip.takeMotion()==sign*96 && hand.relative());
+        const auto travel=hand.travel.load();
+        auto preview=[&] {
+            float u{},v{};
+            REQUIRE(livePointerNow(21,u,v) && hand.travel==travel && same(poll(),start));
+            const auto error=std::abs(u*width-.5f-start.x);
+            peak=std::max(peak,error);
+            if(error>.01f)++jumps;
+        };
+        cursorPos.x+=sign*72;
+        preview();
+        physicalRight=false;
+        if(rawFirst)packet(sign*72,0,RI_MOUSE_RIGHT_BUTTON_UP);
+        send(WM_RBUTTONUP);
+        REQUIRE(!grip.owns(w));
+        preview();
+        if(!rawFirst)packet(sign*72,0,RI_MOUSE_RIGHT_BUTTON_UP);
+        preview();
+        cursorPos.x+=sign*3;
+        packet(sign*3,0);
+        REQUIRE(hand.travel==travel+1 && same(poll(),{start.x+sign*3,start.y}));
+    }
+    std::printf("Right release preview, both input orders: %u jumps, peak %.2f px.\n",jumps,peak);
+    REQUIRE(!jumps);
+}
 // A fresh headset registration must invalidate the old world pick.
 // A relative mouse still belongs to the same focused client rectangle.
 // Check the second render as well as the first. A reset on submit used
@@ -471,6 +509,7 @@ int main(int argc,char** argv){
         normal.report("Continuous.");
         gap.report("Registration gap.");
         REQUIRE(normal.ok() && gap.ok());
+        releasePreview();
         afterDrag();
         rebindTracking();
         registrationLimits();

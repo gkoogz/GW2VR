@@ -205,6 +205,7 @@ class DrawBatch {
     bool returningPrimary_{};
     good_render::Camera pose_{};
     DrawCamera::Ticket fullView_;
+    bool sameReport_{};
     WalkAvatar avatar_{};
     WalkTravel& travel_=common_->travel;
     bool recalibrate_=true;
@@ -1067,7 +1068,7 @@ class DrawBatch {
         PostCost::Scope workerCost(PostCost::Worker);
 #endif
         renderer_=std::thread([this,inOrder=peer_!=nullptr,geometryMapMs,textureMapMs,synchronous,textureCopyMs,geometryCopyMs,
-                               copy=std::move(copy),frame=std::move(frame),view=std::move(fullView_)]() mutable {
+                               copy=std::move(copy),frame=std::move(frame),view=std::move(fullView_),same=sameReport_]() mutable {
             struct Last {std::atomic<bool>& flag;~Last() {flag=true;}} last{finished_};
             try {
                 if(!synchronous) copy(*frame,textureCopyMs,geometryCopyMs);
@@ -1153,8 +1154,8 @@ class DrawBatch {
                         frame->fringe.motion.active=true;
                         frame->evidence.fit=cameraFit_.update(frame->camera,frame->avatar,frame->draws,
                                                            frame->mesh,frame->sequence,frame->time);
+                        scenery::CameraFit::publish(view,frame->camera,frame->evidence.fit,same);
                         if(frame->evidence.fit.corrected) {
-                            if(view)view->publish(frame->camera,true);
                             frame->matched.info.camera=frame->fx.info.camera=frame->camera;
                             if(frame->supplementTime==frame->time) frame->supplementCamera=frame->camera;
                             if(switches::worldFeet.on()) scenery::seatWithDraws(frame->avatar,frame->evidence.fit);
@@ -2669,7 +2670,9 @@ public:
         f.width=camera_->width;f.height=camera_->height;
         f.camera=pose_;f.sequence=sequence_;f.capturedMs=time_;
         f.map=lab::MapIdentity::read(m).map;
-        if(shared_.capture(m.context,color.Get(),depth.Get(),f,matched_) && layer_.draws)
+        const bool copied=shared_.capture(m.context,color.Get(),depth.Get(),f,matched_);
+        sameReport_=copied && view && scenery::CameraFit::sameReport(pose_,*camera_,m);
+        if(copied && layer_.draws)
             layer_.publish(m.context,f,fx_);
         closeBetween(m);
     }

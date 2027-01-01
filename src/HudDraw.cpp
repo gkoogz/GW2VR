@@ -95,8 +95,13 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
             if(label && label->kind==WorldCaption::Kind::Number)strip.ink=-1;
             if(label && label->contact.present()){
                 const auto& p=label->contact;
-                strip.contactX=p.x/w;strip.contactY=p.y/h;
-                strip.dx=p.dx/w;strip.dy=p.dy/h;
+                // Measure the artwork from its rasterized origin. The
+                // shader adds the correction back for the world pivot,
+                // so the true subpixel ray and source UVs stay unchanged.
+                const bool native=size_t(label-frame->labels.data())<frame->nativeLabels;
+                const float x=native?label->rasterX:0,y=native?label->rasterY:0;
+                strip.contactX=(p.x+x)/w;strip.contactY=(p.y+y)/h;
+                strip.dx=(p.dx-x)/w;strip.dy=(p.dy-y)/h;
             }
             quads.push_back(strip);
             layers.push_back(label && label->sight.layer>0 ? label->sight.layer:depth);

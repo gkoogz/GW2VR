@@ -130,7 +130,7 @@ struct Fake {
         w.arrow=step;
     }
     static bool idleButtons() {return !w.held;}
-    static bool targeting(bool window) {return window && w.aiming;}
+    static bool targeting(bool window=true) {return window && w.aiming;}
     static bool menuOpen() {return menu.blocks(w.ms);}
     static unsigned pointerSequence() {return w.actions;}
     static bool keyTap() {return w.ms<w.keyUntil;}
@@ -1047,6 +1047,46 @@ void castSteering() {
     }
     std::puts("PASS: input release during movement, including right grip, missed render tick and first steering count.");
 }
+// Drive both steering passes in the same presentation like Addon. A failed
+// readback costs 55 ms, even if the client could not take a press at all.
+void castProbe() {
+    for(bool right:{false,true}) for(int timing:{0,1,2}) {
+        Run r;
+        r.input.automaticAim();r.input.splitSteering(true);r.input.heading(0);
+        w.right=right;w.nexus.IsMoving=true;
+        auto probe=[&](bool clear) {
+            if(!r.input.needsPatch())return false;
+            if(r.input.patch(clear))r.input.tick(&r.api,nullptr,{.9f,.7f});
+            return true;
+        };
+        for(int i=0;i<18;++i) {r.frame(39);probe(true);}
+        require(w.orbiting && r.input.tracking(),"No camera before the protected pick");
+        const auto starts=w.starts;
+        w.orbiting=w.hidden=false;
+        ++w.actions;w.aiming=true;
+        if(right)w.rawX=12;
+        for(int i=0;i<3;++i) {
+            r.frame(56);
+            require(!probe(false),"A protected target asked for a camera readback");
+            require(w.starts==starts && !w.arrow && (!right || w.rawX==12),
+                    "A protected target lost its click or steering counts");
+        }
+        w.aiming=false;
+        // The target can expire between the first pass and the probe.
+        if(timing!=1)r.frame(56);
+        if(timing==2) {
+            // A second target can also arrive during the readback.
+            require(r.input.needsPatch(),"No probe after targeting ended");
+            w.aiming=true;
+            require(!r.input.patch(false),"A second target admitted a camera press");
+            w.aiming=false;
+            r.frame(56);
+        }
+        require(probe(true) && w.orbiting && w.starts==starts+1 && !w.rawX,
+                "A protected pick delayed the first clear, eligible frame");
+    }
+    std::puts("PASS: no camera readback during a pick, same-frame expiry and no spurious retry delay.");
+}
 // A right click opened a menu. Looking around must not press on the world
 // outside it, while a real right drag still takes the camera at once.
 void menuPause() {
@@ -1762,7 +1802,7 @@ int main() try {
     gripAfterFailure();straightStrafe(.34f);straightStrafe(.50f);straightStrafe(1.f);
     automaticOrbit(true);automaticOrbit(false);stableLensHandoff();worldFocusAndLobby();walkingTurns();clickThrough();castSteering();restartAfterKey();tappedKey(false);tappedKey(true);ctrlHold(false);ctrlHold(true);
     for(int from:{99,0,1,2,4}) for(float blend:{.335f,.46f}) strayCalibration(from,blend);
-    cameraHandoff();menuEvidence();menuPause();focusReasons();pressLatency();quietCursor();
+    cameraHandoff();castProbe();menuEvidence();menuPause();focusReasons();pressLatency();quietCursor();
     reacquire(true);reacquire(false);repeatedFailure();
 #ifdef GW2VR_TEST_ORBIT_CLOCK
     observedReacquisition();

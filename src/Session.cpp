@@ -1004,7 +1004,7 @@ struct Runtime {
         const bool sameSeat=frame.info.generation==pair->generation &&
                             settings.cameraOrigin==(pair->seat.orbit.valid ? 2u : 0u);
         const auto visibleTurn=pairTurn.forDisplay(pair->requestMs,pair->seat.turn,tracked,
-                                                   sameSeat && !pair->seat.delayed);
+                                                   sameSeat && !pair->seat.delayed,pair->seat.desk);
         const bool orbitMotion=HeadView::place(*pair,currentEyes.eyes,placed,observer,visibleTurn,
                                               sameSeat?&displayedDesk:nullptr);
         pendingTurn=visibleTurn.valid && observer.valid && std::isfinite(pair->seat.desk) ?

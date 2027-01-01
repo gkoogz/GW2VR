@@ -150,6 +150,54 @@ void wrapAndDeadband() {
     require(stable.ready && !stable.commands,"Standing still generated commands");
 }
 
+// A fresh camera can be almost opposite the current view after a fast
+// swipe. Prediction alone must not put its first step on the other side.
+void halfTurnLead() {
+    unsigned wrong=0;
+    double worst=0;
+    constexpr double gain=-.24*rad;
+    for(int sign:{-1,1}) for(bool byHead:{false,true}) for(double angle:{170.,179.,180.,181.,190.}) {
+        CameraDrive d;
+        double camera=wrap(anchor-sign*angle*rad);
+        require(d.start(anchor,camera,0.,gain,gain,startMs,head(0,byHead?-4.*sign:0.)),
+                "Could not start displaced camera");
+        d.filtered=d.x.calibrated=true;
+        for(int i=1;i<=60;++i) {
+            auto h=head(i);
+            h.rateValid=true;
+            h.yawRate=byHead && i==1 ? 4.f*sign:0.f;
+            const double deskRate=!byHead && i==1 ? 4.*sign:0.;
+            const auto step=d.update(h,clockMs(i),i,camera,0.,anchor,180.,deskRate);
+            require(!step.failure && !step.dy && std::abs(step.dx)<=48,"Invalid near half-turn command");
+            // Only at exactly half a turn are the two routes tied.
+            if(i==1) {
+                const int direction=angle<=180 ? sign:-sign;
+                if(step.dx*gain*direction<=0)++wrong;
+                const double rate=byHead && step.dx*gain*h.yawRate>0 ? 460.:250.;
+                require(std::abs(step.dx*gain)<=rate*rad*(clockMs(i)-startMs)*.001+.5*std::abs(gain),
+                        "Half-turn correction exceeded the normal start rate");
+            }
+            camera=wrap(camera+step.dx*gain);
+        }
+        worst=std::max(worst,std::abs(wrap(anchor-camera))/rad);
+    }
+    // Pending counts from the previous tick must not delay a real
+    // crossing or its immediate reversal. Keep the camera fixed for
+    // three ticks while the measured desk moves 179 -> 181 -> 179.
+    for(int sign:{-1,1}) {
+        auto d=begin(gain,gain);
+        d.filtered=true;
+        for(int i=1;i<=3;++i) {
+            d.origin=wrap(anchor+sign*(i==2?181.:179.)*rad);
+            const auto m=d.update(head(i),clockMs(i),i,anchor,0.,d.origin,180.,sign*(i==3?-4.:4.));
+            require(!m.failure && !m.dy && std::abs(m.dx)<=48,"Invalid reversal command");
+            if(m.dx*gain*(i==2?-sign:sign)<=0)++wrong;
+        }
+    }
+    std::printf("20 half-turns and two reversals. Wrong directions %u, worst settled error %.2f deg.\n",wrong,worst);
+    require(!wrong && worst<.5,"Prediction reversed a measured turn or left the source off target");
+}
+
 void safety() {
     CameraDrive d;
     const auto h=head(0);
@@ -721,6 +769,7 @@ int main() {
     test("tilt limits",tiltLimits);
     test("moving dropouts",movingDropouts);
     test("wrap and rest",wrapAndDeadband);
+    test("half-turn prediction",halfTurnLead);
     test("safety",safety);
     test("clock and interruption",timing);
     test("game tick order",ticks);

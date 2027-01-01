@@ -1359,6 +1359,10 @@ struct RightGrip {
     }
     void turn(HWND w,int direction) noexcept {turn(w,direction,starts.load());}
     void clear(HWND w) noexcept {
+        // The window up can beat the raw up carrying the last camera
+        // counts. Rebase the headset preview before it can treat those
+        // counts as free pointer movement. The registered hand stays put.
+        if(w && splitHand.load()==w)hand.ignore();
         splitHand=nullptr;
         window=nullptr;
         turn(w,0);

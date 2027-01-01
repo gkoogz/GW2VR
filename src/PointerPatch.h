@@ -92,7 +92,8 @@ struct PointerPatch {
         const float x=dir(0)/front,y=dir(1)/front;
         const float u0=.5f+.5f*x/lens.tanX,v0=.5f-.5f*y/lens.tanY;
         const float du=.5f*(t[0]-x*t[2])/lens.tanX,dv=-.5f*(t[1]-y*t[2])/lens.tanY;
-        const float scale=std::max(std::abs(du*box.width),std::abs(dv*box.height));
+        const float horizontal=std::abs(du*box.width),vertical=std::abs(dv*box.height);
+        const float scale=std::max(horizontal,vertical);
         if(!(scale>1 && std::isfinite(scale))) return fallback;
         // Stay in front of both cameras and inside the measured rectangle.
         float lo=0,hi=t[2]>0 ? std::min(12.5f,.85f/t[2]) : 12.5f;
@@ -108,8 +109,12 @@ struct PointerPatch {
         auto source=[&](float inv){return inv/std::max(.15f,front+t[2]*inv);};
         const float ref=source(prior);
         const float sx=1.f/box.width,sy=1.f/box.height;
-        const float span=(hi-lo)*scale;
-        if(!(span>=0 && span<=PointerRect::maxSide+1)) return fallback;
+        // The crop can extend farther down than across. Check each axis
+        // against its own readback limit, allowing one texel for rounding.
+        const float spanX=(hi-lo)*horizontal,spanY=(hi-lo)*vertical;
+        if(!(spanX>=0 && spanX<=PointerRect::maxSide+1 &&
+             spanY>=0 && spanY<=PointerRect::maxRows+1)) return fallback;
+        const float span=std::max(spanX,spanY);
         const auto range=[&](float q){return q*front/(1-t[2]*q);};
 
         // The inverse depth of a plane is affine in image space. At a

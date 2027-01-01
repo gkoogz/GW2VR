@@ -29,23 +29,25 @@ class PointerDepth {
     std::unique_ptr<float[]> pixels_;
     PointerPatch patch_{};
     float inverse_{};
+    bool usable_{};
     uint64_t last_{};
 public:
     uint64_t submitted{},received{};
     unsigned prefetched{},early{},retargeted{},matched{},corrected{},fallback{};
     PointerSample sample;
-    const PointerPatch* patch() const noexcept {return patch_.pixels ? &patch_:nullptr;}
+    const PointerPatch* patch() const noexcept {return usable_ ? &patch_:nullptr;}
     float measured() const noexcept {return inverse_;}
-    // Below the pick of the newest finished read, in that read's own camera.
+    // Use the same age and proximity check as the ray. A retained patch
+    // can be available again when the hand returns before it expires.
     GroundDrop drop(uint64_t generation) const noexcept {
-        return patch_.pixels && sample.avatar ? GroundDrop::find(patch_,sample.relative,sample.feet,sample.lens,
-                                                                 sample.u,sample.v,inverse_,generation):GroundDrop{};
+        return usable_ && sample.avatar ? GroundDrop::find(patch_,sample.relative,sample.feet,sample.lens,
+                                                          sample.u,sample.v,inverse_,generation):GroundDrop{};
     }
     void clear() noexcept {
         for(auto& r:slots_) r.retire();
         last_=0;
         received=0;
-        sample={};patch_={};
+        sample={};patch_={};usable_=false;
     }
     float collect(uint64_t now,float u,float v) noexcept {
         ++submitted;
@@ -93,8 +95,9 @@ public:
             }
             r.retire();
         }
-        return last_ && now>=last_ && now-last_<=90 && std::abs(u-sample.u)<.12f &&
-               std::abs(v-sample.v)<.14f ? inverse_:-1;
+        usable_=last_ && now>=last_ && now-last_<=90 &&
+                std::abs(u-sample.u)<.12f && std::abs(v-sample.v)<.14f;
+        return usable_ ? inverse_:-1;
     }
     // The world finishes before the final UI and the Nexus render
     // callback. Start the same bounded copy then, if a pick is active.

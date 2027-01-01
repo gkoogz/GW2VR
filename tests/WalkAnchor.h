@@ -261,7 +261,7 @@ struct WalkObserver {
                     const TrackedView& latest,float& yaw,float room) noexcept {
         if(!latest.valid || !pair.meets(latest.turn) || !(room>0))return false;
         const float delta=std::remainder(latest.desk-yaw,6.28318530718f);
-        if(!(std::abs(delta)<.55f))return false;
+        if(!(std::abs(delta)<PanWindow::maxDifference))return false;
         // Spend at most four degrees and one metre of remaining coverage.
         // Long arms and near-full head turns leave less room. Ease into
         // the bound, with a 1:1 response for small corrections.

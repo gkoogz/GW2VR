@@ -78,6 +78,9 @@ struct WorldCaption {
     float band=-1;
     bool unseen{}; // none of its ink reached the game's picture
     uint8_t edges{};  // reaches past the left 1, top 2, right 4 or bottom 8 border
+    // Native artwork is cropped on integer pixel boundaries. These offsets
+    // belong to this piece of ink, independent of the group's 3D contact.
+    float rasterX{},rasterY{};
     bool sameSpot(const WorldCaption& a) const noexcept {
         return contact.present() && contact.x==a.contact.x && contact.y==a.contact.y && metres==a.metres;
     }
@@ -112,14 +115,13 @@ struct HudFrame {
     // governs expiry, and sequence distinguishes frames within a tick.
     double capturedSeconds{};
     good_render::Camera camera{};
-    // The camera above is confirmed by this frame's own draws, and it was
-    // refined further from names which do not move.
+    // The pose came from this frame's draws, or was recovered from names
+    // when the draw camera was unavailable.
     bool viewKnown{},registered{};
     // Fraction of a frame by which the game's text trails its picture,
     // measured from the names themselves, with the evidence for it.
     good_render::Camera drawn{};
     float textLag{},lagTop{},lagBase{};
-    float drift[5]{}; // slow part of that refinement, yaw, pitch, metres
     Lens lens{};
     std::vector<WorldCaption> labels;
     unsigned nativeLabels{}; // First entries have a validated per-draw range.

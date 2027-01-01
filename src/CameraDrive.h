@@ -519,10 +519,11 @@ struct CameraDrive {
         predicted=h.displayTimeNs;lastAt=fresh=now;seq=h.sequence;lastTick=tick;
         auto target=aim.target(h.orientation,predicted*1.e-9,wrap(yaw-origin),pitch,ageMs*.001,true);
         if(!target.valid) return fail("No reliable heading");
+        const double framedYaw=wrap(double(h.yaw)+footprint.yaw-(yaw-origin));
         if(filtered && x.theater) {
             // Geometry needs the next cone of visible objects. In a
             // fixed theater that lead would visibly pan past a stop.
-            target.yawError=wrap(h.yaw-(yaw-origin));
+            target.yawError=framedYaw;
             target.pitch=h.pitch;
         } else if(filtered) {
             // Bound and smooth the lead as well. A completed packet can
@@ -571,12 +572,18 @@ struct CameraDrive {
             // Mouse deltas describe travel across a game update. Center
             // their lead on that interval so we do not count it twice.
             const double pan=std::clamp(deskRate*std::max(0.,panTime-.5*interval),-20*rad,20*rad);
-            target.yawError=wrap(h.yaw+lead+pan-(yaw-origin));
+            // Choose the shorter route to the measured view before
+            // adding prediction. A 170 degree error plus 20 degrees of
+            // lead must not send the camera 170 degrees the other way.
+            // Only a tie at float precision lets motion choose the side.
+            const double aheadYaw=lead+pan;
+            const double turn=std::abs(framedYaw)>=pi-1.e-6 && aheadYaw!=0. ?
+                std::copysign(pi,aheadYaw):framedYaw;
+            target.yawError=std::clamp(turn+aheadYaw,-pi,pi);
             target.pitch=h.pitch+lift;
-        }
+        } else target.yawError=wrap(target.yawError+footprint.yaw);
         // Apply only to the game camera command. The XR pose, body
         // heading and velocity estimators all stay in their original axes.
-        target.yawError=wrap(target.yawError+footprint.yaw);
         target.pitch+=footprint.pitch;
         const double dx=wrap(yaw-previousYaw), dy=pitch-previousPitch;
         previousYaw=yaw;previousPitch=pitch;
@@ -584,7 +591,7 @@ struct CameraDrive {
             if(!settling(dx,dy)) return fail("Unexpected camera motion");
             return {0,0,nullptr,true};
         }
-        lastError=std::abs(wrap(h.yaw+footprint.yaw-(yaw-origin)));
+        lastError=std::abs(framedYaw);
         maxError=std::max(maxError,lastError);
         maxTilt=std::max(maxTilt,std::abs(h.pitch-pitch));
         ++samples;

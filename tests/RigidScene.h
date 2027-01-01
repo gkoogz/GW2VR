@@ -2,6 +2,7 @@
 #include <cstdio>
 #include <share.h>
 #include "../src/LiveSwitch.h"
+#include "DrawCamera.h"
 #include "Snapshot.h"
 #include "SceneEvidence.h"
 #include "SurfaceMesh.h"
@@ -543,6 +544,21 @@ class CameraFit : private ViewRegistration {
         return &*i;
     }
 public:
+    // The full scene has the opaque report. Its ticket belongs to the
+    // closing world callback, whose camera may have moved during effects.
+    static bool sameReport(const good_render::Camera& opaque,const Calibration& source,
+                           const good_render::Moment& end) noexcept {
+        return end.moment==good_render::MOMENT_WORLD_FINISHED && end.camera && !end.map &&
+               end.width==source.width && end.height==source.height && end.z_far==source.zFar &&
+               std::memcmp(&opaque,end.camera,sizeof opaque)==0;
+    }
+    static void publish(const DrawCamera::Ticket& view,const good_render::Camera& camera,
+                        const Registration& fit,bool same) noexcept {
+        if(!view)return;
+        if(fit.corrected || (same && fit.aligned && !fit.conflict))
+            view->publish(camera,fit.corrected!=0);
+        else view->note(DrawCamera::Miss::Scene);
+    }
     void reset() noexcept {
         seq_=corrected_=0;time_=0;metric_={};doubtful_=false;
         anchors_.clear();working_.clear();absolute_.clear();relative_.clear();actors_.clear();
@@ -631,6 +647,10 @@ public:
             !(matched && relative.agrees(reported,.0035f,.05f)) &&
             !absolute.agrees(reported,.0035f,calibrated?.05f:1.e6f);
         stats.conflict=doubtful_;
+        // Match the animation path's independent, current-frame proof.
+        // A conflicting relative vote leaves inliers at zero above.
+        stats.aligned=!stats.corrected && !stats.conflict && direct && calibrated && stats.inliers>=12 &&
+                      absolute.agrees(reported,.00004f,.004f);
 #ifdef GW2VR_FRAME_AUDIT
         if(sequence<=600 && GetFileAttributesA(GW2VR_AUDIT_DIR "motion-survey")!=INVALID_FILE_ATTRIBUTES) {
             FILE* fit=nullptr;

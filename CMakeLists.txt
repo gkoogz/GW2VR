@@ -1135,6 +1135,7 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_link_libraries(HudTests PRIVATE video)
     add_test(NAME HudHardware COMMAND HudTests)
     add_test(NAME HudSoftware COMMAND HudTests --warp)
+    add_test(NAME HudTrackingMatrix COMMAND HudTests --tracking)
     add_executable(TheaterRayTests tests/TheaterRayTests.cpp)
     target_link_libraries(TheaterRayTests PRIVATE video)
     target_compile_options(TheaterRayTests PRIVATE /W4)

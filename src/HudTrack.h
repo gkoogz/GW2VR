@@ -3,6 +3,7 @@
 #include "Observer.h"
 #include <array>
 #include <cmath>
+#include <limits>
 
 namespace vr {
 // Keep a native name, its decorations and auxiliary lines on the same
@@ -11,17 +12,23 @@ namespace vr {
 class HudTrack {
     static constexpr unsigned limit=192;
     using Label=WorldCaption;
+    // A missing motion sample is different from a stationary camera.
+    static constexpr float noTrail=(std::numeric_limits<float>::max)();
     struct Group {
         unsigned lead{};
         Label::Contact contact{};
         float depth{};
         Label::Sight sight{};
-        float unrest{},trail[2]{},layer{};
+        float unrest{},trail[2]{noTrail,noTrail},layer{};
     };
     // Adjacent rows alone are not evidence. Separate native components
     // must also share essentially the exact range supplied by the game.
     static bool companion(const Label& a,const Label& b) noexcept {
-        if(std::abs(a.metres-b.metres)>.0025f)return false;
+        // A bar, its name and its title reuse one depth. Two independent
+        // actors a millimetre apart in Z can cross while their names overlap.
+        // Allow a few floating-point rounding steps, not a physical slab.
+        const float rounding=4*std::numeric_limits<float>::epsilon()*std::max(a.metres,b.metres);
+        if(std::abs(a.metres-b.metres)>std::min(.0025f,rounding))return false;
         const float h=float(std::max(a.bottom-a.top,b.bottom-b.top));
         const float gap=std::max(float(a.top)-b.bottom,float(b.top)-a.bottom);
         const float x=std::abs(a.contact.x-b.contact.x);
@@ -144,15 +151,24 @@ class HudTrack {
         p.dy=(-y*.5f*f.height/f.lens.tanY-(p.y-.5f*f.height)*d)/z;
     }
     struct Prediction {float x,y,z;const Label* previous;bool used;};
+    static bool follows(const HudFrame& f,const HudFrame& prev) noexcept {
+        if(!f.generation || f.generation!=prev.generation || !prev.time ||
+           f.time<prev.time || f.time-prev.time>105 ||
+           prev.width!=f.width || prev.height!=f.height ||
+           !f.lens.valid() || !prev.lens.valid() ||
+           prev.nativeLabels>limit || prev.nativeLabels>prev.labels.size())return false;
+        if(prev.capturedSeconds || f.capturedSeconds){
+            const double dt=f.capturedSeconds-prev.capturedSeconds;
+            if(!(prev.capturedSeconds>0 && dt>0 && dt<=.105))return false;
+        }
+        // An absent counter on both layouts permits time-only tracking.
+        // Reset, wrap or a repeated capture starts a fresh history.
+        if(prev.sequence || f.sequence)return prev.sequence && f.sequence>prev.sequence;
+        return f.time>prev.time;
+    }
     static unsigned predict(const HudFrame& f,const HudFrame* prev,
                             std::array<Prediction,limit>& out) noexcept {
-        if(!prev || !f.generation || f.generation!=prev->generation ||
-           !prev->time || f.time<prev->time || f.time-prev->time>105 ||
-           (f.time==prev->time && !(prev->sequence && f.sequence>prev->sequence)) ||
-           (f.time>prev->time && prev->sequence && f.sequence && f.sequence<=prev->sequence) ||
-           prev->width!=f.width || prev->height!=f.height ||
-           !f.lens.valid() || !prev->lens.valid() ||
-           prev->nativeLabels>limit || prev->nativeLabels>prev->labels.size())return 0;
+        if(!prev)return 0;
         CameraDelta d{};
         if(!relativeCamera(prev->camera,f.camera,d) ||
            std::hypot(d.translation[0],d.translation[1],d.translation[2])>5)return 0;
@@ -181,12 +197,12 @@ class HudTrack {
     // that drew them. Solve for the small rotation and shift most of them
     // agree on, and let the few that really walk disagree.
     struct Witness {float u,v,z,du,dv,trust;unsigned group,source;};
-    static bool solve(const Witness* w,unsigned n,const good_render::Camera& c,bool exact,
+    static bool solve(const Witness* w,unsigned n,const good_render::Camera& c,
                       float unit,float tolerance,float* x) noexcept {
         // Yaw about the world's vertical, pitch, then metres right, up and
         // forward. GW2's camera never rolls.
         const float level=c.up[1],lean=c.front[1];
-        const float turn=exact?.0044f:.07f,shift=exact?.012f:.45f;
+        constexpr float turn=.07f,shift=.45f;
         const float expect[5]{turn,turn,shift,shift,shift};
         const auto row=[level,lean](const Witness& a,int axis,float* j) {
             const float q=1/a.z;
@@ -328,6 +344,7 @@ class HudTrack {
     // is a property of the game, so learn it slowly and keep it.
     static void timing(HudFrame& f,const HudFrame& prev,Group* groups,const Witness* w,unsigned n,
                        const std::array<Prediction,limit>& old) noexcept {
+        constexpr float evidence=80.f; // integrated change in pixel velocity, squared
         float top=0,base=0;
         const float unit=2*f.lens.tanX/f.width;
         for(unsigned i=0;i<n;++i) {
@@ -337,15 +354,21 @@ class HudTrack {
             auto& g=groups[w[i].group];
             const float miss[2]{w[i].du/unit,-w[i].dv/unit};
             const float size=std::hypot(miss[0],miss[1]);
-            const float weight=w[i].trust/(1+size*size/64);
+            // Before the first estimate, common camera lag can make even
+            // stationary actors look mobile. Retain the residual bound.
+            const float weight=(prev.lagBase<evidence?1.f:w[i].trust)/(1+size*size/64);
             for(int k=0;k<2;++k) {
                 g.trail[k]=b[k]-a[k];
+                // After a gap, prime the first exact step before learning
+                // from a change in speed between two consecutive steps.
+                if(sight.trail[k]==noTrail)continue;
                 const float h=g.trail[k]-sight.trail[k];
                 if(std::abs(h)<60) {top+=weight*miss[k]*h;base+=weight*h*h;}
             }
         }
+        if(!(base>0))return;
         f.lagTop=.985f*prev.lagTop+top;f.lagBase=.985f*prev.lagBase+base;
-        if(f.lagBase>600) {
+        if(f.lagBase>evidence) {
             f.textLag=std::clamp(prev.textLag+.08f*f.lagTop/f.lagBase,0.f,1.2f);
             // The old misses were made with the old share.
             f.lagTop-=(f.textLag-prev.textLag)*f.lagBase;
@@ -355,61 +378,56 @@ class HudTrack {
                            std::array<Prediction,limit>& old,unsigned n,float dt) noexcept {
         if(!prev)return n;
         f.textLag=prev->textLag;f.lagTop=prev->lagTop;f.lagBase=prev->lagBase;
-        if(n<3 || count<3 || !(f.camera.up[1]>.15f) || std::abs(right(f.camera,1))>.002f)return n;
+        if(!n || !(f.camera.up[1]>.15f) || std::abs(right(f.camera,1))>.002f)return n;
+        // A moving group can agree on a false pan. When both draws have
+        // independent cameras, apply only the measured delay along their
+        // actual path. Two witnesses can still use a previously learned delay.
+        // HudExtract numbers captures before asynchronous readback. If
+        // intermediate captures were superseded, estimate one step along
+        // the observed path. Only adjacent captures give an exact step.
+        const auto span=f.viewKnown && prev->sequence && dt>0 && dt<.09f ?
+            f.sequence-prev->sequence:0;
+        if(span && prev->textLag>0 && (prev->viewKnown || prev->registered)) {
+            // The recovered pose already refers to the older text. Its
+            // interval back from this draw is longer by the learned delay.
+            const float elapsed=float(span)+(prev->viewKnown?0.f:prev->textLag);
+            f.camera=between(f.drawn,prev->viewKnown?prev->drawn:prev->camera,prev->textLag/elapsed);
+            n=predict(f,prev,old);
+        }
+        if(n<3 || count<3)return n;
         const float unit=2*f.lens.tanX/f.width;
         std::array<Witness,limit> seen;
-        if(f.viewKnown && prev->viewKnown && dt<.09f) {
-            if(prev->textLag>.02f)f.camera=between(f.drawn,prev->drawn,prev->textLag);
-            n=predict(f,prev,old);
-            const unsigned m=witnesses(f,groups,count,old,n,seen);
-            if(m>=3)timing(f,*prev,groups,seen.data(),m,old);
-        }
-        const auto reported=f.camera;
-        // A whole missed tick of a quick turn is several degrees and half
-        // a metre. Step there first, then settle on the exact position.
-        constexpr float tolerance[]{30.f,8.f,3.f,1.8f};
-        float before=0;
-        const bool exact=f.viewKnown;
-        for(int round=exact?3:0;round<4;++round) {
-            float x[5]{};
-            const unsigned m=witnesses(f,groups,count,old,n,seen);
-            if(m<3 || !solve(seen.data(),m,f.camera,exact,unit,tolerance[round],x)) {
-                // Half a crowd on the move blurs the last pixel, but a
-                // clear improvement on a wrong report is still worth it.
-                if(round && m>=3 && discord(seen.data(),m,unit)<std::min(4.f,.4f*before))break;
-                f.camera=reported;f.registered=false;
-                return predict(f,prev,old);
+        if(!f.viewKnown) {
+            // Without a confirmed view a missed tick can be several
+            // degrees and half a metre. Recover it in coarse to fine steps.
+            const auto reported=f.camera;
+            constexpr float tolerance[]{30.f,8.f,3.f,1.8f};
+            float before=0;
+            bool consistent=false;
+            for(int round=0;round<4;++round) {
+                float x[5]{};
+                const unsigned m=witnesses(f,groups,count,old,n,seen);
+                // After consecutive missing samples don't integrate the
+                // rounding noise of already aligned integer glyph positions.
+                if(!round && !prev->viewKnown && m>=3 && discord(seen.data(),m,unit)<.8f) {
+                    consistent=true;
+                    break;
+                }
+                if(m<3 || !solve(seen.data(),m,f.camera,unit,tolerance[round],x)) {
+                    // Keep a clear improvement even if a moving crowd
+                    // makes the last pixel uncertain.
+                    if(round && m>=3 && discord(seen.data(),m,unit)<std::min(4.f,.4f*before))break;
+                    f.camera=reported;
+                    return predict(f,prev,old);
+                }
+                if(!round)before=discord(seen.data(),m,unit);
+                rebase(f.camera,x);
+                n=predict(f,prev,old);
             }
-            if(!f.registered) {before=discord(seen.data(),m,unit);f.registered=true;}
-            rebase(f.camera,x);
-            n=predict(f,prev,old);
+            f.registered=!consistent;
         }
-        f.registered=true;
-        // Names only know each other. Left alone they could agree on a
-        // place that is not in the world. Text that trails a turning head
-        // averages out, a common offset does not: hand the slow part back
-        // to the confirmed camera.
-        const auto angles=[](const good_render::Camera& c,float* a){
-            a[0]=std::atan2(c.front[0],c.front[2]);a[1]=std::asin(std::clamp(c.front[1],-1.f,1.f));
-        };
-        float from[2],to[2],fix[5];
-        angles(reported,from);angles(f.camera,to);
-        fix[0]=std::remainder(to[0]-from[0],6.28318530718f);fix[1]=to[1]-from[1];
-        for(int i=0;i<3;++i)fix[2+i]=f.camera.position[i]-reported.position[i];
-        const float share=f.viewKnown ? 1-std::exp(-dt/.9f):0;
-        for(int i=0;i<5;++i) {
-            f.drift[i]=prev->drift[i]+share*(fix[i]-prev->drift[i]);
-            fix[i]-=f.drift[i];
-        }
-        const float yaw=from[0]+fix[0],pitch=from[1]+fix[1];
-        const float sy=std::sin(yaw),cy=std::cos(yaw),sp=std::sin(pitch),cp=std::cos(pitch);
-        const float front[3]{sy*cp,sp,cy*cp},up[3]{-sy*sp,cp,-cy*sp};
-        for(int i=0;i<3;++i) {
-            f.camera.position[i]=reported.position[i]+fix[2+i];
-            f.camera.front[i]=front[i];f.camera.up[i]=up[i];
-        }
-        n=predict(f,prev,old);
         const unsigned m=witnesses(f,groups,count,old,n,seen);
+        if(span==1 && prev->viewKnown && m>=3)timing(f,*prev,groups,seen.data(),m,old);
         for(unsigned i=0;i<m;++i) {
             const auto& w=seen[i];
             const float r=std::min(9.f,std::hypot(w.du,w.dv)/unit);
@@ -420,6 +438,7 @@ class HudTrack {
 public:
     static void stabilize(HudFrame& f,const HudFrame* prev) noexcept {
         f.drawn=f.camera;
+        f.registered=false;
         if(!f.nativeLabels || f.nativeLabels>limit || f.nativeLabels>f.labels.size())return;
         std::array<Group,limit> groups{};
         std::array<unsigned,limit> part{};
@@ -443,12 +462,12 @@ public:
             part[i]=k;
         }
         std::array<Prediction,limit> candidates{};
+        if(prev && !follows(f,*prev))prev=nullptr;
         unsigned n=predict(f,prev,candidates);
         // GetTickCount64 can repeat even below 80 fps. Use the
         // monotonic source interval for motion, not GPU readback time.
         float dt=n?float(f.time-prev->time)*.001f:0;
-        if(n && prev->capturedSeconds>0 && f.capturedSeconds>prev->capturedSeconds)
-            dt=std::min(.105f,float(f.capturedSeconds-prev->capturedSeconds));
+        if(n && prev->capturedSeconds>0)dt=float(f.capturedSeconds-prev->capturedSeconds);
         n=refine(f,prev,groups.data(),count,candidates,n,dt);
         // Bound a moving text match by both elapsed time and distance.
         // Generic icon shapes alone never establish a moving identity.
@@ -460,7 +479,6 @@ public:
             p.x=lead.contact.x;
             g.depth=lead.metres;
             g.sight=sight(f,p,g.depth);
-            g.sight.below=p.y-lead.contact.y;
             if(!lead.region || !n)continue;
             // Regions can be reused. Require a unique spatial match.
             // A repacked row of the same size must agree in both range
@@ -512,7 +530,6 @@ public:
                 g.sight=sight(f,p,g.depth);
             }
             update(g.sight,chosen->previous->sight,g.depth,p,f,dt,pixel);
-            g.sight.below=p.y-lead.contact.y;
             // Two players shoulder to shoulder must not trade places in the
             // stack every time their ranges round differently.
             const float was=chosen->previous->sight.layer;
@@ -520,12 +537,23 @@ public:
         }
         for(unsigned i=0;i<f.nativeLabels;++i){
             const auto& g=groups[part[i]];
-            f.labels[i].contact=g.contact;
-            f.labels[i].metres=g.depth;
-            f.labels[i].sight=g.sight;
-            f.labels[i].sight.unrest=g.unrest;
-            f.labels[i].sight.layer=g.layer?g.layer:g.depth;
-            f.labels[i].sight.trail[0]=g.trail[0];f.labels[i].sight.trail[1]=g.trail[1];
+            auto& a=f.labels[i];
+            // Preserve the original quad's rounding error before replacing
+            // its centre and bottom with the shared name and bar pivot.
+            if(a.isolated && !a.edges){
+                const float dx=.5f*(a.left+a.right)-a.contact.x;
+                const float dy=float(a.bottom)-a.contact.y;
+                if(std::abs(dx)<=.5f && std::abs(dy)<=.5f){a.rasterX=dx;a.rasterY=dy;}
+            }
+            a.metres=g.depth;
+            a.sight=g.sight;
+            // A surviving row can become the lead when a title vanishes.
+            // Keep its own distance to the common pivot for that handoff.
+            a.sight.below=g.contact.y-a.contact.y;
+            a.contact=g.contact;
+            a.sight.unrest=g.unrest;
+            a.sight.layer=g.layer?g.layer:g.depth;
+            a.sight.trail[0]=g.trail[0];a.sight.trail[1]=g.trail[1];
         }
     }
 };

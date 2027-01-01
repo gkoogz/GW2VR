@@ -15,6 +15,7 @@ namespace vr {
 // before a newer mouse observation may move the displayed camera.
 struct PanWindow {
     static constexpr double maxAge=80;
+    static constexpr float maxDifference=.55f; // radians from the drawn desk
     double clock{},sample{},drag{};
     MotionSegment segment{};
     float age{};
@@ -89,8 +90,27 @@ struct TrackedView {
 class PairTurn {
     PanWindow reference_{};
     float desk_=DeskTurn::unset;
-    double request_{},source_{},sampled_{},retiring_{};
+    double request_{},source_{},sampled_{},retiring_{},limitedDrag_{};
     float shown_{};
+
+    double heldDrag() const noexcept {return limitedDrag_?limitedDrag_:reference_.drag;}
+
+    // A sustained drag can travel outside the picture's angular range
+    // even though every game packet belongs to the same turn. Keep only
+    // the previous in-range reference, never the new out-of-range angle.
+    bool atLimit(double request,const PanWindow& picture,const TrackedView& latest,float drawn) const noexcept {
+        if(!(shown_>0 && request==request_ && picture.sample==source_ &&
+             latest.turn.sample>sampled_ && picture.dragging && reference_.dragging &&
+             picture.meets(reference_) && std::isfinite(drawn)))return false;
+        const float target=std::remainder(latest.desk-drawn,6.28318530718f);
+        if(!(std::abs(target)>=PanWindow::maxDifference))return false;
+        // A release cannot renew the hold or identify a different drag.
+        if(latest.turn.dragging) {
+            if(!latest.turn.steering() || latest.turn.drag<heldDrag())return false;
+        } else if(!limitedDrag_ || latest.turn.drag!=limitedDrag_)return false;
+        const float prior=std::remainder(desk_-drawn,6.28318530718f);
+        return std::abs(prior)<PanWindow::maxDifference && prior*target>0;
+    }
 public:
     // Called after submission. An unshown target (including a rejected eye)
     // cannot grant permission on the following refresh.
@@ -98,16 +118,17 @@ public:
         shown_=std::isfinite(radians)?std::abs(radians):0.f;
     }
     TrackedView forDisplay(double request,const PanWindow& picture,
-                           const TrackedView& latest,bool active) noexcept {
-        if(request!=request_ && (retiring_ || !(request>request_ && picture.sample>source_ &&
+                           const TrackedView& latest,bool active,float drawn=DeskTurn::unset) noexcept {
+        if(request!=request_ && (retiring_ || limitedDrag_ || !(request>request_ && picture.sample>source_ &&
                                                 picture.meets(reference_)))) *this={};
         if(!active || !(request>0 && std::isfinite(request)) || !latest.valid || !std::isfinite(latest.desk) || !std::isfinite(latest.turn.sample) ||
            !(picture.clock>0) || latest.turn.sample<picture.sample ||
-           latest.turn.sample<reference_.sample) {
+           latest.turn.sample<reference_.sample || (limitedDrag_ && latest.turn.sample<=sampled_)) {
             *this={};
             return {};
         }
         float limit=0;
+        const bool eligible=picture.meets(latest.turn);
         if(picture.clock!=latest.turn.clock || retiring_) {
             // No new turn crosses a cut. Only this very picture may hold
             // the target it already used, for the exact released packet.
@@ -116,16 +137,22 @@ public:
                  latest.turn.sample>sampled_ && latest.turn.sample>=latest.turn.clock &&
                  (retiring_ ? latest.turn.clock==retiring_ : latest.turn.clock>sampled_) &&
                  !latest.turn.dragging && !latest.turn.drag && reference_.dragging &&
-                 reference_.drag>0 && latest.retiredDrag==reference_.drag && picture.meets(reference_))) {
+                 heldDrag()>0 && latest.retiredDrag==heldDrag() && picture.meets(reference_))) {
                 *this={};
                 return {};
             }
             retiring_=latest.turn.clock;
             limit=shown_;
-        } else if(picture.meets(latest.turn)) {
+        } else if((eligible || limitedDrag_) && atLimit(request,picture,latest,drawn)) {
+            // Recheck room and wall clearance every time. If either eye
+            // loses space, the next refresh can only retain the smaller turn.
+            if(eligible)limitedDrag_=latest.turn.drag;
+            limit=shown_;
+        } else if(eligible) {
+            limitedDrag_=0;
             desk_=latest.desk;
             reference_=latest.turn;
-        } else if(!(latest.turn.sample-picture.sample>PanWindow::maxAge && picture.meets(reference_))) {
+        } else if(limitedDrag_ || !(latest.turn.sample-picture.sample>PanWindow::maxAge && picture.meets(reference_))) {
             *this={};
             return {};
         }

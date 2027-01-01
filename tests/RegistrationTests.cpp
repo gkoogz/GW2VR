@@ -59,6 +59,103 @@ struct Scene {
         }
     }
 };
+// No animation packet accompanies this scene. The game may nevertheless
+// have supplied the exact camera used to draw it, including at rest.
+void sceneTicket() {
+    using Result=DrawCamera::Result;
+    const auto report=orbit(.21f,-.18f);
+    auto finish=report;
+    Calibration source{};
+    source.width=2560;source.height=1440;source.zFar=700;
+    good_render::Moment end{};
+    end.moment=good_render::MOMENT_WORLD_FINISHED;end.camera=&finish;
+    end.width=source.width;end.height=source.height;end.z_far=source.zFar;
+    const auto same=[&]{return CameraFit::sameReport(report,source,end);};
+    expect(same(),"Identical reports did not match");
+    Scene scene(12);
+    CameraFit fit;
+    auto camera=report;
+    scene.pose(report,true);
+    const auto aligned=fit.update(camera,avatar,scene.draws,scene.mesh,1,100);
+    const auto view=DrawCamera::begin(),next=DrawCamera::begin();
+    CameraFit::publish(view,camera,aligned,same());
+    good_render::Camera received{};
+    expect(aligned.inliers==12 && !aligned.corrected && !aligned.travel.measured &&
+           view->apply(received)==Result::Aligned && !std::memcmp(&received,&report,sizeof report) &&
+           next->apply(received)==Result::Unavailable,"Stationary full scene did not confirm just its own ticket");
+    const auto refused=[&](const Registration& proof) {
+        const auto ticket=DrawCamera::begin();
+        CameraFit::publish(ticket,report,proof,same());
+        expect(ticket->apply(received)==Result::Unavailable &&
+               (ticket->misses()&unsigned(DrawCamera::Miss::Scene)),"Unverified scene published a view");
+    };
+    // A changed report at the end of the same world invalidates alignment.
+    finish.position[0]+=.001f;refused(aligned);finish=report;
+    finish.up[0]+=.001f;refused(aligned);finish=report;
+    finish.front[2]+=.001f;refused(aligned);finish=report;
+    finish.fov+=.001f;refused(aligned);finish=report;
+    finish.projection[0]+=.001f;refused(aligned);finish=report;
+    ++end.width;refused(aligned);--end.width;
+    ++end.z_far;refused(aligned);--end.z_far;
+    end.moment=good_render::MOMENT_AFTER_OPAQUE;refused(aligned);end.moment=good_render::MOMENT_WORLD_FINISHED;
+    expect(same(),"Source mismatch fixture did not reset");
+    // The corrected path still carries the draw camera. Whichever producer
+    // accepted this frame first keeps its result.
+    const auto truth=orbit(.24f,-.18f);
+    scene.pose(truth,true);
+    const auto correction=fit.update(camera,avatar,scene.draws,scene.mesh,2,125);
+    CameraFit::publish(next,camera,correction,false);
+    CameraFit::publish(next,report,aligned,true);
+    expect(correction.corrected && next->apply(received)==Result::Corrected &&
+           Rigid::from(received).agrees(Rigid::from(truth),.00004f,.004f),"Scene correction lost to later report");
+    CameraFit::publish(view,camera,correction,false);
+    expect(view->apply(received)==Result::Aligned,"Late worker replaced an accepted view");
+    // Too little support, model-relative landmarks alone, missing scale,
+    // a small unexplained displacement, and a real conflict must all abstain.
+    Scene sparse(11);
+    sparse.pose(report,true);camera=report;
+    refused(fit.update(camera,avatar,sparse.draws,sparse.mesh,3,150));
+    fit.reset();
+    scene.pose(report,false);
+    fit.update(camera,avatar,scene.draws,scene.mesh,1,200);
+    const auto relative=fit.update(camera,avatar,scene.draws,scene.mesh,2,225);
+    expect(relative.inliers==12 && !relative.absolute,"No relative-only vote");
+    refused(relative);
+    fit.reset();
+    auto shifted=report;shifted.position[0]+=.003f;
+    scene.pose(shifted,true);
+    const auto cold=fit.update(camera,avatar,scene.draws,scene.mesh,1,300);
+    expect(cold.inliers==12 && !cold.conflict,"No uncalibrated agreement");
+    refused(cold);
+    scene.pose(report,true);
+    expect(fit.update(camera,avatar,scene.draws,scene.mesh,2,325).aligned,"Could not establish scale");
+    shifted.position[0]+=.003f;
+    scene.pose(shifted,true);
+    const auto slight=fit.update(camera,avatar,scene.draws,scene.mesh,3,350);
+    expect(slight.inliers==12 && !slight.conflict,"No slight disagreement");
+    refused(slight);
+    shifted.position[0]+=.5f;
+    scene.pose(shifted,true);
+    const auto dispute=fit.update(camera,avatar,scene.draws,scene.mesh,4,375);
+    expect(dispute.conflict!=0,"No scene dispute");
+    refused(dispute);
+    // Twelve direct votes agree with the report. Forty-eight distinct
+    // landmarks then move together, contradicting those votes by 27 cm.
+    fit.reset();
+    camera=report;
+    scene.pose(report,true);
+    Scene mixed(60);
+    const auto compare=[&](unsigned seq,unsigned moving) {
+        mixed.pose(report,false,moving);
+        for(unsigned i=0;i<12;++i)mixed.draws[i].cb=scene.draws[i].cb;
+        return fit.update(camera,avatar,mixed.draws,mixed.mesh,seq,400+25*seq);
+    };
+    expect(compare(1,0).aligned,"Could not establish direct and model-relative landmarks");
+    const auto veto=compare(2,60);
+    expect(veto.absolute==12 && veto.relative==60 && !veto.inliers,"Relative disagreement did not veto direct votes");
+    refused(veto);
+    std::puts("PASS: calibrated full scenes independently verify an unchanged camera for the same world.");
+}
 // Hold a luminous object and a label at one world position. The game
 // camera orbits a different point, and its report leads or trails the
 // projection in the actual draws. Compare both against the same two
@@ -604,6 +701,8 @@ void conflictedSamples() {
     auto rejected=wall;
     expect(conflictView->apply(rejected)==DrawCamera::Result::Unavailable &&
            rejected.position[1]==wall.position[1],"Disputed pose moved an independent layer");
+    expect(conflictView->misses()==static_cast<unsigned>(DrawCamera::Miss::Conflict),
+           "An observed conflict was recorded as no camera evidence");
     CameraDelta delta{};
     expect(disputed->conflict && !disputed->relative(camera,avatar,110,135,delta) && feed->withheld==1 &&
            front->latest==good && feed->latest==good,"Fresh but contradictory camera evicted a verified pose");
@@ -650,6 +749,22 @@ void conflictedSamples() {
     feed->publish(sparse,sparseView);
     expect(sparseView->apply(shared)==DrawCamera::Result::Unavailable,
            "Sparse evidence inherited a different view with the same time");
+    DrawCamera::Coverage coverage;
+    expect(!coverage.missed({}) && coverage.absent==1,"Missing ticket counted as a pending view");
+    sparseView->note(DrawCamera::Miss::Scene);
+    bool pending=coverage.missed(sparseView);
+    expect(pending && coverage.scene==1 && coverage.sparse+coverage.split==1 && !coverage.quiet,
+           "Missing scene or animation votes at HUD decode");
+    sparseView->publish(wall,false);
+    coverage.recycle(sparseView,pending);
+    coverage.recycle(sparseView,pending);
+    expect(!pending && coverage.checked==1 && coverage.late==1,
+           "A late camera was missed or counted twice");
+    const auto noResult=DrawCamera::begin();
+    pending=coverage.missed(noResult);
+    coverage.recycle(noResult,pending);
+    expect(coverage.quiet==1 && coverage.checked==2 && coverage.late==1,
+           "Unattempted view counted as a late producer");
     expect(feed->latest==sparse && !sparse->conflict && !sparse->registered,
            "Equal timestamp or lack of evidence blocked an ordinary update");
 }
@@ -1441,7 +1556,7 @@ void pivotShake() {
 }
 
 int main() try {
-    pivotShake();roughScale();
+    sceneTicket();pivotShake();roughScale();
     testSavedMotion();precision();running();jumping();wallTurn();longWay();doubleReports();travelChecks();circles();conflictedSamples();layerRegistration();
     testRegistration(true);testRegistration(false);disputes();gate();reject();visibility();crowd();
     std::puts("PASS: underconstrained, moving, skinned, blended and changed-world cameras ignored.");

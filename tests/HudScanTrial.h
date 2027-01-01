@@ -25,6 +25,7 @@ inline bool equivalent(const WorldCaption& a,const WorldCaption& b) noexcept {
         a.metres==b.metres && a.tone==b.tone && a.measured==b.measured &&
         a.contact.x==b.contact.x && a.contact.y==b.contact.y &&
         a.contact.dx==b.contact.dx && a.contact.dy==b.contact.dy && a.region==b.region &&
+        a.rasterX==b.rasterX && a.rasterY==b.rasterY &&
         a.isolated==b.isolated && a.kind==b.kind && a.glyphs==b.glyphs && a.order==b.order &&
         a.band==b.band && a.unseen==b.unseen && a.edges==b.edges && a.ink.x==b.ink.x &&
         a.ink.y==b.ink.y && a.ink.opacity==b.ink.opacity &&
@@ -40,7 +41,7 @@ inline bool equivalent(const HudFrame& a,const HudFrame& b) noexcept {
        a.compassTiles!=b.compassTiles || a.darkTiles!=b.darkTiles || a.modal!=b.modal ||
        a.sparse!=b.sparse || a.lowerWindow!=b.lowerWindow || a.registered!=b.registered ||
        a.textLag!=b.textLag || a.lagTop!=b.lagTop || a.lagBase!=b.lagBase ||
-       std::memcmp(a.drift,b.drift,sizeof(a.drift)) || std::memcmp(&a.skills,&b.skills,sizeof(a.skills)) ||
+       std::memcmp(&a.skills,&b.skills,sizeof(a.skills)) ||
        std::memcmp(&a.window,&b.window,sizeof(a.window)) || std::memcmp(&a.tally,&b.tally,sizeof(a.tally)) ||
        std::memcmp(&a.camera,&b.camera,sizeof(a.camera)) || std::memcmp(&a.drawn,&b.drawn,sizeof(a.drawn)) ||
        !(a.artwork==b.artwork) || !(a.windows==b.windows))return false;

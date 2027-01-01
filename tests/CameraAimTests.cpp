@@ -479,6 +479,28 @@ void depthPatch() {
     require(std::abs(solve()-1.f/19.5f)<.0008f,"Vertical epipolar line");
     d.rotation[8]=-1;
     require(solve()==.03f,"Sampled behind the camera");
+
+    // At 2160p the ground extension leaves 544 rows below the centre.
+    // A 20 m wall projects 270 rows down, just beyond the original crop.
+    good_render::Camera camera{};
+    camera.front[2]=camera.up[1]=1;
+    const float feet[3]{},arm[]{0,-3,0};
+    const vr::Lens lens{1,.6f};
+    const auto ray=vr::PointerSample::capture(camera,lens,feet,.5f,.5f,.5f,.5f,1,arm);
+    const auto tall=ray.area(3840,2160);
+    require(tall.top+tall.rows-1080>PointerRect::maxSide+1 &&
+            tall.rows<=PointerRect::maxRows,"Expected a tall ground crop");
+    std::vector<float> wall(size_t(tall.cols)*tall.rows,.2f);
+    const vr::PointerPatch ground{tall,wall.data(),tall.cols,100};
+    d.rotation[8]=1;
+    d.translation[1]=-3;d.translation[2]=0;
+    require(std::abs(ground.resolve(d,lens,0,0,.04f,.03f)-.05f)<.00001f,
+            "A valid vertical search used the horizontal readback limit");
+    // The extra rows do not allow a wider search.
+    std::vector<float> wideWall(640*17,.2f);
+    const vr::PointerPatch wide{{3840,2160,1920,1072,640,17},wideWall.data(),640,100};
+    d.translation[0]=3;d.translation[1]=0;
+    require(wide.resolve(d,lens,0,0,.04f,.03f)==.03f,"Accepted an oversized horizontal search");
 }
 void delayedStart() {
     constexpr vr::Lens lens{1.24f,.7f};
