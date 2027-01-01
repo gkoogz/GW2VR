@@ -624,6 +624,24 @@ void keyedSettings() {
                    camera.degrees==-15 && camera.percent==72 && resumed.depthOrbitSensitivity==140 &&
                    resumed.depthLayout.curve==31 && resumed.depthLayout.stereoDepth==120,
                    "True Depth changed a saved camera, sensitivity or layout");
+            resumed.trueDepthOrbitSensitivity=137;
+            resumed.selectMode(Mode::TrueDepth);
+            resumed.selectMode(Mode::TrueDepthFixed);
+            expect(resumed.write(ini),"Save True Depth Fixed");
+            auto fixed=Settings::load(folder);
+            expect(fixed.mode==5 && !fixed.cameraOrigin && !fixed.trueDepthOrbit &&
+                   fixed.orbitBeforeTrueDepth==orbits(from) && fixed.trueDepthOrbitSensitivity==137 &&
+                   fixed.depthOrbitSensitivity==140 && fixed.orbitSensitivity==72,"Reload lost camera choice");
+            fixed.selectMode(fixed.nextMode());
+            fixed.selectMode(fixed.nextMode());
+            expect(fixed.write(ini) && Settings::load(folder).nextMode()==Mode::TrueDepthFixed,
+                   "Hybrid preference lost while using another renderer");
+            fixed.selectMode(Mode::TrueDepth);
+            expect(fixed.playerCamera().percent==137 && fixed.playerCamera().degrees==0 &&
+                   fixed.trueDepthOrbit && fixed.orbitBeforeTrueDepth==orbits(from),"Wrong camera response on return");
+            fixed.trueDepthOrbitSensitivity=INFINITY;
+            fixed.clamp();
+            expect(fixed.trueDepthOrbitSensitivity==100,"Non-finite True Depth response");
         }
         theater.playerHeight=50;theater.playerPitch=-55;theater.orbitSensitivity=245;theater.depthOrbitSensitivity=5;
         theater.clamp();

@@ -1,5 +1,6 @@
 #pragma once
 
+#include "OrbitDamping.h"
 #include <atomic>
 #include <cmath>
 #include <cstdint>
@@ -30,14 +31,39 @@ struct HeadPoseSample {
 class HeadSampleFeed {
     mutable std::mutex lock_;
     std::atomic<bool> enabled_{false};
-    HeadPoseSample current_{};
+    HeadPoseSample current_{},camera_{};
+    OrbitDamping::Source source_{};
+    OrbitOffset correction_{};
     uint64_t ticket_{1}, sequence_{};
 
     void clear(bool changed) {
         const auto epoch=current_.epoch + (changed || current_.valid ? 1 : 0);
-        current_={};
+        current_={};camera_={};source_={};correction_={};
         current_.epoch=epoch;
         ++ticket_;
+    }
+
+    static void rates(const HeadPoseSample& before,HeadPoseSample& next) noexcept {
+        const auto stamp=next.stamp;
+        if(before.valid && before.displayTimeNs>0 && next.displayTimeNs>before.displayTimeNs &&
+           stamp>=before.stamp && stamp-before.stamp<60) {
+            const auto dt=float(double(next.displayTimeNs-before.displayTimeNs)*1.e-9);
+            if(dt>=.003f && dt<=.045f && std::abs(next.pitch)<1.35f && std::abs(before.pitch)<1.35f) {
+                const auto yaw=std::remainder(next.yaw-before.yaw,6.28318530718f)/dt;
+                const auto pitch=(next.pitch-before.pitch)/dt;
+                if(std::abs(yaw)<=10.f && std::abs(pitch)<=8.f) {
+                    // A stop or reversal retires the previous lead quickly.
+                    auto filter=[&](float v,float old) {
+                        if(!before.rateValid) return v;
+                        const float lag=old*v<=0 || std::abs(v)<.5f*std::abs(old) ? .008f : .022f;
+                        return (old*lag+v*dt)/(lag+dt);
+                    };
+                    next.yawRate=filter(yaw,before.yawRate);
+                    next.pitchRate=filter(pitch,before.pitchRate);
+                    next.rateValid=true;
+                }
+            }
+        }
     }
 
 public:
@@ -58,6 +84,13 @@ public:
         return current_;
     }
 
+    // Only GW2 camera steering consumes this sample. The pointer and
+    // display still read the unchanged physical pose above.
+    HeadPoseSample camera() const {
+        std::lock_guard guard(lock_);
+        return camera_;
+    }
+
     // The XR worker takes a ticket before checking the session flags.
     // Stop, recenter or a UI toggle cancels even an in-flight locate.
     // No OpenXR or rendering calls are made under this mutex.
@@ -66,8 +99,9 @@ public:
         std::lock_guard guard(lock_);
         return enabled() ? ticket_ : 0;
     }
-    void publish(uint64_t token, uint64_t stamp, float center,
-                 float x, float y, float z, float w, int64_t displayTimeNs=0) {
+    OrbitOffset publish(uint64_t token, uint64_t stamp, float center,
+                        float x, float y, float z, float w, int64_t displayTimeNs=0,
+                        OrbitDamping::Source source={}) {
         HeadPoseSample next;
         const float norm=x*x+y*y+z*z+w*w;
         if (std::isfinite(center) && std::isfinite(norm) && std::abs(norm-1.f)<.002f) {
@@ -94,30 +128,35 @@ public:
             }
         }
         std::lock_guard guard(lock_);
-        if (!token || token!=ticket_ || !enabled()) return;
-        if (!next.valid) { clear(false); return; }
-        if(current_.valid && current_.displayTimeNs>0 && next.displayTimeNs>current_.displayTimeNs &&
-           stamp>=current_.stamp && stamp-current_.stamp<60) {
-            const auto dt=float(double(next.displayTimeNs-current_.displayTimeNs)*1.e-9);
-            if(dt>=.003f && dt<=.045f && std::abs(next.pitch)<1.35f && std::abs(current_.pitch)<1.35f) {
-                const auto yaw=std::remainder(next.yaw-current_.yaw,6.28318530718f)/dt;
-                const auto pitch=(next.pitch-current_.pitch)/dt;
-                if(std::abs(yaw)<=10.f && std::abs(pitch)<=8.f) {
-                    // A stop or reversal retires the previous lead quickly.
-                    auto filter=[&](float v,float old) {
-                        if(!current_.rateValid) return v;
-                        const float lag=old*v<=0 || std::abs(v)<.5f*std::abs(old) ? .008f : .022f;
-                        return (old*lag+v*dt)/(lag+dt);
-                    };
-                    next.yawRate=filter(yaw,current_.yawRate);
-                    next.pitchRate=filter(pitch,current_.pitchRate);
-                    next.rateValid=true;
-                }
-            }
-        }
+        if (!token || token!=ticket_ || !enabled())return {};
+        if (!next.valid) { clear(false); return {}; }
         next.epoch=current_.epoch;
         next.sequence=++sequence_;
+        auto steering=next;
+        rates(current_,next);
+        OrbitOffset bias{};
+        if(source.generation) {
+            // One adjustment per predicted display time. Readbacks and
+            // the two rendering threads must never advance it again.
+            if(source==source_ && camera_.valid && current_.displayTimeNs>0 &&
+               stamp>=current_.stamp && stamp-current_.stamp<75) {
+                if(displayTimeNs>current_.displayTimeNs) {
+                    const auto dt=float(double(displayTimeNs-current_.displayTimeNs)*1.e-9);
+                    bias=OrbitDamping::step(camera_.yaw,camera_.pitch,next.yaw,next.pitch,current_.yaw,current_.pitch,dt);
+                } else if(displayTimeNs==current_.displayTimeNs && next.yaw==current_.yaw && next.pitch==current_.pitch) {
+                    bias=correction_;
+                }
+                bias.apply(next.yaw,steering.orientation);
+                steering.yaw=std::remainder(next.yaw+bias.yaw,6.28318530718f);
+                steering.pitch+=bias.pitch;
+                rates(camera_,steering);
+            }
+        } else steering=next;
+        camera_=steering;
+        source_=source;
+        correction_=bias;
         current_=next;
+        return bias;
     }
 };
 

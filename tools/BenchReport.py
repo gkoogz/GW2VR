@@ -218,8 +218,9 @@ def summarize(folder, *, stages=False):
         if not plan:
             continue
         case = plan["takes"][i]
+        hybrid_name="True Depth" if plan["orbit"] else "True Depth Fixed"
         if pictures and case["arm"]=="V":
-            if not take["timing"].get("trueDepth") or "selected True Depth, paused 0." not in block:
+            if not take["timing"].get("trueDepth") or f"selected {hybrid_name}, paused 0." not in block:
                 raise ValueError("Wrong mode on untimed visual check")
             continue
         expected_limit=DESKTOP_TESTS.get(plan["variant"],("",0))[1] if case["arm"]=="B" else 0
@@ -240,7 +241,7 @@ def summarize(folder, *, stages=False):
         if len(stops) != 1 or int(stops[0][0])+int(stops[0][2]) or not int(stops[0][1]):
             raise ValueError("Incomplete or failed capture")
         hybrid=plan["variant"] in ("truedepth","tdinspect") and case["arm"]=="B"
-        mode="True Depth" if hybrid else "True VR "+("Orbit" if plan["orbit"] else "Fixed")
+        mode=hybrid_name if hybrid else "True VR "+("Orbit" if plan["orbit"] else "Fixed")
         if not re.search(r"Render state \w+, selected "+mode+r", paused 0\..*?active 1, failed 0",block):
             raise ValueError("Missing confirmation of the requested stereo mode")
         if (plan["variant"] in ("truedepth","tdinspect") or "trueDepth" in timing) and timing.get("trueDepth")!=hybrid:

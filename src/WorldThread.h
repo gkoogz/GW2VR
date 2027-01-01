@@ -48,6 +48,7 @@ struct WorldRequest {
     FrameInfo info{};
     Settings settings{};
     WorldStereo stereo;   // predicted scene eyes and their offsets
+    OrbitOffset orbitOffset{}; // same correction used on the requesting display frame
 #ifdef GW2VR_MOTION_AUDIT
     audit::RedrawWindow motion;
 #endif
@@ -820,7 +821,7 @@ private:
         }
         if(live) {
             eyes.frameTurn(q.leadMs,q.stereo.eyes);
-            if(eyes.orbiting())eyes.locateOrbit(q.stereo.eyes[0],q.stereo.eyes[1]);
+            if(eyes.orbiting())eyes.locateOrbit(q.stereo.eyes[0],q.stereo.eyes[1],q.orbitOffset);
         } else if(!q.hold || !eyes.hold(q.stereo.eyes[0],q.stereo.eyes[1]))return false;
 #ifdef GW2VR_MOTION_AUDIT
         audit::issuing[audit::PairIssue::Prepared]=CameraTrack::now();

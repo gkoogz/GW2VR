@@ -55,18 +55,19 @@ struct Settings {
     float behind = 8.f;
     float above = 5.f;
     bool effects = true;
-    unsigned cameraOrigin = 0; // Fixed Mode 0, Orbit and True Depth 2
+    unsigned cameraOrigin = 0; // Fixed 0, Orbit 2 for either immersive renderer
     bool worldCursor = true;
     bool arrowTurn = false; // Requires Turn Left / Right on the two arrow keys.
     float turnSensitivity = 100.f; // Percent of the independent right-drag scale.
     float orbitSensitivity=100.f;      // True VR camera arm only
     float depthOrbitSensitivity=100.f; // GW2 free look inside the theater
+    float trueDepthOrbitSensitivity=100.f; // Independent True Depth boom
     float playerHeight{},playerPitch{}; // Vertical metres, optical pitch in degrees
     bool controllerRay=true;
     PlayerCamera playerCamera() const noexcept {
         // Align the native image with the surrounding world without
         // overwriting the user's True VR camera adjustments.
-        if(mode==unsigned(Mode::TrueDepth))return {};
+        if(isTrueDepth())return PlayerCamera{0,0,trueDepthOrbitSensitivity}.bounded();
         return PlayerCamera{playerHeight,playerPitch,orbitSensitivity}.bounded();
     }
     bool wheelZoom = true; // v3 compatibility only
@@ -109,8 +110,10 @@ struct Settings {
     // Version 4 fields, stored by name in settings.ini.
     unsigned mode = unsigned(Mode::Fixed); // Last mode, see PlayMode.h for persisted IDs.
     bool orbitBeforeTrueDepth = false; // Shared True VR / Depth choice while True Depth is selected.
+    bool trueDepthOrbit = true; // Remember the third button when another renderer is selected.
+    bool isTrueDepth() const noexcept {return hybridMode(validMode(mode));}
     void selectMode(Mode selected) noexcept;
-    Mode nextMode() const noexcept {return vr::nextMode(mode,orbitBeforeTrueDepth);}
+    Mode nextMode() const noexcept {return vr::nextMode(mode,orbitBeforeTrueDepth,trueDepthOrbit);}
     bool autoStart = false;     // Start VR in the last mode when a headset is connected.
     bool quickMenu = true;      // Small start / stop window at character select.
     bool showIcon = true;

@@ -619,7 +619,7 @@ struct Host {
         if(control.pendingStart) xr.bridge.recenterDesk();
         ViewMotion motion{};
         motion.panelOpen=mapOpen;
-        if(settings.mode==unsigned(Mode::TrueDepth) && control.currentPair() && display.projected)
+        if(settings.isTrueDepth() && control.currentPair() && display.projected)
             motion.trueDepth=motion.nativePair=true;
         if(playerHud && control.currentPair() && display.projected) {
             motion.nativePair=true;
@@ -909,6 +909,11 @@ void exerciseTrueDepth(ID3D11Device* gpu) {
     expect(!h.xr.status().centerPairs,"True VR unexpectedly used the live game image");
     choose(Mode::TrueDepth);seeCenter(6);
     fake::setHead({.2f,.12f,0});seeCenter(3);
+    choose(Mode::TrueDepthFixed);seeCenter(5);
+    fake::setHead({-.21f,.08f,0});seeCenter(3);
+    expect(!h.settings.cameraOrigin && h.visits==visit,"Unchecking Orbit restarted or retained orbit camera");
+    choose(Mode::TrueDepth);seeCenter(3);
+    expect(h.settings.cameraOrigin==2 && h.visits==visit,"Orbit change left True Depth");
     choose(Mode::Orbit);
     const auto ordinary=h.xr.status().worldViews;
     h.until(Frame::World,[&] {return h.xr.status().worldViews>=ordinary+3;},"Could not return to ordinary Orbit");

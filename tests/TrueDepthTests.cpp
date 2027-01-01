@@ -191,6 +191,32 @@ struct Check {
         }
         std::printf("%s. %u intermediate edge pixels. Occlusion, glass, invalid and sky checks passed.\n",direct?"Direct":"Worker",soft);
     }
+    void displaced(bool direct) {
+        // The Fixed seat need not be at GW2's orbit origin. Both the far
+        // ray and the solved contact have to leave the frame smoothly.
+        colors();
+        for(float x:{-.9f,.9f}){
+            post.info.camera=camera(0,0,x);
+            draw(base,direct);
+            require(image[center].r>.99f && occlusion[center]>.0199f,"Displaced center unavailable");
+            float maxStep=0;
+            for(int side:{-1,1}) {
+                int soft=0;
+                float before=1;
+                for(int i=1;i<110;++i) {
+                    const auto p=image[center+i*side];
+                    require(std::abs(p.r+p.b-1.f)<.002f,"Gap at shifted camera boundary");
+                    maxStep=std::max(maxStep,std::abs(before-p.r));
+                    before=p.r;
+                    if(p.r>.02f && p.r<.98f)++soft;
+                }
+                std::printf("%s. Offset %+.1f m, side %+d, %d edge samples, peak color step %.3f.\n",
+                            direct?"Direct":"Worker",x,side,soft,maxStep);
+                require(before<.01f && soft>=4 && maxStep<.24f,"Displaced camera has a hard edge");
+            }
+        }
+        post.info.camera=camera();
+    }
     void movement(bool direct) {
         colors();
         float centers[2]{};
@@ -265,7 +291,7 @@ int main(int argc,char** argv) try {
     if(!test::create(warp,nullptr,0,&gpu,&ctx) || (!warp && !test::hardware(gpu.Get())))return 77;
     Check check(gpu.Get(),ctx.Get());
     check.gate();
-    for(bool direct:{false,true}){check.basic(direct);check.movement(direct);}
+    for(bool direct:{false,true}){check.basic(direct);check.displaced(direct);check.movement(direct);}
     check.quality();
     std::puts("True Depth passed.");
     return 0;

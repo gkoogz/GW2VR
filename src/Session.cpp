@@ -839,8 +839,9 @@ struct Runtime {
         if (s.immersive && !s.demo && !projectReady) { project.init(device.Get()); projectReady = true; }
     }
 
-    void sampleHead(uint64_t ticket, XrTime when, const Anchor& anchor, XrViewStateFlags flags) const {
-        if (!ticket) return;
+    OrbitOffset sampleHead(uint64_t ticket,XrTime when,const Anchor& anchor,XrViewStateFlags flags,
+                           const Settings& settings,uint64_t generation) const {
+        if(!ticket)return {};
         // Locate the head itself at the eye prediction time. Canted views
         // can have different rotations. This optional query must never
         // interrupt ordinary stereo rendering when tracking is unavailable.
@@ -852,10 +853,11 @@ struct Runtime {
         if ((flags & tracked)!=tracked || xrLocateSpace(view,local,when,&head)!=XR_SUCCESS ||
             (head.locationFlags & required)!=required) {
             invalidatePointerTracking();
-            return;
+            return {};
         }
         const auto& q=head.pose.orientation;
-        headSample.publish(ticket,stamp,anchor.yaw,q.x,q.y,q.z,q.w,when);
+        const OrbitDamping::Source source{orbits(validMode(settings.mode))?generation:0,settings.mode};
+        return headSample.publish(ticket,stamp,anchor.yaw,q.x,q.y,q.z,q.w,when,source);
     }
 
     // Everything that belongs in front of the finished world, for one eye.
@@ -931,7 +933,7 @@ struct Runtime {
     // Ask for a pair at the pose expected when it will be on display.
     void ask(XrTime when,const Anchor& anchor,const Settings& settings,const FrameInfo& info,
              const XrView (&poses)[2],bool prepare,bool geometry,bool hold,
-             [[maybe_unused]] const TrackedView* observed=nullptr) {
+             [[maybe_unused]] const TrackedView* observed=nullptr,OrbitOffset orbitOffset={}) {
         asked=true;
         const float refresh=std::clamp(periodMs,4.f,50.f);
         const double requestMs=double(when)*1.e-6;
@@ -950,7 +952,7 @@ struct Runtime {
         q.tick=++ticks;
         q.requestMs=requestMs;q.leadMs=known?lead:0;
         q.prepare=prepare;q.geometry=geometry;q.hold=hold;
-        q.info=info;q.settings=settings;
+        q.info=info;q.settings=settings;q.orbitOffset=orbitOffset;
         const auto& predicted=known?later:poses;
         q.stereo=WorldStereo(anchor.relative(predicted[0],settings),anchor.relative(predicted[1],settings),
                              geometry?settings.stereoDepth:WorldStereo::normal);
@@ -1005,11 +1007,15 @@ struct Runtime {
             pairTurn={};
             return Views::LostTracking;
         }
-        ask(when,anchor,settings,frame.info,poses,true,true,stage.room<1,&tracked);
         const auto now=GetTickCount64();
         // The pair from before Depth Mode is still at hand. It may be minutes old.
         const bool live=current() && !pair->held && pair->started>parkedAt && pair->serial>=liveSince && worldState.live && worldState.serial>=liveSince &&
             CameraTrack::now()-worldState.at<1000;
+        // Publish one angular sample for the controller, both eyes and the
+        // next stereo request. Never feed the farther-ahead worker locate
+        // back through the time filter or smooth each eye separately.
+        const auto pivot=live?sampleHead(ticket,when,anchor,flags.viewStateFlags,settings,frame.info.generation):OrbitOffset{};
+        ask(when,anchor,settings,frame.info,poses,true,true,stage.room<1,&tracked,pivot);
         if(!live) {
             pairTurn={};
             hud.interrupt();
@@ -1017,7 +1023,6 @@ struct Runtime {
             return Views::WaitingForPair;
         }
         auto overlay=hud.prepare(ctx.Get(),frame,settings,now);
-        sampleHead(ticket,when,anchor,flags.viewStateFlags);
         frame.info.pointerPhase=float((when%6400000000LL)*(6.283185307179586/6400000000.));
         const Eye desk[]{anchor.relative(poses[0],settings),anchor.relative(poses[1],settings)};
         placeNotice(desk[0],desk[1],settings,when,now);
@@ -1030,10 +1035,10 @@ struct Runtime {
         const auto visibleTurn=pairTurn.forDisplay(pair->requestMs,pair->seat.turn,tracked,
                                                    sameSeat && !pair->seat.delayed,pair->seat.desk);
         const bool orbitMotion=HeadView::place(*pair,currentEyes.eyes,placed,observer,visibleTurn,
-                                              sameSeat?&displayedDesk:nullptr);
+                                              sameSeat?&displayedDesk:nullptr,pivot);
         // Use the actual placed eyes, including any head travel limit.
         // The same registration, generation and expiry apply to both eyes.
-        const auto center=settings.mode==unsigned(Mode::TrueDepth) && sameSeat &&
+        const auto center=settings.isTrueDepth() && sameSeat &&
                           pair->generation==bridge.generation() && stage.room<1 ?
             TrueDepth::acquire(frame,pair->generation,now).from(pair->seat.source):EyeWarp::Center{};
         pendingTurn=visibleTurn.valid && observer.valid && std::isfinite(pair->seat.desk) ?
@@ -1317,7 +1322,7 @@ struct Runtime {
             return Views::WaitingForPair;
         }
 #endif
-        sampleHead(ticket,when,anchor,flags.viewStateFlags);
+        [[maybe_unused]] const auto pivot=sampleHead(ticket,when,anchor,flags.viewStateFlags,settings,frame.info.generation);
         // Stamp the pair before copying metadata for the late cursor.
         // Both eyes must animate the wedge at the same instant, even
         // when they use the same game packet as the previous pair.
@@ -1334,7 +1339,7 @@ struct Runtime {
             const auto right=anchor.relative(poses[1],settings);
             placeNotice(left,right,settings,when,GetTickCount64());
             gameplay=WorldStereo(left,right,geometrySelected?settings.stereoDepth:WorldStereo::normal);
-            if(materialEyes.orbiting()) materialEyes.locateOrbit(gameplay.eyes[0],gameplay.eyes[1]);
+            if(materialEyes.orbiting()) materialEyes.locateOrbit(gameplay.eyes[0],gameplay.eyes[1],pivot);
             auto rig=materialEyes.locateHand(left,right,frame.info.generation);
             // Use the same transform on the game, input and stereo paths.
             // A missed HUD capture must not change the angular mouse field.
@@ -1405,7 +1410,7 @@ struct Runtime {
 #ifdef GW2VR_LAB
         // Select a *pair* before acquiring the first eye. Don't change
         // swapchains or the projected FOV to relieve fragment pressure.
-        armCone(geometrySelected && inspecting && settings.mode==unsigned(Mode::TrueDepth) && stage.room<1 ?
+        armCone(geometrySelected && inspecting && settings.isTrueDepth() && stage.room<1 ?
                 TrueDepth::acquire(frame,bridge.generation(),now):TrueDepth{});
         const bool adaptive=inspecting && geometrySelected && settings.adaptiveWorld &&
             materialEyes.canResolveWorld();
@@ -2343,7 +2348,7 @@ void Session::run(LUID adapter) {
                 displayed?r.freshPair:projected,headState.warpMs,headState.ease,headState.failed,
                 r.projected[0].width,r.projected[0].height,r.sight.rotation,r.sight.displacement,r.sight.outside,r.sight.safety,displayed?r.pair->leadMs:0.f,
                 displayed?work.prediction-r.pair->requestMs:0.,ownLoad,displayed?r.pair->actorDelta:audit::ActorDelta{},
-                s.mode==unsigned(Mode::TrueDepth),r.centerEyes,
+                s.isTrueDepth(),r.centerEyes,
                 r.centerEyes?GetTickCount64()-reader.frame.info.capturedMs:0);
 #endif
             const bool report=stereoPacing.pair(window,submitted,
@@ -2458,7 +2463,7 @@ void Session::run(LUID adapter) {
                     state_.sceneAge=unsigned(work.age);
                     ++state_.worldViews;
                     state_.worldAgeMs+=state_.sceneAge;
-                    if(s.mode==unsigned(Mode::TrueDepth)) {
+                    if(s.isTrueDepth()) {
                         ++state_.trueDepthViews;
                         if(r.centerEyes==3 && source.trueDepth) {
                             ++state_.centerPairs;

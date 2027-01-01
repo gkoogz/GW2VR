@@ -15,8 +15,10 @@ from BenchScore import center_stats, desktop_limit, display_jobs, motion_windows
 
 class TrueDepthDelivery(unittest.TestCase):
     def test_both_eyes_and_distinct_packets(self):
-        with self.assertRaises(ValueError):
-            design(350,"truedepth")
+        fixed=design(350,"truedepth",repeat=True)
+        validate(fixed)
+        self.assertNotIn("orbit",fixed["markers"])
+        self.assertIn("truedepth-02",fixed["markers"])
         plan=design(350,"truedepth",orbit=True,repeat=True)
         validate(plan)
         self.assertIn("tdcompare",plan["markers"])

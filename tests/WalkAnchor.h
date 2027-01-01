@@ -207,6 +207,7 @@ struct WalkObserver {
     float advance{},margin{};
     CameraDelta local{};
     PlayerCamera tuning{};
+    OrbitOffset orbitOffset{}; // correction used when this pair was placed
 
     bool adjust(const good_render::Camera& source,PlayerCamera desired) noexcept {
         if(!valid)return false;
@@ -293,6 +294,7 @@ struct WalkObserver {
         }
         const float h=std::hypot(sine,cosine);
         if(!(h>.10f)) return false;
+        orbitOffset.steer(sine,cosine);
         tuning.orbit(sine,cosine,h);
         const float x=(forward[0]*cosine-forward[2]*sine)/h;
         const float z=(forward[2]*cosine+forward[0]*sine)/h;
@@ -300,7 +302,7 @@ struct WalkObserver {
         // anticipate a move below the character's feet. A measured GW2
         // position below that plane is still possible on a ledge.
         constexpr float rad=.01745329252f;
-        const float pitch=std::clamp(std::atan2(upward,h)*(tuning.percent*.01f),-60*rad,55*rad);
+        const float pitch=std::clamp((std::atan2(upward,h)+orbitOffset.pitch)*(tuning.percent*.01f),-60*rad,55*rad);
         const float bottom=std::min(0.f,pos[1]-avatar[1]-tuning.lift);
         const float drop=std::min(arm.reach*std::sin(pitch),arm.rise-bottom);
         const float back=std::copysign(std::sqrt(std::max(0.f,arm.reach*arm.reach-drop*drop)),arm.reach);
@@ -322,7 +324,7 @@ struct WalkObserver {
     // hasn't moved a millimetre. Only that known pivot motion may exceed
     // the normal jump guard. Keep both eyes and the pointing rig together.
     bool lateOrbit(const good_render::Camera& source,const OrbitSample& arm,
-                   const Eye (&drawn)[2],const Eye (&now)[2]) noexcept {
+                   const Eye (&drawn)[2],const Eye (&now)[2],OrbitOffset current={}) noexcept {
         if(!valid || !arm.valid) return false;
         auto before=*this;
         if(!before.orbit(source,arm,drawn[0],drawn[1]))return false;
@@ -337,6 +339,9 @@ struct WalkObserver {
             const auto& b=now[i].position;
             if(!(std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2])<.28f)) return false;
         }
+        // The earlier pair needs its own original correction. Apply
+        // the latest one only while solving the new common pivot.
+        next.orbitOffset=current;
         if(!next.orbit(source,arm,now[0],now[1]))return false;
         const float length=std::hypot(next.pos[0]-pos[0],next.pos[1]-pos[1],next.pos[2]-pos[2]);
         if(!(length>2.f)) {*this=next;return true;}

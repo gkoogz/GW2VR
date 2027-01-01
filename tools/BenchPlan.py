@@ -71,8 +71,6 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
     if player and variant!="same":
         raise ValueError("A player comparison uses a single committed renderer for the whole launch")
     hybrid=variant in ("truedepth","tdinspect")
-    if hybrid and not orbit:
-        raise ValueError("The True Depth reference must be Orbit")
     if views is not None and (suite != "quick" or not 1 <= len(views) <= 3):
         raise ValueError("Choose one suite or one to three explicit views")
     specs = [View.parse(x) for x in (views if views is not None else SUITES[suite])]
@@ -165,7 +163,7 @@ def describe(plan):
     if plan['variant']=='desktop22':
         arms="A stock / B 22 ms, camera handoffs in both, diagnostic only"
     if plan['variant']=='tdinspect':
-        arms="Orbit / True Depth + separate V local pre-HUD images, excluded from timing"
+        arms="True VR / True Depth + separate V local pre-HUD images, excluded from timing"
     print(f"{MODEL}  map {plan['requestedMap']}  {'Orbit' if plan['orbit'] else 'Fixed'}  "
           f"{'one-slot' if plan['strict'] else 'ordinary'}  {arms}")
     print("60/120/200 deg/s glances" if plan.get("glance") else "circle and continuous turn")

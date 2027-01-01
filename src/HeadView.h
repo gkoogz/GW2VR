@@ -148,7 +148,7 @@ public:
     }
     // The pose of each eye in the game world, for new poses in the room.
     static bool place(const WorldPair& pair,const Eye (&seats)[2],Eye (&out)[2],WalkObserver& observer,
-                      const TrackedView& tracked={},float* displayedDesk=nullptr) noexcept {
+                      const TrackedView& tracked={},float* displayedDesk=nullptr,OrbitOffset pivot={}) noexcept {
         if(displayedDesk)*displayedDesk=pair.seat.desk;
         observer=pair.seat.observer;
         const auto finish=[&](bool orbit) {
@@ -178,7 +178,7 @@ public:
         for(unsigned i=0;i<2;++i)out[i]=seats[i];
         if(observer.valid) {
             const auto& source=pair.seat.source;
-            const bool orbit=observer.lateOrbit(source,pair.seat.orbit,pair.seats,seats);
+            const bool orbit=observer.lateOrbit(source,pair.seat.orbit,pair.seats,seats,pivot);
             if(observer.apply(source,out[0]) && observer.apply(source,out[1])) {
                 // A fresh head pose always wins. Spend only the remaining
                 // positional allowance on the mouse turn. If either eye

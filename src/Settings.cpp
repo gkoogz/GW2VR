@@ -17,6 +17,8 @@ using Slot=std::variant<bool*,float*,unsigned*,KeyChord*>;
 template<class Visit> void fields(Settings& s,Visit&& at) {
     at("mode",&s.mode); at("autoStart",&s.autoStart); at("quickMenu",&s.quickMenu);
     at("orbitBeforeTrueDepth",&s.orbitBeforeTrueDepth);
+    at("trueDepth.orbit",&s.trueDepthOrbit);
+    at("trueDepth.orbitSensitivity",&s.trueDepthOrbitSensitivity);
     at("showIcon",&s.showIcon); at("iconPlace",&s.iconPlace); at("iconSlots",&s.iconSlots);
     at("iconX",&s.iconX); at("iconY",&s.iconY); at("interfaceScale",&s.interfaceScale);
     at("performance",&s.performance); at("focusNotice",&s.focusNotice); at("flatNotice",&s.flatNotice);
@@ -174,7 +176,10 @@ void Settings::selectMode(Mode selected) noexcept {
     const auto next=validMode(unsigned(selected));
     // Repeated starts, including automatic starts after reloading the
     // profile, must keep the choice made before entering True Depth.
-    if(next==Mode::TrueDepth && mode!=unsigned(next))orbitBeforeTrueDepth=orbits(validMode(mode));
+    if(hybridMode(next)) {
+        if(!isTrueDepth())orbitBeforeTrueDepth=orbits(validMode(mode));
+        trueDepthOrbit=orbits(next);
+    }
     mode=unsigned(next);
     if(!theaterMode(next))cameraOrigin=orbits(next)?2u:0u;
 }
@@ -217,7 +222,7 @@ void Settings::clamp() {
     // presets now use wheel control. Preserve the v3 fields for rollback.
     if(cameraOrigin!=2) cameraOrigin=defaults.cameraOrigin;
     mode=unsigned(validMode(mode));
-    if(mode==unsigned(Mode::TrueDepth))cameraOrigin=2;
+    if(isTrueDepth())selectMode(Mode(mode));
     if(iconPlace>2) iconPlace=defaults.iconPlace;
     if(!iconSlots || iconSlots>30) iconSlots=defaults.iconSlots;
     iconX=safe(iconX,-8000.f,8000.f,0.f);
@@ -240,6 +245,7 @@ void Settings::clamp() {
     turnSensitivity=safe(turnSensitivity,25.f,200.f,defaults.turnSensitivity);
     orbitSensitivity=safe(orbitSensitivity,25.f,200.f,100.f);
     depthOrbitSensitivity=safe(depthOrbitSensitivity,25.f,200.f,100.f);
+    trueDepthOrbitSensitivity=safe(trueDepthOrbitSensitivity,25.f,200.f,100.f);
     playerHeight=safe(playerHeight,-5.f,5.f,0.f);
     playerPitch=safe(playerPitch,-30.f,30.f,0.f);
     // Newer than the other actions. A profile may already use its key.

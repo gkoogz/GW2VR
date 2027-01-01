@@ -690,28 +690,28 @@ void menu() {
     unsigned seen=0;
     for(auto m:playModes) {
         d.s.selectMode(m);d.frame();d.frame();
-        const bool on=m==Mode::TrueDepth?d.s.orbitBeforeTrueDepth:orbits(m);
+        const bool on=hybridMode(m)?d.s.orbitBeforeTrueDepth:orbits(m);
         require(d.click("GW2 VR",{"##Tabs","Start","True VR"}).mode==int(on?Mode::Orbit:Mode::Fixed) &&
                 d.click("GW2 VR",{"##Tabs","Start","Depth"}).mode==int(on?Mode::DepthOrbit:Mode::Depth) &&
-                d.click("GW2 VR",{"##Tabs","Start","True Depth"}).mode==4,"Primary mode lost Orbit or True Depth");
-        if(m==Mode::TrueDepth) {
-            require(!d.seen("GW2 VR",{"##Tabs","Start","Orbit"}),"True Depth offered an unmatched camera");
-        } else {
-            const auto request=d.click("GW2 VR",{"##Tabs","Start","Orbit"});
-            require(request.mode==-1 && request.prefer==int(playMode(theaterMode(m),!on)),
-                    "Turning on Orbit started a stopped session");
-        }
+                d.click("GW2 VR",{"##Tabs","Start","True Depth"}).mode==int(hybridCamera(d.s.trueDepthOrbit)),
+                "Primary mode lost Orbit or True Depth");
+        const auto request=d.click("GW2 VR",{"##Tabs","Start","Orbit"});
+        require(request.mode==-1 && request.prefer==int(withOrbit(m,!orbits(m))) &&
+                hybridMode(Mode(request.prefer))==hybridMode(m),"Camera checkbox started VR or changed renderer");
         require(!(seen&(1u<<unsigned(m))),"Duplicate mode ID");
         seen|=1u<<unsigned(m);
     }
-    require(seen==31 && validMode(0)==Mode::Depth && validMode(1)==Mode::Orbit &&
+    require(seen==63 && validMode(0)==Mode::Depth && validMode(1)==Mode::Orbit &&
             validMode(2)==Mode::Fixed && validMode(3)==Mode::DepthOrbit && validMode(4)==Mode::TrueDepth &&
-            validMode(5)==Mode::Fixed && nextMode(5)==Mode::Fixed && runningMode(2,false,2)==Mode::Depth &&
+            validMode(5)==Mode::TrueDepthFixed && nextMode(5)==Mode::Fixed && validMode(6)==Mode::Fixed && runningMode(2,false,2)==Mode::Depth &&
             runningMode(3,false,0)==Mode::DepthOrbit && runningMode(3,true,2)==Mode::Orbit &&
             runningMode(4,true,2)==Mode::TrueDepth && runningMode(4,false,2)==Mode::Depth &&
+            runningMode(5,true,0)==Mode::TrueDepthFixed && runningMode(5,false,0)==Mode::Depth &&
+            !orbits(Mode::TrueDepthFixed) && renderingGeometry(5) && !theaterMode(Mode::TrueDepthFixed) &&
             orbits(Mode::TrueDepth) && !theaterMode(Mode::TrueDepth) && renderingGeometry(4) &&
             !renderingGeometry(3) && !renderingGeometry(-1) && !std::strcmp(modeName(Mode::TrueDepth),"True Depth"),
             "Mode ID, routing, or fallback changed");
+    d.s.selectMode(Mode::TrueDepth);
     for(bool orbit:{false,true}) {
         const auto original=orbit?Mode::Orbit:Mode::Fixed;
         d.s.selectMode(original);
@@ -730,6 +730,27 @@ void menu() {
         d.s.selectMode(d.s.nextMode());
         require(d.s.mode==unsigned(original) && d.s.cameraOrigin==(orbit?2u:0u),"Mode cycle changed the camera");
     }
+    for(bool shared:{false,true}) {
+        const auto base=playMode(false,shared);
+        d.s.selectMode(base);d.s.selectMode(Mode::TrueDepth);
+        d.v.running=4;d.frame();d.frame();
+        auto toggle=d.click("GW2 VR",{"##Tabs","Start","Orbit"});
+        require(toggle.prefer==5 && toggle.mode==-1 && !toggle.start && !toggle.stop,"Could not disable True Depth Orbit live");
+        d.s.selectMode(Mode(toggle.prefer));d.v.running=5;d.frame();d.frame();
+        require(!d.seen("GW2 VR",{"##Tabs","Start","True Depth orbit","Orbit sensitivity","##value"}) &&
+                d.s.cameraOrigin==0 && d.s.nextMode()==base && restored(d.s).nextMode()==base,"Fixed True Depth changed primary choices");
+        d.s.selectMode(d.s.nextMode());d.s.selectMode(d.s.nextMode());
+        require(d.s.nextMode()==Mode::TrueDepthFixed && restored(d.s).nextMode()==Mode::TrueDepthFixed,
+                "Switching away lost the separate hybrid preference");
+        d.s.selectMode(d.s.nextMode());d.frame();d.frame();
+        toggle=d.click("GW2 VR",{"##Tabs","Start","Orbit"});
+        require(toggle.prefer==4 && !toggle.stop && !toggle.start,"True Depth could not restore Orbit");
+        d.s.selectMode(Mode(toggle.prefer));d.v.running=4;d.frame();d.frame();
+        require(d.s.nextMode()==base && d.s.cameraOrigin==2,"Hybrid checkbox leaked across modes");
+    }
+    d.liveSlider({"##Tabs","Start","True Depth orbit","Orbit sensitivity","##value"});
+    require(d.s.trueDepthOrbitSensitivity!=100 && d.s.orbitSensitivity==100 && d.s.depthOrbitSensitivity==100 &&
+            d.s.playerCamera().percent==d.s.trueDepthOrbitSensitivity,"Hybrid sensitivity leaked, or did not apply");
     d.v.running=3;d.frame();
     d.liveSlider({"##Tabs","Start","Depth orbit","Orbit sensitivity","##value"});
     const auto depthPercent=d.s.depthOrbitSensitivity;
@@ -917,6 +938,14 @@ void menu() {
         require(choice.prefer==int(d.s.mode==4?Mode::Fixed:Mode::TrueDepth) && choice.mode==-1 && !choice.start,
                 "Quick selection changed Orbit or started VR");
         d.s.selectMode(Mode(choice.prefer));d.frame();d.frame();
+        if(d.s.isTrueDepth()) {
+            const auto fixed=d.click("##GW2VRQuick",{"Orbit"});
+            require(fixed.prefer==5 && !fixed.start && !fixed.stop,"Quick Orbit failed");
+            d.s.selectMode(Mode(fixed.prefer));d.frame();d.frame();
+            const auto again=d.click("##GW2VRQuick",{"Orbit"});
+            require(again.prefer==4 && !again.start && !again.stop,"Quick Orbit failed to re-enable");
+            d.s.selectMode(Mode(again.prefer));d.frame();d.frame();
+        }
     }
     d.click("##GW2VRQuick",{"x"});
     require(!ImGui::FindWindowByName("##GW2VRQuick")->Active,"The quick menu must close");

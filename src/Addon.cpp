@@ -743,11 +743,11 @@ struct Addon {
         const auto marker=audit::AuditName::control(GW2VR_AUDIT_DIR,"truedepth",samples);
         const bool hybrid=marker && GetFileAttributesA(marker.path())!=INVALID_FILE_ATTRIBUTES;
         if(GetFileAttributesA(GW2VR_AUDIT_DIR "tdcompare")!=INVALID_FILE_ATTRIBUTES) {
-            // Compare against Orbit with exactly the same unmodified boom.
+            // Match the primary camera and its gain in both timer arms.
             settings.playerHeight=settings.playerPitch=0;
-            settings.orbitSensitivity=100;
+            settings.orbitSensitivity=settings.trueDepthOrbitSensitivity=100;
         }
-        choose(hybrid?Mode::TrueDepth:depth?Mode::Depth:orbit?Mode::Orbit:Mode::Fixed,true);
+        choose(hybrid?hybridCamera(orbit):depth?Mode::Depth:orbit?Mode::Orbit:Mode::Fixed,true);
         if(api->Log) {
             char line[104];
             snprintf(line,sizeof line,"Timing %s. Take %u, map %u, target %u, current %u.",
@@ -908,7 +908,7 @@ struct Addon {
                     display.easedViews,display.fullEaseViews,h.missed,unsigned(h.active),size.width,size.height,
                     h.active?h.periodMs:display.displayMs,h.gpuMs,h.charge,h.intervalMs,h.latencyMs,h.warpMs);
                 api->Log(LOGL_INFO,title,line);
-                if(settings.mode==unsigned(Mode::TrueDepth)) {
+                if(settings.isTrueDepth()) {
                     std::snprintf(line,sizeof line,
                         "True Depth totals at %llu ms. Views %llu, both eyes supplied %llu, distinct center sources %llu, source age sum %llu ms.",
                         lastResources,display.trueDepthViews,display.centerPairs,display.centerSources,display.centerAgeMs);
@@ -2015,7 +2015,7 @@ struct Addon {
         motion.confirmed=head.takeDeskMotion();
         if(!hideWorld && labControl.walking()) {
             motion.nativePair=settings.immersive && !settings.demo && labControl.currentPair() && projected;
-            motion.trueDepth=motion.nativePair && settings.mode==unsigned(Mode::TrueDepth);
+            motion.trueDepth=motion.nativePair && settings.isTrueDepth();
             motion.mousePan=head.mousePan();
             if(aimAvatar.valid) motion.feet=aimAvatar.position;
         }
@@ -2515,7 +2515,7 @@ struct Addon {
         in.adaptive=settings.adaptiveWorld;
 #ifdef GW2VR_LAB
         in.trueVr=settings.immersive && labControl.wantsGeometry();
-        in.trueDepth=in.trueVr && settings.mode==unsigned(Mode::TrueDepth);
+        in.trueDepth=in.trueVr && settings.isTrueDepth();
         in.centers=current.centerSources;
 #endif
         perf.sample(now,in);
@@ -2612,7 +2612,7 @@ void world(const good_render::Moment* moment) {
             a.settings.wantsDepth() && a.xr.capturing()) {
 #ifdef GW2VR_LAB
 #ifdef GW2VR_RIG
-            if(a.settings.mode==unsigned(Mode::TrueDepth) || !drawsurvey::graphics().spare.picture() || !a.xr.bridge.coverWorld(*moment))
+            if(a.settings.isTrueDepth() || !drawsurvey::graphics().spare.picture() || !a.xr.bridge.coverWorld(*moment))
 #endif
             {
 #ifdef GW2VR_TEST_POST_COST

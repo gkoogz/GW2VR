@@ -2,8 +2,36 @@
 
 True Depth uses the latest GW2 scene in the middle of an immersive stereo view.
 Its left and right views keep the True VR surround. There is no theater frame.
-It uses the game camera's orbit at neutral sensitivity and offsets so the two
-cameras can agree. Switching back restores the user's previous camera choices.
+In **Start → True Depth**, check **Orbit** to move around the character
+with the game camera. Clear it to look around from behind the character.
+The quick menu has the same checkbox. Switching cameras keeps True Depth
+running. It remembers its own checkbox and sensitivity across restarts.
+True VR and Depth still share their previous Orbit choice.
+
+The original 0.9.51.37 camera remains the default, with Orbit on at 100%.
+An orbit gain farther from 100% or a fixed seat can reveal areas absent
+from the camera image. The surround supplies them. The two regular True
+VR camera offsets stay saved for True VR. ID 4 means the original True
+Depth camera. ID 5 means True Depth Fixed. Neither is a theater mode.
+
+## Steady orbit
+
+The correction uses the shortest angular distance from the current
+absolute headset direction to the preceding filtered direction. Tiny
+errors decay on the predicted display clock. Even a movement entirely
+made of small steps reaches the same angle when the head comes to rest.
+Each axis separately releases the filter as speed or travel increases.
+At 36 degrees per second or a 0.60 degree gap the sample passes directly.
+
+The controller uses the corrected direction with its own angular rates.
+The camera boom receives the same adjustment in both stereo paths. A
+finished pair keeps its original adjustment for reconstructing its old
+origin. Only the new pivot uses the new adjustment. Physical OpenXR eyes,
+controller rays and panels keep the measured pose. Fixed modes bypass this
+filter. Depth Orbit retains its existing response curve, neutral area and
+limits inside the stationary theater. This filter introduces no additional
+dead zone. Recenter, lost tracking, an interrupted clock or a changed
+generation discard the old orbit history.
 
 ## What the two clocks mean
 
@@ -31,8 +59,9 @@ often a newer middle is actually available, and what this costs on turns.
 
 Run a stationary timer in a single map with the selected character, the
 same scale and unmodified camera boom in both arms. Choose truedepth with
---orbit --strict --glance --repeat and the 60% simulated Frame. A is True
-VR Orbit, B is True Depth, order ABBA. Record seconds [4,29) of each 30 s
+--strict --glance --repeat and the 60% simulated Frame. Include --orbit to
+test the same orbit in both arms. Omit it to compare fixed seats. A is True
+VR, B is True Depth, order ABBA. Record seconds [4,29) of each 30 s
 interval. Observe unique center packets supplied to both eyes, packet age,
 scene changes, game supply, XR submissions, misses, GPU budget and focus.
 Do not count repeated submissions as new motion. A packet in both shaders
@@ -54,3 +83,16 @@ of 640 px pre-HUD rerenders with the live source, a control and black/white
 replacements. The latter difference in linear light measures actual center
 ownership. Do not use the V take for performance or as a measurement of
 physical headset latency. Reserve an additional 108 MiB before running it.
+
+## Decision record TD-02
+
+G37 did not complete V. Check actual binocular ownership once per camera
+type before making a speed claim. For this inspection an A, B, V sequence
+is sufficient. Keep the same stationary location at 60%. Use
+`python -B tools/BenchCenterProof.py <completed-trial>` on local evidence.
+Stop for missing paired pictures, lost focus or a device error. Compare
+the direct and worker paths on a translated plane and recheck the side
+where the far ray exits before the finite contact. Keep both validity
+boundaries soft when surfaces agree. A newly visible surface without
+source pixels still requires geometry. Even 100% of frames offering a
+new center does not establish full pixel coverage.

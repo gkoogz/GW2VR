@@ -733,8 +733,9 @@ public:
         presentedPick.store(presentation_.take(projected));
     }
     bool orbiting() const noexcept {return pairOrbit_.valid && observer_.valid;}
-    void locateOrbit(const Eye& left,const Eye& right) noexcept {
+    void locateOrbit(const Eye& left,const Eye& right,OrbitOffset pivot={}) noexcept {
         if(!orbiting()) return;
+        observer_.orbitOffset=pivot;
 #ifdef GW2VR_EYE_AUDIT
         const auto control=observer_;
 #endif

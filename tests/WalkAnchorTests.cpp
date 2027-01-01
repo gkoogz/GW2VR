@@ -853,6 +853,130 @@ void footTimeline() {
 // Delayed, quantized GW2 updates at different source and headset
 // rates. Measure translation relative to the pivot, including the old
 // exact-position control. Keep real vertical collision and shoulder shift.
+// Measure the motion of a distant pivot independently of the headset
+// pose. Every sample goes through the same feed as game camera steering.
+void steadyOrbit() {
+    constexpr float rad=XM_PI/180.f;
+    auto delta=[](float a,float b){return std::remainder(a-b,XM_2PI);};
+    const WalkAvatar feet{{29,5,6},true};
+    WalkAnchor anchor;
+    const auto source=camera(feet,0,0,12.f);
+    const auto arm=OrbitSample::read(source.position,source.front,feet.position);
+    const auto origin=anchor.measure(source,feet,2.8f,1.9f,0,2);
+    require(origin.valid && arm.valid,"Missing orbit fixture");
+    float worstRms=0,worstStep=0,worstFast=0,worstDrift=0;
+    for(unsigned mode:{1u,3u,4u})for(int hz:{60,72,80,90,120,144}) {
+        HeadSampleFeed feed;
+        feed.enable(true);
+        unsigned number=0;
+        auto sample=[&](float yaw,float pitch,OrbitDamping::Source route,float roll=.31f){
+            const auto when=int64_t(1000000000)+int64_t(number++)*1000000000/hz;
+            XMFLOAT4 q;
+            XMStoreFloat4(&q,XMQuaternionRotationRollPitchYaw(pitch,yaw,roll));
+            const auto offset=feed.publish(feed.ticket(),uint64_t(when/1000000),0,q.x,q.y,q.z,q.w,when,route);
+            const auto raw=feed.read(),m=feed.camera();
+            require(raw.valid && m.valid && raw.sequence==m.sequence && m.epoch==raw.epoch &&
+                    raw.stamp==m.stamp && raw.displayTimeNs==m.displayTimeNs &&
+                    std::abs(delta(raw.yaw,yaw))<.000002f && std::abs(raw.pitch-pitch)<.000002f,
+                    "A steering correction leaked into the headset pose or changed the sample clock");
+            const auto rotation=XMQuaternionRotationRollPitchYaw(m.pitch,m.yaw,roll);
+            XMFLOAT4 observed;std::memcpy(&observed,m.orientation,sizeof observed);
+            require(std::abs(XMVectorGetX(XMVector4Dot(rotation,XMLoadFloat4(&observed))))>.999999f,
+                    "Camera quaternion lost its roll");
+            require(std::abs(delta(m.yaw,raw.yaw+offset.yaw))<.000002f &&
+                    std::abs(m.pitch-raw.pitch-offset.pitch)<.000002f,"Camera and pivot diverged");
+            return offset;
+        };
+        OrbitDamping::Source route{42,mode};
+        Eye before[2];WalkObserver old=origin;
+        double noise=0,quiet=0,motion=0,steady=0;
+        float py=0,pp=0,fy=0,fp=0;
+        for(int i=0;i<hz*3;++i){
+            const float t=float(i)/hz;
+            const float y=.42f+.070f*rad*std::sin(XM_2PI*9*t);
+            const float p=-.13f+.050f*rad*std::sin(XM_2PI*12*t);
+            const auto offset=sample(y,p,route);
+            const auto m=feed.camera();
+            if(i>=hz) {
+                const auto sq=[](double u){return u*u;};
+                noise+=sq(y-.42f)+sq(p+.13f);quiet+=sq(m.yaw-.42f)+sq(m.pitch+.13f);
+                motion+=sq(y-py)+sq(p-pp);steady+=sq(m.yaw-fy)+sq(m.pitch-fp);
+            }
+            py=y;pp=p;fy=m.yaw;fp=m.pitch;
+            // Canted physical eyes, with roll. Only their midpoint moves.
+            Eye eyes[2],filtered[2];
+            for(int k=0;k<2;++k) {
+                const auto cant=XMQuaternionRotationRollPitchYaw(0,k?.075f:-.075f,0);
+                for(bool smooth:{false,true}){
+                    auto& eye=smooth?filtered[k]:eyes[k];
+                    XMFLOAT4 r;
+                    const auto q=XMQuaternionRotationRollPitchYaw(smooth?fp:p,smooth?fy:y,.31f);
+                    XMStoreFloat4(&r,XMQuaternionMultiply(cant,q));
+                    std::memcpy(eye.orientation,&r,sizeof r);
+                    eye.position[0]=k?.032f:-.032f;
+                }
+            }
+            auto direct=origin,target=origin;
+            direct.orbitOffset=offset;
+            require(direct.orbit(source,arm,eyes[0],eyes[1]) &&
+                    target.orbit(source,arm,filtered[0],filtered[1]),"Orbit solve failed");
+            same(vec(direct.pos),vec(target.pos),"Direct and steering pivot differ");
+            if(i) {
+                auto late=old;
+                require(late.lateOrbit(source,arm,before,eyes,offset),"Late correction failed");
+                same(vec(late.pos),vec(target.pos),"Orbit correction applied twice on refresh");
+            }
+            before[0]=eyes[0];before[1]=eyes[1];old=direct;
+        }
+        const auto rms=float(std::sqrt(quiet/noise)),step=float(std::sqrt(steady/motion));
+        worstRms=std::max(worstRms,rms);worstStep=std::max(worstStep,step);
+        require(rms<.30f && step<.30f,"Resting orbit still vibrates");
+        // A long turn made only of tiny increments crosses the wrap at
+        // the back. Test the complete delta, then an abrupt reversal.
+        for(float sign:{1.f,-1.f}) {
+            const float end=sign*(XM_PI+rad);
+            double sum=0;
+            sample(sign*(XM_PI-rad),.15f,route);
+            float previous=feed.camera().yaw;
+            for(int j=1;j<=5*hz;++j) {
+                const float f=std::min(1.f,float(j)/(4*hz));
+                sample(sign*(XM_PI-rad+2*rad*f),.15f+.6f*rad*f,route);
+                auto m=feed.camera();
+                const auto inc=delta(m.yaw,previous);
+                require(std::abs(inc)<.01f && inc*sign>=-.000002f,"Wrapped camera reversed or jumped");
+                sum+=inc;previous=m.yaw;
+            }
+            const float drift=std::abs(delta(previous,end))/rad;
+            worstDrift=std::max(worstDrift,drift);
+            require(drift<.0002f && std::abs(sum/rad-sign*2)<.0003 &&
+                    std::abs(feed.camera().pitch-.15f-.6f*rad)<.000002f,"A slow turn lost angle");
+        }
+        for(float rate:{60.f,120.f,200.f}) {
+            for(int i=0;i<hz;++i) {
+                const float yaw=rate*rad*float(i<hz/2?i:hz-i)/hz;
+                sample(yaw,0,route);
+                worstFast=std::max(worstFast,std::abs(delta(feed.camera().yaw,yaw))/rad);
+            }
+        }
+        require(worstFast<.045f,"Deliberate turn lag");
+        sample(0,0,route);
+        const auto bias=sample(.001f,0,route);
+        require(bias.yaw<-.0004f,"Quiet correction missing");
+        auto clear=[&](OrbitOffset b) {require(!b.yaw && !b.pitch,"Stale correction survived a discontinuity");};
+        clear(sample(.0011f,0,{43,mode}));clear(sample(.0012f,0,{43,mode+1}));
+        clear(sample(.0013f,0,{}));clear(sample(.0014f,0,route));
+        number+=hz;
+        clear(sample(.0015f,0,route));
+        const auto ticket=feed.ticket();
+        feed.invalidate();
+        clear(feed.publish(ticket,2000,0,0,0,0,1,2000000000,route));
+        require(!feed.camera().valid && !feed.read().valid,"Recenter accepted an old camera");
+        clear(sample(.0016f,0,route));
+        clear(sample(.0017f,1.5f,route));
+    }
+    std::printf("Orbit damping. 18 scenarios. Max retained RMS %.4f, angular step %.4f, max fast error %.6f deg, final drift %.6f deg.\n",
+                worstRms,worstStep,worstFast,worstDrift);
+}
 void playerCamera() {
     const WalkAvatar avatar{{29.f,5.f,6.f},true};
     WalkAnchor anchor;
@@ -2075,7 +2199,7 @@ void orbit() {
 int main(int argc,char** argv) {
     try {
         if(argc==2 && std::strcmp(argv[1],"--successor")==0) {successorPicture();return 0;}
-        boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();nativeRange();cameraModes();playerCamera();orbitLimits();lateOrbitLimits();turnBetweenPairs();retiredPicture();successorPicture();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();
+        boomAngles();steadyWall();wheelSeat();viewFit();headsetFit();deskSetback();nativeRange();cameraModes();steadyOrbit();playerCamera();orbitLimits();lateOrbitLimits();turnBetweenPairs();retiredPicture();successorPicture();orbitTiming();panContinuity();cameraTimeline();footTimeline();sample();sweep();deskSweep();orbit();coneCases();coneOrbit();
     }
     catch(const std::exception& e) {std::fprintf(stderr,"%s\n",e.what());return 1;}
     std::puts("WalkAnchor passed 360 headings, paired orbit projections, camera cone overlap and avatar travel bounds");

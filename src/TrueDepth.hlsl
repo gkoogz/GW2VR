@@ -72,7 +72,10 @@ Surface liveSurface(float2 uv) {
     // a hole. Require a forward round trip at *this* texel's depth.
     float2 error=abs(stepPx*(rcp(measured)-rcp(z)));
     if(any(error>.85))return empty;
-    float2 edge=min(next,dims-next);
+    // Two projection tests bound the valid footprint. In a fixed seat the
+    // infinite ray can leave the source while the finite contact remains
+    // well inside it. Fade toward whichever boundary is closer.
+    float2 edge=min(min(base,dims-base),min(next,dims-next));
     if(any(edge<1.5))return empty;
     float2 inset=smoothstep(1.5,1.5+.085*min(w,h),edge);
     float confidence=inset.x*inset.y*film.w;

@@ -337,7 +337,7 @@ class HeadInputFor {
         int raw=0;
         const auto press=Platform::leftRead(window,raw);
         if(!press) return false;
-        const auto h=playerCamera.look(headSample.read());
+        const auto h=playerCamera.look(headSample.camera());
         const bool current=h.valid && now>=h.stamp && now-h.stamp<=85 && now>=fresh && now-fresh<=125;
         const auto offset=current ? sweep.update(framing,h.yaw,h.pitch,h.rateValid?h.yawRate:0.f,h.stamp,h.epoch)
                                   : StereoFraming::Offset{};
@@ -638,7 +638,7 @@ public:
             status="Waiting for headset direction.";
             return;
         }
-        auto h=headSample.read();
+        auto h=headSample.camera();
         if(!inTheater)h=playerCamera.look(h);
         if(inTheater && h.valid && now>=h.stamp && now-h.stamp<=85){
             h.valid=theaterLook.place(h,screenPitch,theaterSensitivity);
@@ -1099,7 +1099,7 @@ public:
             if(active || now-started>1500) disengage("Camera drag ended.");
             return;
         }
-        const auto h=headSample.read();
+        const auto h=headSample.camera();
         if(!active) {
             if(now-started>3000) return disengage("Face forward and start a new left drag.");
             if(!h.valid || now<h.stamp || now-h.stamp>85) {status="Waiting for a tracked headset pose.";return;}
@@ -1170,7 +1170,7 @@ public:
         if(map!=r.map || now-fresh>125 || uint32_t(r.tick-lastTick)>=0x80000000u)
             return disengage("Camera data interrupted.");
         if(lastTick!=r.tick) {lastTick=r.tick;fresh=now;}
-        const auto h=headSample.read();
+        const auto h=headSample.camera();
         if(!active) {
             if(now-started>1500) return disengage("Free look or tracking was unavailable.");
             if(!Platform::hidden() || !h.valid || now-started<90) return;
