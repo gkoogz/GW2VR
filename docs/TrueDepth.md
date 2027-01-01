@@ -416,3 +416,20 @@ origin or basis was rejected. Binding includes a partially submitted
 center. These four counts plus both eyes supplied must sum to views.
 Only a physical turn can establish comfort. Check the edge and center
 separately. The outer image can still lack newly exposed surfaces.
+
+### Reading a player session
+
+Run `python -B tools/BenchDepthTurns.py <add-on-folder>` with the normal
+logs. It reads the latest launch and returns adjacent 8–12 second
+intervals. It discards pairs spanning a mode change, source restart,
+focus transition, count reset or disagreement with the world total.
+The first report after a boundary supplies the baseline. A partial
+last report is flagged separately. G40 reports have no reason fields.
+
+In the G40 launch above, the 24 retained intervals with at least one
+right-drag completion missed 1,865 of 20,491 center offers (9.10%).
+The nine intervals without any reported completion missed 59 of 7,589
+(0.78%). These are associations. A long drag can span intervals, and
+moving through the game can change the workload. Preserve reported
+view and source counts, compare the new reason buckets, and do not
+turn these window-level counts into a per-gesture failure rate.
