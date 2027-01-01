@@ -3138,6 +3138,76 @@ struct Scene {
         expect(letters/lettersN>.9,"Letters on a tinted backing lost their opacity");
         expect(beside/besideN<.45 && solidBeside*10<besideN,"A faint backing came out solid beside its letters");
     }
+    // Go through the same interception, asynchronous read, coverage votes,
+    // transform reconstruction and publication as a live game frame. No
+    // test-only assignment of the height field or the decoded rectangles.
+    void nativeDetails(bool flatText) {
+        const auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        Target game,desk,window;
+        create(art.data(),format,&game);
+        auto patch=[&](unsigned l,unsigned t,unsigned r,unsigned b,UINT ink){
+            for(unsigned y=t;y<b;++y)std::fill(art.data()+w*y+l,art.data()+w*y+r,ink);
+        };
+        patch(448,460,512,524,0xff1717eb);
+        patch(856,416,960,520,0xff696458);   // compass
+        patch(872,432,904,464,0xff191811);   // marker outline
+        patch(876,436,900,460,0xfff6b110);   // marker body
+        patch(864,472,952,476,0xffeeeeee);   // road
+        create(art.data(),format,&desk);
+        patch(94,80,540,406,0xff161418);
+        auto output=create(art.data(),format,&window);
+        for(int i=-2;i<=4;++i)patch(143,186+44*i,175,218+44*i,0xffaabbaa);
+        for(int j=0;j<3;++j)for(int i=0;i<4;++i)
+            patch(220+47*i,174+47*j,264+47*i,218+47*j,0xff508953);
+        ComPtr<ID3D11ShaderResourceView> linear;
+        create(z.data(),DXGI_FORMAT_R32_FLOAT,nullptr,&linear);
+        good_render::Camera cam{};cam.front[2]=1;cam.up[1]=1;cam.fov=1.1f;cam.aspect=float(w)/h;
+        good_render::Moment m{};m.context=c;m.camera=&cam;m.linear_depth=linear.Get();m.z_far=1000;m.width=w;m.height=h;
+        Bridge bridge;
+        HudExtract extract;
+        const D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
+        c->RSSetViewports(1,&vp);c->RSSetState(nullptr);
+        PlateDraws draws{d,c};
+        auto quad=[&](int l,int t,int dx,int dy,int iw,int ih,bool map=false){
+            draws.send(Part::Fill,sprite(Part::Fill,l,t,dx,dy,l,t+dy,0),map,false,iw,ih);
+        };
+        for(unsigned i=0;i<36 && !extract.counts().ready;++i){
+            auto mark=[&](const Target& view,auto stage){
+                c->OMSetRenderTargets(1,view.GetAddressOf(),nullptr);
+                m.moment=stage;
+                if(stage==good_render::MOMENT_WORLD_FINISHED)bridge.onWorld(m);
+                extract.observe(m,bridge,1000+i,{},true,flatText);
+            };
+            mark(game,good_render::MOMENT_WORLD_FINISHED);
+            c->OMSetRenderTargets(1,desk.GetAddressOf(),nullptr);
+            quad(856,416,104,104,256,256,true);
+            for(int side:{74,64,74,64})quad(480-side/2,492-side/2,side,side,128,128);
+            mark(desk,good_render::MOMENT_BEFORE_WINDOWS);
+            c->OMSetRenderTargets(1,window.GetAddressOf(),nullptr);
+            quad(138,84,42,96,512,64);quad(138,224,42,180,512,64);
+            quad(98,180,82,44,1024,1024);
+            mark(window,good_render::MOMENT_UI_FINISHED);
+            expect(extract.awaitingGame(),"Tab rail failed to defer the window");
+            for(int n=-2;n<=4;++n)quad(143,186+44*n,32,32,32,32);
+            for(int j=0;j<3;++j)for(int u=0;u<4;++u)
+                quad(220+47*u,174+47*j,44,44,128,128);
+            c->OMSetRenderTargets(0,nullptr,nullptr);
+            c->UpdateSubresource(output.Get(),0,nullptr,art.data(),4*w,0);
+            extract.endGame(output.Get(),bridge,1000+i);
+            c->Flush();Sleep(1);
+        }
+        auto result=extract.current(1040,bridge.generation());
+        expect(result.layout && result.color,"No control snapshot");
+        const auto& f=*result.layout;
+        const auto* n=f.detail.count;
+        std::printf("Native controls. Flat %u, globe %u, symbols %u, tabs %u, slots %u.\n",
+                    unsigned(flatText),n[0],n[1],n[2],n[3]);
+        expect(n[0]==1 && n[1]==1 && n[2]==1 && n[3]==12,"Lost native controls in transfer");
+        const auto at=[&](float x,float y){return f.contactScale(x/w,y/h);};
+        expect(at(480,492)<1 && at(888,448)<1 && at(159,202)<1 && at(242,196)<1,
+               "Lost native control contact");
+        expect(at(159,246)==1 && at(890,474)==1 && at(460,310)==1,"Raised a neighboring element");
+    }
     void lateIcons(bool flatText,Fixture& eyes) {
         // The native Hero control paints its dark backing first, then
         // resumes painting icons AFTER the service's UI_FINISHED marker.
@@ -4269,7 +4339,10 @@ int main(int argc,char** argv) try {
     if(argc==2 && std::string_view(argv[1])=="--late-controls"){
         Fixture eyes;
         expect(eyes.open(true),"No software eye target");
-        for(bool flat:{false,true})Scene{eyes.d.Get(),eyes.c.Get()}.lateIcons(flat,eyes);
+        for(bool flat:{false,true}) {
+            Scene{eyes.d.Get(),eyes.c.Get()}.lateIcons(flat,eyes);
+            Scene{eyes.d.Get(),eyes.c.Get()}.nativeDetails(flat);
+        }
         return 0;
     }
     panelTransition();sweepPanel();continuousDesk();placement();slide();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();headShake();emblems();unseenNames();floating();floating(2);bubbles();spriteChecks();
@@ -4290,7 +4363,10 @@ int main(int argc,char** argv) try {
         Scene{f.d.Get(),f.c.Get()}.confirmation(late,false);
         Scene{f.d.Get(),f.c.Get()}.confirmation(late,true,true);
     }
-    for(bool flat:{false,true})Scene{f.d.Get(),f.c.Get()}.lateIcons(flat,f);
+    for(bool flat:{false,true}) {
+        Scene{f.d.Get(),f.c.Get()}.lateIcons(flat,f);
+        Scene{f.d.Get(),f.c.Get()}.nativeDetails(flat);
+    }
     for(bool direct:{false,true})Scene{f.d.Get(),f.c.Get()}.run(direct);
     for(int i=1;i<=3;++i)Scene{f.d.Get(),f.c.Get()}.run(true,i,i==2?&f:nullptr);
     for(bool readable:{false,true})for(bool gap:{false,true})
