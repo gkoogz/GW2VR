@@ -796,3 +796,89 @@ REPORT.play[j] The player confirmed continued YouTube picture movement after ret
 LIMIT.cost[d,e,h] Keeping more of the desktop repainting consumes resources. This test establishes availability of changing pictures, without a benchmark of GPU savings or battery cost. Keep the local picture fixture separate from personal browser sessions.
 
 CHECK.next[h,i,j] On recurrence record the active lease, camera mode, pane visibility and whether an eligible stream is delivering changing pixels. Compare a visibly moving test clip under a game-sized cover and restoration before changing the reader. Never alter browser flags, focus ownership or media permissions to reproduce this result.
+
+# HUD-25 | Hero controls painted after the UI notification
+> mixed | G42 UI-43 Q-043 H missing tabs icons strip equipment Hero wardrobe build headset 3D names split final player HUD PreRender display window monitor inventory | HUD-01 HUD-02 HUD-16 HUD-26 SRC-09 BOOT-10 LIFE-01
+@a E TAB42
+@b E RAISE42
+@c G41 src/HudExtract.cpp 423-482
+@d G42 src/Addon.cpp 170-181,2682-2705
+@e G42 src/HudExtract.cpp 442-529,570-602
+@f G42 src/HudWindows.cpp 235-275,319-345
+@g G42 src/HudQuads.h 70-111
+@h G42 src/HudLabels.cpp 1061-1109
+@i G42 src/HudDraw.cpp 303-348
+@j G42 src/Session.cpp 1288-1302,1394-1412
+@k E42 tools/ReadPanelMap.py 1-76
+@l V42 tests/HudTests.cpp 3211-3322,4337-4348
+@m V42 docs/PanelContinuity.md 3-34,50-78
+@n E PKG42
+
+## Identify the first picture with missing content
+
+REPORT.user[a,c] The whole left rail disappeared only in the headset. The monitor retained it. In Depth Mode the rail returned with separate names and damage numbers disabled. That switch changed which source supplied the UI. It did not prove that a caption detector had erased seven icons.
+
+MEASURE.source[a,k,m] The later temporary game session used True Depth Fixed. Retain its different mode. The local record contains 49 samples in 24,469 ms, using a 2560 by 1440 HUD and a 2880 by 1620 world. Each 16 by 16 block holds coarse byte counts. Every count saturates at 255. These data permit comparing boundaries without a saved screenshot or text.
+
+MEASURE.delta[a,k] In ten samples a 48 by 416 diagnostic strip had 4,355 to 4,964 changed pixel votes between UI finish and the final game paint. The reconstruction differed from the early source by zero votes but from the final game by 3,818 to 4,282. The collector had seen 14 window transforms and the early strip contained at most one bright vote. In seven bright examples at the same location the later change and both mismatch counts were zero. The selected region and sample criteria preclude a general loss rate.
+
+INFER.order[a,c,m] The extracted HUD was faithful to an incomplete image. Expanding a mask or redrawing a tab from a previous frame cannot recover its current hover, selection or scroll state. This establishes a drawing-order failure for the recorded case. It does not describe every GW2 panel or every label problem.
+
+CODE.clock[d,e,g] Preserve the same world and pre-window images. Close a pending label run at the notification. Defer only when the host has a later game-only boundary, live window drawing has started, the context matches, the map is absent and the bridge still owns that world. Keep collecting only this window period. The ordinary path completes without waiting.
+
+CODE.final[d,e,f] At the final game image before add-on UI, take swap-chain buffer zero temporarily. Check device, format, dimensions, generation, pending world, nondecreasing time and age at most 250 ms. Submit at most once. Teardown, missing output, expiry and inconsistency clear the pending period. The optional transform proof additionally needs one matching target owner. A failed transform list can leave intact, unraised art.
+
+CODE.flat[d,e,h,i,j] In Depth Mode the HUD can now use the extracted source even with 3D names off. Stop caption separation before detaching a single flat glyph. Preserve desktop coverage, skills and later windows. Reject a stale source built under the opposite text policy. Repeating the user's earlier switch on G42 is a different experiment from the original G41 A/B.
+
+MEASURE.eyes[b,l] Run HudTests --late-controls. The fixture paints the rail, fires the early signal, supplies seven icons, closes the game picture and then paints conflicting host content. Each of the two eye targets retained seven distinct bright runs in the shared immersive path and the two theater lettering policies. The same test rejects a missing output, expiry, explicitly abandoned state and a second close.
+
+LIMIT.identity[a,b,n] Neither the transform record nor the software eye fixture proves that the selected character in the actual headset has all icons. Keep Q-025, the independent question about real volume in the Hero preview model, separate. This work adds local surface depth to controls. It does not replay the model.
+
+CHECK.recurrence[d,e,l,n] Verify the loaded version and actual mode before comparing results. With 3D labels enabled, change H tabs, scroll a bag and close it. If a strip goes missing, compare complete and missed window counters, shader inputs and sparse coverage in that order. Recording another game session requires a new disparity between observations and a specific missing boundary.
+
+# HUD-26 | Local depth for a control on a moving sheet
+> mixed | G42 UI-43 Q-045 Hero active inventory slots bags equipment minimap symbols compass central red health globe ring laser raised desk Depth True VR True Depth flat names | HUD-25 HUD-03 HUD-16 HUD-17 HUD-20 CTL-05
+@a G42 src/HudGlobe.h 7-41
+@b G42 src/HudQuads.cpp 138-182,275-338
+@c G42 src/HudCompass.h 6-79
+@d G42 src/HudExtract.hlsl 388-399,482-511,555-568
+@e G42 src/HudExtract.cpp 44-67,273-345
+@f G42 src/HudWindows.cpp 128-145,164-228,239-275,321-341
+@g G42 src/PanelControls.h 9-136
+@h G42 src/HudDetail.h 8-95
+@i G42 src/HudFrame.h 133-154,195-229
+@j G42 src/HudDraw.cpp 46-73,294-302,361-384,445-469
+@k G42 src/HudDraw.hlsl 386-456
+@l G42 src/TheaterRay.h 16-45
+@m G42 src/Session.cpp 1583-1611
+@n G42 tests/HudControlTests.cpp 12-130
+@o V42 tests/HudTests.cpp 1646-1788,3141-3211
+@p E RAISE42
+@q E TAB42
+@r E PKG42
+
+## Where the depth comes from
+
+CODE.window[f,g] The window owner records at most 3,072 draws and 1,024 transforms. Preserve the actual viewport and clipping rectangle separately. A scissor is not a placement transform. Reject incomplete lists, absent late ink, failed clipping proof, modal ownership or a later cover. A selection needs a wide tooth against a rail edge and a centered glyph accompanied by another aligned row. Raise only the chosen glyph area.
+
+CODE.squares[f,g] Repeated textures of side 64, 128 or 256 can contribute to a slot. Merge nearly concentric border, image and shine. Require comparable adjacent sizes and pitch on a shared axis. Accept grid corners or a layered slot with a neighbor. Keep the latest contributor's draw order and require visible core ink. Avoid shifting clipped icons just because the rest of a row is regular.
+
+CODE.globe[a,b,e] Use the same asynchronous transfer as the label quads, with up to 48 separate 512-byte slots for transforms of 128-square art on stride 80 before late windows. Require repeated concentric squares, an outer size 1.11 to 1.20 times the inner, near the bottom center. This does not need a red pixel, a full health value or knowledge of the profession.
+
+CODE.compass[c,d,e] Confirm the rectangle from the opaque compass tile count. On that map alone, reserve the low spare flags in the upper occupancy sentinel for saturation, dark edge and white. Connect eight-neighbor seeds. Reject torn input, a seed fraction above one third, thin runs, elongated structures, broad regions and missing dark sides. Limit to 128 components. A symbol can be missed or misclassified. A map overlapping the bounding rectangle of a later window stays flat even if the overlap is small.
+
+## Visual surface and contact
+
+MATH.field[h,i,j,k] Let h be fractional approach along the original seated ray. Maximum h before size limits is 0.018 for the disk, 0.0085 for a marker, 0.0165 for a tab and 0.012 for a slot. In metric terms 0.012 at 1.5 m gives 18 mm. Apply one smooth shoulder back to zero. Primary and later pages have distinct channels. A higher parent menu wins. Never stack depth offsets blindly.
+
+CODE.transfer[h,j] Allocate a two-byte R8G8 field at one sample per four source pixels along each axis, capped at 1024 by 640. At 2560 by 1440 this is 460,800 bytes per active layout, excluding pitch. Reuse the resource for equal dimensions and the partition for a retained frame. On a changed layout upload the field once before drawing either eye. No extra full-color page is required. The cost includes raster queries, staging, decoding, CPU field construction, upload and shader samples.
+
+MATH.inverse[h,i,j,k,l,m] A local height is represented in homogeneous eye projection as h divided by one minus h. The derivatives of UV over W, one over W and existing displacement over W invert the parent triangle for a given height. A second evaluation refines the shoulder. Fail back to the original UV on a singular determinant. The ring samples the same bilinear field at the native client coordinate. The game continues to receive its original target.
+
+MEASURE.geometry[n,o,p,q] The 49 reduced live samples contained sufficient geometry for a globe in every frame. Two archived inventory sequences supplied 79 complete visible cells in each of 124 and 118 frames. The survey feeds known geometry with the ink test provided. It cannot validate real final pixels or infer which slots are occupied. A separate transfer fixture reports one disk, one marker, one chosen tab and twelve slots under both text policies.
+
+MEASURE.disparity[o,p] Compare a known colored mark at its calculated location in each eye under two curve settings and two eye baselines. Among the 16 comparisons the largest absolute difference of the printed three-decimal measurements was 0.099 px. Control positions are synthetic. Test the ring under motion and exercise dense inventories independently of this centered marker test.
+
+LIMIT.user[c,e,g,j,p,r] A window bounding rectangle can span unrelated points. A late overlay can suppress multiple unobstructed accents. Thin details or a heavily clipped row can stay at parent depth. The contact calculation assumes the detail texture upload succeeds. The stage record cannot establish runtime speed, selected-state legibility or comfort for a physical headset.
+
+CHECK.next[c,e,g,p,r] Distinguish missing ordinary artwork from absent control depth. For a flat symbol check the rectangle, palette, connected size and actual overlying window ink first. For missing item depth compare viewport, clipped core and final order. For any offset click compare raw game UV with contact and both eye images. Keep opaque map reconstruction and the original cursor address ahead of optional relief.

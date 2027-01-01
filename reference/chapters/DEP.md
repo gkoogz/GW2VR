@@ -621,3 +621,44 @@ CHECK.account[k,l,s,u] Match the counters by session and report tick. Both suppl
 MEASURE.play[v,k,l,u,w] G41 felt better but still hitched. In Fixed at 3036 square per eye, 12,444 of 12,769 views had both eyes, including 1,098 over the old limit. Two missed a source. Placement lost 321 of 11,430 in 13 full intervals with 25 right releases and two of 877 without a release. The failing guard is unknown. Movement was unmatched across versions.
 
 LIMIT.scope[f,i,o,q,r,k,l,m,p] The outer view can trail and the center can still fail. Split placement by guard before changing limits. If both eyes keep the center, check timing and the outer view. Preserve cut rejection, Fixed controls and center ownership.
+
+# DEP-18 | A long turn can have good intermediate poses
+> mixed | G42 TD-08 Q-044 True Depth fixed orbit fast mouse right drag hitch clock radial arm lag slow game posts NativeSweep pivot age room controller | DEP-17 DEP-16 CTL-14 TIME-01 LIFE-01 EYE-11
+@a E FEEL41
+@b E PLAY41
+@c E SWEEP42
+@d B42 tests/HeadThreadScene.inl 722-785
+@e G42 src/Bridge.cpp 305-341
+@f G42 src/Bridge.h 62-76,176-187
+@g G42 src/NativeSweep.h 12-70
+@h G42 src/DepthTurn.h 8-86
+@i G42 src/TrueDepth.h 11-34
+@j G42 src/Session.cpp 1038-1056,2487-2509
+@k G42 src/Addon.cpp 918-944
+@l G42 tests/HeadThreadScene.inl 722-796,797-918
+@m V42 docs/PanelContinuity.md 35-49,110-133
+@n E PKG42
+
+## Scope and discriminators
+
+REPORT.problem[a,b] G41 reduced the user's right-turn disruption. Some hitches remained. Across 12,769 views of the first measured G41 interval, placement rejected 323. A group containing a recorded right release need not be actively turning on each view. Preserve this difference when interpreting a rate.
+
+MEASURE.break[c,d,l,m] The regular 81,216 views still have no center loss on either build. Independent rows of 7,668 views vary camera arm, game callback cadence, age of the surround or their combination. The extra fixed control also stays clean. The other four lose 2,907, 1,793, 2,711 and 6,625 placements on the G41 logic. The combined row alone has 5,200 clock, 135 age and 1,290 endpoint rejections. Recording the first rejection cannot identify every simultaneous failure.
+
+CODE.observer[e,f,g] When a native camera is matched to a valid avatar pivot, store the camera track clock, high precision observation time, world generation, current run identity, sample order, arm and forward axis. This measurement can happen between two submitted pictures. Keep it in the packet with the source camera. Never substitute the most recent observation from a different frame.
+
+MATH.path[g] A finite positive clock, a reach over 0.05 m and an axis length within 0.01 of one are necessary. A break starts a new run. For elapsed milliseconds d, require 0 < d <= 100, same world, forward chord below 0.54, foot and radial changes each below 0.42 + 0.020d m and transverse change below 0.75 + 0.004d m. The intentionally separate radial and transverse tests allow ordinary zoom on a rotating camera.
+
+CODE.endpoints[g,h] A later camera vote must have the recorded clock, arm error below 0.75 m and forward chord below 0.30. Require nonzero indices, one run identity and matching start time, increasing sample index and measured time. Both the integer capture span and measured span must be below 500 ms. The spans differ by less than 20 ms and measured duration cannot exceed 100 ms times the number of steps.
+
+CODE.order[g,h,i,j] Check ordinary camera-only True Depth source, increasing sequence, valid map and matching source generation. The existing placement path remains first. Both room displacements must be smaller than 0.28 m. Total feet displacement must stay below min(3, 0.42 + 0.020d) m. No trajectory can waive those tests. The additional witness applies to the clock, arm or gap test alone.
+
+CODE.eyes[h,i,j] The native image still supplies one opaque center to both eyes. One shared bounded translation adjusts the old peripheral lookup. A newly accepted center does not authorize a stale depth lookup, a new head rotation in the game, a synthesized player pose or different ownership in each eye.
+
+MEASURE.replay[c,l,m] Across the 38,340 expanded placements, the prior logic lost 14,036 centers and reversed 1,377 times. The added witness retained every tested center with zero reversals, including a repeat after the HUD changes. The mixed row still limits 6,890 outer lookups. A bounded sample is a different event from a missing source.
+
+CHECK.telemetry[j,k] Difference consecutive True Depth totals, turns and path reports in the same uninterrupted mode, orbit, resolution and generation. Check that views minus both-eye deliveries matches missing source plus seat, placement and binding. The path histogram refines placement. Kept counts are charged only after both eyes accept a formerly disallowed path. They cannot measure motion-to-photon time.
+
+LIMIT.delivery[a,c,n] Synthetic continuity does not prove the cause of a given physical hitch. A delivered center can repeat an old game image on many consecutive headset views. Retain the distinct-source, headset submission and presentation timing questions independently. The package record here is staged. Do not treat the installed G41 session as G42 data.
+
+CHECK.next[b,g,l,n] On a real G42 turn compare the failure histogram with unique source cadence and the reported sensation. If the center remains current but a hitch persists, trace outer sampling and delivery time before relaxing more gates. Preserve the current negative cases, especially single-eye room jumps, changed generation, a wide gap and mismatched camera votes.

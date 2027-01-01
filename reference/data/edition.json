@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "document": "1.8.2",
-  "edition": "2027.01 / 07",
+  "document": "1.8.3",
+  "edition": "2027.01 / 08",
   "date": "2027-01-01",
   "repository": "https://github.com/gkoogz/GW2VR",
   "player": "0.9.51.26",
@@ -50,6 +50,11 @@
     "G40": {"revision":"99920f53c3d5febe00452ff66af57e4a9987085d","label":"Player / 0.9.51.40 common origin and independent Fixed control"},
     "D40": {"revision":"3485101cda44054c88014954daa753ab5fa369de","label":"Evidence / reciprocal stereo alignment and contrast"},
     "G41": {"revision":"ee4ecce61b487348c784da095155510d26bc26ca","label":"Player / 0.9.51.41 continuous native turns and bounded surroundings"},
-    "D41": {"revision":"0da0b006032ea1e1ead26d4930c98123092fa366","label":"Evidence / matched source and turn intervals"}
+    "D41": {"revision":"0da0b006032ea1e1ead26d4930c98123092fa366","label":"Evidence / matched source and turn intervals"},
+    "E42": {"revision":"80706ba668a3d6dc705a6a27bd48bbe71b398b16","label":"Evidence / local game-only coverage counts before final UI"},
+    "B42": {"revision":"a52cea27891be383da6eb3728178463fa0aa9527","label":"Evidence / continuous camera replay on G41 placement"},
+    "D42": {"revision":"24dc0fa3dac9140108b478915197c1c0c225d90a","label":"Development / intermediate observations of native turns"},
+    "G42": {"revision":"7f286837d07f340b8a0500e755bdab46df3ce1ea","label":"Player candidate / 0.9.51.42 completed HUD and control relief"},
+    "V42": {"revision":"db28a0b6fa7d9b29c2e665052a23a6d022a1b534","label":"Evidence / late icon eye images, slot and symbol transfer tests"}
   }
 }

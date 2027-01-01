@@ -1,4 +1,8 @@
-# GW2VR system reference · 1.8.2
+# GW2VR system reference · 1.8.3
+
+**Missing Hero controls or flat items?** [HUD-25 and HUD-26](chapters/HUD.md) separate the source timing fault from local depth on the selected tab, inventory and equipment slots, compass icons and the health globe. See [Q-043 and Q-045](data/questions-controls.psv) and the [study record](../docs/PanelContinuity.md). G42 is staged. G41 was the running player at the end of this study.
+
+**Does a good camera trace prove a smooth drag?** [DEP-18](chapters/DEP.md) adds irregular camera posts, zoom and delayed surroundings. Check [Q-044](data/questions-controls.psv) before changing thresholds. SWEEP42 measures accepted positions, not frame delivery.
 
 **Why can a right drag reverse a few frames?** G41 keeps the fresh True Depth center during continuous camera motion. Start at [DEP-17](chapters/DEP.md) or [Q-042](data/questions-controls.psv). Check the matched turn and view counters before changing the controls.
 
