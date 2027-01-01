@@ -1,4 +1,6 @@
-# GW2VR system reference · 1.7.1
+# GW2VR system reference · 1.8.0
+
+**Which part of the image is actually new?** G37 adds True Depth. Start with [Q-037](data/questions-controls.psv), DEP-12 and CENTER37. The in-game sequence stopped early. See HUD-23 for name motion, DEP-13 for the Depth room colors and PKG37 for player installation.
 
 **Which icon opens Settings?** G36 restores the light headset in the game. The Settings header keeps the wordmark and Setup keeps its own square icon. See USER-19 and [ICON36](events/controls-playtests.jsonl).
 

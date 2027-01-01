@@ -379,3 +379,70 @@ RECORD.camera[s] A connected Steam Frame reported false from IVRTrackedCamera Ha
 CHECK.split[q,r,s] Inspect the open eye in the headset, the application mirror and the spectator output independently. Keep the game centre opaque. Check both Orbit states, a window dragged across the eye, a map transition, dashboard focus loss and re-entry. Record client, runtime, blend support, consent and source. Do not store room video for a capability check.
 
 OPEN.mirror[q,s] If the wearer sees the room but OBS sees black around the game, identify a supported spectator source that includes the final environment. A clearer game mirror or a second rendering of the rim cannot establish that source.
+# DEP-12 | True Depth and the independent clocks of one eye
+> mixed | G37 hybrid True Depth foreground inside native depth stereo surround periphery aperture disocclusion distortion speed samples camera unwarp mismatch | DEP-04 DEP-08 DEP-09 HUD-23 TIME-01
+@a G37 src/PlayMode.h 5-41
+@b G37 src/Settings.h 57-71,107-115
+@c G37 src/Bridge.cpp 159-193,303-340,367-398,451-494
+@d G37 src/TrueDepth.h 7-36
+@e G37 src/EyeWarp.cpp 65-113,199-238
+@f G37 src/TrueDepth.hlsl 15-102
+@g G37 src/TrueDepth.hlsl 103-148
+@h G37 src/Session.cpp 969-980,1023-1042,1072-1100,1404-1414
+@i G37 tests/TrueDepthTests.cpp 26-71,147-259
+@j G37 tests/WorldTransitionTests.cpp 889-926
+@k G37 tests/BridgeTests.cpp 126-203
+@l E CENTER37
+@m G37 docs/SourceProjection.md 1-58
+@n G37 src/PerfMonitor.h 9-63
+@o G37 tests/CenterProof.h 1-109
+@p G37 tools/BenchScore.py 14-39
+
+## Which camera supplies a given sight line?
+
+CODE.choice[a,b] True Depth is primary choice three. Persisted value four selects the geometry path and a normal Orbit boom. The True VR and Depth Orbit preference, vertical offset, tilt and sensitivity are saved. Their optional adjustments are not applied to the shared camera. This avoids gratuitous viewpoint disagreement.
+
+CODE.packet[c,d,k] Capture world color and linear axial depth before UI. Accept identical raster dimensions and a matching projection. Keep the input layout in native window units. A normal geometry pointer tile cannot masquerade as the full depth image. A pair consumes one atomic source in its own generation, with the camera attached to that picture. Reject missing views, transitional panels and future packets. Fade source eligibility between 250 and 500 ms before expiration.
+
+MATH.inverse[d,e,f,h] Place the two current eyes once in the replay source frame. Transform each eye ray into the new GW2 camera. For positive axial depth z, a ray at source slope s with origin o lands at the far UV plus the focal scaling of (o.xy minus s times o.z) divided by z. Iterate locally in source texels. Reject an inconsistent round trip, the wrong side of the image or a neighborhood from another surface. The inverse cannot reconstruct an unseen texel.
+
+CODE.owner[f,g,h] For a supported center the game contributes its current color. Else use the warped stereo geometry. In the overlap, compare reversed eye depths before feathering compatible colors in linear light. Unrelated surfaces choose a winner to avoid transparent doubles. Return visible depth for labels. Keep the visibility exception for transparent material. The direct worker alternative blends over the already drawn geometry. In both paths the HUD is composed once.
+
+LIMIT.visibility[d,f,m] The usable footprint follows the actual GW2 lens and the displaced stereo eye. A turn faster than the game camera can move takes the fresh patch away from gaze. Transparent effects have only one reported axial depth. A perfect seam cannot be inferred from the camera transform alone. A permanent hole in the older scene would expose disocclusions, especially during turns.
+
+MEASURE.control[i,j,k,l] Matched projection fixtures exercise displaced cameras, asymmetric optics, changing actor samples over one surround, a half-occluded plane, glass, missing data and reentry from a loading screen or theater. There were 12,321 matched contacts with at most 0.00059 source pixel error. This synthetic result does not bound errors from moving geometry in GW2.
+
+MEASURE.partial[l,n,p] In the complete B interval on map 350 both eyes received 31.41 distinct source changes per second, with 14.81 scene changes and 83.28 display submissions. Median center age was 16 ms. A gave 15.37 changes of scene and 85.04 submissions per second. The other B was short. The run ended before the final control and stereo pictures. No paired speed or blend verdict.
+
+CHECK.rates[n,o,p,l] Count distinct source changes supplied to both shaders, new replay scenes, game updates and XR submissions independently. Repeated depth images can respond to head motion without advancing the scene. For visual inspection, compare the actual hybrid and the unmodified surround at the same pose. Replacing only the game color with white and black isolates its effective contribution. Never score this readback interval for frame rate.
+
+# DEP-13 | The theater borrows color directly from the screen
+> mixed | G37 Depth theater gradient room lighting white sky floor grayscale grey gray black strobe top bottom patch samples canopy snow depth rays | DEP-01 DEP-10 DEP-11 DEP-12 OXR-09
+@a G37 src/TheaterRoom.hlsl 1-65
+@b G37 src/TheaterRoom.cpp 65-108
+@c G37 src/TheaterRoom.hlsl 69-126
+@d G37 src/TheaterRoom.h 6-35
+@e G37 tests/TheaterRoomTests.cpp 66-176
+@f G37 tests/TheaterRoomTests.cpp 177-226
+@g G37 src/Session.cpp 1444-1456
+@h G37 docs/TheaterRoom.md 1-29
+@i E ROOM37
+@j G32 src/TheaterRoom.hlsl 1-80
+
+## Which image is the ground truth?
+
+REPORT.gray[h,j] A user could see a colorful game in a predominantly gray room. In G32 a tap needed both a camera-space direction and an acceptable range. A rejected footprint could retain the old lighting. That explains how the system could miss visible color. No per-tap trace proves how often this happened in the user's map.
+
+CODE.bands[a,b,g] In Depth and Depth Orbit, take scenery from the pre-HUD world texture. A missing world, camera-only transfer, map, loading card, portrait or other nonordinary panel is ineligible. A valid color image does not need projected feet, a valid depth texture or a matching sky ray. Turning the headset by itself does not change the sampling coordinates.
+
+MATH.sites[a] The two upper rows are at 0.074 and 0.186 of screen height. The two lower rows are at 0.792 and 0.896. Six columns in each row, four bilinear taps at offsets of 0.012 horizontally and 0.018 vertically, two bands. That is 96 lookups per observation shared across the eyes. The innermost lower taps stay at least 0.078 of the width away from the center. The outermost upper taps stay inside 0.125 and 0.875.
+
+CODE.color[a,c] Bound each vote using brightness and maximum minus minimum channel. A single vibrant point has more influence than a gray point without becoming the sole light source. The short temporal median suppresses an isolated flash. The filtered color advances by 8.3 percent toward its target, capped at 0.028 per channel before interpolation over the following interval. Preserve uniform neutral snow and night.
+
+CODE.clock[a,b,d] At most five fresh observations per second. An interrupted transition restarts at the displayed mix. Prior incomplete readings are discarded on a generation change, rewind or long pause. Only the tiny history textures persist. The existing disk, cylindrical horizon, dark rim and seat tracking keep their previous geometry.
+
+MEASURE.palette[e,f,i] In the controlled render, the HUD and the wrong interior samples were magenta. Green floor and blue ceiling survived a downward-looking camera and a removed depth image. A white flash produced no sustained shift. See the evidence for measured display codes and scope.
+
+LIMIT.scope[a,c,g] This is mood lighting, never a physical reconstruction of the sky above the player's head. A roof or ground seen in the upper band can become the ceiling color. A lasting skill tint can enter the history. Two extra draws per eye and a low-rate dispatch still have a cost. No passthrough change.
+
+CHECK.again[e,f,h,i] Change the HUD color while keeping the same world, then the world while holding the same HUD. Include no-depth, a pause halfway through a blend and a return to a new map. Test persistent casts separately from a one-observation white frame. Never infer physical brightness from a submitted frame count.

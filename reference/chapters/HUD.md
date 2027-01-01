@@ -732,3 +732,35 @@ CHECK.observe[b,i,n,r] Compare successive aggregate reports within the same VR s
 LIMIT.limits[a,l,m,n,o] Depth and Depth Orbit were exercised with two synthetic runtime configurations. Those configurations also differ in thread scheduling. They establish neither a controlled timing comparison nor a physical success rate. Tests include a view-only window, invalid handle, cursor placement failure, changed owner, partial insertion and an in-memory success sink. An OpenXR trigger over an external window is blocked to prevent a game click underneath. This path is mouse-operated.
 
 OPEN.worn[a,n,o,r] Wear the headset with a harmless application crossing the Settings edge. Test both sides, release a game drag and click once. Check the foreground owner and a harmless app response, then return to the game and repeat in Orbit. If it fails, record the active device and the first missing boundary. A successful first click does not demonstrate subsequent app input. Preserve settings when reverting to the prior installer.
+# HUD-23 | Separating name motion from camera registration
+> mixed | G37 True Depth True VR PvP names whole bar label vibrating jitter static target camera evidence held missed late updates health player | HUD-04 HUD-05 TIME-01 DEP-12
+@a G37 src/HudTrack.h 9-68,437-478
+@b G37 src/HudTrack.h 342-435
+@c G37 src/HudFrame.h 106-134
+@d G37 src/HudExtract.cpp 281-333
+@e G37 src/DrawCamera.h 10-56
+@f G37 tests/RigidScene.h 620-664
+@g G37 tests/HudTests.cpp 1024-1112
+@h E TRACK37
+@i G37 src/SceneEvidence.h 44-65
+@j G37 tests/HudTests.cpp 1946-1987
+
+## Separate the contact, the drawing and its clock
+
+CODE.contact[a,j] Keep a name and its companion parts on one billboard. Require compatible rows and essentially identical native range before sharing the contact. A nearby overlapping label a millimeter behind another can be a second actor. Pick a text anchor so changing bar width cannot move the whole stack. This step cannot conjure clipped source glyphs.
+
+CODE.clock[a,b,c,d] Use monotonic time from the source, independent of when a GPU read finishes. A late layout and the body it describes can disagree by a fraction of a frame even when both are projected with the correct lens. Learn that fraction from compatible groups against adjacent known views. Limit the interpolation to the observed camera path. Account for skipped sequence numbers before applying a previous estimate.
+
+CODE.camera[d,e,f,i] Distinguish a measured unchanged camera, a measured correction and an unavailable camera. The aligned branch needs calibrated direct evidence, at least twelve inliers and no conflicting correction. A zero adjustment alone is insufficient. A registration ticket belongs to its game draw, never a different packet merely because it arrived later.
+
+CODE.recovery[a,b] With a missing view, use the common residual of several groups at successively tighter tolerances. Limit accumulation of rounding errors. With an established view, the observed motion of a crowd does not independently authorize a new camera. Track identity through current artwork and motion, never redraw a disappeared player from stored text.
+
+## Read jitter separately from drift
+
+MATH.grid[g,h] Four rates × four delays × five observation patterns × two amplitudes × two source-skipping choices give 320 synthetic cases with 18 labels. One third of the crowd moves. For fixed labels compute angular error relative to the true contact, then the RMS change of that error between observations. Report this separately from absolute position error. The case percentiles are unweighted across scripts.
+
+MEASURE.step[g,h] Across the matched G36 control and G37 candidate grids the median angular step fell from 0.0374 to 0.0071 degrees. The 90th percentile fell from 0.2600 to 0.0361. The worst case fell from 1.0880 to 0.0852. This is a renderer-input fixture. It does not measure the Steam Frame panel or prove that PvP jitter disappeared.
+
+LIMIT.outage[b,g,h] Three cases worsened by more than 0.01 degrees. All lost draw confirmations after startup, large motion and quarter-step text delay, at 60 or 90 Hz. With no trusted world reference, a steady label can still drift. Do not use lower jitter alone to accept a persistent offset.
+
+CHECK.relative[b,g,h] Retain the same control and scripted errors when changing confidence. For a physical check observe a stationary name against its target during head turns, then a moving target, then a lost and recovered camera. Record relative error, cumulative drift, visibility interruptions and loss of actual glyphs separately. A headset submission counter cannot answer any of these by itself.

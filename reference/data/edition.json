@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "document": "1.7.1",
-  "edition": "2027.01 / 04",
+  "document": "1.8.0",
+  "edition": "2027.01 / 05",
   "date": "2027-01-01",
   "repository": "https://github.com/gkoogz/GW2VR",
   "player": "0.9.51.26",
@@ -42,6 +42,7 @@
     "G33": {"revision":"336d965d8ee334c504811fc33304c2c9ff6ca0f0","label":"Player / 0.9.51.33 Depth room view and compositor boundary"},
     "G34": {"revision":"0d2cf266df777440f7dec7e24f23e2a9838e4911","label":"Player / 0.9.51.34 Depth desktop input and sight agreement"},
     "G35": {"revision":"5c85179dde457f6adb5dae383af3462181276001","label":"Player / 0.9.51.35 GW2VR menus and verified Pro Forever tag"},
-    "G36": {"revision":"dd22e0a2258bec9d4924e8ffed1460c60d9cce0f","label":"Player / 0.9.51.36 light headset launcher"}
+    "G36": {"revision":"dd22e0a2258bec9d4924e8ffed1460c60d9cce0f","label":"Player / 0.9.51.36 light headset launcher"},
+    "G37": {"revision":"69ecf37ca44c9175979de3f388f9027c45ffdd50","label":"Player / 0.9.51.37 True Depth, screen bands and label registration"}
   }
 }

@@ -1,8 +1,8 @@
 diagram|sequence|origin|target|edge|join|label|condition|proof|interface
-ROOM|1|game|tap|publish|source packet|Gather the camera and feet|Carry the validity of a fresh displacement with the matching world and opaque depth.|DEP-10/input|IF-005 IF-006 IF-010
-ROOM|2|tap|head|acquire|generation and sequence|Use the world once|Only a fresh ordinary world can start a colour observation.|DEP-10/input DEP-10/cadence|IF-019 IF-009
-ROOM|3|head|gpu|sample|200 ms|Check the eight sites|Check elevation and depth before accepting the pre-HUD colour.|DEP-10/footprints DEP-10/depth|IF-005 IF-006
-ROOM|4|gpu|shader|update|display time|Filter two colours|A long gap preserves the displayed mix and drops incomplete history.|DEP-10/pause DEP-10/cadence|IF-018 IF-033
+ROOM|1|game|tap|publish|source packet|Take pre-HUD world color|Use the game image before its interface. Depth and foot projection were inputs through G36.|DEP-13/bands DEP-10/input|IF-005 IF-006 IF-010
+ROOM|2|tap|head|acquire|generation and sequence|Use the world once|Only a fresh ordinary world can start a colour observation.|DEP-13/clock DEP-10/cadence|IF-019 IF-009
+ROOM|3|head|gpu|sample|200 ms|Sample two bands|Give visible colors more influence across four taps at each of 24 patches.|DEP-13/sites DEP-13/color|IF-005 IF-006
+ROOM|4|gpu|shader|update|display time|Filter two colours|A long gap preserves the displayed mix and drops incomplete history.|DEP-13/clock DEP-10/pause|IF-018 IF-033
 ROOM|5|shader|headset|publish|physical eye|Draw floor, sky and rim|Shade in the recentered physical eye and compose the screen over it.|DEP-10/output DEP-10/storage|IF-033 IF-035
 ROOM|6|control|shader|join|accepted surface|Locate the contact|Resolve hit and projection before changing the ring. The pane and world use different conversions.|CTL-24/after CTL-24/world CTL-24/theater|IF-014 IF-033
 ROOM|7|shader|headset|publish|binocular range|Draw the ring|Compare radial size and projected centre separately for both eyes.|CTL-24/law CTL-24/turn|IF-014 IF-035
