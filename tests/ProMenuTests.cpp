@@ -137,7 +137,7 @@ void launchers() {
         ImGui::Render();
         require(!wish.toggle && !wish.changed && !wish.start && wish.pro==Action::None,"Launcher took action on hover");
     };
-    const auto check=[](ImGuiWindow* w,bool caption,bool gold) {
+    const auto check=[](ImGuiWindow* w,bool gold) {
         require(w && w->Active && !w->Hidden,"Launcher surface missing");
         bool word=false,vr=false,badge=false;
         for(const auto& v:w->DrawList->VtxBuffer) {
@@ -145,26 +145,40 @@ void launchers() {
             vr|=v.col==brand::vrColor;
             badge|=v.col==brand::plateColor;
         }
-        require(word==caption && vr && badge==gold,"Incorrect launcher artwork or entitlement");
+        require(word && vr && badge==gold,"Incorrect launcher artwork or entitlement");
     };
+    const auto headset=[](bool lit) {
+        const auto* w=ImGui::FindWindowByName("##GW2VRIcon");
+        require(w && w->Active && !w->Hidden,"Headset launcher missing");
+        bool body=false,outline=false;
+        for(const auto& v:w->DrawList->VtxBuffer) {
+            body|=v.col==(lit?IM_COL32(250,244,214,255):IM_COL32(190,186,158,245));
+            outline|=v.col==IM_COL32(18,20,20,235);
+            require(v.col!=brand::vrColor && v.col!=brand::plateColor,"Brand covered the headset icon");
+        }
+        require(body && outline,"Original headset shading or hover state missing");
+    };
+    io.MousePos={200,300};
+    for(int i=0;i<3;++i)draw();
+    headset(false);
     io.MousePos={39,49};
     d.view.pro.access=pro::Access::ProForever;
     for(int i=0;i<5;++i)draw();
-    check(ImGui::FindWindowByName("##GW2VRIcon"),false,false);
-    check(ImGui::FindWindowByName("##GW2VRQuick"),true,true);
+    headset(true);
+    check(ImGui::FindWindowByName("##GW2VRQuick"),true);
     ImGuiWindow* tip=nullptr;
     for(auto* w:ImGui::GetCurrentContext()->Windows)
         if(w->Active && !w->Hidden && (w->Flags&ImGuiWindowFlags_Tooltip))tip=w;
-    check(tip,true,true);
+    check(tip,true);
     io.MouseDown[1]=true;draw();
     io.MouseDown[1]=false;draw();draw();draw();
     auto& stack=ImGui::GetCurrentContext()->OpenPopupStack;
     require(stack.Size==1,"Right-click menu was lost");
-    check(stack[0].Window,true,true);
+    check(stack[0].Window,true);
     d.view.pro.access=pro::Access::Free;draw();draw();
     require(stack.Size==1,"Changing a badge closed the context menu");
-    check(stack[0].Window,true,false);
-    check(ImGui::FindWindowByName("##GW2VRQuick"),true,false);
+    check(stack[0].Window,false);
+    check(ImGui::FindWindowByName("##GW2VRQuick"),false);
 }
 
 void settings() {

@@ -3,7 +3,7 @@
 1. Close Guild Wars 2.
 2. Start **GW2VR-Setup.exe**. It finds the game by itself. If it does not, choose the folder that contains `Gw2-64.exe`.
 3. Choose **Install**.
-4. Start your headset, then the game, and click the cyan **VR** icon at the top of the game screen. Older releases use a headset icon in the same spot.
+4. Start your headset, then the game, and click the **headset icon** at the top of the game screen.
 
 Use the x64 game on Windows 10 or Windows 11. See [Windows and display checks](DisplayCompatibility.md) for tested builds, monitor sizes and remaining checks.
 

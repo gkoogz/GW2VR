@@ -999,6 +999,38 @@ void VrMenu::advanced(Settings& s,const MenuView& v,MenuWish& out) {
     tip("Resets every option except your keys, the icon and how VR starts.");
 }
 
+namespace {
+// A headset from the front, in the cream tone of the game's own icons. All
+// lengths follow the size, so it stays sharp at every interface size.
+void glyph(ImDrawList& d,ImVec2 c,float side,ImU32 fill,ImU32 edge) {
+    const float u=side/38.f;
+    const auto shape=[&](float grow,ImU32 color) {
+        const float g=grow*u;
+        // Strap over the head, then the visor with a notch for the nose.
+        d.PathClear();
+        d.PathArcTo({c.x,c.y+2.f*u},10.6f*u,3.14159f*1.13f,3.14159f*1.87f,20);
+        d.PathStroke(color,false,2.f*u+2*g);
+        const float l=c.x-12.f*u-g,r=c.x+12.f*u+g,t=c.y-4.5f*u-g,m=c.y+3.f*u,b=c.y+8.5f*u+g,round=3.4f*u+g;
+        d.AddRectFilled({l,t},{r,m},color,round,ImDrawCornerFlags_Top);
+        for(const float side:{-1.f,1.f}) {
+            const float out=c.x+side*(12.f*u+g);
+            d.PathClear();
+            d.PathLineTo({c.x,m-.5f*u});
+            d.PathLineTo({c.x+side*(1.6f*u-g*.5f),m+.4f*u});
+            d.PathLineTo({c.x+side*(4.4f*u-g),b});
+            d.PathLineTo({out-side*round,b});
+            d.PathArcTo({out-side*round,b-round},round,3.14159f*.5f,side>0?0.f:3.14159f,8);
+            d.PathLineTo({out,m-.5f*u});
+            d.PathFillConvex(color);
+        }
+    };
+    shape(1.1f,edge);
+    shape(0,fill);
+    // A dark band across the front keeps it apart from a plain mask.
+    d.AddRectFilled({c.x-8.6f*u,c.y-1.4f*u},{c.x+8.6f*u,c.y+1.2f*u},edge,1.3f*u);
+}
+}
+
 void VrMenu::icon(const IconRect& at,float scale,bool open,Settings& s,const MenuView& v,MenuWish& out) {
     const Look look;
     ImGui::PushStyleVar(ImGuiStyleVar_WindowPadding,ImVec2(0,0));
@@ -1024,8 +1056,9 @@ void VrMenu::icon(const IconRect& at,float scale,bool open,Settings& s,const Men
         auto& d=*ImGui::GetWindowDrawList();
         const ImVec2 c{at.x+at.w*.5f,at.y+at.h*.5f};
         const float side=std::min(at.w,at.h);
+        const ImU32 cream=hover || open ? IM_COL32(250,244,214,255) : IM_COL32(190,186,158,245);
+        glyph(d,c,side,cream,IM_COL32(18,20,20,235));
         const bool warn=v.tone==MenuView::Tone::Warn;
-        brand::icon(d,c,side,hover || open,v.busy || warn);
         if(v.busy || warn) {
             const ImVec2 dot{at.x+side*.80f,at.y+side*.24f};
             d.AddCircleFilled(dot,side*.105f,IM_COL32(12,16,18,255),16);

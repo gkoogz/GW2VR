@@ -94,16 +94,4 @@ inline void row(const pro::View& view,float maxWidth) {
     mark.draw(*ImGui::GetWindowDrawList(),ImGui::GetCursorScreenPos());
     ImGui::Dummy({std::ceil(mark.width()),mark.height});
 }
-
-// Small launchers get just the VR cut of the same asset. Keep an open
-// corner for the live/error indicator, including at small game UI scales.
-inline void icon(ImDrawList& d,ImVec2 center,float side,bool hover,bool active) {
-    const float radius=std::floor(side*.43f),round=std::round(radius*.47f);
-    const ImVec2 lo{center.x-radius,center.y-radius},hi{center.x+radius,center.y+radius};
-    d.AddRectFilled(lo,hi,hover?IM_COL32(23,55,67,255):IM_COL32(15,27,39,245),round);
-    d.AddRect(lo,hi,hover?vrColor:IM_COL32(90,132,148,215),round);
-    const float h=std::round(radius*1.53f*100.f/218.f),k=h/100.f;
-    layer(d,{std::round(center.x-h*1.09f)-345*k,std::round(center.y-h*(active?.38f:.50f))-4*k},
-          k,vrColor,vrPoints,vrIndices);
-}
 } // namespace vr::brand

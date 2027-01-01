@@ -3,7 +3,7 @@
 [GW2VR.svg](GW2VR.svg) is the white and cyan wordmark used in the presentation overlay. [ProForever.svg](ProForever.svg) supplies the smaller gold tag. Both designs use outlined letters with a 10° forward slant and need no font installation.
 
 * [Brand.h](../../src/Brand.h) places the wordmark in the existing ImGui title and small menus. It reads the host snapshot on every draw. Only `Access::ProForever` adds the tag. This code never grants access, starts a service or opens a store.
-* The game launcher and small Windows icons use the cyan VR letters. Setup icons at 48 pixels and above stack GW2 above VR. These shared icons are independent of any account.
+* The in-game button uses the original light headset silhouette, with a brighter hover state. Its tooltip and shortcut menu carry the wordmark. Small Windows setup icons use the cyan VR letters. At 48 pixels and above they stack GW2 above VR. These shared icons are independent of any account.
 * [ProMenu](../../tests/ProMenuTests.cpp) checks the actual draw list, interaction and state changes. [Stage](../../tests/StageTests.cpp) checks the image sent to both simulated eyes. [MenuShots](../../tools/MenuShots.cpp) renders the menu with and without the tag at several display scales.
 
 ## Updating the art
