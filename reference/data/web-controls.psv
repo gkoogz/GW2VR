@@ -1,2 +1,5 @@
 id|title|url|publisher|accessed|excerpt
 valve.frame|Steam Frame interaction profile and Touch fallback|https://github.com/ValveSoftware/Unity/blob/main/com.valvesoftware.openxr.utils/Documentation~/index.md|Valve|2026-12-31|Without this profile, Steam Frame controllers are presented to your application as emulated Oculus Touch controllers.
+chromium.hide|Window occlusion on Windows|https://chromium.googlesource.com/chromium/src/+/main/docs/windows_native_window_occlusion_tracking.md|Chromium|2027-01-01|Transparent windows, cloaked windows, floating windows, non-rectangular windows, etc, are not considered occluding.
+chromium.region|Covering window classification in hwnd_util.cc|https://raw.githubusercontent.com/chromium/chromium/main/ui/gfx/win/hwnd_util.cc|Chromium|2027-01-01|if (::GetWindowRgnBox(hwnd, &region_box) == COMPLEXREGION) {
+win.region|SetWindowRgn function|https://learn.microsoft.com/en-us/windows/win32/api/winuser/nf-winuser-setwindowrgn|Microsoft|2027-01-01|After a successful call to SetWindowRgn, the system owns the region specified by the region handle hRgn.

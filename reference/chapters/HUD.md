@@ -764,3 +764,35 @@ MEASURE.step[g,h] Across the matched G36 control and G37 candidate grids the med
 LIMIT.outage[b,g,h] Three cases worsened by more than 0.01 degrees. All lost draw confirmations after startup, large motion and quarter-step text delay, at 60 or 90 Hz. With no trusted world reference, a steady label can still drift. Do not use lower jitter alone to accept a persistent offset.
 
 CHECK.relative[b,g,h] Retain the same control and scripted errors when changing confidence. For a physical check observe a stationary name against its target during head turns, then a moving target, then a lost and recovered camera. Record relative error, cumulative drift, visibility interruptions and loss of actual glyphs separately. A headset submission counter cannot answer any of these by itself.
+# HUD-24 | A pinned video stalls when GW2 gets focus
+> mixed | G39 PW-01 pinned Chromium Chrome YouTube Windows Graphics Capture occlusion stalls desktop video paused placeholder black WGC complex region restoration | HUD-22 IO-14 IO-18 USER-18
+@a W chromium.hide
+@b W chromium.region
+@c W win.region
+@d G39 src/panes/WindowCapture.cpp 363-387,826-844,1131-1151
+@e G39 src/panes/PaneRoom.cpp 139-149,323-356
+@f G39 src/Addon.cpp 82-95,937-946,2503-2518,2980-2983
+@g G39 src/panes/BrowserCover.h 7-66,68-135
+@h G39 docs/PinnedPlayback.md 3-39,42-101
+@i E VIDEO39
+@j E PLAY39
+
+## The symptom has two clocks
+
+SPEC.cover[a,b] Chromium checks whether a native window is completely hidden. The Windows implementation checks the covering region and excludes complex regions. This is an observed implementation detail. No Windows API promises continued video decoding, browser priority or future support for this classification.
+
+MEASURE.pixels[h,i] A separate local Chromium profile with a silent changing picture and the production reader gave 69 fresh presentation timestamps in 2,300 ms even when the picture changed zero times under a representative cover. A less representative covering popup previously left the picture moving. Retain this negative control. A changing timestamp or a playing flag alone cannot identify which pixels the headset received.
+
+CODE.eligible[d,e,f] Treat an open supported Chromium stream in a visible pane differently from a switcher tile. Require a live window identity, overlap and usable capture state. A first frame may never come if the window was already covered. Do not require that first image as proof of demand. Carry this interest to Present for a bounded interval. Stop the lease when the pane parks, goes away or loses eligibility.
+
+CODE.region[f,g] Use a private posted request on the game window's own thread. Refuse windows with an existing region, other processes and child windows. The rectangular game extent survives. An extra one-pixel cell immediately below it makes the requested region complex. Clear only a matching region that this path installed. Discard stale identities on destruction. Resize and display changes invalidate the stored dimensions.
+
+SPEC.lifetime[c,g] A successful SetWindowRgn transfers the supplied region to Windows. Dispose of a failed candidate locally. Construct fresh comparison regions for removal. Do not reuse or delete a successfully transferred handle. Nested window-position messages require a reentrancy guard.
+
+MEASURE.recovery[h,i] Applying the treatment while covered yielded 36 changes over 69 timestamps. Returning focus to the covering test game gave 55 changes over 70 timestamps. Removal restored the original shape. Playback continued in this last interval, which prevents a claim of immediate reversible stalling. The local clip was silent.
+
+REPORT.play[j] The player confirmed continued YouTube picture movement after returning to GW2. The add-on reported the lease active and later released. Neither source establishes audio behavior. A minimized browser, hidden tab, protected video, deliberately paused session, other covering app and a parked pane can produce different results.
+
+LIMIT.cost[d,e,h] Keeping more of the desktop repainting consumes resources. This test establishes availability of changing pictures, without a benchmark of GPU savings or battery cost. Keep the local picture fixture separate from personal browser sessions.
+
+CHECK.next[h,i,j] On recurrence record the active lease, camera mode, pane visibility and whether an eligible stream is delivering changing pixels. Compare a visibly moving test clip under a game-sized cover and restoration before changing the reader. Never alter browser flags, focus ownership or media permissions to reproduce this result.

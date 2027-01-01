@@ -480,3 +480,144 @@ MEASURE.seam[h,i,j] The translated plane fixture moved the source by 0.9 m to ea
 RECORD.player[k,p] The previous G37 player session reached True Depth. Source and scene counts establish separate clocks. They cannot tell how much of the live center the wearer saw. The G38 rehearsal verifies all five installed files. Keep validation of the two camera origins separate from that installation evidence.
 
 CHECK.next[g,l,m,o] In a new local stationary trial use the same origin for A, B and the untimed visual take. Omit --orbit for Fixed. Verify the requested camera in the game log before combining evidence. Compare the startup pose, slow turn, rapid turns, side visibility, eyes and depth ownership using Q-037. No public captures.
+# DEP-15 | One live image inside the game lens
+> mixed | G39 True Depth double character shadow silhouette lens feather hole disocclusion color aperture dye clock fallback | DEP-12 DEP-14 DEP-16 EYE-01 HUD-23 CTL-25
+@a G38 src/TrueDepth.hlsl 27-102
+@b G39 src/TrueDepth.h 8-37
+@c G39 src/TrueDepth.hlsl 1-114
+@d G39 src/TrueDepth.hlsl 115-156
+@e G39 tests/TrueDepthTests.cpp 252-359,397-408
+@f G39 tests/CenterProof.h 16-107
+@g G39 tools/BenchCenterProof.py 10-98
+@h E DYE39
+@i E STEREO39
+@j E PLAY39
+@k E PKG39
+@l D39 tools/BenchDepthSeam.py 12-84
+@m D39 docs/TrueDepth.md 164-196
+
+## Separate the three failure modes
+
+REPORT.double[a,h,j] An earlier hybrid showed delayed copies even in front. A subsequent build passed source ownership but the wearer still reported severe distortion. Keep temporal mixing, viewpoint disagreement and changes in edge lighting separate. One can exist after either of the others is fixed.
+
+CODE.valid[b,c] A valid packet binds a single pre-interface color and depth pair to the lens, camera and capture time of one game update. Require matching generation, ordinary world, nonzero sequence, valid projection, both resources and age in [0,500) ms. Retire both eyes together. Never combine the view from a later camera-only update with these pixels.
+
+MATH.ownership[c,g] Express a display ray as forward + x right + y up in the game basis using that eye's tangent bounds. Divide the horizontal and vertical components by forward depth. Multiply by 0.5/tanX and -0.5/tanY and add the half-image offset. The sign of forward and the unit rectangle own the sample. HUD size, pointer location, curvature and screen menus have no part in that test.
+
+CODE.hit[c,d] The inverse lookup searches along the ray's projected line. Clamp travel to retain half of the distance to the frame boundary. Seed from nearer depth candidates. Missing Z keeps current color at infinity. In a two-depth cycle retain the far candidate's color and depth together. At an edge sample on the chosen surface instead of filtering across distinct depths. The outside ray keeps its full surround sample. Glass can consult the other depth for labels without importing any older color.
+
+LIMIT.hole[b,c,d] No inverse lookup can supply a surface hidden in the original frame. A distant choice may erase a fine detail. A full-pair fallback to the surround is still possible on tracking loss, packet expiry or excessive travel. These conditions differ from a hole in the center of an otherwise valid pair.
+
+## Repeatable evidence
+
+MEASURE.control[a,e,h] Five 28,800-point inside grids per draw path exposed 76,357 of 144,000 samples using some older color under G38. Coverage alone then missed thin-strip errors across missing depth. An initial 36 of 108 errors and a later 6 of 252 widened edges precede the final G39 worker and direct fixtures with zero of 252. Keep failed cases and their denominators separate.
+
+CHECK.dye[f,g] Use four renders at one pose on the local test host only. Save all replay, composite, then substitution of black and white in the native color input. Subtract the last two in linear codes. Require 255 on all interior channels, zero outside, and at most one code difference from the unchanged surround outside. Count the narrow tolerance band apart. Refuse incomplete, reordered or unmatched eyes.
+
+MEASURE.live[i,k] A single 60 percent, 90 Hz simulated Frame V take in map 350 at eight marks provided 16 pre-HUD images. Across 6,553,600 pixels there were 2,563,406 inside, 3,990,188 outside and six on the tolerance band. No wrong source on either classified side. These 640 square re-evaluations identify input ownership at those samples. They are unsuitable for timing.
+
+MEASURE.contrast[i,l,m] At 23,184 adjacent pixel pairs across the projected edge, mean maximum absolute RGB step was 10.709 codes in replay and 29.430 in the composite. 9,297 steps increased by at least 16, 715 decreased that much. Compute both directions and both eyes. Contrast includes real edges. No perceptual threshold follows from this particular count.
+
+CHECK.next[i,j,l] Replay the receipts before authorizing another session. Check camera origins against the expected lean and baseline under DEP-16. A passing dye test cannot authorize turning off the full surround, a speed claim or any conclusion about a headset's optical quality.
+# DEP-16 | The native camera is the common origin
+> mixed | G40 True Depth Fixed Mouse alignment tilt desk steering native camera repeated shoulder origin TD-05 TD-06 | DEP-15 DEP-17 DEP-14 CTL-25 CTL-14 EYE-11
+@a G40 src/PlayMode.h 8-22
+@b G40 src/Addon.cpp 511-522,1425-1436
+@c G40 tests/LabHeadInput.h 439-449,509-524,1156-1166
+@d G40 tests/WalkAnchor.h 205-245
+@e G40 tests/LabEyes.h 1267-1310
+@f G40 src/Session.cpp 1010-1067
+@g G40 src/HeadView.h 152-210
+@h G40 src/PlayerCamera.h 51-82
+@i G40 tests/HeadThreadScene.inl 419-517
+@j D40 tools/BenchDepthCamera.py 20-115
+@k D40 tools/BenchDepthDetail.py 24-141
+@l D40 docs/TrueDepth.md 225-324
+@m E CAM40
+@n E STEREO40
+@o E DETAIL40
+@p E PLAY40
+@q E PKG40
+@r E STEREO39
+@s G40 tests/HeadHoldTests.cpp 1750-1818
+
+## Who owns the camera
+
+REPORT.intent[b,p] Normal Fixed control leaves the game view pointing ahead until a real camera movement. Turning the physical head looks into either side of the surround. G40 was reported aligned and smooth with an intermittent hitch on right drag. This replaces the earlier Fixed control described in DEP-14. A clean static heading does not exercise a moving boom.
+
+CODE.drive[a,b,c,h,s] ID 5 selects Mouse. Follow the actual native desk heading. Do not let a tracked head initiate a virtual drag. Preserve pose and pointer use. ID 4 selects Head. Its control gain changes the turn requested of the game. Both paths retain optical rotation and physical lean. Other choices use Separate. A handoff must release existing steering ownership and cannot add a second turn from an input preview.
+
+CODE.pose[d,e,f] Choose the actual color and depth packet at preparation and again at display. Convert its camera position into the older replay basis. Mouse uses negative atan2 of front X and front Z except near vertical. Head uses the desk heading because GW2 has already received the head command. Remove the second boom fit and contact correction on this path. Keep the matched lens, pitch and camera for ray lookup. Fit neither eye to a HUD rectangle.
+
+MATH.forward[d,i,j] The observer origin equals the packet position before adding the tracked eye offset. Apply the stereo baseline gain about the physical midpoint, then transform each registered local eye into the replay basis. Project it into the native camera once. Compare with an independently placed eye directly in that camera. The hand midpoint uses the same desk axis and local lean. A change of physical IPD must keep the midpoint invariant.
+
+LIMIT.travel[f,g] Both eyes had to remain within 1.5 m for Mouse or 3 m for Head, measured from the last rendered locations. G40 could restore the entire older origin and lose the new center if either eye crossed its limit. See DEP-17 for the subsequent change. Newly revealed surroundings still depend on supplied meshes and their freshness.
+
+## Distinguish position, detail and contrast
+
+CHECK.trace[j,l,m] Pin the proof manifest and its pose track. Bind each eye to the matching mark and time. Decode the view stored against the preceding headset timing interval. Reject a wrong run, wrong role, damaged input, time mismatch or orphan eye. Apply actual world size and stereo gain. Most of an angular sweep is unsuitable as a stationary origin oracle without accounting for the scripted lean.
+
+MEASURE.neutral[i,m,n,r] G39's largest displacement from the expected neutral camera was 11,192.2184 mm. Replaying the same protocol in G40 gave all eight pairs within 1 mm including the intentional 26.575 mm midpoint travel and 32.020 mm effective baseline at the 36 degree mark. The separate 252-pair calculation exercised both drivers, multiple lean and eye offsets, bad matrices, cuts and wrong generations.
+
+MEASURE.sources[n,r] The G40 visual run classified 2,679,101 interior and 3,873,958 exterior pixels with 541 edge ties. Neither eye used a wrong color source among classified pixels. Across 23,374 crossings, replay-only and hybrid contrast averaged 17.725 and 27.417 codes. The G39 comparison used a different view. Never report the difference of these runs as a controlled improvement in seam brightness.
+
+CHECK.texture[j,k] Match interior patches using normalized cross-correlation. Retain patches with sufficient texture and a unique reciprocal match in the search neighborhood. Exclude support reaching the common exterior and report unresolved counts. Analyze low-texture edge contrast separately. Agreement of many patches cannot resolve hidden or ambiguous detail.
+
+MEASURE.detail[k,o] G40 had 15,438 reciprocal matches of 17,914 textured patches. 15,431 matched the same pixel and seven matched within one pixel on each axis. Medians were zero on both sides. 2,476 textured patches were unresolved. The median absolute step on 1,949 flat edges was 1.51 codes. Only the matched samples support the alignment result.
+
+CHECK.next[m,n,o,p,q] Preserve the angle and position when still. Do not tune a global offset, widen a feather or change resolution to chase a turn-only symptom. For a temporal complaint inspect display-time eligibility, center offers and peripheral translation separately. Distinguish a slow update from a negative step. Use a headset to judge the final motion.
+# DEP-17 | Keeping the center on an uninterrupted native turn
+> mixed | G41 TD-07 Q-042 turns mouse right drag hitch reverse jump drop center bounded periphery camera boom guard clock discontinuity | DEP-16 DEP-15 EYE-11 CTL-14 BUS-10 TIME-01
+@a G40 src/HeadView.h 150-212
+@b G40 src/Session.cpp 1027-1050
+@c G41 src/Bridge.h 44-75
+@d G41 src/Bridge.cpp 305-340,481-507
+@e G41 src/CameraTrack.h 259-270,280-325
+@f G41 src/DepthTurn.h 9-67
+@g G41 src/WorldThread.h 72-89,900-909
+@h G41 src/HeadView.h 153-216,266-292
+@i G41 src/EyeWarp.cpp 25-58,198-239
+@j G41 src/TrueDepth.hlsl 112-142
+@k G41 src/Session.cpp 1030-1068,2479-2505
+@l G41 src/Addon.cpp 918-930
+@m G41 tests/HeadThreadScene.inl 518-594,595-718
+@n G41 tests/TrueDepthTests.cpp 168-217
+@o G41 docs/TrueDepth.md 333-407
+@p E PLAY40
+@q E TURN41
+@r E PIXEL41
+@s E PKG41
+@t E WINDOW40
+@u D41 tools/BenchDepthTurns.py 1-124
+@v E PLAY41
+@w E FEEL41
+
+## Mechanism and evidence
+
+REPORT.drag[p] G40 felt aligned when still but hitched during right turns. Of the first 6,717 views, 6,223 had both centers. One 10 s interval with three releases lost 129 of 831. One without releases lost zero of 887.
+
+MATH.arm[a,b] At radius r metres a turn through angle t translates the camera by 2 r sin(abs(t)/2) in a horizontal arc. With r equal to 14 m, only about 6.14 degrees reaches 1.5 m. The worker still has its previous origin while the game is producing fresh images. Refusing a fresh camera because one old eye cannot reach it can reverse yaw until the next completed pair. This needs neither an irregular headset clock nor a late game post.
+
+MEASURE.baseline[m,o,q] The G40 placement path dropped 12,852 of 81,216 valid center offers, with 2,849 steps opposite to the native change. All 13,536 zero-yaw views passed. The same motion matrix on G41 produced zero lost centers or reversals. 5,203 views limited only the old outer lookup. These are synthetic intervals with known packets. The ratio is not a prediction of player frequency.
+
+## Eligibility, exact positioning and bounded translation
+
+CODE.source[c,d,e,g] Publish the existing continuous camera track clock and the originating avatar position with the matched game frame. A missed post never splices new feet into an older image. The worker saves the identity of its prepared origin only when the resulting observer actually matches the requested native camera. A held pair cannot establish a new starting point.
+
+CODE.guard[e,f,h] Require a complete ordinary offer, matching generation and map, same nonzero continuous clock, increasing sequence, capture gap no greater than 250 ms, measured valid orbit arms and room displacement under 0.28 m on each side. At time t in ms the pivot limit is min(3,0.42+0.020t) m and the arm change limit is 0.75+0.004t m. Existing upstream track continuity is an additional constraint. A mode mismatch, cut, new instance or large room move grants no extra travel.
+
+MATH.budget[f,h,i] For measured left and right displacements define m as their mean and h as half their difference. Limit the magnitude of m to B equal to 2.99 m minus norm(h). Below B minus 0.22 m preserve the full displacement. Let x be distance beyond that join. Subtract x squared divided by x plus 0.22 from the length along m. The resulting curve has unit initial derivative and tends to B. One translation for both older lookups leaves the binocular difference unchanged. The triangle inequality bounds each eye and the original strict travel check is applied again.
+
+CODE.pixels[h,i,j,k] The real display eyes still drive both center projections, pose, controls and label directions. For the older transparent depth test inside the center, express the negative sampling shift in the older eye basis and add it back to the bounded origin. The outer color and depth remain together. The fallback never mixes replay into a valid central aperture.
+
+MEASURE.image[n,r] Compare a changing spatial pattern at the origin and after a 5.8 m lateral move in both directions, both eyes. The image includes glass that would wrongly affect label depth from the limited viewpoint. Test interior color and missing-glass occlusion. Keep this check separate from the existing 144,000-point ownership and 252-strip silhouette cases.
+
+## What to count next
+
+MEASURE.windows[t,u] G40 missed 1,865 of 20,491 offers in 24 windows with completed right drags and 59 of 7,589 in nine without completions. G40 had no reason counters. A release does not measure hold time.
+
+CHECK.account[k,l,s,u] Match the counters by session and report tick. Both supplied plus no source plus seat plus placement plus binding equals projected True Depth views. Kept is a successful center beyond the prior allowance. Bounded counts successful pairs whose old lookup shifted. They overlap and neither adds frames to the denominator. Do not subtract across a stopped session, a log reset or a changed camera choice.
+
+MEASURE.play[v,k,l,u,w] G41 felt better but still hitched. In Fixed at 3036 square per eye, 12,444 of 12,769 views had both eyes, including 1,098 over the old limit. Two missed a source. Placement lost 321 of 11,430 in 13 full intervals with 25 right releases and two of 877 without a release. The failing guard is unknown. Movement was unmatched across versions.
+
+LIMIT.scope[f,i,o,q,r,k,l,m,p] The outer view can trail and the center can still fail. Split placement by guard before changing limits. If both eyes keep the center, check timing and the outer view. Preserve cut rejection, Fixed controls and center ownership.

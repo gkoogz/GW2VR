@@ -1,4 +1,8 @@
-# GW2VR system reference · 1.8.1
+# GW2VR system reference · 1.8.2
+
+**Why can a right drag reverse a few frames?** G41 keeps the fresh True Depth center during continuous camera motion. Start at [DEP-17](chapters/DEP.md) or [Q-042](data/questions-controls.psv). Check the matched turn and view counters before changing the controls.
+
+**Where does the True Depth view come from?** [DEP-16](chapters/DEP.md) pins the camera for both halves. G40 replaces the head-steered Fixed behavior documented under G38. See DEP-15 for ownership and the limitations of a visible seam. [HUD-24](chapters/HUD.md) covers paused video and pinned Chromium windows. Keep [Q-039 through Q-041](data/questions-controls.psv) separate from timed throughput.
 
 **How do I switch Orbit off in True Depth?** Clear Orbit below the three mode buttons in Start. G38 saves this choice separately. See DEP-14 for camera selection and CTL-25 for the damping shared by the three Orbit controls. [Q-038](data/questions-controls.psv) distinguishes controlled motion from physical headset validation.
 

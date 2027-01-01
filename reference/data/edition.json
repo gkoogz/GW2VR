@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "document": "1.8.1",
-  "edition": "2027.01 / 06",
+  "document": "1.8.2",
+  "edition": "2027.01 / 07",
   "date": "2027-01-01",
   "repository": "https://github.com/gkoogz/GW2VR",
   "player": "0.9.51.26",
@@ -44,6 +44,12 @@
     "G35": {"revision":"5c85179dde457f6adb5dae383af3462181276001","label":"Player / 0.9.51.35 GW2VR menus and verified Pro Forever tag"},
     "G36": {"revision":"dd22e0a2258bec9d4924e8ffed1460c60d9cce0f","label":"Player / 0.9.51.36 light headset launcher"},
     "G37": {"revision":"69ecf37ca44c9175979de3f388f9027c45ffdd50","label":"Player / 0.9.51.37 True Depth, screen bands and label registration"},
-    "G38": {"revision":"4e19155e43425e0d84b55b1252301ca62ce24e8a","label":"Player / 0.9.51.38 True Depth Fixed and quiet orbit"}
+    "G38": {"revision":"4e19155e43425e0d84b55b1252301ca62ce24e8a","label":"Player / 0.9.51.38 True Depth Fixed and quiet orbit"},
+    "G39": {"revision":"c1587156a70e540248e90fc0789535f14845d118","label":"Player / 0.9.51.39 opaque native center and pinned video"},
+    "D39": {"revision":"d75a7ebf222668f5b9dd8fe828f62a5a3e29f739","label":"Evidence / paired contrast at the edge of the native lens"},
+    "G40": {"revision":"99920f53c3d5febe00452ff66af57e4a9987085d","label":"Player / 0.9.51.40 common origin and independent Fixed control"},
+    "D40": {"revision":"3485101cda44054c88014954daa753ab5fa369de","label":"Evidence / reciprocal stereo alignment and contrast"},
+    "G41": {"revision":"ee4ecce61b487348c784da095155510d26bc26ca","label":"Player / 0.9.51.41 continuous native turns and bounded surroundings"},
+    "D41": {"revision":"0da0b006032ea1e1ead26d4930c98123092fa366","label":"Evidence / matched source and turn intervals"}
   }
 }
