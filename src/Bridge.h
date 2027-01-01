@@ -11,6 +11,7 @@
 #include "DrawCamera.h"
 #include "TravelScreen.h"
 #include "CameraTrack.h"
+#include "NativeSweep.h"
 #include "PointerBounds.h"
 #include "OrbitSites.h"
 #include "PointerField.h"
@@ -68,7 +69,7 @@ struct FrameInfo {
     bool trueDepth{};
     // These coordinates and the clock are from this native image only.
     // Never borrow an interpolated or later avatar to validate a turn.
-    struct Pivot {double clock{};float feet[3]{};} pivot{};
+    struct Pivot {double clock{};float feet[3]{};NativeSweep::Mark sweep{};} pivot{};
 };
 
 struct SharedFrames;
@@ -179,6 +180,7 @@ private:
     PointerBounds pointer_;
     std::mutex poseLock_;
     CameraTrack track_;
+    NativeSweep sweep_;
     PointerGrid hand_{};
     PointerFlash handEdge_{};
     unsigned flatFrames_ = 0;

@@ -929,6 +929,17 @@ struct Addon {
                         lastResources,display.turnRescues,display.turnLimits,display.centerNoSource,
                         display.centerSeat,display.centerPlacement,display.centerBinding);
                     api->Log(LOGL_INFO,title,line);
+                    const auto& ok=display.sweeps.kept;
+                    const auto& fail=display.sweeps.lost;
+                    char ranges[420];
+                    std::snprintf(ranges,sizeof ranges,
+                        "True Depth path at %llu ms. Kept clock %llu, gap %llu, arm %llu. "
+                        "Lost geometry %llu, source %llu, clock %llu, gap %llu, pivot %llu, arm %llu, room %llu.",
+                        lastResources,ok[unsigned(SweepGate::Clock)],ok[unsigned(SweepGate::Gap)],ok[unsigned(SweepGate::Arm)],
+                        fail[unsigned(SweepGate::Geometry)],fail[unsigned(SweepGate::Source)],fail[unsigned(SweepGate::Clock)],
+                        fail[unsigned(SweepGate::Gap)],fail[unsigned(SweepGate::Pivot)],fail[unsigned(SweepGate::Arm)],
+                        fail[unsigned(SweepGate::Room)]);
+                    api->Log(LOGL_INFO,title,ranges);
                 }
             }
         }

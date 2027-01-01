@@ -12,32 +12,45 @@ struct DepthTurn {
     uint64_t captured{},sequence{};
     uint32_t map{};
     OrbitSample arm{};
+    bool witnessed{};
 
     static DepthTurn read(const FrameInfo& f) noexcept {
         if(!f.trueDepth || !f.cameraOnly || f.panel!=GamePanel::Ordinary ||
            !(f.pivot.clock>0 && std::isfinite(f.pivot.clock)) || !f.sequence || !f.capturedMs)return {};
         const auto sample=OrbitSample::read(f.camera.position,f.camera.front,f.pivot.feet);
         if(!sample.valid || !(sample.reach>.05f))return {};
-        return {f.pivot,f.capturedMs,f.sequence,f.map,sample};
+        return {f.pivot,f.capturedMs,f.sequence,f.map,sample,
+                f.pivot.sweep.matches(f.pivot.clock,sample,f.camera.front)};
     }
 
-    bool continues(const FrameInfo& frame,const Eye (&room)[2],const Eye (&now)[2]) const noexcept {
-        if(!arm.valid || pivot.clock!=frame.pivot.clock || map!=frame.map ||
-           sequence>=frame.sequence || captured>frame.capturedMs)return false;
-        const auto ms=frame.capturedMs-captured;
-        if(ms>250)return false;
+    bool continues(const FrameInfo& frame,const Eye (&room)[2],const Eye (&now)[2],
+                   SweepResult* why=nullptr) const noexcept {
+        if(why)*why={SweepGate::Source};
+        if(!arm.valid || map!=frame.map || sequence>=frame.sequence || captured>frame.capturedMs)return false;
         const auto next=read(frame);
         if(!next.arm.valid)return false;
+        const auto ms=frame.capturedMs-captured;
         const auto apart=[](const float* a,const float* b) {
             return std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
         };
-        // CameraTrack checks every intervening game pose. Also verify the
-        // two actual packet endpoints after any late draw-camera correction.
-        if(!(apart(pivot.feet,next.pivot.feet)<std::min(3.f,.42f+.020f*float(ms))) ||
-           !(std::hypot(arm.reach-next.arm.reach,arm.rise-next.arm.rise,arm.side-next.arm.side)
-             <.75f+.004f*float(ms)))return false;
+        // Neither a camera curve nor a busy GPU authorizes a room jump
+        // or transport across the map. Keep both hard checks independent.
+        if(why)why->gate=SweepGate::Room;
         for(int i=0;i<2;++i)
             if(!(apart(room[i].position,now[i].position)<.28f))return false;
+        if(why)why->gate=SweepGate::Pivot;
+        if(!(apart(pivot.feet,next.pivot.feet)<std::min(3.f,.42f+.020f*float(ms))))return false;
+        const auto gate=pivot.clock!=frame.pivot.clock ? SweepGate::Clock :
+            ms>250 ? SweepGate::Gap :
+            !(std::hypot(arm.reach-next.arm.reach,arm.rise-next.arm.rise,arm.side-next.arm.side)
+             <.75f+.004f*float(ms)) ? SweepGate::Arm : SweepGate::Geometry;
+        if(why)why->gate=gate;
+        if(gate==SweepGate::Geometry)return true;
+        // Older pairs without the additional measured path still use
+        // the endpoint rule. Never bridge a cut or a missing interval
+        // by widening a radius or estimating a user's mouse velocity.
+        if(!witnessed || !next.witnessed || !pivot.sweep.reaches(next.pivot.sweep,ms))return false;
+        if(why)why->extended=true;
         return true;
     }
 

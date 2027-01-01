@@ -57,6 +57,19 @@ class BenchDepthTurnsTests(unittest.TestCase):
         self.assertEqual(analyze(b+opening()+group(1))["windows"], [])
         self.assertEqual(analyze(group(1)+group(2))["windows"], [])
 
+    def test_path_identity(self):
+        def path(i, g=0, t=None):
+            return log(f"True Depth path at {10000*i if t is None else t} ms. "
+                       f"Kept clock {i}, gap {2*i}, arm {i}. Lost geometry {g}, source {i}, "
+                       f"clock {i}, gap {i}, pivot 0, arm {i}, room 0.")
+        a = opening(42)+group(1)+path(1)+group(2)
+        self.assertTrue(analyze(a)["incomplete"])
+        self.assertFalse(analyze(a+path(2, g=1))["windows"])
+        self.assertFalse(analyze(a+path(2, t=10010))["windows"])
+        self.assertFalse(analyze(a+group(3)+path(3))["windows"])
+        row, = analyze(a+path(2))["windows"]
+        self.assertEqual([row["placement"],row["origin"],row["sweepGap"],row["room"]],[4,1,2,0])
+
     def test_historical(self):
         old = analyze(opening(40)+group(1, reasons=False)+group(2, reasons=False))
         self.assertFalse(old["reasons"])

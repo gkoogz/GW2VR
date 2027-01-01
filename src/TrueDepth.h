@@ -22,7 +22,7 @@ struct TrueDepth {
         // A temporal crossfade shows two poses of every moving object.
         // Withdraw both eyes together on expiry, travel or a mode change.
         const auto age=now-f.capturedMs;
-        if(age>=500)return {};
+        if(age>=NativeSweep::lifetime)return {};
         return {{post.world.Get(),post.depth.Get(),{},f.lens,f.zFar,1.f},
                 f.camera,f.sequence,f.capturedMs};
     }

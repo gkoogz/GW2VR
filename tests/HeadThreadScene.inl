@@ -719,7 +719,83 @@ void nativeTurns() {
 }
 // TD-08. The old scene and the camera paired with it have different
 // ages. Isolate one changed condition at a time, then combine them.
+void sweepCuts() {
+    // Keep the original endpoint protection, even if two similar
+    // endpoints straddle an unobserved or discontinuous middle sample.
+    Eye seat[2]{};
+    const auto witness=[](NativeSweep& s,FrameInfo f) {
+        f.pivot.sweep=s.record(f.generation,double(f.capturedMs),f.pivot.clock,f.camera.position,
+                               f.camera.front,f.pivot.feet);
+        return f;
+    };
+    const auto view=[](unsigned offset) {
+        FrameInfo f{};
+        f.generation=3;f.sequence=offset+1;f.capturedMs=1050+offset;
+        f.trueDepth=f.cameraOnly=true;f.pivot.clock=1000+offset;f.map=350;
+        f.camera.front[2]=f.camera.up[1]=1;
+        f.camera.position[2]=-10;f.camera.position[1]=2;
+        return f;
+    };
+    for(int j=0;j<12;++j) {
+        NativeSweep stream;
+        auto a=witness(stream,view(0));
+        auto b=view(50);
+        switch(j) {
+        case 0: break;
+        case 1: b.pivot.feet[0]=5;b.camera.position[0]=5;break;
+        case 2: ++b.generation;break;
+        case 3: b.camera.front[2]=0;break;
+        case 4: b.camera.position[1]+=2;break;
+        case 5: b.camera.position[2]-=2;break;
+        case 6: b.camera.position[0]=2;break;
+        case 7: b.pivot.clock=0;break;
+        case 8: b.camera.front[0]=1;b.camera.front[2]=0;
+                b.camera.position[0]=-10;b.camera.position[2]=0;break;
+        case 9: stream.clear();witness(stream,a);break;
+        case 10: b.capturedMs=a.capturedMs;b.pivot.clock=a.pivot.clock;break;
+        case 11: b.generation=0;break;
+        }
+        witness(stream,b);
+        auto c=witness(stream,view(100));
+        SweepResult result{};
+        auto start=DepthTurn::read(a);
+        const bool ok=start.continues(c,seat,seat,&result);
+        expect(ok==(j==0) && ok==result.extended && result.gate==SweepGate::Clock,
+               "A broken interval joined or a valid interval got cut");
+    }
+    NativeSweep stream;
+    const auto origin=witness(stream,view(0));
+    auto start=DepthTurn::read(origin);
+    auto a=witness(stream,view(101));
+    expect(!start.continues(a,seat,seat),"Missing interval authorized a camera cut");
+    stream.clear();
+    start=DepthTurn::read(witness(stream,view(0)));
+    for(unsigned t=100;t<400;t+=100)witness(stream,view(t));
+    const auto end=witness(stream,view(400));
+    expect(start.continues(end,seat,seat),"Known continuous path rejected");
+    for(unsigned k=0;k<10;++k) {
+        auto b=end;
+        Eye fresh[2]{};
+        switch(k) {
+        case 0: ++b.map;break;
+        case 1: b.sequence=origin.sequence;break;
+        case 2: b.trueDepth=false;break;
+        case 3: b.cameraOnly=false;break;
+        case 4: b.pivot.feet[0]=4;b.camera.position[0]=4;break;
+        case 5: b.capturedMs-=25;break;
+        case 6: b.camera.position[0]=1;break;
+        case 7: b.pivot.clock=1234;break;
+        case 8: fresh[0].position[2]=.3f;break;
+        case 9: b.camera.front[0]=.4f;break;
+        }
+        expect(!start.continues(b,seat,fresh),"Accepted a mismatched camera sample");
+    }
+    auto expired=witness(stream,view(500));
+    expect(!start.continues(expired,seat,seat),"Kept a center past the peripheral lifetime");
+}
+
 void unevenTurns() {
+    sweepCuts();
     auto storage=std::make_unique<WorldPair>();
     auto& pair=*storage;
     pair.generation=502;
@@ -736,7 +812,7 @@ void unevenTurns() {
         for(int hz:{72,90,120,144})
         for(float speed:{-180.f,90.f,230.f})
         for(float reach:{7.f,14.f,20.f}){
-            CameraTrack stream;
+            CameraTrack stream;NativeSweep sweep;
             constexpr unsigned len=110;
             auto table=std::make_unique<FrameInfo[]>(len);
             const bool arm=band==Radial || band==Compound;
@@ -771,6 +847,8 @@ void unevenTurns() {
                 stream.record(f.generation,double(f.capturedMs),eyes.position,f.deskYaw,0,0,
                               feet,f.capturedMs,eyes.front,false);
                 f.pivot.clock=stream.sourceClock();
+                f.pivot.sweep=sweep.record(f.generation,double(f.capturedMs),f.pivot.clock,
+                                           eyes.position,eyes.front,feet);
             }
             const auto locate=[](Eye& e,unsigned i,float t) {
                 const float turn=.25f*std::sin(6*t),ipd=(i?.032f:-.032f);
@@ -831,7 +909,7 @@ void unevenTurns() {
         }
         std::printf("Sweeps %s n=%u lost=%u reverse=%u snap=%u limited=%u invalid=%u clock=%u age=%u endpoint=%u other=%u peak=%.3f deg.\n",
             names[band],views,lost,reversed,snap,accepted,failed[0],failed[1],failed[2],failed[3],failed[4],peak);
-        if(!band)expect(!lost && !reversed && !snap && peak<.001f,"Control loss");
+        expect(!lost && !reversed && !snap && peak<.001f,"Continuous sweep lost a center or reversed");
     }
 }
 void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {

@@ -149,7 +149,9 @@ public:
     // The pose of each eye in the game world, for new poses in the room.
     static bool place(const WorldPair& pair,const Eye (&seats)[2],Eye (&out)[2],WalkObserver& observer,
                       const TrackedView& tracked={},float* displayedDesk=nullptr,OrbitOffset pivot={},
-                      const FrameInfo* native=nullptr,EyeWarp::Surround* surround=nullptr) noexcept {
+                      const FrameInfo* native=nullptr,EyeWarp::Surround* surround=nullptr,
+                      SweepResult* result=nullptr) noexcept {
+        if(result)*result={};
         if(surround)*surround={};
         if(displayedDesk)*displayedDesk=pair.seat.desk;
         observer=pair.seat.observer;
@@ -197,9 +199,10 @@ public:
                         // A fresh game image is already at the right
                         // viewpoint. Only the old periphery needs a warp.
                         const bool turning=surround && (!ordinary || orbit) &&
-                            pair.nativeTurn.continues(*native,pair.seats,seats) &&
+                            pair.nativeTurn.continues(*native,pair.seats,seats,result) &&
                             DepthTurn::surround(pair.seat.placed,eyes,*surround);
                         if(ordinary || turning) {
+                            if(ordinary && result)result->extended=false;
                             observer=aligned;
                             if(DepthTurn::read(*native).arm.valid)
                                 std::copy_n(native->pivot.feet,3,observer.avatar);

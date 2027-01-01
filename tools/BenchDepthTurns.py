@@ -20,6 +20,10 @@ TOTAL = re.compile(
 TURN = re.compile(
     r"True Depth turns at (\d+) ms\. Kept (\d+), bounded (\d+)\. "
     r"Missing source (\d+), seat (\d+), placement (\d+), binding (\d+)\.")
+PATH = re.compile(
+    r"True Depth path at (\d+) ms\. Kept clock (\d+), gap (\d+), arm (\d+)\. "
+    r"Lost geometry (\d+), source (\d+), clock (\d+), gap (\d+), pivot (\d+), arm (\d+), room (\d+)\.")
+PATH_FIELDS = ("sweepClock", "sweepGap", "sweepArm", "geometry", "origin", "clock", "gap", "pivot", "arm", "room")
 STATE = re.compile(r"Render state (fixed|orbit), selected True Depth( Fixed)?, paused 0\. ")
 CATEGORIES = ("kept", "bounded", "noSource", "seat", "placement", "binding")
 
@@ -29,7 +33,7 @@ def interval(old, new, left, right):
     if len(old) != len(new) or old[0] != new[0] or old[0] not in ("Fixed", "Orbit"):
         return None
     base, end = old[1], new[1]
-    if len(base) != len(end) or len(end) not in (5, 11):
+    if len(base) != len(end) or len(end) not in (5, 11, 21):
         return None
     delta = [y - x for x, y in zip(base, end)]
     ms, views, paired, sources, age = delta[:5]
@@ -40,9 +44,13 @@ def interval(old, new, left, right):
     row = dict(mode=old[0], worker=bool(old[2]), ms=ms, views=views, both=paired,
                distinct=sources, misses=views-paired, leftEnded=left, rightEnded=right,
                suppliedSourceAgeMs=round(age/paired, 3) if paired else None)
-    if len(delta) == 11:
-        row.update(zip(CATEGORIES, delta[5:]))
-        if sum(delta[7:]) != views-paired or max(delta[5:7]) > paired:
+    if len(delta) >= 11:
+        row.update(zip(CATEGORIES, delta[5:11]))
+        if sum(delta[7:11]) != views-paired or max(delta[5:7]) > paired:
+            return None
+    if len(delta) == 21:
+        row.update(zip(PATH_FIELDS, delta[11:]))
+        if sum(delta[14:]) != row["placement"] or sum(delta[11:14]) > paired:
             return None
     return row
 
@@ -51,7 +59,7 @@ def analyze(lines):
     """Return only the latest launch. A truncated opening is not a baseline."""
     rows = []
     version = mode = ""
-    detailed = False
+    detailed = path = False
     old = pending = world = None
     right = left = rejected = 0
     for line in lines:
@@ -63,6 +71,7 @@ def analyze(lines):
         if opened:
             version = opened[1]
             detailed = tuple(map(int, version.split("."))) >= (0, 9, 51, 41)
+            path = tuple(map(int, version.split("."))) >= (0, 9, 51, 42)
             rows = []
             right = left = rejected = 0
             mode = ""
@@ -90,15 +99,19 @@ def analyze(lines):
                 rejected += 1
             world = (int(delivery[1]), int(delivery[9]), int(delivery[2]))
             continue
-        if not msg.startswith(("True Depth totals at ", "True Depth turns at ")):
+        if not msg.startswith(("True Depth totals at ", "True Depth turns at ", "True Depth path at ")):
             continue
         total, reason = TOTAL.fullmatch(msg), TURN.fullmatch(msg)
         if total and world and int(total[1]) == world[0] and pending is None:
             pending = tuple(map(int, total.groups()))
             if detailed:
                 continue
-        elif reason and detailed and pending and int(reason[1]) == pending[0]:
+        elif reason and detailed and pending and len(pending)==5 and int(reason[1]) == pending[0]:
             pending += tuple(map(int, reason.groups()[1:]))
+            if path:
+                continue
+        elif path and pending and len(pending)==11 and (extra:=PATH.fullmatch(msg)) and int(extra[1])==pending[0]:
+            pending += tuple(map(int, extra.groups()[1:]))
         else:
             old = pending = world = None
             rejected += 1
@@ -108,7 +121,9 @@ def analyze(lines):
         world = None
         valid = pending[3] <= pending[2] <= pending[1]
         if detailed:
-            valid &= max(pending[5:7]) <= pending[2] and sum(pending[7:]) == pending[1]-pending[2]
+            valid &= max(pending[5:7]) <= pending[2] and sum(pending[7:11]) == pending[1]-pending[2]
+        if path:
+            valid &= sum(pending[14:]) == pending[9] and sum(pending[11:14]) <= pending[2]
         pending = None
         if not valid:
             rejected += 1

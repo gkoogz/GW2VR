@@ -66,6 +66,7 @@ struct Status {
     // Mutually exclusive reasons for views without a center. A rescue
     // and a limited surround are subsets of the successful pairs.
     uint64_t centerNoSource{},centerSeat{},centerPlacement{},centerBinding{},turnRescues{},turnLimits{};
+    SweepCounts sweeps{};
     uint64_t easedViews{},fullEaseViews{};
     bool asleep=false;     // the headset asks for no images
     SessionEnd end=SessionEnd::None;

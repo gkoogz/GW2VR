@@ -298,6 +298,7 @@ struct Runtime {
     enum class CenterStep {NoSource,Seat,Placement,Binding};
     CenterStep centerStep{};
     bool turnRescue{},turnLimited{};
+    SweepResult sweep{};
     void armCone(TrueDepth source={}) {
         directSource=source;
         centerStep=source.image ? CenterStep::Binding : CenterStep::NoSource;
@@ -1045,7 +1046,7 @@ struct Runtime {
                                                    sameSeat && !pair->seat.delayed,pair->seat.desk);
         EyeWarp::Surround backdrop;
         const bool orbitMotion=HeadView::place(*pair,currentEyes.eyes,placed,observer,visibleTurn,
-                                              sameSeat?&displayedDesk:nullptr,pivot,liveDepth.image?&frame.info:nullptr,&backdrop);
+                                              sameSeat?&displayedDesk:nullptr,pivot,liveDepth.image?&frame.info:nullptr,&backdrop,&sweep);
         // Only the verified older-image lookup may be bounded. A fresh
         // center, a label ray and a hand always use the same physical eyes.
         const bool registered=liveDepth.image && observer.follows(liveDepth.camera,driver);
@@ -1906,6 +1907,7 @@ void Session::run(LUID adapter) {
             r.centerEyes=0;
             r.centerStep=Runtime::CenterStep::NoSource;
             r.turnRescue=r.turnLimited=false;
+            r.sweep={};
 #ifdef GW2VR_HEAD_THREAD
             r.periodMs=float(time.predictedDisplayPeriod)*1.e-6f;
             // Leave the world producer free to replace a completed pair
@@ -2489,6 +2491,7 @@ void Session::run(LUID adapter) {
                             ++state_.centerPairs;
                             state_.turnRescues+=r.turnRescue;
                             state_.turnLimits+=r.turnLimited;
+                            state_.sweeps.add(r.sweep,true);
                             state_.centerAgeMs+=GetTickCount64()-source.capturedMs;
                             if(source.sequence!=lastCenter || source.generation!=lastCenterGeneration) {
                                 ++state_.centerSources;
@@ -2497,7 +2500,7 @@ void Session::run(LUID adapter) {
                         } else switch(r.centerStep) {
                             case Runtime::CenterStep::NoSource:++state_.centerNoSource;break;
                             case Runtime::CenterStep::Seat:++state_.centerSeat;break;
-                            case Runtime::CenterStep::Placement:++state_.centerPlacement;break;
+                            case Runtime::CenterStep::Placement:++state_.centerPlacement;state_.sweeps.add(r.sweep,false);break;
                             case Runtime::CenterStep::Binding:++state_.centerBinding;break;
                         }
                     }

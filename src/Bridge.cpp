@@ -323,12 +323,17 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         std::lock_guard lock(poseLock_);
         hand_=hand;
         handEdge_=hand?pointer_.at(now):PointerFlash{};
-        track_.record(generation_.load(),CameraTrack::now(),hadWorld_?pendingCamera_.position:nullptr,
+        const auto sampled=CameraTrack::now();
+        track_.record(generation_.load(),sampled,hadWorld_?pendingCamera_.position:nullptr,
                       deskYaw,x,y,motion.feet,now,pendingCamera_.front,display.pan);
         if(nativeDepth && hadWorld_ && motion.feet) {
             pivot.clock=track_.sourceClock();
             std::copy_n(motion.feet,3,pivot.feet);
-        }
+            if(matchedRaster_ && !covered_)
+                pivot.sweep=sweep_.record(generation_.load(),sampled,pivot.clock,pendingCamera_.position,
+                                          pendingCamera_.front,pivot.feet);
+            else sweep_.clear();
+        } else sweep_.clear();
     }
     flatFrames_=hadWorld_ ? 0u : (flatFrames_<90 ? flatFrames_+1 : 90);
     const bool matched=nativeDepth && hadWorld_ && matchedRaster_ && !covered_;
@@ -650,7 +655,7 @@ TrackedView Bridge::latest(FrameInfo& frame) {
 void Bridge::reset() {
     desk_.reset();
     pointer_={};
-    {std::lock_guard pose(poseLock_);track_={};hand_={};handEdge_={};}
+    {std::lock_guard pose(poseLock_);track_={};sweep_.clear();hand_={};handEdge_={};}
     std::lock_guard guard(lock_);
     slot_.reset();standby_.reset();retryStandby_=0;
     world_.Reset();
