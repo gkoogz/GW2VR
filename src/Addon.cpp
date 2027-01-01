@@ -2681,12 +2681,25 @@ void world(const good_render::Moment* moment) {
 #ifdef GW2VR_TEST_POST_COST
             PostCost::Scope hudClock(PostCost::Hud);
 #endif
-            a.hud.observe(*moment,a.xr.bridge,GetTickCount64(),view);
+            a.hud.observe(*moment,a.xr.bridge,GetTickCount64(),view,true);
         }
 #endif
     }
     catch (const std::exception& e) { a.xr.bridge.discardWorld(); a.fail(e.what()); }
 }
+#ifdef GW2VR_LAB
+// The last presentation owned by GW2. POST also includes the Nexus or
+// standalone add-on windows and would duplicate them on the game HUD.
+void completeGameUi() {
+    if(!addon || drawsurvey::inDraw || !addon->hud.awaitingGame())return;
+    auto& a=*addon;
+    auto* swap=static_cast<IDXGISwapChain*>(a.api->SwapChain);
+    ComPtr<ID3D11Texture2D> back;
+    if(swap && a.wantsHud() && a.xr.capturing() && SUCCEEDED(swap->GetBuffer(0,IID_PPV_ARGS(&back))))
+        a.hud.endGame(back.Get(),a.xr.bridge,GetTickCount64());
+    else a.hud.finish();
+}
+#endif
 void post() {
 #ifdef GW2VR_LAB
     if(drawsurvey::inDraw) return;
@@ -2978,6 +2991,9 @@ void load(AddonAPI_t* api) {
     };
     gw2vr::hostlink::saveSettings=[]{if(addon) addon->save();};
     if (a.link.block) a.slot = good_render::subscribe(*a.link.block, world, 0);
+#ifdef GW2VR_LAB
+    api->GUI_Register(RT_PreRender, completeGameUi);
+#endif
     api->GUI_Register(RT_Render, draw);
     api->GUI_Register(RT_OptionsRender, options);
     api->GUI_Register(RT_PostRender, post);
@@ -3013,6 +3029,9 @@ void unload() {
     if (api->WndProc_Register && api->WndProc_Deregister) api->WndProc_Deregister(message);
     hotkeys.reset();
     a.headset.stop();
+#ifdef GW2VR_LAB
+    api->GUI_Deregister(completeGameUi);
+#endif
     api->GUI_Deregister(draw);
     api->GUI_Deregister(options);
     api->GUI_Deregister(post);

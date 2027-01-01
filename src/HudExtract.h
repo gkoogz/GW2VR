@@ -27,6 +27,7 @@ public:
         DrawCamera::Coverage camera{};
         unsigned lettering{},textRuns{},modals{},maxDecode{};
         unsigned raisedMenus{},raisedDialogs{},maxStack{},noOwner{},windowBusy{};
+        unsigned lateWindows{},lostWindows{};
         DialogEvidence dialogs{};
         // What the headset does not get to show, and why.
         unsigned hiddenText{},coveredText{},duplicates{},unpaged{},looseInk{};
@@ -89,6 +90,12 @@ private:
     unsigned width_{},height_{};
     uint64_t generation_{},sequence_{};
     bool valid_{},beforeWindows_{};
+    struct EndGame {
+        uint64_t generation{},began{};
+        unsigned width{},height{};
+        DXGI_FORMAT format{};
+        View mask;
+    } tail_;
     bool initialize(ID3D11DeviceContext*);
     bool resize(unsigned w,unsigned h);
     void collect(uint64_t now);
@@ -99,14 +106,16 @@ private:
 #endif
 public:
     void observe(const good_render::Moment& m,const Bridge&,uint64_t now,
-                 const DrawCamera::Ticket& view={}) noexcept;
+                 const DrawCamera::Ticket& view={},bool beforeHost=false) noexcept;
+    bool awaitingGame() const noexcept {return tail_.generation!=0;}
+    bool endGame(ID3D11Texture2D* output,const Bridge&,uint64_t now) noexcept;
     bool submit(ID3D11DeviceContext*,ID3D11Texture2D* final,ID3D11ShaderResourceView* mask,
                 const Bridge&,uint64_t now) noexcept;
     Counts counts() const noexcept {return counts_;}
     // The post-render callback also closes a partial interval if GW2
     // omitted a HUD or UI moment during a map or focus transition.
     void finish() noexcept {
-        native_.clear();worldView_.reset();
+        native_.clear();worldView_.reset();tail_={};
         beforeWindows_=namePass_=resumed_=false;target_=firstWindowTarget_=0;
     }
     void reset() noexcept { finish();if(device_ || ctx_ || counts_.hud || counts_.ui)*this={};}

@@ -97,6 +97,7 @@ class HudWindows {
 public:
     void begin(unsigned w,unsigned h) noexcept;
     void draw(ID3D11DeviceContext*,unsigned n,bool quad) noexcept;
+    bool started() const noexcept;
     void stop(ID3D11Texture2D* final) noexcept;
     void clear() noexcept;
     void transfer(HudWindows& to) noexcept;

@@ -422,7 +422,7 @@ void HudExtract::collect(uint64_t now) {
 }
 
 void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint64_t now,
-                         const DrawCamera::Ticket& view) noexcept {
+                         const DrawCamera::Ticket& view,bool beforeHost) noexcept {
 #ifdef GW2VR_TEST_HUD_SCAN
     // The pending read belongs to the preceding post. The world finish
     // notification alone can be less than a millisecond before collection.
@@ -448,7 +448,14 @@ void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint6
     }
     if(m.moment!=good_render::MOMENT_BEFORE_WINDOWS && m.moment!=good_render::MOMENT_UI_FINISHED)return;
     if(!m.map)HudQuads::boundary(m.context);
-    native_.stop();
+    // UI_FINISHED can fire while a window with an embedded model is
+    // still painting its controls. Leave only its own sprite collector
+    // open. A plain HUD takes exactly the original path.
+    const bool wait=beforeHost && !m.map && m.moment==good_render::MOMENT_UI_FINISHED &&
+                    beforeWindows_ && native_.paintingWindows() && m.context==ctx_.Get() &&
+                    bridge.pendingWorld() && bridge.generation();
+    if(!wait)native_.stop();
+    tail_={};
     if(m.moment==good_render::MOMENT_BEFORE_WINDOWS)++counts_.hud;
     else ++counts_.ui;
     if(m.map || !m.context || !bridge.pendingWorld() || !initialize(m.context))return;
@@ -474,10 +481,37 @@ void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint6
     } else {
         if(firstWindowTarget_ && firstWindowTarget_!=reinterpret_cast<uintptr_t>(image.Get()))
             ++counts_.noOwner;
+        if(wait){
+            D3D11_TEXTURE2D_DESC d{};color->GetDesc(&d);
+            tail_={bridge.generation(),now,d.Width,d.Height,input(d.Format),m.mask};
+            return;
+        }
         native_.endWindows(color.Get());
         submit(m.context,color.Get(),m.mask,bridge,now);
         finish();
     }
+}
+
+bool HudExtract::endGame(ID3D11Texture2D* output,const Bridge& bridge,uint64_t now) noexcept {
+    if(!tail_.generation)return false;
+    native_.stop();
+    // The host supplies only swap-chain buffer zero before any add-on
+    // UI. Never keep a back buffer across messages, resize or teardown.
+    D3D11_TEXTURE2D_DESC d{};
+    if(output)output->GetDesc(&d);
+    const bool matched=output && ctx_ && bridge.generation()==tail_.generation &&
+        bridge.pendingWorld() && owned(output,device_.Get()) && plain(d) &&
+        d.Width==tail_.width && d.Height==tail_.height &&
+        input(d.Format)==tail_.format && now>=tail_.began && now-tail_.began<=250;
+    bool submitted=false;
+    if(matched) {
+        native_.endWindows(output);
+        submitted=submit(ctx_.Get(),output,tail_.mask.Get(),bridge,now);
+    }
+    if(submitted)++counts_.lateWindows;
+    else ++counts_.lostWindows;
+    finish();
+    return submitted;
 }
 
 bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11ShaderResourceView* mask,

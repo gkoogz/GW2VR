@@ -245,6 +245,9 @@ void HudWindows::draw(ID3D11DeviceContext* c,unsigned n,bool quad) noexcept {
     if(viewport(c,float(width_),float(height_),box,full))
         list_->record(c,n,quad && n==6 && full,box);
 }
+bool HudWindows::started() const noexcept {
+    return width_ && list_ && list_->owner && list_->count;
+}
 void HudWindows::stop(ID3D11Texture2D* final) noexcept {
     readback_.submit(width_ && list_ && final && list_->count && !list_->overflow &&
         list_->owner==reinterpret_cast<uintptr_t>(static_cast<ID3D11Resource*>(final)));

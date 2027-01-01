@@ -3118,6 +3118,71 @@ struct Scene {
         expect(letters/lettersN>.9,"Letters on a tinted backing lost their opacity");
         expect(beside/besideN<.45 && solidBeside*10<besideN,"A faint backing came out solid beside its letters");
     }
+    void lateIcons() {
+        // The native Hero control paints its dark backing first, then
+        // resumes painting icons AFTER the service's UI_FINISHED marker.
+        // The host draws its overlays later still. Only include the middle.
+        const auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
+        Target game,desk,window;
+        create(art.data(),format,&game);
+        text(441,491,0xff2211ff);
+        create(art.data(),format,&desk);
+        for(unsigned y=104;y<377;y++)for(unsigned x=304;x<739;x++)art[y*w+x]=0xff101010;
+        auto output=create(art.data(),format,&window);
+        auto partial=art;
+        for(unsigned i=0;i<7;i++)for(unsigned y=0;y<19;y++)for(unsigned x=0;x<18;x++)
+            art[(124+30*i+y)*w+314+x]=0xfffcfcfc;
+        auto complete=art;
+        for(unsigned y=0;y<19;y++)for(unsigned x=0;x<180;x++)art[(132+y)*w+234+x]=0xff44ea33;
+        ComPtr<ID3D11ShaderResourceView> linear;
+        create(z.data(),DXGI_FORMAT_R32_FLOAT,nullptr,&linear);
+        good_render::Camera cam{};cam.front[2]=1;cam.up[1]=1;cam.fov=1.1f;cam.aspect=float(w)/h;
+        good_render::Moment m{};m.context=c;m.camera=&cam;m.linear_depth=linear.Get();m.z_far=1000;m.width=w;m.height=h;
+        Bridge bridge;
+        HudExtract extract;
+        const D3D11_VIEWPORT vp{0,0,float(w),float(h),0,1};
+        c->RSSetViewports(1,&vp);c->RSSetState(nullptr);
+        auto begin=[&](unsigned now,bool any){
+            c->OMSetRenderTargets(1,game.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_WORLD_FINISHED;bridge.onWorld(m);
+            extract.observe(m,bridge,now,{},true);
+            c->OMSetRenderTargets(1,desk.GetAddressOf(),nullptr);
+            m.moment=good_render::MOMENT_BEFORE_WINDOWS;extract.observe(m,bridge,now,{},true);
+            c->UpdateSubresource(output.Get(),0,nullptr,partial.data(),4*w,0);
+            c->OMSetRenderTargets(1,window.GetAddressOf(),nullptr);
+            if(any)HudQuads::boundary(c,24);
+            m.moment=good_render::MOMENT_UI_FINISHED;extract.observe(m,bridge,now,{},true);
+            expect(any==extract.awaitingGame(),"Wrong control finish path");
+            c->OMSetRenderTargets(0,nullptr,nullptr);
+        };
+        begin(400,true);expect(!extract.endGame(nullptr,bridge,402),"Accepted missing game image");
+        begin(500,true);expect(!extract.endGame(output.Get(),bridge,800),"Kept an expired interval");
+        begin(900,true);extract.finish();
+        expect(!extract.awaitingGame() && !extract.endGame(output.Get(),bridge,901),"Carried stale window");
+        for(unsigned i=0;i<36 && !extract.counts().ready;++i) {
+            begin(1000+i,true);
+            c->UpdateSubresource(output.Get(),0,nullptr,complete.data(),4*w,0);
+            extract.endGame(output.Get(),bridge,1000+i);
+            c->UpdateSubresource(output.Get(),0,nullptr,art.data(),4*w,0);
+            expect(!extract.endGame(output.Get(),bridge,1000+i),"Duplicated add-on menus");
+            c->Flush();Sleep(1);
+        }
+        const auto src=extract.current(1040,bridge.generation());
+        expect(src.layout && src.color && extract.counts().lateWindows && src.layout->lowerWindow,
+               "Lost the window with late icons");
+        D3D11_TEXTURE2D_DESC desc{};src.color->GetDesc(&desc);
+        desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+        Image read;
+        check(d->CreateTexture2D(&desc,nullptr,&read),"Icon transfer");c->CopyResource(read.Get(),src.color);
+        D3D11_MAPPED_SUBRESOURCE data{};
+        check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&data),"Icon read");
+        for(unsigned i=0;i<7;i++){
+            const auto* p=static_cast<const BYTE*>(data.pData)+(132+30*i+src.layout->extraRows)*data.RowPitch+322*4;
+            expect(p[0]>221 && p[1]>221 && p[2]>221 && p[3]>221,"An icon was missing or covered by host ink");
+        }
+        c->Unmap(read.Get(),0);
+        begin(1041,false);
+    }
     void confirmation(bool late,bool controls,bool unrelated=false,Fixture* eyes=nullptr) {
         // Draw a textured scene, a skill strip, then a modal dimmer and
         // its buttons. Verify both possible sides of BEFORE_WINDOWS.
@@ -4150,6 +4215,7 @@ int main(int argc,char** argv) try {
         Scene{f.d.Get(),f.c.Get()}.confirmation(late,false);
         Scene{f.d.Get(),f.c.Get()}.confirmation(late,true,true);
     }
+    Scene{f.d.Get(),f.c.Get()}.lateIcons();
     for(bool direct:{false,true})Scene{f.d.Get(),f.c.Get()}.run(direct);
     for(int i=1;i<=3;++i)Scene{f.d.Get(),f.c.Get()}.run(true,i,i==2?&f:nullptr);
     for(bool readable:{false,true})for(bool gap:{false,true})
