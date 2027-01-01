@@ -141,6 +141,7 @@ struct Hub{
     std::atomic<bool> keysPrimed{},mousePrimed{},homeKey{};      // input thread
     std::atomic<HomeRequest> homeAsked{};
     // Counts only. No window title, process ID, key or pointer position.
+    std::atomic<unsigned> contentPresses{},useRequests{},useAccepted{},useRefused{},sheetStalls{};
     std::atomic<unsigned> directReturns{},returnFailures{},xrLosses{};
     std::atomic<uint64_t> lastReturn{};
     // The runtime can revoke input focus while continuing to display

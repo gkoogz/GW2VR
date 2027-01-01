@@ -262,6 +262,16 @@ inline std::atomic<bool> menuPointer{};
 // desktop-window routing active. No steering, wheel capture, free look,
 // or targeting is permitted to rewrite map/character selection input.
 inline std::atomic<bool> sheetInput{};
+// Raw and window events are two observations of one mouse. The native
+// sheet path returns before the ordinary steering release recovery. One
+// observed release with the left button up must retire both observations
+// there, even when the other stream lost its up. SurfaceHand still owns
+// and pairs both streams independently through their final releases.
+inline void gameLeftUp(unsigned stream) noexcept {
+    if(sheetInput && !((GetKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_LBUTTON))&0x8000))
+        gameLeft=0;
+    else gameLeft&=~stream;
+}
 // The theater camera borrows free look. It needs the same ordered handoff
 // as the world, but the pointer still belongs to the native screen.
 inline std::atomic<bool> theaterInput{};
@@ -2285,7 +2295,8 @@ inline pane::SurfaceHand::Around around(HWND w,bool steering,const MSG* msg=null
     const bool game=worldPointer.load();
     a.pointer=(game || menuPointer) && active(w);
     a.relative=(game || panelInput.active(w) || controllers.sheetHand==w) && hand.relative();
-    a.menu=!a.relative && !game && menuPointer && (sheetInput || pane::hub.menuOpen);
+    a.sheet=sheetInput;
+    a.menu=!a.relative && !game && menuPointer && (a.sheet || pane::hub.menuOpen);
     a.gameButton=physicalButtons || gameLeft || (panelInput.active(w) && panelInput.buttons);
     a.grip=steering || grip.owns(w);
     // Without a registered hand the Windows cursor is the hand.
@@ -2585,8 +2596,10 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                 }
             }
             if(!resumed && (msg.message==WM_LBUTTONDOWN || msg.message==WM_LBUTTONDBLCLK))gameLeft|=2;
-            if(!resumed && msg.message==WM_LBUTTONUP)gameLeft&=~2u;
+            if(!resumed && msg.message==WM_LBUTTONUP)gameLeftUp(2u);
             if(sheetInput && !resumed && !owed) {
+                if(gameLeft && msg.message==WM_MOUSEMOVE && !(msg.wParam&MK_LBUTTON) &&
+                   !CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo())))gameLeftUp(0);
                 if(controllers.sheetHand==window && hand.relative() && msg.message>=WM_MOUSEFIRST && msg.message<=WM_MOUSELAST)
                     hand.message(window,msg);
                 return forward();
@@ -2843,7 +2856,7 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
             }
         }
         if(foreground && !fromHead && (m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN))gameLeft|=1;
-        if(foreground && !fromHead && (m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_UP))gameLeft&=~1u;
+        if(foreground && !fromHead && (m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_UP))gameLeftUp(1u);
         if(sheetInput && !fromHead) {
             if(foreground && controllers.sheetHand==window && !surface.away() && (m.lLastX || m.lLastY)) {
                 if(m.usFlags&MOUSE_MOVE_ABSOLUTE) {

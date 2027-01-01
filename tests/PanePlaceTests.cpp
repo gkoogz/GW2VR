@@ -495,6 +495,21 @@ void gold() {
     s.gold={true,.4f,.3f,look(.4f,.3f)};
     auto g=goldSight(s,.45f,.35f);
     require(onSheet(s,g,u,v) && std::abs(u-.45f)<1e-4f && std::abs(v-.35f)<1e-4f && g.from.x==eyes.x,"A ring at its place follows the hand on the sheet");
+    // Even a small shift to the rim can move a ring just inside a pane.
+    // Put the window edge between the unadjusted pixel and that ring.
+    const auto unshifted=s.gold.sight;
+    s.gold.sight.yaw+=.55f*rad;
+    const auto where=along(s.gold.sight,1.6f);
+    direction(where,u,v);
+    s.items[0].id=7;s.count=1;
+    for(int i=0;i<=200;++i) {
+        s.items[0].place=Pane::window(u+float(i)*.1f*rad,v,1.6f,20,1.6f,.4f);
+        if(underGold(s) && !hit(s,unshifted))break;
+    }
+    require(underGold(s) && !hit(s,unshifted),"The two sights must straddle the window edge");
+    require(hit(s,goldSight(s,.4f,.3f)).id==7,"Sub-degree rim adjustment sent the visible click through a window");
+    const auto tiny=goldSight(s,.4001f,.3f);
+    require(apart(tiny.yaw,tiny.pitch,s.gold.sight.yaw,s.gold.sight.pitch)<.03,"A small mouse move lost the rim offset");
     // The head is turned: the ring waits at the rim, far from its pixel.
     for(float turned:{60.f,90.f,120.f}) {
         const float yaw=turned*rad;
@@ -519,6 +534,27 @@ void gold() {
     const auto spot=Pane::spot(ray,1.8f);
     const auto want=along(ray,1.8f),got=spot.point(.5f,.5f);
     require(length({want.x-got.x,want.y-got.y,want.z-got.z})<1e-4f && spot.width()<3,"A spot must lie at the contact");
+    // When a queued message has a newer client pixel, its contact must
+    // predict the next published ray for the same pair of eyes. Check
+    // Settings with no rim correction as well as the live theater.
+    unsigned n=0;
+    for(float aspect:{1.f,4.f/3,16.f/9,21.f/9})for(float curve:{0.f,40.f,100.f})
+    for(float turn:{-1.6f,-.71f,0.f,.71f,1.6f})for(bool limit:{false,true}) {
+        auto view=facing(turn,.12f);
+        view.at=eyes;
+        s.sheet=Pane::hud(HudPlacement::fit(aspect,100,32,curve,1.33f,.38f,55));
+        showGold(s,view,.4f,.3f,limit);
+        for(float x:{.0001f,.05f,.3999f,.4f,.4001f,.9f,.9999f})for(float y:{.01f,.3f,.99f}) {
+            const auto a=goldSight(s,x,y,true);
+            auto next=s;
+            showGold(next,view,x,y,limit);
+            const auto& b=next.gold.sight;
+            require(apart(a.yaw,a.pitch,b.yaw,b.pitch)<.0001 && a.from.x==b.from.x &&
+                    a.from.y==b.from.y && a.from.z==b.from.z,"Client pixel and rendered hand used different views");
+            ++n;
+        }
+    }
+    std::printf("Native input and published ray: %u pairs.\n",n);
 }
 }
 

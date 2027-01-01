@@ -14,7 +14,7 @@ constexpr ULONG_PTR ownInput=0x47575042;   // dwExtraInfo of all input the panes
 enum class Part:uint8_t{None,Content,Popup,Bar,Corner,Close,Tile,Panel,RoomEye};
 enum class Mode:uint8_t{Off,Play,Entering,Using,Returning,Held};
 enum class Refusal:uint8_t{None,Elevated,Exclusive,Hung,Covered,Gone,NoPicture,Failed,NoInput,Full,Memory,
-                           Another,KeptFocus,ElevatedFront};
+                           Another,KeptFocus,ElevatedFront,ClickMissed};
 
 struct Box{float u0{},v0{},u1{},v1{};      // may lie outside 0..1
            bool holds(float u,float v) const noexcept {return u>=u0 && u<u1 && v>=v0 && v<v1;}};
@@ -54,7 +54,10 @@ struct Scene{
     double ringX{},ringY{};
     bool ringSeen{};                       // inside the lenses, so a click may act
     // Where the ordinary gold ring was really shown, for which hand pixel.
-    struct Gold{bool valid{};float u{},v{};Sight sight{};} gold;
+    struct Gold{
+        bool valid{};float u{},v{};Sight sight{};
+        View lens{}; // absolute client pixels use this pair's clipping, if any
+    } gold;
     // The used window: is it in view, where the rim is nearest to it, and
     // which picture of it is on display.
     struct User{Id id{};bool seen{};float rimYaw{},rimPitch{};int64_t picture{};unsigned width{},height{};} user;
@@ -67,7 +70,8 @@ struct Hit{Id id{};Part part{};
            explicit operator bool() const noexcept {return part!=Part::None;}};
 Hit hit(const Scene&,const Sight&,bool freeRay=true) noexcept;             // in-game gold never activates the eye
 bool onSheet(const Scene&,const Sight&,float& u,float& v) noexcept;        // inside the game's rectangle
-Sight goldSight(const Scene&,float u,float v) noexcept;                    // the hand's pixel as the player sees it
+void showGold(Scene&,const View&,float u,float v,bool limit) noexcept;
+Sight goldSight(const Scene&,float u,float v,bool absolute=false) noexcept; // the hand's pixel as the player sees it
 bool underGold(const Scene&) noexcept;                                     // something of ours lies under the gold ring as shown
 
 enum class Zone:uint8_t{Game,Free};

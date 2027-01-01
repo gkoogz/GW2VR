@@ -28,6 +28,10 @@ Up to six windows fit. They hang in front of the game, HUD and add-on menus. The
 
 Click inside a window to use it. Mouse, wheel and keyboard then go to that program, and its menus and dialogs appear with it. Click outside the window or press **Alt+Tab** to return to the game. The return click is consumed. It cannot activate a skill or a control underneath. Untick **Click and type in my windows** if you only want to look.
 
+In Depth and Depth Orbit, aim with the mouse. A window can cover part of Settings and part of the game. You can click either part of the window. If you are already dragging in the game, release the button first. A controller trigger targets GW2 and its menus. It cannot click an external desktop app.
+
+If the view briefly freezes, wait for it to move again and click once. The add-on discards an uncertain click over a window to prevent it from firing later or hitting the game underneath. [How to check a missed click](DepthWindowInput.md) explains the local counts.
+
 An outside click makes one direct request to bring GW2 forward. If Windows declines, use **Ctrl+Alt+W** to return. The add-on records counts for direct returns, denials and headset focus losses within 600 ms of a return. Focus loss can have more than one cause. If a SteamVR dashboard appears, resume the game there.
 
 * While you use a window, Windows brings the real one to the front of your monitor. It goes back behind the game afterwards.
@@ -54,3 +58,5 @@ An outside click makes one direct request to bring GW2 forward. If Windows decli
 ## Checks
 
 `PaneSessionTests` runs the headset session with a synthetic headset and synthetic windows. It covers character select, loading, the map and the world on either rendering thread. Its individual checks include `sums`, `places`, `menus`, `notice`, `trouble` and `stops`.
+
+`DepthPaneInput` exercises a window over the live theater in both camera modes. It checks the eyes, pointer eligibility, switching the pointer off and on, view-only access and an invalid target. `PanePointer` covers lost, delayed and duplicate mouse input. `PaneKeys` includes a local click sink and verifies that a destroyed window is refused.

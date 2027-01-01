@@ -117,13 +117,6 @@ struct Desk final:Loop{
         std::reverse(real.menus,real.menus+real.popupCount);
         hub.real.store(real);
     }
-    static void click(bool own=true) noexcept {
-        INPUT in[2]{};
-        in[0].type=in[1].type=INPUT_MOUSE;
-        in[0].mi.dwFlags=MOUSEEVENTF_LEFTDOWN;in[1].mi.dwFlags=MOUSEEVENTF_LEFTUP;
-        in[0].mi.dwExtraInfo=in[1].mi.dwExtraInfo=own?ownInput:0;
-        SendInput(2,in,sizeof(INPUT));
-    }
     // Windows lets the program in front choose the next one. A window of ours
     // that was clicked makes us that program. It is 8 pixels wide, nearly
     // clear, and there for a few milliseconds. The click also closes an open
@@ -145,8 +138,7 @@ struct Desk final:Loop{
         if(!GetCursorPos(&p))return false;
         SetWindowPos(stone,HWND_TOPMOST,p.x-4,p.y-4,8,8,SWP_NOACTIVATE|SWP_SHOWWINDOW);
         const bool under=wait(60,[&] {return WindowFromPoint(p)==stone;});
-        if(under) {
-            click();
+        if(under && delivery::pair(SendInput)) {
             wait(100,[&] {return GetForegroundWindow()==stone;});
         }
         return GetForegroundWindow()==stone;
@@ -204,15 +196,31 @@ struct Desk final:Loop{
             SetWindowPos(raised,HWND_TOPMOST,0,0,0,0,SWP_NOMOVE|SWP_NOSIZE|SWP_NOACTIVATE|SWP_ASYNCWINDOWPOS);
             if(!wait(300,free))return Refusal::Covered;
         }
-        SetCursorPos(p.x,p.y);
         publish();
-        set(Mode::Using,r.id);
-        click();
-        return Refusal::None;
+        // Focus acquisition and publishing can span a window move. Only
+        // deliver to the verified pixel of the same live app, never to the
+        // previous cursor position or whatever replaced the destination.
+        if(stop || !hub.enabled || !hub.awake || !hub.input)return Refusal::NoInput;
+        if(!alive(r))return Refusal::Gone;
+        if(!belongs(GetForegroundWindow(),r) || !free())return Refusal::Covered;
+        const auto move=[](POINT to,POINT& at) noexcept {
+            return SetCursorPos(to.x,to.y) && GetCursorPos(&at);
+        };
+        const auto valid=[&](POINT at) noexcept {
+            const auto check=spot();
+            return !stop && hub.enabled && hub.awake && hub.input && alive(r) &&
+                   check.x==at.x && check.y==at.y && belongs(GetForegroundWindow(),r) &&
+                   belongs(WindowFromPoint(at),r);
+        };
+        const auto result=delivery::click(p,move,valid,SendInput);
+        if(result==Refusal::None)set(Mode::Using,r.id);
+        return result;
     }
     void use(const Request& r) noexcept {
         const bool before=user.window!=nullptr;
         const auto why=enter(r);
+        if(why==Refusal::None)++hub.useAccepted;
+        else ++hub.useRefused;
         answer(Request::Kind::Use,r.id,why);
         if(why==Refusal::None)return;
         if(GetForegroundWindow()!=hub.game && (before || focus.mode!=Mode::Off))home();

@@ -371,11 +371,26 @@ struct Addon {
     bool reportedHead{},dragLeft{},closeOnReady{};
     const char* reportedHeadState{};
     Status::Panes reportedPanes{};
+    std::array<unsigned,5> reportedPaneInput{};
+    ULONGLONG nextPaneReport{};
     // Counts and times only, never a title or the name of a program.
     void reportPanes(const Status::Panes& now) {
         if(!api->Log) return;
         if(now.failed && !reportedPanes.failed)
             api->Log(LOGL_WARNING,title,(std::string("Windows in VR are off for this VR session. ")+(now.reason?now.reason:"")).c_str());
+        if((now.opened || reportedPanes.opened) && (!xr.active() || GetTickCount64()>=nextPaneReport)) {
+            nextPaneReport=GetTickCount64()+10000;
+            const auto& h=pane::hub;
+            const std::array<unsigned,5> counts{h.contentPresses.load(),h.useRequests.load(),
+                h.useAccepted.load(),h.useRefused.load(),h.sheetStalls.load()};
+            if(counts!=reportedPaneInput) {
+                char line[192];
+                std::snprintf(line,sizeof line,"Windows in VR. Content presses %u, activation requests %u, sent %u, refused %u, sheet stalls %u.",
+                    counts[0],counts[1],counts[2],counts[3],counts[4]);
+                api->Log(LOGL_INFO,title,line);
+                reportedPaneInput=counts;
+            }
+        }
         if(xr.active()) {reportedPanes=now;return;}
         if(now.opened && reportedPanes.on) {
             char line[160];
@@ -384,6 +399,7 @@ struct Addon {
             api->Log(LOGL_INFO,title,line);
         }
         reportedPanes={};
+        reportedPaneInput={};nextPaneReport=0;
         reportedPanes.failed=now.failed;
     }
     bool reportedWalking{};

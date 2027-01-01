@@ -46,6 +46,7 @@ constexpr const wchar_t* noteText(Refusal why) noexcept {
     case Refusal::Hung:return L"This program is not responding.";
     case Refusal::NoPicture:return L"This window does not allow a picture.";
     case Refusal::Failed:return L"This window cannot be shown.";
+    case Refusal::ClickMissed:return L"Windows could not complete the click. Try again.";
     case Refusal::Full:return L"Close a window first.";
     case Refusal::Memory:return L"Not enough graphics memory for another window.";
     default:return nullptr;
@@ -124,6 +125,7 @@ void PaneRoom::beat(const Beat& b) noexcept {
         hub.homeAsked.store({});
         hub.panelAsked=false;
         hub.directReturns=hub.returnFailures=hub.xrLosses=0;
+        hub.contentPresses=hub.useRequests=hub.useAccepted=hub.useRefused=hub.sheetStalls=0;
         hub.lastReturn=0;
         started_=true;
         if(!input_.start() || !desk_.start(input_)) {fail("Its helper threads could not start.");return;}
@@ -258,6 +260,7 @@ void PaneRoom::take(const Event& e,const Pair& p) {
         }
         return;
     case Kind::Press:
+        if(e.hit.part==Part::Content || e.hit.part==Part::Popup)++hub.contentPresses;
         pressed_=e.hit.part==Part::Tile?e.hit.id:0;
         if(e.hit.part==Part::Tile || e.hit.part==Part::Panel)return;
         break;
@@ -347,7 +350,12 @@ void PaneRoom::follow(const Pair& p,float dt) {
     shelf_.tick(ring_.sight(),view_,curve_,hudNear_,p.now,dt);
     Request r;
     bool asked=false;
-    while(shelf_.take(r))asked|=hub.wishes.push(r);
+    while(shelf_.take(r)) {
+        if(hub.wishes.push(r)) {
+            asked=true;
+            if(r.kind==Request::Kind::Use)++hub.useRequests;
+        } else if(r.kind==Request::Kind::Use)shelf_.note(r.id,Refusal::ClickMissed,p.now);
+    }
     if(const DWORD desk=deskThread;asked && desk)PostThreadMessageW(desk,WM_NULL,0,0);
     // Pictures of windows that were closed go at once.
     const auto& all=shelf_.all();
@@ -388,20 +396,18 @@ void PaneRoom::publish(const Pair& p) noexcept {
     // Opening Settings stops game steering. It doesn't put the menu in
     // front of a Windows pane. Use the same ray for hit testing and ink.
     const bool menuHand=p.menus && p.gold && p.menuHand;
-    scene_.pointer=p.pointer && (!hub.menuOpen || menuHand || hand_.zone==Zone::Free);
+    // In Depth the menu feed deliberately drops its pointer the moment
+    // the hand leaves a widget. The live theater still supplies its own
+    // client pixel. It can reach a pane without flattening uncovered
+    // terrain onto the menu plane or drawing a second settings cursor.
+    const bool theaterHand=p.theater && p.gold;
+    scene_.pointer=p.pointer && (!hub.menuOpen || menuHand || theaterHand || hand_.zone==Zone::Free);
     scene_.panel=opening_.on || row_.active();
     scene_.pinned=scene_.panel && pinned_;
     if(allowRoom_ && p.theater && p.pointer)scene_.eye=RoomEye::place(sheet_);
     if(!scene_.eye.valid() || scene_.panel)eye_.cancel();
     ring_.fill(scene_);
-    if(p.gold) {
-        auto& gold=scene_.gold;
-        const auto to=sheet_.point(p.u,p.v);
-        gold.valid=true;gold.u=p.u;gold.v=p.v;
-        gold.sight.from=view_.at;
-        direction({to.x-view_.at.x,to.y-view_.at.y,to.z-view_.at.z},gold.sight.yaw,gold.sight.pitch);
-        if(!menuHand)view_.rim(gold.sight.yaw,gold.sight.pitch);
-    }
+    if(p.gold)showGold(scene_,view_,p.u,p.v,!menuHand);
     const bool under=underGold(scene_);
     hub.scene.store(scene_);
     hub.pinned=scene_.pinned;

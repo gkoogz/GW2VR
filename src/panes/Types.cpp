@@ -56,15 +56,32 @@ Hit hit(const Scene& scene,const Sight& sight,bool freeRay) noexcept {
     }
     return {};
 }
-Sight goldSight(const Scene& scene,float u,float v) noexcept {
+void showGold(Scene& scene,const View& view,float u,float v,bool limit) noexcept {
+    auto& g=scene.gold;
+    g={true,u,v,towards(view.at,scene.sheet.point(u,v))};
+    if(limit) {
+        g.lens=view;
+        view.rim(g.sight.yaw,g.sight.pitch);
+    }
+}
+Sight goldSight(const Scene& scene,float u,float v,bool absolute) noexcept {
     const auto& gold=scene.gold;
     if(!gold.valid)return towards({},scene.sheet.point(u,v));
+    // The displayed pixel is already a complete ray. A fractional rim
+    // correction can cross a pane edge. Keep it even when the only change
+    // since publication was a very small movement of the physical hand.
+    if(u==gold.u && v==gold.v)return gold.sight;
     auto now=towards(gold.sight.from,scene.sheet.point(u,v));
+    // A physical client position replaces the previous pixel. Project
+    // it through the same lenses, even if it crossed the entire theater.
+    // Relative counts instead start at the ring the player saw.
+    if(absolute && gold.lens.valid()) {
+        gold.lens.rim(now.yaw,now.pitch);
+        return now;
+    }
     const auto then=towards(gold.sight.from,scene.sheet.point(gold.u,gold.v));
     const float dx=std::remainder(gold.sight.yaw-then.yaw,6.2831853f),dy=gold.sight.pitch-then.pitch;
-    // With the head turned far aside the ring waits at the rim of the
-    // lenses, away from its place on the sheet. What he sees counts.
-    if(std::hypot(dx*std::cos(then.pitch),dy)>HudPlacement::rad) {
+    if(dx!=0 || dy!=0) {
         now.yaw=std::remainder(now.yaw+dx,6.2831853f);
         now.pitch=std::clamp(now.pitch+dy,-1.57f,1.57f);
     }

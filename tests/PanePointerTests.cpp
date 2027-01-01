@@ -371,10 +371,7 @@ struct Room {
         for(const auto& o:shelf.all()) {auto& i=scene.items[scene.count++];i.id=o.id;i.place=o.place;}
         ring.fill(scene);
         const auto p=pixel();
-        scene.gold.valid=true;scene.gold.u=(p.x+.5f)/width;scene.gold.v=(p.y+.5f)/height;
-        const auto to=sheet.point(scene.gold.u,scene.gold.v);
-        pane::direction(to,scene.gold.sight.yaw,scene.gold.sight.pitch);
-        view.rim(scene.gold.sight.yaw,scene.gold.sight.pitch);
+        pane::showGold(scene,view,(p.x+.5f)/width,(p.y+.5f)/height,true);
         pane::hub.scene.store(scene);
         pane::hub.live=scene.count!=0;pane::hub.panel=panelOpen;pane::hub.under=pane::underGold(scene);
         if(parks)parkCursor();
@@ -967,6 +964,139 @@ void theaterEye() {
         expectIn(!surface.away() && !gw2vr::hostlink::mouseAway,"Mouse trapped outside the game");
     }
 }
+void sheetRecovery() {
+    for(auto loss:{Room::Whole,Room::NoRawUp,Room::NoUp})
+    for(bool rawFirst:{false,true})for(bool eye:{false,true})for(int recovery=0;recovery<3;++recovery) {
+        if(recovery==2 && loss!=Room::Whole)continue;
+        Room r;
+        during="Depth game click to pane, loss "+std::to_string(int(loss))+" recovery "+std::to_string(recovery);
+        r.sheetMode=true;r.steer=false;worldPointer=false;menuPointer=true;
+        pane::hub.roomEye=eye;
+        clearField();
+        cursorPos=r.lastOS=screen({600,350});r.frame();
+        const auto at=r.shown();
+        const auto id=r.window(at.yaw,at.pitch);
+        cursorPos=r.lastOS=screen({64,350});r.frame();
+        REQUIRE(!pane::hub.under);
+        r.left(true,rawFirst);
+        cursorPos=r.lastOS=screen({600,350});r.message(WM_MOUSEMOVE);r.frame();
+        expectIn(!surface.away() && r.count(Event::Kind::Press)==0,"Desktop stole an ongoing game drag");
+        if(recovery!=2)r.left(false,!rawFirst,loss);
+        else {
+            // Neither release reached the app. A tagged camera move is
+            // not a hand movement and must not unlock a game drag.
+            physicalLeft=false;
+            extra=LPARAM(CameraPackets::prefix|1);
+            r.message(WM_MOUSEMOVE);
+            extra=0;
+            expectIn(gameLeft!=0,"Camera motion ended the drag");
+        }
+        if(recovery)r.message(WM_MOUSEMOVE);
+        r.frame();
+        REQUIRE(pane::hub.under);
+        r.events.clear();r.game={};
+        r.left(true,!rawFirst);r.left(false,rawFirst);r.frame();
+        expectIn(r.game.nothing() && r.count(Event::Kind::Press)==1 && r.count(Event::Kind::Release)==1,
+                 "The next visible pane click went back to the game after a game drag");
+        auto activated=r.shelf;
+        for(const auto& e:r.events)activated.input(e,true,clockMs);
+        pane::Request q;
+        expectIn(activated.take(q) && q.id==id && q.kind==pane::Request::Kind::Use && !activated.take(q),
+                 "The pane needs exactly one activation");
+    }
+}
+// When one complete representation of the previous game click is missing,
+// a real unheld stroke to a different surface still starts a new gesture.
+void sheetSecondClick() {
+    for(bool missingRaw:{false,true})for(bool rawFirst:{false,true})for(unsigned delay:{24u,160u,390u,420u}) {
+        Room r;
+        during="Sheet quick handoff "+std::to_string(delay)+(missingRaw?" absent raw":" absent message");
+        r.sheetMode=true;r.steer=false;worldPointer=false;menuPointer=true;
+        clearField();
+        cursorPos=r.lastOS=screen({600,350});r.frame();
+        const auto at=r.shown();
+        const auto id=r.window(at.yaw,at.pitch);
+        cursorPos=r.lastOS=screen({64,350});r.frame();
+        REQUIRE(!pane::hub.under);
+        r.left(true,true,missingRaw?Room::NoRawDown:Room::NoDown);
+        r.left(false,true,missingRaw?Room::NoRawUp:Room::NoUp);
+        r.frame(delay);
+        r.move(536,0);r.frame();
+        REQUIRE(pane::hub.under);
+        r.events.clear();r.game={};
+        r.left(true,rawFirst);r.left(false,!rawFirst);r.frame();
+        expectIn(r.game.nothing() && r.count(Event::Kind::Press)==1 && r.count(Event::Kind::Release)==1,
+                 "A missing input stream borrowed the next click");
+        auto activated=r.shelf;
+        for(const auto& e:r.events)activated.input(e,true,clockMs);
+        pane::Request q;
+        expectIn(activated.take(q) && q.id==id && q.kind==pane::Request::Kind::Use && !activated.take(q),
+                 "Quick handoff lost its single activation");
+    }
+}
+// The parked Windows mouse can move after a pane click and before the
+// second representation of the same click. It cannot start another one.
+void sheetLateCopy() {
+    for(bool rawFirst:{false,true})for(bool interleaved:{false,true}) {
+        Room r;
+        during=std::string("Late copy of a pane click ")+(rawFirst?"raw first":"message first");
+        r.sheetMode=true;r.steer=false;worldPointer=false;menuPointer=true;
+        clearField();
+        cursorPos=r.lastOS=screen({600,350});r.frame();
+        const auto at=r.shown();
+        const auto id=r.window(at.yaw,at.pitch);
+        REQUIRE(pane::hub.under);
+        r.game={};r.events.clear();
+        r.left(true,true,rawFirst?Room::NoDown:Room::NoRawDown);
+        r.left(false,true,rawFirst?Room::NoUp:Room::NoRawUp);
+        clockMs+=15;
+        if(interleaved)r.move(1,0);
+        r.left(true,true,rawFirst?Room::NoRawDown:Room::NoDown);
+        r.left(false,true,rawFirst?Room::NoRawUp:Room::NoUp);
+        r.frame();
+        expectIn(r.game.nothing() && r.count(Event::Kind::Press)==1 && r.count(Event::Kind::Release)==1,
+                 "An extra copy leaked or activated the pane twice");
+        auto activated=r.shelf;
+        for(const auto& e:r.events)activated.input(e,true,clockMs);
+        pane::Request q;
+        expectIn(activated.take(q) && q.id==id && q.kind==pane::Request::Kind::Use && !activated.take(q),
+                 "A click on a pane must never be duplicated");
+    }
+}
+// A short headset stall must not make a visible window click through to
+// GW2 or release a pending click into an unchecked destination.
+void sheetGap() {
+    for(bool rawFirst:{false,true})for(bool downFresh:{false,true})for(bool covered:{false,true}) {
+        Room r;
+        during=std::string("Sheet gap ")+(downFresh?"during":"before")+(covered?" on window":" on game");
+        r.sheetMode=true;r.steer=false;worldPointer=false;menuPointer=true;
+        clearField();
+        cursorPos=r.lastOS=screen({600,350});r.frame();
+        const auto at=r.shown();
+        const auto id=r.window(at.yaw,at.pitch);
+        if(!covered) {cursorPos=r.lastOS=screen({64,350});r.frame();}
+        REQUIRE(pane::hub.under==covered);
+        r.game={};r.events.clear();
+        if(downFresh)r.left(true,rawFirst);
+        clockMs+=150;enableFor(w,true);
+        if(!downFresh)r.left(true,rawFirst);
+        r.left(false,!rawFirst);r.frame();
+        if(covered) {
+            expectIn(r.game.nothing() && r.count(Event::Kind::Release)==0 &&
+                     r.count(Event::Kind::Cancel)==unsigned(downFresh),"Stale click reached a destination");
+        } else {
+            expectIn(r.game.down==1 && r.game.rawDown==1 && r.game.up==1 && r.game.rawUp==1 &&
+                     !r.count(Event::Kind::Press),"Uncovered game input blocked");
+        }
+        cursorPos=r.lastOS=screen({600,350});r.frame();r.events.clear();r.game={};
+        r.left(true,!rawFirst);r.left(false,rawFirst);r.frame();
+        auto activated=r.shelf;
+        for(const auto& e:r.events)activated.input(e,true,clockMs);
+        pane::Request q;
+        expectIn(r.game.nothing() && activated.take(q) && q.id==id && q.kind==pane::Request::Kind::Use &&
+                 !activated.take(q),"Next fresh click did not recover");
+    }
+}
 void menuHand() {
     for(bool rawFirst:{false,true}){
         Room r;
@@ -1015,7 +1145,13 @@ void menuEdges() {
         expectIn(!surface.away() && same(cursorPos,screen(edge)),"A small menu edge bump must stay inside");
         r.raw(sign,0);
         expectIn(surface.away(),"The Settings pointer was trapped at the client boundary");
+        const auto published=r.scene.gold;
+        const auto initial=surface.hand();
         r.frame();
+        if(apart(r.shown(),{{},yaw,pitch})>=.09)
+            std::printf("edge sign=%d registered=%d route=%d wanted=(%.4f,%.4f) pixel=(%.5f,%.5f) gold=(%.4f,%.4f) free=(%.4f,%.4f) shown=(%.4f,%.4f)\n",
+                sign,int(registered),route,yaw/rad,pitch/rad,published.u,published.v,published.sight.yaw/rad,published.sight.pitch/rad,
+                initial.startYaw/rad,initial.startPitch/rad,r.shown().yaw/rad,r.shown().pitch/rad);
         expectIn(apart(r.shown(),{{},yaw,pitch})<.09,"The menu pointer jumped while leaving the sheet");
         r.pointAt(id,Part::Content);
         r.game={};r.events.clear();
@@ -1433,6 +1569,10 @@ void floating() {
     const auto position=previousPosition;
     settingsLook();
     theaterEye();
+    sheetRecovery();
+    sheetSecondClick();
+    sheetLateCopy();
+    sheetGap();
     nothingOpen();edges();buttons();rightButton();steering();owedRelease();stillHand();menuHand();menuEdges();mapControls();clearSpot();waysHome();parking();turns();carrying();shelves();tablet();
     unloading();
     previousPosition=position;

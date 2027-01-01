@@ -24,6 +24,7 @@ public:
         uint64_t now{};
         bool menu{};                  // physical Settings pixel, no world registration required
         int edgeX{},edgeY{};          // -1 left/top, +1 right/bottom, 0 inside
+        bool sheet{};                 // unsteered native client, including Depth
     };
     static constexpr int friction=16;                        // pixels against the edge before the hand leaves
     bool engaged() const noexcept {                          // any thread. False without windows
@@ -48,6 +49,7 @@ public:
         const auto take=[&](int bits) {flags&=USHORT(~bits);changed=true;};
         if(m.lLastX || m.lLastY) {
             tablet_=(m.usFlags&MOUSE_MOVE_ABSOLUTE)!=0;
+            if(a.sheet && !flags && !tablet_)passedRelease(Raw);
             // A turn of the character, or a drag the game owns, keeps its
             // counts. The last ones can come together with the release.
             const bool right=kept_ || limbo_ || (rightRaw_ && (flags&RI_MOUSE_RIGHT_BUTTON_UP));
@@ -83,7 +85,7 @@ public:
         if(hand_.zone!=Zone::Game || !usable(scene,a) || !(a.relative || a.menu) || a.gameButton || a.grip || owes()) {
             pushX_=pushY_=0;return false;
         }
-        const auto at=goldSight(scene,u,v);
+        const auto at=goldSight(scene,u,v,!a.relative);
         if(a.relative && (u!=oldU || v!=oldV))if(const auto h=hit(scene,at,false)) {
             leave(scene,at,h);
             finish(a.now);
@@ -131,6 +133,7 @@ public:
         if(code!=WM_NULL)look(scene,a);
         switch(code) {
         case WM_MOUSEMOVE:
+            if(a.sheet && !(keys&MK_LBUTTON))passedRelease(Window);
             // Windows says the button is up, wherever its release went.
             if(!(keys&MK_LBUTTON))for(auto* p=presses_;p!=presses_+count_;++p)
                 if(p->down[Window] && !p->up[Window]) {release(*p,Window,scene,a,false);prune(a.now);break;}
@@ -205,12 +208,29 @@ private:
     std::atomic<DWORD> thread_{};
 
     static bool withheld(Owner o) noexcept {return o>=Owner::Nobody;}
+    // A stream can miss both edges of a complete game click. Once *that*
+    // stream has moved with the button up after the other one's release,
+    // its next down begins a new click. Keep a partially received pair so
+    // its real up still belongs to the original owner. Skip camera packets
+    // (filtered by the caller) and held or queued motion. Never split a
+    // withheld click: parking can move the mouse between its two copies.
+    void passedRelease(Stream stream) noexcept {
+        for(unsigned i=0;i<count_;++i) {
+            auto& p=presses_[i];
+            if(p.owner!=Owner::Game || !p.done || p.down[stream])continue;
+            if((GetKeyState(VK_LBUTTON)|GetAsyncKeyState(VK_LBUTTON))&0x8000)return;
+            p.down[stream]=p.up[stream]=true;
+        }
+    }
     static bool open(const Scene& scene) noexcept {
         return (scene.count && hub.live.load(std::memory_order_relaxed)) ||
                (scene.eye.valid() && hub.roomEye.load(std::memory_order_relaxed));
     }
+    static bool reachable(const Scene& scene,const Around& a) noexcept {
+        return a.pointer && a.front && scene.pointer && open(scene);
+    }
     static bool usable(const Scene& scene,const Around& a) noexcept {
-        return a.pointer && a.front && scene.pointer && open(scene) && !(a.now>scene.time && a.now-scene.time>gapStill);
+        return reachable(scene,a) && Lease::fresh(scene.time,a.now,gapStill);
     }
     // The ring waits at the rim of the lenses and nobody moved the mouse.
     bool waits(const Scene& scene) const noexcept {
@@ -289,7 +309,7 @@ private:
     // coming back has nothing under it.
     Hit under(const Scene& scene,const Around& a) noexcept {
         if(hand_.zone!=Zone::Game || arrived_ || a.gameButton || !usable(scene,a))return {};
-        const auto at=goldSight(scene,a.u,a.v);
+        const auto at=goldSight(scene,a.u,a.v,!a.relative);
         const auto h=hit(scene,at,false);
         if(h)leave(scene,at,h);
         return h;
@@ -306,9 +326,20 @@ private:
             if(still_ || waits(scene))return Owner::Nobody;
             h=hit(scene,pointerAt(scene,hand_));
         } else {
-            if(!usable(scene,a))return Owner::Game;
+            if(!reachable(scene,a))return Owner::Game;
+            // During a short missed pair, the old picture can tell us
+            // what to shield, never what to activate. An uncovered game
+            // click remains native. Never queue input for a later frame.
+            if(!Lease::fresh(scene.time,a.now,gapStill)) {
+                if(a.sheet && scene.count && hub.live && Lease::fresh(scene.time,a.now,gapHome) &&
+                   (scene.panel || hit(scene,goldSight(scene,a.u,a.v,!a.relative),false))) {
+                    ++hub.sheetStalls;
+                    return Owner::Nobody;
+                }
+                return Owner::Game;
+            }
             h=under(scene,a);
-            if(!h && !arrived_ && hit(scene,goldSight(scene,a.u,a.v)).menu)return Owner::Game;
+            if(!h && !arrived_ && hit(scene,goldSight(scene,a.u,a.v,!a.relative)).menu)return Owner::Game;
         }
         // While the panel is open there is only the panel, and beside it.
         if(scene.panel && h.part!=Part::Tile && h.part!=Part::Panel)h={};
@@ -348,6 +379,10 @@ private:
         if(p.done)return;
         p.done=a.now;
         if(p.owner!=Owner::Ours)return;
+        if(a.sheet && (still_ || !usable(scene,a) || waits(scene))) {
+            if(still_)++hub.sheetStalls;
+            guessed=true;
+        }
         const auto h=hit(scene,pointerAt(scene,hand_));
         if(!guessed && h.part==Part::Close && h.id==hand_.held)quiet_=a.now+settling;
         tell(guessed?Event::Kind::Cancel:Event::Kind::Release,h,scene,a.now);
@@ -367,7 +402,7 @@ private:
         const bool free=hand_.zone==Zone::Free;
         Hit to;
         if(hand_.held && hand_.part==Part::Bar) {to.id=hand_.held;to.part=hand_.part;}
-        else if(scene.panel && (free || usable(scene,a)))to=hit(scene,free?pointerAt(scene,hand_):goldSight(scene,a.u,a.v));
+        else if(scene.panel && (free || usable(scene,a)))to=hit(scene,free?pointerAt(scene,hand_):goldSight(scene,a.u,a.v,!a.relative));
         else {
             if(a.grip || a.gameButton || (free && waits(scene)))return false;
             return bool(free?hit(scene,pointerAt(scene,hand_)):under(scene,a));
@@ -377,7 +412,7 @@ private:
     }
     // A tablet says where it is, not how far it went.
     void follow(const Scene& scene,const Around& a) noexcept {
-        auto to=goldSight(scene,a.u,a.v);
+        auto to=goldSight(scene,a.u,a.v,true);
         const auto h=hit(scene,to);
         float u,v,range=h.range;
         if(!h && !scene.sheet.meets(to,u,v,range))range=scene.sheet.distance;

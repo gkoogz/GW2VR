@@ -15,6 +15,32 @@ namespace {
 void require(bool ok,const char* why) {
     if(!ok) {std::fprintf(stderr,"FAILED: %s\n",why);std::exit(1);}
 }
+void finalClick() {
+    // Only the local sink below can receive these records.
+    for(int scenario=0;scenario<6;++scenario) {
+        unsigned calls=0;
+        const auto place=[&](POINT p,POINT& actual) {
+            require(p.x==-1300 && p.y==640,"Physical pixel changed before placement");
+            actual=p;
+            if(scenario==1)++actual.x;
+            return scenario!=0;
+        };
+        const auto valid=[&](POINT p) {return scenario!=2 && p.x==-1300 && p.y==640;};
+        const auto sink=[&](UINT n,const INPUT* input,int bytes)->UINT {
+            require(bytes==sizeof(INPUT) && n==(calls?1u:2u),"Wrong click length");
+            for(unsigned i=0;i<n;++i)
+                require(input[i].type==INPUT_MOUSE && input[i].mi.dwExtraInfo==ownInput &&
+                        input[i].mi.dwFlags==DWORD((i || calls)?MOUSEEVENTF_LEFTUP:MOUSEEVENTF_LEFTDOWN),
+                        "Click order, owner or release-only cleanup changed");
+            ++calls;
+            return scenario==3?0u:scenario==4?1u:2u;
+        };
+        const auto why=delivery::click({-1300,640},place,valid,sink);
+        require(why==(scenario==5?Refusal::None:scenario==2?Refusal::Covered:Refusal::ClickMissed),
+                "A failed click was reported as an activation");
+        require(calls==(scenario<3?0u:scenario==4?2u:1u),"Unexpected click or retry");
+    }
+}
 // The hook callback may touch nothing that needs a lock.
 static_assert(std::atomic<AltTab>::is_always_lock_free && std::atomic<HHOOK>::is_always_lock_free);
 
@@ -514,6 +540,10 @@ void restore() {
     require(Lease::fresh(hub.lease.desk,GetTickCount64(),500),"The desk worker shows that it is alive");
     DestroyWindow(target);
     require(ask()==Refusal::Gone,"Closed");
+    r.kind=Request::Kind::Use;
+    const unsigned sent=hub.useAccepted.load(),refused=hub.useRefused.load();
+    require(ask()==Refusal::Gone && hub.useAccepted==sent && hub.useRefused==refused+1,
+            "A closed desktop target must be counted as refused, never clicked");
     desk.stop();
     hub.game=nullptr;
     DestroyWindow(game);
@@ -521,6 +551,7 @@ void restore() {
 } // namespace
 
 int main() {
+    finalClick();
     rules();
     storm();
     conditions();

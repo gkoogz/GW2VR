@@ -730,9 +730,10 @@ void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
 // Run an ordinary game packet, optional separated names and an add-on sheet
 // through both D3D devices and the actual Depth session. The flat version
 // carries a blue sentinel where the stereo version has no blue at all.
-enum class RoomTest { Skip, Local, Windows, Opaque };
+enum class RoomTest { Skip, Local, Windows, Opaque, Pointer };
 void theater(ID3D11Device* device,ID3D11DeviceContext* ctx,bool orbit=false,bool threaded=false,RoomTest room=RoomTest::Skip) {
-    Rig r(device,ctx,Way::Depth,room==RoomTest::Windows,threaded,room!=RoomTest::Opaque);
+    Rig r(device,ctx,Way::Depth,room==RoomTest::Windows || room==RoomTest::Pointer,threaded,
+          room!=RoomTest::Opaque && !(room==RoomTest::Pointer && threaded));
     constexpr unsigned width=640,height=360;
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width=width;desc.Height=height;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
@@ -812,6 +813,64 @@ void theater(ID3D11Device* device,ID3D11DeviceContext* ctx,bool orbit=false,bool
         return seen;
     };
     const auto shown=scene(true,true);
+    if(room==RoomTest::Pointer) {
+        r.openFirst();
+        const auto first=r.scene();
+        const auto* pane=r.window(first);
+        expect(pane,"No window over the theater");
+        const auto id=pane->id;
+        Sight windowRay;
+        direction(pane->place.point(.5f,.5f),windowRay.yaw,windowRay.pitch);
+        expect(onSheet(first,windowRay,mouseX,mouseY),"No sheet behind the window");
+        const auto frame=[&](bool split=true) {
+            const auto after=shot().serial+5;
+            r.until([&]{submit(split);return shot().serial>=after;},"No theater pairs during click");
+            return r.scene();
+        };
+        for(bool orbitOn:{false,true}) {
+            r.s.mode=unsigned(orbitOn?vr::Mode::DepthOrbit:vr::Mode::Depth);
+            r.xr.configure(r.s);
+            for(bool settings:{false,true}) {
+                // The menu capture supplies no pixel when the hand is on
+                // exposed game underneath a window rather than on Settings.
+                hub.menuOpen=settings;
+                r.xr.menus.pointer(-1,-1);
+                const auto at=frame();
+                const auto h=hit(at,at.gold.sight,false);
+                expect(at.gold.valid && h.id==id && h.part==Part::Content,"Missed visible desktop surface");
+                expect(at.pointer && underGold(at) && hub.under,"Settings outside the pointer disabled the visible window");
+                for(int i=0;i<2;++i)
+                    expect(find(shot(),i,desktop->colour[0]).count>400,"Missing desktop image under the pointer");
+                expect(frame(false).pointer,"Dropping a HUD packet disabled the desktop hand");
+            }
+            r.s.worldCursor=false;r.xr.configure(r.s);
+            const auto off=frame();
+            expect(!off.pointer && !underGold(off) && !hub.under,"A hidden ray still owned a window");
+            r.s.worldCursor=true;r.xr.configure(r.s);
+            const auto back=frame();
+            expect(back.pointer && underGold(back) && hub.under,"Restoring the ray did not restore window interaction");
+            hub.menuOpen=false;
+        }
+        // Exercise the actual handoff through the headset queue. An
+        // invalid handle can be refused without touching a desktop app.
+        r.s.paneInput=false;r.xr.configure(r.s);
+        const auto attempt=[&]() {
+            const auto sc=frame();
+            Event e;e.hit=hit(sc,sc.gold.sight,false);
+            expect(e.hit.part==Part::Content && e.hit.id==id,"No synthetic target");
+            e.yaw=sc.gold.sight.yaw;e.pitch=sc.gold.sight.pitch;
+            e.kind=Event::Kind::Press;r.send(e);
+            e.kind=Event::Kind::Release;r.send(e);
+            frame();
+        };
+        attempt();
+        expect(hub.contentPresses==1 && !hub.useRequests,"View-only window requested desktop access");
+        r.s.paneInput=true;r.xr.configure(r.s);
+        attempt();
+        r.until([&]{submit(true);return hub.useRefused==1;},"Closed synthetic target was never reached");
+        expect(hub.contentPresses==2 && hub.useRequests==1 && !hub.useAccepted,"Unexpected desktop click");
+        return;
+    }
     if(room!=RoomTest::Skip) {
         const auto frames=[&](bool split=true) {
             const auto mark=shot().serial;
@@ -1293,6 +1352,11 @@ int main(int argc,char** argv) try {
     if(wanted("paintings")) {step("Gold ray over game screens");paintings(device.Get(),ctx.Get());}
     if(wanted("depth")) {step("Depth theater and separated labels");theater(device.Get(),ctx.Get());}
     if(only=="depth-orbit")for(bool thread:{false,true})theater(device.Get(),ctx.Get(),true,thread);
+    if(only=="depth-panes")for(bool thread:{false,true}) {
+        step(thread?"Depth window, opaque":"Depth window, alpha");
+        theater(device.Get(),ctx.Get(),false,thread,RoomTest::Pointer);
+        quiet();
+    }
     if(only=="room")for(auto trial:{RoomTest::Local,RoomTest::Windows,RoomTest::Opaque}) {
         step(trial==RoomTest::Local?"Room, windows off":trial==RoomTest::Windows?"Room with windows":"No alpha support");
         theater(device.Get(),ctx.Get(),false,false,trial);
