@@ -72,7 +72,7 @@ def texts(pin):
     wanted={k:v for k,v in tree(pin).items() if PurePosixPath(k).suffix.lower() in {
         '.cpp','.h','.hpp','.inl','.hlsli','.hlsl','.in','.c','.cs','.ps1','.psm1','.manifest',
         '.py','.txt','.md','.csv','.cmake','.cmd','.yml','.yaml','.json','.toml','.mjs','.ts',
-        '.js','.def','.config','.xml','.html','.rc','.bat','.sh','.jsonc','.csproj','.tsx','.sql',
+        '.js','.cjs','.def','.config','.xml','.svg','.html','.rc','.bat','.sh','.jsonc','.csproj','.tsx','.sql',
         '.asm','.cxx','.hh','.inc','.iss','.hxx','.cmd','.psd1','.ps1','.cfg'
     } and not k.startswith('reference/')}
     keys=list(dict.fromkeys(wanted.values()))

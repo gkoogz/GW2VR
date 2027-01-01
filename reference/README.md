@@ -1,4 +1,6 @@
-# GW2VR system reference · 1.6
+# GW2VR system reference · 1.7
+
+**Where is the Pro Forever tag?** Start at [Q-036](data/questions-controls.psv), USER-19 and [the status guide](../docs/ProMode.md). The [art sources](../assets/brand/README.md) and [software checks](events/controls-playtests.jsonl) document what draws in the title, launcher and headset. Free preview access to desktop windows is independent of a lifetime badge.
 
 **A window is visible but a click misses.** Start with [Q-035](data/questions-room.psv), HUD-22 and [PANE](schematics/room.psv). [The input note](../docs/DepthWindowInput.md) covers lost releases, a Settings hand outside its own controls, lens corrections and Windows refusing an activation. [G34 evidence](events/room-tests.jsonl) preserves the failed variants and the successful synthetic checks. Mouse and controller ownership differ here.
 

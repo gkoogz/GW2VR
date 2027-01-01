@@ -22,7 +22,7 @@ def side(vol):return 'outside' if vol in INTERFACE|ENVELOPE else 'inside'
 
 def is_code(path):
     suffix=PurePosixPath(path).suffix.lower()
-    return suffix in CPP|{'.py','.hlsl','.hlsli','.asm','.ps1','.js','.mjs','.ts','.cxx','.cmake'} or path.endswith('CMakeLists.txt')
+    return suffix in CPP|{'.py','.hlsl','.hlsli','.asm','.ps1','.js','.mjs','.cjs','.ts','.cxx','.cmake'} or path.endswith('CMakeLists.txt')
 
 @lru_cache(None)
 def cpp_engine():
