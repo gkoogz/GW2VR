@@ -1,4 +1,6 @@
-# GW2VR system reference · 1.8.0
+# GW2VR system reference · 1.8.1
+
+**How do I switch Orbit off in True Depth?** Clear Orbit below the three mode buttons in Start. G38 saves this choice separately. See DEP-14 for camera selection and CTL-25 for the damping shared by the three Orbit controls. [Q-038](data/questions-controls.psv) distinguishes controlled motion from physical headset validation.
 
 **Which part of the image is actually new?** G37 adds True Depth. Start with [Q-037](data/questions-controls.psv), DEP-12 and CENTER37. The in-game sequence stopped early. See HUD-23 for name motion, DEP-13 for the Depth room colors and PKG37 for player installation.
 

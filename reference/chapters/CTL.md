@@ -734,3 +734,31 @@ MEASURE.radii[e,f,g,h] Both software renderers, 1000 px vertical focal length, 6
 CHECK.turn[e,f,g,h] Rotate an eye about 53.13° and move the asymmetric test crop onto the same target. A six-metre contact now has only 3.6 m forward Z. The visual radius must stay within 0.22 px of 5.8. This catches the breathing of a forward-only implementation even where the centre is exact. Include both the pane and world branches.
 
 OPEN.action[g,h,i] WARP uses supplied targets. Physical aim, changing culling direction, accepted movement and skill constraints still need the separate Q-009 and Q-029 checks. A correct ring is not evidence that a teleport succeeded.
+# CTL-25 | Quiet at rest without losing part of a turn
+> mixed | G38 Orbit checkbox True Depth Fixed camera separate preference head turning vibration damping filter gyro micro motion pivot movement recenter | CTL-08 CTL-21 DEP-09 DEP-12 DEP-14
+@a G38 src/OrbitDamping.h 6-74
+@b G38 src/HeadSample.h 31-81,102-161
+@c G38 src/Session.cpp 842-862,932-961,1003-1045,1316-1347
+@d G38 tests/LabHeadInput.h 331-357,633-655
+@e G38 src/HeadView.h 148-204
+@f G38 src/WorldThread.h 38-57,815-830
+@g G38 tests/WalkAnchor.h 203-216,279-356
+@h G38 tests/LabEyes.h 731-751,1438-1451
+@i G38 tests/WalkAnchorTests.cpp 855-980
+@j G38 src/DepthOrbit.h 69-91,138-163
+@k E STILL38
+@l G38 src/PointerRig.h 24-57
+
+## Correct the pivot once per predicted time
+
+CODE.sample[b,c,d,l] HeadSampleFeed publishes one physical and one steering observation under the same ticket, time and sequence. The physical pose remains the source for the pointer and displayed view. The camera uses a roll-preserving corrected quaternion and angular rates computed from the corrected directions. Do not reuse the raw velocity for prediction after filtering the angle. A change of generation, mode or tracking epoch invalidates the previous correction.
+
+MATH.gap[a,b] Per axis let e be the previous filtered absolute angle minus the new physical one. Wrap yaw on the shortest arc. The new angle is the physical value plus a bounded residual. For small steps the residual is approximately e times exp(−dt / 0.075 seconds). Reduce the retained fraction with travel and with physical speed. A gap of 0.60 degrees or speed of 36 degrees per second bypasses damping on that axis. No permanent subtraction per increment. Reject stale times, a steep vertical look or a jump across a pause.
+
+CODE.pivot[c,e,f,g,h] The request carries the same signed adjustment for both eyes. Correct the binocular heading and pitch used for the camera arm, before sensitivity. First reconstruct the previous pivot with the offset which belonged to the rendered pair. Recompute the new pivot with the current offset. The existing travel limits still apply. Never scale the physical eye separation or apply an offset to each displayed eye orientation.
+
+LIMIT.scope[b,c,d,j] The native controller has its own input admission, pitch limits and prediction. Depth Orbit keeps the neutral region of its theater control and bounds around the sheet. Fixed modes use raw samples. A paused controller can lack a valid tracking ticket. This filter does not remove low scene cadence, restore dropped poses, or damp actual room translation, hand tremor or mouse input.
+
+MEASURE.sweep[i,k] Three camera IDs at 60, 72, 80, 90, 120 and 144 Hz. Inject 0.070 degree yaw at 9 Hz and 0.050 degree pitch at 12 Hz. Worst retained angular RMS 22.82 percent. Maximum final angle error after a two-degree turn across the yaw wrap and one second at rest was 0.000055 degrees. Abrupt sweeps showed at most 0.000020 degrees error. Controlled tracking inputs only. Identical physical samples feed all three IDs.
+
+CHECK.next[e,g,i,k] Validate a quiet name relative to a stationary target. Then make a slow small turn, a reversal and a recenter. Record the offset from the game direction separately from the displayed orientation and the controller response. Do not ascribe moving scenery or stale label resets to this filter without measuring those clocks.

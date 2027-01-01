@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "document": "1.8.0",
-  "edition": "2027.01 / 05",
+  "document": "1.8.1",
+  "edition": "2027.01 / 06",
   "date": "2027-01-01",
   "repository": "https://github.com/gkoogz/GW2VR",
   "player": "0.9.51.26",
@@ -43,6 +43,7 @@
     "G34": {"revision":"0d2cf266df777440f7dec7e24f23e2a9838e4911","label":"Player / 0.9.51.34 Depth desktop input and sight agreement"},
     "G35": {"revision":"5c85179dde457f6adb5dae383af3462181276001","label":"Player / 0.9.51.35 GW2VR menus and verified Pro Forever tag"},
     "G36": {"revision":"dd22e0a2258bec9d4924e8ffed1460c60d9cce0f","label":"Player / 0.9.51.36 light headset launcher"},
-    "G37": {"revision":"69ecf37ca44c9175979de3f388f9027c45ffdd50","label":"Player / 0.9.51.37 True Depth, screen bands and label registration"}
+    "G37": {"revision":"69ecf37ca44c9175979de3f388f9027c45ffdd50","label":"Player / 0.9.51.37 True Depth, screen bands and label registration"},
+    "G38": {"revision":"4e19155e43425e0d84b55b1252301ca62ce24e8a","label":"Player / 0.9.51.38 True Depth Fixed and quiet orbit"}
   }
 }

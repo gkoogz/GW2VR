@@ -446,3 +446,37 @@ MEASURE.palette[e,f,i] In the controlled render, the HUD and the wrong interior 
 LIMIT.scope[a,c,g] This is mood lighting, never a physical reconstruction of the sky above the player's head. A roof or ground seen in the upper band can become the ceiling color. A lasting skill tint can enter the history. Two extra draws per eye and a low-rate dispatch still have a cost. No passthrough change.
 
 CHECK.again[e,f,h,i] Change the HUD color while keeping the same world, then the world while holding the same HUD. Include no-depth, a pause halfway through a blend and a return to a new map. Test persistent casts separately from a one-observation white frame. Never infer physical brightness from a submitted frame count.
+# DEP-14 | Orbit or Fixed inside True Depth
+> mixed | G38 Orbit checkbox button quick start separate independent sensitivity restore save fixed mode hybrid center feather seam camera | DEP-12 CTL-25 CTL-08 USER-18
+@a G38 src/PlayMode.h 5-52
+@b G38 src/Settings.cpp 17-25,173-191,219-243
+@c G38 src/Settings.h 55-75,110-121
+@d G38 src/VrMenu.cpp 197-209,438-486,563-603,1175-1190
+@e G38 tests/UxTests.cpp 687-769,921-957
+@f G38 tests/EyeResolutionTests.cpp 604-648
+@g G38 tests/WorldTransitionTests.cpp 889-940
+@h G38 src/TrueDepth.hlsl 29-103
+@i G38 tests/TrueDepthTests.cpp 164-220
+@j E FIXED38
+@k E PKG38
+@l G38 tools/BenchPlan.py 65-102
+@m G38 tools/BenchReport.py 217-250
+@n G38 docs/TrueDepth.md 1-42
+@o G38 src/Addon.cpp 732-755
+@p E SESSION37
+
+## Two camera choices, one renderer
+
+CODE.choice[a,b,c,d] Start and the quick menu offer three primary choices. ID 4 retains the original True Depth Orbit. ID 5 uses the same center and perimeter with the fixed camera. Switching between 4 and 5 leaves the saved Orbit choice of True VR and Depth alone. Repeated starts do not overwrite it. All three sensitivity settings are separate. Default True Depth sensitivity is 100 percent. Geometry fallback selects ordinary Depth without steering it.
+
+CHECK.save[e,f] Exercise both menus. Save True Depth Fixed after entering from each of the four original choices, reload the profile and cycle the renderers. Verify the saved Fixed choice and distinct gains of 72, 140 and 137 percent. Switch Orbit back on and confirm the 137 percent setting returns.
+
+CODE.pose[c,d,g,n] With Orbit off the user can turn from behind their character. The head turn still steers the source view. A changed origin can invalidate the previous stereo pair for the center until a matching pair arrives. The HUD, input and surrounding geometry use the same camera choice. Height and tilt remain saved for True VR. The regular zoom range is available in Fixed.
+
+MATH.edge[h,i,j] The projected footprint has two bounds. The ray at infinity must reach the game image to start the lookup. The finite hit must also fall inside it. A displaced origin can leave the first boundary well before the second. Use the smaller inset for the color transition. Disagreement of depth still prevents a mixture of unrelated surfaces.
+
+MEASURE.seam[h,i,j] The translated plane fixture moved the source by 0.9 m to each side. The first run found a complete one-pixel color jump on the early exit. After the correction the two sides showed six and seven intermediate values and peak adjacent difference at most 0.195. This covers both hardware and software, both rendering paths, one simple plane and a particular pixel grid.
+
+RECORD.player[k,p] The previous G37 player session reached True Depth. Source and scene counts establish separate clocks. They cannot tell how much of the live center the wearer saw. The G38 rehearsal verifies all five installed files. Keep validation of the two camera origins separate from that installation evidence.
+
+CHECK.next[g,l,m,o] In a new local stationary trial use the same origin for A, B and the untimed visual take. Omit --orbit for Fixed. Verify the requested camera in the game log before combining evidence. Compare the startup pose, slow turn, rapid turns, side visibility, eyes and depth ownership using Q-037. No public captures.
