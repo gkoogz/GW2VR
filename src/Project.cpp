@@ -213,7 +213,7 @@ void Project::init(ID3D11Device* d) {
 void Project::draw(ID3D11DeviceContext* c, ID3D11RenderTargetView* target, unsigned width, unsigned height,
                    const Eye& eye, const Sample& src, bool hud, bool cursor, bool overHistory,
                    Lens aperture,float scale,const float* headCenter,const HudPlacement* panel,bool cursorOnly,
-                   const TheaterRoom* room) {
+                   const TheaterRoom* room,bool roomView) {
     auto& f = src.info;
     if (!f.lens.valid() || !f.height || !src.depth || !src.color || !src.world)
         throw std::runtime_error("Incomplete projection source");
@@ -238,7 +238,12 @@ void Project::draw(ID3D11DeviceContext* c, ID3D11RenderTargetView* target, unsig
             vertices=6;
         }
         c->UpdateSubresource(sheet_.Get(),0,nullptr,&placement,0,0);
-        if(!cursorOnly && !(room && room->draw(c,target,width,height,eye,surface,sheet_.Get()))){
+        if(!cursorOnly && roomView) {
+            // Premultiplied null outside the mesh. The game itself writes
+            // alpha one even when its source images have undefined alpha.
+            const float transparent[4]{};
+            c->ClearRenderTargetView(target,transparent);
+        } else if(!cursorOnly && !(room && room->draw(c,target,width,height,eye,surface,sheet_.Get()))){
             const float outside[]{.002f,.003f,.005f,1};
             c->ClearRenderTargetView(target,outside);
         }

@@ -93,7 +93,22 @@ void PaneRoom::words(FocusNotice::Input& in) const noexcept {
 
 void PaneRoom::beat(const Beat& b) noexcept {
     if(failed_)return;
-    if(!b.wanted) {stop();return;}
+    if((started_ && !b.wanted) || (localOnly_ && b.wanted))stop();
+    allowRoom_=b.allowRoom;
+    if(!allowRoom_)eye_.reset();
+    if(!b.wanted) {
+        if(!allowRoom_) {stop();return;}
+        // The eye does not need desktop access. No hotkey, global hook,
+        // worker thread, window list or capture in this path.
+        if(!localOnly_) {
+            Event e;
+            while(hub.play.events.pop(e)) {}
+            localOnly_=true;
+        }
+        lost_=b.lost;
+        if(!b.shows || (awake_ && ++idle_>5 && b.now-updated_>300))rest(b.now);
+        return;
+    }
     lost_=b.lost;
     if(!b.lost)homeWhy_=Refusal::None;
     if(!b.shows) {if(started_)rest(b.now);return;}
@@ -127,7 +142,7 @@ void PaneRoom::beat(const Beat& b) noexcept {
 }
 // Everybody else sees at once that nothing of ours is there.
 void PaneRoom::home() noexcept {
-    hub.awake=hub.live=hub.under=hub.panel=hub.pinned=false;
+    hub.awake=hub.live=hub.roomEye=hub.under=hub.panel=hub.pinned=false;
     focus_={};
     scene_={};
     scene_.time=GetTickCount64();
@@ -135,6 +150,12 @@ void PaneRoom::home() noexcept {
     hub.park();                                              // brings the cursor back to the hand, for the last time
 }
 void PaneRoom::rest(uint64_t now) noexcept {
+    eye_.cancel();
+    if(localOnly_) {
+        if(std::exchange(awake_,false))home();
+        pointer_={};under_={};hand_={};ring_={};shown_=false;display_=0;
+        return;
+    }
     hub.panelAsked=false;
     if(!std::exchange(awake_,false))return;
     home();
@@ -149,6 +170,8 @@ void PaneRoom::rest(uint64_t now) noexcept {
     capture_.wish(nullptr,0);
 }
 void PaneRoom::stop() noexcept {
+    allowRoom_=false;eye_.reset();
+    if(localOnly_) {rest(0);localOnly_=false;}
     if(!started_)return;
     home();
     hub.enabled=hub.altTab=hub.input=false;
@@ -184,6 +207,7 @@ bool PaneRoom::capture(LUID adapter) {
     return make?capture_.start(adapter,make()):capture_.start(adapter);
 }
 void PaneRoom::ask(bool pinned,int by,const Pair& p) {
+    eye_.cancel();
     if(opening_.on || row_.active() || lost_ || p.notice)return;
     capturing_=true;
     if(!capture(p.adapter))return;                           // update() ends it
@@ -207,6 +231,8 @@ void PaneRoom::choose(const Entry& entry,const Pair& p) {
 }
 void PaneRoom::take(const Event& e,const Pair& p) {
     using Kind=Event::Kind;
+    if(eye_.take(e,allowRoom_ && p.theater && scene_.eye.valid() &&
+                 !opening_.on && !row_.active(),p.now) || localOnly_)return;
     const bool open=row_.active();
     switch(e.kind) {
     case Kind::Open:ask(e.pinned,std::min(e.amount,0),p);return;
@@ -365,6 +391,8 @@ void PaneRoom::publish(const Pair& p) noexcept {
     scene_.pointer=p.pointer && (!hub.menuOpen || menuHand || hand_.zone==Zone::Free);
     scene_.panel=opening_.on || row_.active();
     scene_.pinned=scene_.panel && pinned_;
+    if(allowRoom_ && p.theater && p.pointer)scene_.eye=RoomEye::place(sheet_);
+    if(!scene_.eye.valid() || scene_.panel)eye_.cancel();
     ring_.fill(scene_);
     if(p.gold) {
         auto& gold=scene_.gold;
@@ -379,6 +407,7 @@ void PaneRoom::publish(const Pair& p) noexcept {
     hub.pinned=scene_.pinned;
     hub.panel=scene_.panel;
     hub.live=scene_.count || scene_.panel;
+    hub.roomEye=scene_.eye.valid();
     hub.under=under;
     hub.park();
 
@@ -502,11 +531,11 @@ void PaneRoom::dress(const Pair& p,float dt) {
 }
 void PaneRoom::update(const Pair& p) noexcept {
     pointer_.gameSheet=false;
-    if(!started_ || failed_)return;
+    if((!started_ && !localOnly_) || failed_)return;
     try {
         if(testFailure)throw std::runtime_error("test");
         const auto view=View::from(*p.left,*p.right,p.settings->worldScale,p.eyeWidth);
-        if(!view.valid() || !(p.hud.halfWidth>0))return;
+        if(!view.valid() || !(p.hud.halfWidth>0)) {rest(p.now);return;}
         if(capturing_ && !capture(p.adapter)) {
             const char* step=captureTrouble.step;
             std::snprintf(trouble_,sizeof trouble_,"Windows does not deliver pictures of its windows. It stopped at %s, code %08lx.",
@@ -518,6 +547,16 @@ void PaneRoom::update(const Pair& p) noexcept {
         display_=p.display;
         view_=view;
         sheet_=Pane::hud(p.hud);
+        if(localOnly_) {
+            awake_=true;idle_=0;updated_=p.now;
+            hand_={};
+            hub.hand(hand_);
+            ring_.tick(hand_,view_,sheet_,false,dt);
+            Event e;
+            while(hub.play.events.pop(e))take(e,p);
+            publish(p);
+            return;
+        }
         curve_=p.hud.curve;hudNear_=nearest(p.hud);
         if(!std::exchange(awake_,true))updated_=p.now;
         hub.awake=true;
@@ -554,6 +593,12 @@ void PaneRoom::update(const Pair& p) noexcept {
 
 // ------------------------------------------------------------------ one eye
 
+void PaneRoom::roomButton(const Target& t) const noexcept {
+    if(!t.painter || !allowRoom_ || !scene_.eye.valid() || scene_.panel)return;
+    t.painter->begin(t.ctx,t.rt,t.w,t.h,*t.eye,t.worldScale);
+    t.painter->eyeButton(scene_.eye,eye_.on(),under_.part==Part::RoomEye && !pointer_.dim,eye_.pressed());
+    t.painter->end();
+}
 void PaneRoom::windows(const Target& t) const noexcept {
     if(!t.painter || !shown_ || shelf_.all().empty())return;
     t.painter->begin(t.ctx,t.rt,t.w,t.h,*t.eye,t.worldScale);

@@ -63,9 +63,29 @@ float4 pixel(V i):SV_Target {
         float reach=size.x-thick;
         d=p.x>0 && p.y<0 ? abs(length(p)-reach) : min(length(p-float2(reach,0)),length(p-float2(0,-reach)));
         d-=thick;
-    } else {
+    } else if(form.w<3.5) {
         d=abs(length(p)-size.x+thick)-thick;
         if(form.x>0)d=max(d,form.x-abs(p.y));
+    } else {
+        // One premultiplied, antialiased disc. Two circular arcs, iris,
+        // highlight and (when closed) a slashed red eye. No icon texture.
+        float2 q=p/size.x;
+        float r=length(q),aa=size.x/soft;
+        float almond=length(float2(q.x,abs(q.y)+.4))-.78;
+        float lid=saturate(.5+(.051-abs(almond))*aa);
+        float iris=saturate(.5+(.066-abs(r-.165))*aa);
+        float shine=saturate(.5+(.056-length(q-float2(-.084,.083)))*aa);
+        float rim=saturate(.5+(.025-abs(r-.93))*aa);
+        float3 fg=colour.rgb;
+        float3 bg=lerp(float3(.008,.012,.021),float3(.034,.048,.061),form.x);
+        float3 ink=lerp(bg,fg,max(max(lid,iris),max(shine,.60*rim)));
+        if(form.w>4.5) {
+            float2 slash=float2(1,-1)*.70710678;
+            float cut=length(q-slash*clamp(dot(q,slash),-.745,.745));
+            ink=lerp(ink,bg,saturate(.5+(.14-cut)*aa));
+            ink=lerp(ink,fg,saturate(.5+(.071-cut)*aa));
+        }
+        return float4(ink,1)*saturate(.5+(1-r)*aa);
     }
     float cover=saturate(.5-d/soft);
     if(form.z>0) {
@@ -185,6 +205,13 @@ void PanePainter::draw(const Quad& q) noexcept {
     ctx_->UpdateSubresource(constants_.Get(),0,nullptr,&data,0,0);
     ctx_->PSSetShaderResources(0,1,&q.image);
     ctx_->Draw(6*data.grid[0]*data.grid[1],0);
+}
+void PanePainter::eyeButton(const Pane& at,bool open,bool hover,bool pressed) noexcept {
+    const float r=at.width()*.5f;
+    Quad q{&at,0,0,r,r,pressed?1.f:hover?.72f:0.f,0,
+           {1.f,open?(hover?.93f:.85f):(hover?.44f:.29f),open?.57f:.28f,1.f}};
+    q.shape=open?Shape::Eye:Shape::EyeOff;
+    draw(q);
 }
 void PanePainter::ring(const Sight& sight,float range,float red,float opacity) noexcept {
     const auto spot=Pane::spot(sight,range);

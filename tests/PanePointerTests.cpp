@@ -29,6 +29,7 @@ LRESULT testSend(HWND w,UINT code,WPARAM a,LPARAM b) {
 #define SendMessageW testSend
 #include "MouseWindow.h"
 #include "panes/Ring.h"
+#include "panes/RoomEye.h"
 #include "panes/Shelf.h"
 #undef SendMessageW
 #undef PostMessageW
@@ -320,6 +321,7 @@ struct Room {
         game={};look(0,-.2f);frame();
     }
     ~Room() {
+        pane::hub.roomEye=false;
         sheetInput=false;menuPointer=false;pane::hub.menuOpen=false;
         physicalLeft=physicalRight=hide=false;focus=w;worldPointer=true;
         pane::hub.live=pane::hub.under=pane::hub.panel=false;
@@ -364,6 +366,7 @@ struct Room {
         shelf.tick(ring.sight(),view,.4f,2.2f,clockMs,ms*.001f);
         scene={};
         scene.time=clockMs;scene.sheet=sheet;scene.pointer=pointer;scene.panel=panelOpen;scene.pinned=pinned;
+        if(pane::hub.roomEye)scene.eye=pane::RoomEye::place(sheet);
         for(const auto& t:tiles)scene.items[scene.count++]=t;
         for(const auto& o:shelf.all()) {auto& i=scene.items[scene.count++];i.id=o.id;i.place=o.place;}
         ring.fill(scene);
@@ -925,6 +928,45 @@ void settingsLook() {
     }
     std::puts("PASS: camera and Settings split through 320 head packets, physical drags in both orders and cold starts.");
 }
+void theaterEye() {
+    for(bool orbit:{false,true})for(bool rawFirst:{false,true}) {
+        Room r;
+        during="Theater room view, no desktop windows";
+        r.hud=HudPlacement::shape(float(width)/height,.48f,0,0,0,2,false);
+        r.sheet=pane::Pane::hud(r.hud);
+        const auto eye=pane::RoomEye::place(r.sheet);
+        REQUIRE(eye.valid());
+        r.look(eye.yaw,eye.pitch());
+        r.steer=false;r.sheetMode=!orbit;worldPointer=orbit;menuPointer=!orbit;
+        pane::hub.roomEye=true;
+        const POINT edge{96,height-1};
+        if(!orbit) {
+            clearField();cursorPos=r.lastOS=screen(edge);r.frame();
+            r.raw(0,15);REQUIRE(!surface.away());r.raw(0,6);
+        } else {
+            r.handTo(edge);r.frame();
+            r.move(0,15);REQUIRE(!surface.away());r.move(0,6);
+        }
+        expectIn(surface.away(),"Cannot leave the lower-left edge to reach the eye");
+        r.frame();
+        r.pointTo(eye.yaw,eye.pitch());
+        for(int j=0;j<12;++j)r.frame();
+        REQUIRE(r.ring.red()>.98f && pane::hit(r.scene,r.shown()).part==Part::RoomEye);
+        r.game={};r.events.clear();
+        r.left(true,rawFirst);r.left(false,rawFirst);r.frame();
+        expectIn(r.game.nothing() && r.count(Event::Kind::Press)==1 && r.count(Event::Kind::Release)==1,
+                 "Room click was lost, doubled or hit the game");
+        pane::RoomEye toggle;
+        for(const auto& e:r.events)toggle.take(e,true,clockMs);
+        REQUIRE(toggle.on());
+        r.frame(180);r.events.clear();
+        r.left(true,!rawFirst);r.left(false,!rawFirst);r.frame();
+        for(const auto& e:r.events)toggle.take(e,true,clockMs);
+        REQUIRE(!toggle.on() && r.game.nothing());
+        for(int j=0;j<32 && surface.away();++j) {r.move(0,-8);r.frame();}
+        expectIn(!surface.away() && !gw2vr::hostlink::mouseAway,"Mouse trapped outside the game");
+    }
+}
 void menuHand() {
     for(bool rawFirst:{false,true}){
         Room r;
@@ -1390,6 +1432,7 @@ void unloading() {
 void floating() {
     const auto position=previousPosition;
     settingsLook();
+    theaterEye();
     nothingOpen();edges();buttons();rightButton();steering();owedRelease();stillHand();menuHand();menuEdges();mapControls();clearSpot();waysHome();parking();turns();carrying();shelves();tablet();
     unloading();
     previousPosition=position;

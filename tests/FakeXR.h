@@ -21,6 +21,7 @@ struct Frame {
     uint64_t left = 0, right = 0; // GPU image checksums for projection frames
     float lit = 0; // fraction of samples above the dark periphery across both eyes
     float meanDifference = 0, changed = 0; // fractions, measured over the common stereo FOV
+    bool alphaBlend = false;
 };
 struct PoseStats {
     int token = 0;
@@ -33,6 +34,7 @@ int setHead(Head head);
 // A desktop-streamed game may remain visible without XR input focus.
 enum class Display { Hidden, Visible, Focused };
 void display(Display state);
+void offerAlpha(bool available); // after reset, before instance creation
 #ifdef GW2VR_EYE_AUDIT
 // Called on the XR worker. Retire after submitting the last complete pair.
 void finishAudit();

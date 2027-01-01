@@ -245,6 +245,7 @@ struct Runtime {
     KeyboardSearch keyboard;
     bool passthrough{};
     unsigned openings{}; // eyes of this pair with the opening
+    unsigned roomEyes{}; // separate mask. Never combine a desk eye and a room eye
     bool deskAsked{};    // the first eye has settled it for this pair
     void openDesk(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s) {
         if(s.keyboard && passthrough && deskWindow.init(device.Get()) &&
@@ -501,11 +502,12 @@ struct Runtime {
         if(painting || live)trackedHands.meet(paneHud,surface,GetTickCount64());
         else trackedHands.skip();
         if(menuRay.ready())trackedHands.paint(menuRay.emitter,left,right,s.worldScale);
-        if(!s.panes || !paneTools->windowsReady)return;
+        if((!s.panes && !paneRoom.allowsRoom()) || !paneTools->windowsReady)return;
         pane::PaneRoom::Pair p;
         p.left=&left;p.right=&right;p.settings=&s;p.hud=paneHud;p.eyeWidth=projected[0].width;
         p.display=when;p.now=GetTickCount64();
         p.pointer=(live || painting) && s.worldCursor;
+        p.theater=theater && live && !painting && s.cursor && theaterMode(Mode(s.mode));
         p.menus=live || painting;
         if(p.pointer && screenHand && u>=0 && u<1 && v>=0 && v<1) {
             p.gold=p.menuHand=true;
@@ -540,7 +542,7 @@ struct Runtime {
     template<class Point> void drawRoom(ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& seat,const Settings& s,
                                         VrStage::View stage,bool menus,float eyeOffset,Point point) {
         foreground(rt,w,h,seat,s,stage,menus,eyeOffset>0);
-        openDesk(rt,w,h,seat,s);
+        if(!paneRoom.roomView())openDesk(rt,w,h,seat,s);
         if(notice.visible()) {drawNotice(rt,w,h,seat,s);noticeDone=true;}
         StereoGpuTime::mark(0);
         const pane::PaneRoom::Target target{&paneTools->painter,ctx.Get(),rt,w,h,&seat,s.worldScale};
@@ -1337,15 +1339,6 @@ struct Runtime {
                         settings.worldScale,float(frame.info.width)/frame.info.height,settings.depthLayout);
 #endif
         const bool seated=theater.aperture.valid();
-        // One observation for both eyes. Exclude the temporary Depth-like
-        // views that can occur while a True VR world is being acquired.
-        const TheaterRoom* light=nullptr;
-        if(seated && !geometrySelected && settings.depthLayout.room && theaterMode(Mode(settings.mode))) {
-            theaterRoom.prepare(device.Get(),ctx.Get(),frame,when);
-            // Camera-only updates cannot supply colour. An existing room
-            // stays put instead of flashing back to the original clear.
-            if(theaterRoom.ready())light=&theaterRoom;
-        }
         if(seated && settings.mode==unsigned(Mode::DepthOrbit)){
             const auto mid=theater.panel.placed(.5f,.5f);
             screenPitch=std::atan2(mid.y,mid.z);
@@ -1416,6 +1409,18 @@ struct Runtime {
         }
 #endif
 #endif
+        // Resolve the click once before the left eye. No environment samples
+        // or dark rim can cover the room, including on this first pair.
+        const bool inTheater=seated && !geometrySelected && theaterMode(Mode(settings.mode));
+        bool roomView=false;
+#ifdef GW2VR_PANES
+        roomView=inTheater && passthrough && paneTools && paneRoom.roomView();
+#endif
+        const TheaterRoom* light=nullptr;
+        if(inTheater && !roomView && settings.depthLayout.room) {
+            theaterRoom.prepare(device.Get(),ctx.Get(),frame,when);
+            if(theaterRoom.ready())light=&theaterRoom;
+        }
         float early=0;(void)early;
 #if defined(GW2VR_LAB) && !defined(GW2VR_EYE_AUDIT)
         const bool ownWorldShown=inspecting && geometrySelected;
@@ -1493,14 +1498,14 @@ struct Runtime {
                     // difference mask. Never draw both copies of a name.
                     const bool separate=split || (seated && !settings.hud);
                     project.draw(ctx.Get(),rt,w,h,eye,frame,!split && settings.hud,!separate && !golden && settings.cursor,filled,
-                                 theater.aperture,sceneScale,theater.center,&theater.panel,false,light);
+                                 theater.aperture,sceneScale,theater.center,&theater.panel,false,light,roomView);
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
                     bool desktop=false;
                     if(separate){
                         desktop=split && !hud.draw(ctx.Get(),rt,w,h,eye,eye,frame.info.camera,overlay) && settings.hud;
                         if(desktop)
                             project.draw(ctx.Get(),rt,w,h,eye,frame,true,false,false,theater.aperture,
-                                         sceneScale,theater.center,&theater.panel,false,light);
+                                         sceneScale,theater.center,&theater.panel,false,light,roomView);
                         CurvedScreen::Sheet sheet;
                         if(!desktop && windows.sheet(sheet) && screen.init(device.Get())){
                             sheet.panel=theater.panel;
@@ -1512,6 +1517,10 @@ struct Runtime {
 #endif
                     bool needMark=separate;
 #ifdef GW2VR_PANES
+                    if(inTheater && paneTools && paneTools->windowsReady) {
+                        const auto seat=anchor.relative(poses[i],settings);
+                        paneRoom.roomButton({&paneTools->painter,ctx.Get(),rt,w,h,&seat,settings.worldScale});
+                    }
                     const auto depthPoint=[&] {
                         if(paneRoom.pointer().on)needMark=false;
                         else if(golden)needMark=!project.drawRay(ctx.Get(),rt,w,h,eye,frame,theater,theaterRay,desktop);
@@ -1551,6 +1560,7 @@ struct Runtime {
 #endif
             target.draw([&](ID3D11RenderTargetView* rt) {paint(rt,{});});
             submitEye(views[i],poses[i],target);
+            if(roomView)roomEyes|=1u<<i;
             // The GPU draws the left eye while the right one is recorded.
             if(!i) early=EarlyFlush::left(ctx.Get());
         }
@@ -1864,7 +1874,7 @@ void Session::run(LUID adapter) {
             // that shows the map, a loading picture or a held scene.
             bool projected = false, staged = false, trackingLost = false, waitingForGame = false;
             bool theaterDrawn=false;
-            r.openings=0;r.deskAsked=false;
+            r.openings=0;r.roomEyes=0;r.deskAsked=false;
             const bool geometrySelected=s.immersive && !s.demo && geometrySelected_.load();
             const HWND gameWindow=gameWindow_.load();
             const auto focusNow=GetTickCount64();
@@ -1877,7 +1887,9 @@ void Session::run(LUID adapter) {
             r.trackedHands.begin();
             r.paneRoom.beat({&s,s.panes && !s.demo && !closing && !stop_,
                          s.worldCursor && presenting && time.shouldRender && !closing,
-                         gameWindow,focus.lost,focusNow});
+                         gameWindow,focus.lost,focusNow,
+                         r.passthrough && s.immersive && s.worldCursor && s.cursor && !s.demo &&
+                         !geometrySelected && theaterMode(Mode(s.mode)) && orbitFocus && !closing && !stop_});
             // Another program may own the key. That is known shortly after the
             // loss, and the words must not change while they are read.
             if(!focus.lost) {awaySince=0;r.homeShown=s.panes && !r.paneRoom.report().failed;}
@@ -2077,7 +2089,7 @@ void Session::run(LUID adapter) {
                     projection.views = views;
                     // Blend only when both eyes of this very pair carry the
                     // opening. Every other picture stays opaque.
-                    if(r.openings==2) {
+                    if(r.openings==2 || (projected && r.roomEyes==3 && r.passthrough)) {
                         projection.layerFlags=XR_COMPOSITION_LAYER_BLEND_TEXTURE_SOURCE_ALPHA_BIT;
                         end.environmentBlendMode=XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
                     }

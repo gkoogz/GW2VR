@@ -11,7 +11,7 @@ constexpr unsigned maxPopups=3,maxCovers=8,maxMenus=12;
 constexpr Id menuIds=0xc0000000u;          // from here on: menus and dialogs of the window in use
 constexpr ULONG_PTR ownInput=0x47575042;   // dwExtraInfo of all input the panes send. Not a CameraPackets tag
 
-enum class Part:uint8_t{None,Content,Popup,Bar,Corner,Close,Tile,Panel};
+enum class Part:uint8_t{None,Content,Popup,Bar,Corner,Close,Tile,Panel,RoomEye};
 enum class Mode:uint8_t{Off,Play,Entering,Using,Returning,Held};
 enum class Refusal:uint8_t{None,Elevated,Exclusive,Hung,Covered,Gone,NoPicture,Failed,NoInput,Full,Memory,
                            Another,KeptFocus,ElevatedFront};
@@ -58,13 +58,14 @@ struct Scene{
     // The used window: is it in view, where the rim is nearest to it, and
     // which picture of it is on display.
     struct User{Id id{};bool seen{};float rimYaw{},rimPitch{};int64_t picture{};unsigned width{},height{};} user;
+    Pane eye{};                            // local theater control, behind all floating windows
 };
 
 struct Hit{Id id{};Part part{};
            bool menu{};                    // an add-on window, nothing of ours in front. No part, the click is the game's
            float u{},v{},range{};
            explicit operator bool() const noexcept {return part!=Part::None;}};
-Hit hit(const Scene&,const Sight&) noexcept;                               // panel, windows, add-on windows
+Hit hit(const Scene&,const Sight&,bool freeRay=true) noexcept;             // in-game gold never activates the eye
 bool onSheet(const Scene&,const Sight&,float& u,float& v) noexcept;        // inside the game's rectangle
 Sight goldSight(const Scene&,float u,float v) noexcept;                    // the hand's pixel as the player sees it
 bool underGold(const Scene&) noexcept;                                     // something of ours lies under the gold ring as shown

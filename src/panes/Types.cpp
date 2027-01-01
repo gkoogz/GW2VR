@@ -35,7 +35,7 @@ bool onSheet(const Scene& scene,const Sight& sight,float& u,float& v) noexcept {
     float range;
     return scene.sheet.meets(sight,u,v,range) && Box{0,0,1,1}.holds(u,v);
 }
-Hit hit(const Scene& scene,const Sight& sight) noexcept {
+Hit hit(const Scene& scene,const Sight& sight,bool freeRay) noexcept {
     const unsigned count=std::min<unsigned>(scene.count,maxItems);
     for(unsigned i=0;i<count;++i)if(scene.items[i].whole!=Part::Content)
         if(const auto h=touched(scene.items[i],sight))return h;
@@ -48,6 +48,12 @@ Hit hit(const Scene& scene,const Sight& sight) noexcept {
             h.menu=true;h.u=u;h.v=v;
             return h;
         }
+    // Never steal a hit in the game, including at extreme theater tilts.
+    float range;
+    if(freeRay && scene.eye.valid() && !scene.panel && scene.eye.meets(sight,u,v,range) &&
+       std::hypot(u-.5f,v-.5f)<=.5f && !onSheet(scene,sight,u,v)) {
+        return {menuIds-1,Part::RoomEye,false,.5f,.5f,range};
+    }
     return {};
 }
 Sight goldSight(const Scene& scene,float u,float v) noexcept {
@@ -65,7 +71,7 @@ Sight goldSight(const Scene& scene,float u,float v) noexcept {
     return now;
 }
 bool underGold(const Scene& scene) noexcept {
-    return scene.pointer && scene.gold.valid && hit(scene,scene.gold.sight);
+    return scene.pointer && scene.gold.valid && hit(scene,scene.gold.sight,false);
 }
 Sight pointerAt(const Scene& scene,const Hand& hand) noexcept {
     Sight s;

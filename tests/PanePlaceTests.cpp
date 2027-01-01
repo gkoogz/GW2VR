@@ -2,6 +2,7 @@
 // controls must stay in reach, and the right thing must get the click.
 #include "Observer.h"
 #include "panes/Types.h"
+#include "panes/RoomEye.h"
 #include <cstdio>
 #include <cstdlib>
 #include <random>
@@ -521,7 +522,47 @@ void gold() {
 }
 }
 
+static void theaterEye() {
+    unsigned checked=0;
+    for(float aspect:{1.f,4.f/3,16.f/9,21.f/9})for(float curve:{0.f,40.f,100.f})
+    for(float pitch:{-60.f,-20.f,0.f,20.f,60.f})for(float lift:{-1.25f,0.f,1.25f})
+    for(float size:{.70f,1.f,1.30f})for(float bow:{0.f,80.f,100.f})for(float slide:{-.6f,0.f,2.f}) {
+        vr::pane::Scene sc;
+        sc.sheet=Pane::hud(HudPlacement::shape(aspect,size*.94f/aspect,pitch*rad,curve,slide,2,false,lift,bow));
+        sc.eye=RoomEye::place(sc.sheet);
+        if(!sc.eye.valid())std::printf("Eye out of reach: %g curve %g pitch %g lift %g size %g bow %g slide %g\n",
+                                      aspect,curve,pitch,lift,size,bow,slide);
+        require(sc.eye.valid(),"Room control unavailable");
+        const Sight at{{},sc.eye.yaw,sc.eye.pitch()};
+        const auto h=hit(sc,at);
+        require(h.part==Part::RoomEye && h.id && std::abs(h.range-sc.eye.distance)<.001f,"Disc target and icon separated");
+        sc.pointer=true;sc.gold={true,.5f,.5f,at};
+        require(!underGold(sc) && !hit(sc,at,false),"Clamped in-game hand can activate passthrough");
+        require(sc.eye.yaw<0 && std::abs(sc.eye.pitch())<Limits::reach*rad,"Eye beyond pointer limits");
+        sc.panel=true;require(!hit(sc,at),"Eye takes over the switcher");
+        sc.panel=false;sc.items[0].id=42;sc.items[0].place=sc.eye;sc.count=1;
+        require(hit(sc,at).id==42,"Button covers a floating window");
+        ++checked;
+    }
+    std::printf("Room button geometry in %u Depth layouts\n",checked);
+    RoomEye state;
+    const Hit eye{menuIds-1,Part::RoomEye};
+    const auto edge=[&](Event::Kind kind,bool here=true,bool available=true,uint64_t age=0) {
+        Event e{kind,here?eye:Hit{}};e.time=1000-age;
+        return state.take(e,available,1000);
+    };
+    using K=Event::Kind;
+    require(!edge(K::Release) && !state.on(),"A window release was stolen or opened the room");
+    edge(K::Press);edge(K::Cancel);edge(K::Release);require(!state.on(),"Cancel ignored");
+    edge(K::Press);require(edge(K::Release,false) && !state.on(),"Click away opened the room or leaked");
+    edge(K::Press,true,true,501);edge(K::Release);require(!state.on(),"Old press opened room");
+    edge(K::Press);edge(K::Release,true,false);require(!state.on(),"Disabled control opened room");
+    edge(K::Press);edge(K::Release);require(state.on(),"Missed click");
+    state.reset();require(!state.on() && !state.pressed(),"Previous session survived");
+}
+
 int main() {
+    theaterEye();
     rays();
     hudIsAPane();
     eyes();

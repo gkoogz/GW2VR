@@ -221,21 +221,25 @@ struct Rig {
                 e.position[1]=k==0?0:-.06f;
                 if(k==2) {e.orientation[1]=.131f;e.orientation[3]=std::sqrt(1-.131f*.131f);}
                 const float middle[]{k==0?0:.09f,e.position[1],0};
-                auto render=[&](bool light) {
+                auto render=[&](bool light,bool open=false) {
                     project.draw(ctx.Get(),target.Get(),width,height,e,frame,false,false,false,
-                        {sheet.halfWidth,sheet.halfHeight},1,middle,&sheet,false,light?&room:nullptr);
+                                 {sheet.halfWidth,sheet.halfHeight},1,middle,&sheet,false,light?&room:nullptr,open);
                     return copy();
                 };
-                const auto control=render(false),lit=render(true);
+                const auto control=render(false),lit=render(true),opened=render(true,true);
+                expect(opened==render(false,true),"Light switch changed the visible room");
                 expect(lit==render(true),"Second eye draw changed the light");
                 const auto outside=control.front();
                 unsigned inner=0,changed=0;
                 for(size_t j=0;j<lit.size();++j) {
                     expect(lit[j].a==255,"Room punched through the compositor");
                     if(control[j]!=outside) {
-                        expect(lit[j]==control[j],"Changed an interior screen pixel");
+                        expect(lit[j]==control[j] && opened[j]==control[j],"Changed an interior screen pixel");
                         ++inner;
-                    } else if(lit[j]!=outside)++changed;
+                    } else {
+                        expect(opened[j]==Rgba{},"Rim, clear colour or game alpha outside the room aperture");
+                        if(lit[j]!=outside)++changed;
+                    }
                 }
                 expect(inner>4000 && changed>12000,"Empty game sheet or missing environment");
                 checked+=inner;

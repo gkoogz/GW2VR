@@ -592,6 +592,12 @@ void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
     if(theater) {
         out.changed|=check("Match room to the scene",depth.room,
             "Softly light the floor and sky around the screen. Turn off to keep the surroundings dark.");
+        if(v.busy && v.state.projected && !v.state.passthrough)
+            note("This headset session does not offer room view.");
+        else if(s.worldCursor && s.cursor)
+            note("Move the ray past the lower left edge and click the eye to see your room. Click again to return. A red slash means room view is off.");
+        else
+            note("Enable the 3D pointer to reach the room-view button below the screen.");
     }
     if(!theater) {
         using Ratio=ClientAspect;

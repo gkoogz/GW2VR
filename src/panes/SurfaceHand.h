@@ -27,7 +27,7 @@ public:
     };
     static constexpr int friction=16;                        // pixels against the edge before the hand leaves
     bool engaged() const noexcept {                          // any thread. False without windows
-        return hub.live.load(std::memory_order_relaxed) || busy_.load(std::memory_order_relaxed);
+        return hub.targets() || busy_.load(std::memory_order_relaxed);
     }
     // Any thread. A decided press: whether it is ours. None yet: whether it
     // would be, in zone Free or with hub.under set.
@@ -37,9 +37,9 @@ public:
         const auto done=left>>2;
         if((left&3) && (!done || now<=done+pairing))return (left&3)==2;
         if(now<quiet_)return true;
-        return hub.live && (free_ || hub.under || (hub.panel && reachable_));
+        return hub.targets() && (free_ || hub.under || (hub.panel && reachable_));
     }
-    bool away() const noexcept {return free_ && hub.live;}   // any thread. Zone Free
+    bool away() const noexcept {return free_ && hub.targets();} // any thread. Zone Free
     // Raw packet. True: we took something, the packet was changed.
     bool packet(RAWMOUSE& m,LONG paceX,LONG paceY,const Scene& scene,const Around& a) noexcept {
         look(scene,a);
@@ -84,7 +84,7 @@ public:
             pushX_=pushY_=0;return false;
         }
         const auto at=goldSight(scene,u,v);
-        if(a.relative && (u!=oldU || v!=oldV))if(const auto h=hit(scene,at)) {
+        if(a.relative && (u!=oldU || v!=oldV))if(const auto h=hit(scene,at,false)) {
             leave(scene,at,h);
             finish(a.now);
             backU=oldU;backV=oldV;
@@ -92,6 +92,10 @@ public:
         }
         // Friction, so that a quick move to the minimap does not slip out.
         // Only one stroke counts, and only against the edge.
+        // With just the eye, leave the rest of the perimeter as it was.
+        if(!scene.count && scene.eye.valid() && (u>.30f || v<.70f)) {
+            pushX_=pushY_=0;return false;
+        }
         if(a.now-pushedAt_>250)pushX_=pushY_=0;
         if(a.menu) {
             // Windows stops at the last physical pixel, but the device keeps
@@ -201,7 +205,10 @@ private:
     std::atomic<DWORD> thread_{};
 
     static bool withheld(Owner o) noexcept {return o>=Owner::Nobody;}
-    static bool open(const Scene& scene) noexcept {return hub.live.load(std::memory_order_relaxed) && scene.count;}
+    static bool open(const Scene& scene) noexcept {
+        return (scene.count && hub.live.load(std::memory_order_relaxed)) ||
+               (scene.eye.valid() && hub.roomEye.load(std::memory_order_relaxed));
+    }
     static bool usable(const Scene& scene,const Around& a) noexcept {
         return a.pointer && a.front && scene.pointer && open(scene) && !(a.now>scene.time && a.now-scene.time>gapStill);
     }
@@ -283,7 +290,7 @@ private:
     Hit under(const Scene& scene,const Around& a) noexcept {
         if(hand_.zone!=Zone::Game || arrived_ || a.gameButton || !usable(scene,a))return {};
         const auto at=goldSight(scene,a.u,a.v);
-        const auto h=hit(scene,at);
+        const auto h=hit(scene,at,false);
         if(h)leave(scene,at,h);
         return h;
     }

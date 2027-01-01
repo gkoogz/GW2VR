@@ -128,7 +128,11 @@ struct Hub{
     Queue<Answer,16> answers;              // desk -> headset
     Lease lease;
     std::atomic<HWND> game{};
-    std::atomic<bool> live{};              // a window or the panel exists. DragAxis.h does nothing new without it
+    std::atomic<bool> live{};              // a window or the panel exists
+    std::atomic<bool> roomEye{};           // local only. Does not authorize desktop access
+    bool targets() const noexcept {
+        return live.load(std::memory_order_relaxed) || roomEye.load(std::memory_order_relaxed);
+    }
     std::atomic<bool> under{};             // headset thread, after each scene: underGold()
     std::atomic<bool> enabled{},altTab{},input{};    // the three settings
     std::atomic<bool> awake{};             // the headset shows True VR

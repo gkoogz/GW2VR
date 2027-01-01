@@ -96,6 +96,36 @@ bool project(const Eye& e,Point p,unsigned size,float& u,float& v) {
 }
 
 // ------------------------------------------------------------------ tests
+void testRoomEye() {
+    Gpu gpu;
+    PanePainter painter;
+    expect(painter.init(gpu.device.Get()),"Eye shader");
+    constexpr unsigned n=512;
+    Eyeful rt(gpu,n,n);
+    const auto button=Pane::window(-.56f,-.48f,2.5f,4.4f,1,0);
+    for(float side:{-.032f,.032f})for(bool open:{false,true})for(bool hot:{false,true}) {
+        auto eye=look(button.yaw/rad,button.pitch()/rad,side);
+        eye.left=eye.down=-.13f;eye.right=eye.up=.13f;
+        float x,y;
+        expect(project(eye,button.point(.5f,.5f),n,x,y),"Disc visibility");
+        rt.clear(0,0,0,0);
+        painter.begin(gpu.ctx.Get(),rt.view.Get(),n,n,eye,1);
+        painter.eyeButton(button,open,hot,false);
+        painter.end();
+        const auto ink=rt.read();
+        unsigned pixels=0,coloured=0;
+        double cx=0,cy=0;
+        for(unsigned v=0;v<n;++v)for(unsigned u=0;u<n;++u) {
+            const auto p=ink.at(u,v);
+            if(p[3]>128) {++pixels;cx+=u+.5;cy+=v+.5;}
+            if(p[0]>230 && (open?p[1]>180:p[1]<140))++coloured;
+        }
+        expect(pixels>17000 && pixels<19000 && coloured>800,"Missing eye graphic or incorrect colour");
+        expect(std::abs(cx/pixels-x)<.4 && std::abs(cy/pixels-y)<.4,"Icon is off its ray target");
+        // The slash crosses the pupil, the ordinary eye leaves it open.
+        expect((ink.at(unsigned(x),unsigned(y))[0]<110)==open,"Slash in wrong state");
+    }
+}
 void testPlaces() {
     Gpu gpu;
     PanePainter painter;
@@ -760,6 +790,7 @@ int main(int argc,char** argv) try {
         return 0;
     }
     testPlaces();
+    testRoomEye();
     std::puts("PASS: marks on panes where Pane::point has them, in both eyes, at any heading and world scale.");
     testCover();
     std::puts("PASS: cards and one even dark area, whole over a keyboard opening, with soft ends.");

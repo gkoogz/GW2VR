@@ -1411,7 +1411,9 @@ struct Addon {
         // without arming the game's steering or its terrain targeting.
         bool sheet=false;
 #ifndef GW2VR_EYE_AUDIT
-        sheet=gameWindow && xr.capturing() && !settings.demo && (windowsEnabled() || (settings.controllerRay && (controllers.available || controllers.sheetHand.load()))) && settings.worldCursor &&
+        const bool roomButton=display.passthrough && settings.immersive && settings.cursor &&
+            theaterMode(Mode(settings.mode)) && !labControl.wantsGeometry() && projected && !display.stage;
+        sheet=gameWindow && xr.capturing() && !settings.demo && (roomButton || windowsEnabled() || (settings.controllerRay && (controllers.available || controllers.sheetHand.load()))) && settings.worldCursor &&
             (display.stage || (!labControl.wantsGeometry() && projected) || phase.phase()==Phase::Map ||
              panelCapture.layers()!=PanelLayers::None);
         if(sheet)axisWindow=gameWindow;

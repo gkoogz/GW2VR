@@ -243,9 +243,10 @@ struct Rig{
     Settings s;
     Session xr;
     bool playing=true;                     // the game delivers frames
-    Rig(ID3D11Device* d,ID3D11DeviceContext* c,Way w,bool panes,bool threadedTheater=false):device(d),ctx(c),way(w) {
+    Rig(ID3D11Device* d,ID3D11DeviceContext* c,Way w,bool panes,bool threadedTheater=false,bool alpha=true):device(d),ctx(c),way(w) {
         id=adapterId(d);
         fake::reset(id);
+        fake::offerAlpha(alpha);
         fake::observePixels(look);
         fake::refreshEvery(12);
         fake::setHead({});
@@ -379,7 +380,7 @@ struct Rig{
 // -------------------------------------------------------------------- tests
 
 void quiet() {
-    expect(!deskThread && !hub.enabled && !hub.awake && !hub.live && !hub.panel && !hub.under && !hub.homeChord && !hub.game,
+    expect(!deskThread && !hub.enabled && !hub.awake && !hub.live && !hub.roomEye && !hub.panel && !hub.under && !hub.homeChord && !hub.game,
            "Something of the windows is still there");
     expect(InputThread::altTab()==AltTab::Off && !hub.keysPrimed && !hub.homeKey,"The keyboard is still in use");
 }
@@ -729,8 +730,9 @@ void menus(ID3D11Device* device,ID3D11DeviceContext* ctx,Way way) {
 // Run an ordinary game packet, optional separated names and an add-on sheet
 // through both D3D devices and the actual Depth session. The flat version
 // carries a blue sentinel where the stereo version has no blue at all.
-void theater(ID3D11Device* device,ID3D11DeviceContext* ctx,bool orbit=false,bool threaded=false) {
-    Rig r(device,ctx,Way::Depth,false,threaded);
+enum class RoomTest { Skip, Local, Windows, Opaque };
+void theater(ID3D11Device* device,ID3D11DeviceContext* ctx,bool orbit=false,bool threaded=false,RoomTest room=RoomTest::Skip) {
+    Rig r(device,ctx,Way::Depth,room==RoomTest::Windows,threaded,room!=RoomTest::Opaque);
     constexpr unsigned width=640,height=360;
     D3D11_TEXTURE2D_DESC desc{};
     desc.Width=width;desc.Height=height;desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
@@ -810,6 +812,52 @@ void theater(ID3D11Device* device,ID3D11DeviceContext* ctx,bool orbit=false,bool
         return seen;
     };
     const auto shown=scene(true,true);
+    if(room!=RoomTest::Skip) {
+        const auto frames=[&](bool split=true) {
+            const auto mark=shot().serial;
+            r.until([&]{submit(split);return shot().serial>=mark+5;},"Room view lost a pair");
+            return shot();
+        };
+        const auto inspect=[&](const Shot& pic,bool open){
+            expect(fake::lastFrame().alphaBlend==open,"OpenXR blend mode does not match the room button");
+            for(int i=0;i<2;++i) {
+                expect(pic.at(i,0,0)[3]==(open?0:255),"Eye surround has the wrong alpha");
+                expect(pic.at(i,pic.w/2,pic.h/2)[3]==255,"Game centre became transparent");
+            }
+        };
+        if(room==RoomTest::Opaque) {
+            inspect(frames(),false);
+            expect(!hub.roomEye && !r.scene().eye.valid() && !r.xr.status().passthrough,"Dead room button on opaque runtime");
+            return;
+        }
+        r.until([&]{submit(true);return hub.roomEye && r.scene().eye.valid();},"No eye below the game");
+        inspect(frames(),false);
+        const auto click=[&](bool releaseInside){
+            const auto sc=r.scene();
+            const auto h=hit(sc,{{},sc.eye.yaw,sc.eye.pitch()});
+            expect(h.part==Part::RoomEye,"Unreachable eye button");
+            r.send({Event::Kind::Press,h});
+            r.send({Event::Kind::Release,releaseInside?h:Hit{}});
+        };
+        click(false);inspect(frames(),false);
+        click(true);const auto on=frames();inspect(on,true);
+        for(int i=0;i<2;++i)for(unsigned c:{0xff0000u,0x00ff00u,0xff00ffu})
+            expect(find(on,i,c).count==find(shown,i,c).count,"Room view damaged skills or labels");
+        inspect(frames(false),true);
+        r.s.depthLayout.curve=65;r.s.depthLayout.bulge=35;r.s.depthLayout.lift=.25f;
+        r.s.mode=unsigned(vr::Mode::DepthOrbit);
+        r.xr.configure(r.s);inspect(frames(),true);
+        click(true);inspect(frames(),false);
+        click(true);inspect(frames(),true);
+        r.s.worldCursor=false;r.xr.configure(r.s);
+        inspect(frames(),false);
+        expect(!hub.roomEye,"No ray but camera control remains active");
+        r.s.worldCursor=true;r.xr.configure(r.s);
+        inspect(frames(),false);
+        if(room==RoomTest::Local)expect(!hub.enabled && !hub.awake && !hub.live && !deskThread && !asked,
+             "Room view started an Alt+Tab helper or requested desktop capture");
+        return;
+    }
     if(orbit){
         expect(!r.xr.status().orbitPicture.generation,"Depth issued a steering receipt");
         headSample.enable(true);
@@ -1245,6 +1293,11 @@ int main(int argc,char** argv) try {
     if(wanted("paintings")) {step("Gold ray over game screens");paintings(device.Get(),ctx.Get());}
     if(wanted("depth")) {step("Depth theater and separated labels");theater(device.Get(),ctx.Get());}
     if(only=="depth-orbit")for(bool thread:{false,true})theater(device.Get(),ctx.Get(),true,thread);
+    if(only=="room")for(auto trial:{RoomTest::Local,RoomTest::Windows,RoomTest::Opaque}) {
+        step(trial==RoomTest::Local?"Room, windows off":trial==RoomTest::Windows?"Room with windows":"No alpha support");
+        theater(device.Get(),ctx.Get(),false,false,trial);
+        quiet();
+    }
     for(const auto way:{Way::Stage,Way::Direct,Way::Thread})if(wanted("typing")) {step("A window has the keyboard");typing(device.Get(),ctx.Get(),way);}
     for(const auto way:{Way::Stage,Way::Direct,Way::Thread})if(wanted("behind")) {step("Another program before an open window");behind(device.Get(),ctx.Get(),way);}
     if(wanted("notice")) {step("Lost focus");notice(device.Get(),ctx.Get());}

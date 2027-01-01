@@ -4,6 +4,7 @@
 #include "PaneLook.h"
 #include "PaneText.h"
 #include "Ring.h"
+#include "RoomEye.h"
 #include "Shelf.h"
 #include "../FocusNotice.h"
 #include "../Settings.h"
@@ -50,7 +51,8 @@ public:
     struct Beat{const Settings* settings{};
                 bool wanted{};             // switched on, and VR is not ending
                 bool shows{};              // True VR is on display
-                HWND game{};bool lost{};uint64_t now{};};
+                HWND game{};bool lost{};uint64_t now{};
+                bool allowRoom{};};       // headset offers alpha in a focused Depth session
     void beat(const Beat&) noexcept;
 
     // Once per pair, when both eyes are known and before the first is drawn.
@@ -63,7 +65,8 @@ public:
                 bool menuHand{};           // physical client pixel while the add-on owns the mouse
                 bool notice{};             // the line about lost focus is on display
                 unsigned ease{};LUID adapter{};
-                ID3D11Device* device{};ID3D11DeviceContext* ctx{};};
+                ID3D11Device* device{};ID3D11DeviceContext* ctx{};
+                bool theater{};};         // live game theater with a valid aperture
     void update(const Pair&) noexcept;
     void stop() noexcept;                  // no thread, no hook, no parked cursor. Safe to repeat
     void fail(const char* why) noexcept;   // off for this session
@@ -81,6 +84,9 @@ public:
                   unsigned w{},h{};const Eye* eye{};float worldScale{1};};
     void windows(const Target&) const noexcept;
     void panel(const Target&) const noexcept;
+    void roomButton(const Target&) const noexcept;
+    bool allowsRoom() const noexcept {return allowRoom_;}
+    bool roomView() const noexcept {return allowRoom_ && scene_.eye.valid() && eye_.on();}
     // Our own pointer: beyond the game's rectangle, or on something of ours.
     // The ordinary one stays away while it is on.
     struct Pointer{bool on{},dim{};Sight sight{};float range{},red{};bool gameSheet{};};
@@ -113,6 +119,8 @@ private:
     Row row_;
     Shelf shelf_;
     Ring ring_;
+    RoomEye eye_;
+    bool allowRoom_{},localOnly_{};
     View view_{};
     Pane sheet_{};
     Scene scene_{};

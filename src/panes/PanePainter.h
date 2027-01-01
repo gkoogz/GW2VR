@@ -10,7 +10,7 @@ namespace vr::pane {
 // way: veil() turns "looks 92 % opaque" into the alpha for it.
 inline float veil(float look) noexcept {return 1-std::pow(1-std::clamp(look,0.f,1.f),2.2f);}
 
-enum class Shape:uint8_t{Box,Cross,Corner,Ring};             // Corner: the lower right quarter of a circle
+enum class Shape:uint8_t{Box,Cross,Corner,Ring,Eye,EyeOff}; // Corner: the lower right quarter of a circle
 struct Quad{const Pane* pane{};float x{},y{},halfWidth{},halfHeight{}; // du from the middle of the pane, right and up positive
             float radius{},line{};float colour[4]{1,1,1,1};  // line: only an outline of this width, inside the edge
             // An image fills the box. With mask it has its own transparency
@@ -27,6 +27,7 @@ public:
     bool init(ID3D11Device*) noexcept;
     void begin(ID3D11DeviceContext*,ID3D11RenderTargetView*,unsigned w,unsigned h,const Eye&,float worldScale) noexcept;
     void draw(const Quad&) noexcept;
+    void eyeButton(const Pane&,bool open,bool hover,bool pressed) noexcept;
     // Stands in for the gold pointer while its program is not ready.
     void ring(const Sight&,float range,float red,float opacity) noexcept;
     void end() noexcept;

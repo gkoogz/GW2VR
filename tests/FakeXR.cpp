@@ -115,6 +115,7 @@ fake::Frame submitted;
 std::array<fake::PoseStats, 128> history{}; // bounded, numeric observations only
 std::mutex trackingLock;
 std::atomic<fake::Display> requestedDisplay{fake::Display::Focused};
+std::atomic<bool> offersAlpha{true};
 
 std::atomic<bool> imageRepeats{},imageRefused{};
 // Deliberately model the subset used by GW2VR: one instance, one session,
@@ -323,6 +324,7 @@ float currentYaw() {return runtime.current.head.yaw;}
 float currentPitch() {return runtime.current.head.pitch;}
 int currentToken() { return runtime.current.token; }
 void display(Display state) {requestedDisplay=state;}
+void offerAlpha(bool available) {offersAlpha=available;}
 int setHead(Head head) {
     std::lock_guard guard(trackingLock);
     if(!head.turnSeconds || pending.head.turnSeconds!=head.turnSeconds)
@@ -354,6 +356,7 @@ void rejectSecondEye(unsigned width) {createCount=0;failWidth=width;}
 unsigned matchingCreations() {return createCount;}
 #endif
 void reset(LUID adapter) {
+    offersAlpha=true;
     enumerationCalls=0;
 #ifdef GW2VR_TEST_RESIZE
     rejectSecondEye(0);
@@ -484,11 +487,11 @@ XrResult XRAPI_CALL xrGetSystemProperties(XrInstance instance, XrSystemId id, Xr
 XrResult XRAPI_CALL xrEnumerateEnvironmentBlendModes(XrInstance instance, XrSystemId id,
         XrViewConfigurationType type, uint32_t capacity, uint32_t* count, XrEnvironmentBlendMode* modes) {
     REQUIRE(active(instance) && id == systemId && type == XR_VIEW_CONFIGURATION_TYPE_PRIMARY_STEREO && count);
-    *count = 2;
+    *count = offersAlpha ? 2 : 1;
     if (!capacity) return XR_SUCCESS;
     if (capacity < *count) return XR_ERROR_SIZE_INSUFFICIENT;
     modes[0] = XR_ENVIRONMENT_BLEND_MODE_OPAQUE;
-    modes[1] = XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
+    if (*count==2) modes[1] = XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
     return XR_SUCCESS;
 }
 
@@ -967,6 +970,8 @@ XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* info) {
 #ifndef GW2VR_EYE_AUDIT
     if (chains[0] && !runtime.current.head.turnSeconds) REQUIRE(measure(observation, chains[0], chains[1]));
 #endif
+    observation.alphaBlend=info->environmentBlendMode==XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;
+    REQUIRE(!observation.alphaBlend || offersAlpha);
     {
         std::lock_guard guard(trackingLock);
         submitted = observation;
