@@ -318,12 +318,17 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     const auto hand=hadWorld_ && mapped && contact.z && x>=0 && x<1 && y>=0 && y<1
                     ? motion.grid:PointerGrid{};
     if(hand) pointer_.sample(now,generation_.load(),hand.x,hand.y,hand.width,hand.height);
+    FrameInfo::Pivot pivot{};
     {
         std::lock_guard lock(poseLock_);
         hand_=hand;
         handEdge_=hand?pointer_.at(now):PointerFlash{};
         track_.record(generation_.load(),CameraTrack::now(),hadWorld_?pendingCamera_.position:nullptr,
                       deskYaw,x,y,motion.feet,now,pendingCamera_.front,display.pan);
+        if(nativeDepth && hadWorld_ && motion.feet) {
+            pivot.clock=track_.sourceClock();
+            std::copy_n(motion.feet,3,pivot.feet);
+        }
     }
     flatFrames_=hadWorld_ ? 0u : (flatFrames_<90 ? flatFrames_+1 : 90);
     const bool matched=nativeDepth && hadWorld_ && matchedRaster_ && !covered_;
@@ -489,7 +494,10 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     out->info.panelOpen=std::isfinite(motion.panelOpen)?std::clamp(motion.panelOpen,0.f,1.f):1.f;
     out->info.cameraOnly=camera;
     out->info.trueDepth=trueDepth;
-    if(trueDepth)out->registration=std::move(pendingView_);
+    if(trueDepth) {
+        out->info.pivot=pivot;
+        out->registration=std::move(pendingView_);
+    }
     if(pointing) out->info.pointerTile=tile;
     out->info.cursorContact=stereo && mapped && std::isfinite(contact.z) ? contact:PointerContact{};
     out->ready = true;

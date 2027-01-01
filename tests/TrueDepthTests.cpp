@@ -1,6 +1,7 @@
 // Independent forward projection and real GPU checks for the live center.
 // The old world is deliberately blue, so a hole is different from a fade.
 #include "TrueDepth.h"
+#include "DepthTurn.h"
 #include "TestDevice.h"
 #include <DirectXMath.h>
 #include <algorithm>
@@ -163,6 +164,51 @@ struct Check {
             require(!bound,"Held live texture after pair");
         }
         image=screen.read<Rgba>(d,c);occlusion=seen.read<float>(d,c);
+    }
+    void turn() {
+        // The real camera has moved beyond the old image's glass plane.
+        // A bounded lookup inside the native cone would displace the
+        // pattern or incorrectly let a label show through the glass.
+        colors();
+        std::vector<uint32_t> pattern(U*V);
+        for(unsigned y=0;y<V;++y)for(unsigned x=0;x<U;++x)
+            pattern[y*U+x]=0xff000000u | (x*71+y*39)%256 | (((x/9+y/8)%2)*255<<8);
+        source.set(c,pattern);
+        unsigned checked=0;
+        float peak=0;
+        for(const float direction:{-1.f,1.f}) {
+            Eye oldPair[2]{base,base},fresh[2]{base,base};
+            const float slide=5.8f*direction;
+            for(int i=0;i<2;++i) {
+                oldPair[i].position[0]=(i?.032f:-.032f);
+                fresh[i].position[0]=oldPair[i].position[0]+slide;
+            }
+            EyeWarp::Surround shift{};
+            require(DepthTurn::surround(oldPair,fresh,shift) && shift.limited(),"Unbounded turn");
+            for(int i=0;i<2;++i) {
+                post.info.camera=camera();
+                draw(oldPair[i]);
+                const auto truth=image;
+                post.info.camera=camera(0,0,slide);
+                const auto live=TrueDepth::acquire(post,4,now).from(camera());
+                const EyeWarp::Picture p{old.view.Get(),oldZ.view.Get(),nearest.view.Get(),
+                                         {W,H},oldPair[i],solid.view.Get(),true,shift};
+                require(!EyeWarp::withinTravel(fresh[i],oldPair[i],true),"Weak translation control");
+                require(renderer.draw(c,screen.target.Get(),W,H,fresh[i],p,seen.target.Get(),&live) &&
+                        renderer.usedCenter(),"Turn ejected center");
+                image=screen.read<Rgba>(d,c);occlusion=seen.read<float>(d,c);
+                require(std::abs(occlusion[center]-.02f)<1.e-5f,"Bounded glass covered the real center");
+                for(int y=-39;y<39;++y)for(int x=-71;x<71;++x) {
+                    const unsigned j=center+y*W+x;
+                    peak=std::max({peak,std::abs(image[j].r-truth[j].r),std::abs(image[j].g-truth[j].g)});
+                    require(image[j].b<.001f,"Old blue surround in the game lens");
+                    ++checked;
+                }
+            }
+        }
+        post.info.camera=camera();
+        std::printf("Fast turn. %u native pixels checked, peak difference %.8f.\n",checked,peak);
+        require(peak<.006f,"Moved native center with the bounded surround");
     }
     void basic(bool direct) {
         colors();draw(base,direct);
@@ -403,6 +449,7 @@ int main(int argc,char** argv) try {
     const auto threaded=check.ownership(false),directOK=check.ownership(true);
     require(threaded && directOK,"Replayed picture entered the Depth cone");
     check.gate();
+    check.turn();
     for(bool direct:{false,true}){check.basic(direct);check.displaced(direct);check.movement(direct);}
     const auto single=check.silhouette(false),directSingle=check.silhouette(true);
     require(single && directSingle,"A moving actor must have one silhouette in each eye");

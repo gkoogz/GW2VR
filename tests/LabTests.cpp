@@ -1126,7 +1126,12 @@ void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
 } // namespace
 
 int main(int argc,char** argv) try {
-#ifndef GW2VR_TEST_HEAD
+#ifdef GW2VR_TEST_HEAD
+    if(argc==2 && !std::strcmp(argv[1],"--camera-turns")) {
+        head::travelLimit();head::fromNativeDepth();head::nativeTurns();
+        return 0;
+    }
+#else
     const bool order=argc>1 && !std::strcmp(argv[argc-1],"--lit-order");
     if(order) --argc;
 #endif

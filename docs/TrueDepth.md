@@ -10,10 +10,16 @@ True VR and Depth still share their previous Orbit choice.
 
 ## One camera for both pictures
 
-From 0.9.51.40, the camera position belongs to GW2's current image. The
-entire surround uses that same position, including wheel zoom and camera
-collisions. Both eyes still have individual positions and projections.
-Turning your head rotates your view immediately. The horizon stays level.
+From 0.9.51.40, the camera position belongs to GW2's current image.
+Both eyes have individual positions and projections. Turning your head
+rotates your view immediately. The horizon stays level. The surround
+uses the same position, including wheel zoom and camera collisions,
+within the travel limits of its older picture.
+
+From 0.9.51.41, a continuous turn can keep the current game view even
+when the surround is several metres behind. Only the outer scenery
+may lag in position on a very fast drag. It still follows the full
+angle. A cut or room tracking jump retains the previous protections.
 
 * **Orbit off** keeps GW2 facing forward as you turn your head. Drag the
   mouse to turn the game camera. Outside its view, you can see whatever
@@ -323,3 +329,90 @@ edges the median absolute step was 5.28 codes with 590 darker and 102
 brighter. The two scenes differ. There is no support here for moving
 the entire G40 view. Neither run turned the native camera by mouse.
 The measurements do not address image continuity during a native turn.
+
+## TD-07 · Can a normal native drag eject the center?
+
+Q-042, IF-033, EYE-11, CTL-14. G40 installed and used in True Depth
+Fixed. Users report alignment and smoothness at rest with brief hitches
+during a right drag. The counters sum offers that reached both shaders.
+They do not identify what blocked the other offers, the pixel coverage,
+actual runtime delivery or the duration of an individual pause.
+
+Hold the game source valid and advance its native camera over the
+lifetime of an older pair. Vary the boom, signed yaw rate, pitch,
+lateral walking, display frequency, pair age, physical lean and IPD.
+Count lost offers and orientation reversals using the actual two-eye
+placement and projection. Include a release and a reversal. Compare
+with the unchanged G40 decision on identical inputs. Separate a missing
+packet, mode mismatch, rejected placement and actual binding failure in
+normal aggregate counters. Maintain a zero-loss straight control.
+
+Only change the worker route if normal turns can drop an otherwise
+valid center. Require a registered center in both eyes with the actual
+position, angular direction, spacing and pointer, including the first
+and last affected frames. Keep the current travel bounds on reading
+an older surround. No new input sampling, smoothing, waiting, shader
+color blending or reduction in resolution. Reject nonfinite data, cuts,
+teleports, maps, expired or unrelated offers, and test rejected motion
+in one eye. Preserve separate True VR, Depth and the direct path. Stop
+for an eye mismatch, unsafe older-image translation, source leak or
+reversal. Retain the verified G40 player for rollback. Do not infer
+physical smoothness from a software runner or average FPS.
+
+## TD-07 result and reproduction
+
+Run `HeadThreadTests --camera-turns` for the CPU path without a headset.
+The same cases run before the two-device HeadThreadSoftware test.
+The G40 placement code lost 12,852 of 81,216 offers. In 2,849 views the
+displayed yaw stepped against the sign of the current native yaw change.
+This explains how a game image available to both eyes can drop without
+a missed headset submission. The earlier player's first 6,717 True Depth
+views had 494 gaps, unclassified at the time. Those observations are
+consistent with the mechanism. They cannot identify the cause of each
+gap.
+
+G41 records the existing camera continuity clock and current avatar
+position on the same transfer as the game picture. The stereo worker
+attaches the starting measurement only if it actually drew from that
+view. On an excessive turn, require the same clock, map, generation,
+newer sequence, and a pair of images no more than 250 ms apart. Check
+both eyes for room travel below 28 cm. Check the avatar and orbit arm
+after draw-camera registration to reject cuts. No dependency on mouse
+polling or the precise drag button. In Follow, DeskTurn does not produce
+a separate mouse preview, so that preview cannot be the evidence.
+
+A verified turn can use the existing 3 m orbit envelope on the older
+image. Keep the direction. Subtract half the magnitude of the change
+in the stereo baseline vector from 2.99 m. Within 22 cm of this budget
+ease only the midpoint travel toward the budget. Apply one common
+translation to both surround reads and check both against EyeWarp again.
+The center, pointer and label projections still use the actual eyes.
+For glass, undo the translation in the old depth lookup behind a current
+center pixel. Do not undo it in the bounded surrounding image.
+
+| Absolute native yaw rate | Views | G40 lost | G40 reversed | G41 bounded surround |
+| --- | --- | --- | --- | --- |
+| 0 | 13,536 | 0 | 0 | 0 |
+| 30 | 13,536 | 295 | 86 | 13 |
+| 60 | 13,536 | 837 | 255 | 62 |
+| 120 | 13,536 | 2,425 | 702 | 695 |
+| 200 | 13,536 | 3,791 | 1,089 | 1,588 |
+| 320 | 13,536 | 5,504 | 717 | 2,845 |
+
+G41 lost and reversed zero in this matrix. Synthetic native images at
+60 Hz, displays at 72, 90 and 120 Hz, camera arms of 6, 14 and 22 m,
+both signs, wraps, releases, walking and head motion, worker steps
+of 2, 4 and 6 game frames. Compare a separate controlled 5.8 m lateral
+translation with the same image at the origin in TrueDepthSoftware
+and TrueDepthHardware. Require both eyes to preserve the patterned
+center and reject a false glass lookup.
+
+For player assessment, difference successive matched totals and turns
+lines with the same session. Kept counts successful pairs beyond the old
+placement limit. Bounded counts successful pairs that shifted the outer
+lookup. They overlap. Missing source includes expired or unavailable
+inputs. Seat means different mode or generation. Placement means the
+origin or basis was rejected. Binding includes a partially submitted
+center. These four counts plus both eyes supplied must sum to views.
+Only a physical turn can establish comfort. Check the edge and center
+separately. The outer image can still lack newly exposed surfaces.

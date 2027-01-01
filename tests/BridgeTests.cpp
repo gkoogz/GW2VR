@@ -93,6 +93,8 @@ void trueDepthTransfer(Device& game,Device& other) {
     m.moment=good_render::MOMENT_WORLD_FINISHED;m.camera=&camera;m.context=game.ctx.Get();
     m.linear_depth=z.Get();m.z_far=500;m.width=320;m.height=180;
     ViewMotion motion{};motion.nativePair=motion.trueDepth=true;
+    float feet[3]{0,-2,14};
+    motion.feet=feet;
     motion.grid.width=640;motion.grid.height=400;motion.grid.x=.6f;motion.grid.y=.3f;
     constexpr float x=300.5f/320,y=174.5f/180;
     const auto send=[&](bool mouse=false,GamePanel panel=GamePanel::Ordinary) {
@@ -141,6 +143,9 @@ void trueDepthTransfer(Device& game,Device& other) {
            std::abs(f.info.lens.tanX/f.info.lens.tanY-camera.aspect)<.00001f &&
            other.read(f.world.Get(),300,174)==scene && other.read(f.depth.Get(),300,174)==0x3E000000 &&
            other.read(f.depth.Get())==0x3F000000,"Hidden hand dropped the world or copied the finished screen");
+    feet[0]=.25f;
+    expect(f.info.pivot.clock>0 && f.info.pivot.feet[0]==0 && f.info.pivot.feet[2]==14,
+           "Missing or borrowed native camera pivot");
     auto measured=camera;measured.position[0]=.25f;
     late->publish(measured,true);
     expect(!read() && f.info.camera.position[0]==.25f && bridge.liveCamera().position[0]==0,
@@ -149,7 +154,8 @@ void trueDepthTransfer(Device& game,Device& other) {
     mark(world.Get(),scene);artwork(1);bridge.onWorld(m,old);send(true);take();
     auto u=x,v=y;
     const auto& tile=f.info.pointerTile;
-    expect(f.info.trueDepth && f.info.grid && f.info.cursorContact.z==4 && tile.cols==320 && tile.rows==180 &&
+    expect(f.info.trueDepth && f.info.pivot.feet[0]==.25f && f.info.grid &&
+           f.info.cursorContact.z==4 && tile.cols==320 && tile.rows==180 &&
            tile.local(u,v) && u==x && v==y && other.read(f.depth.Get(),300,174)==0x3E000000 &&
            f.hud==motion.hud.layout && f.hudColor && other.read(f.hudColor.Get())==ink,
            "Full-depth hand, HUD and scene did not arrive together");
@@ -180,7 +186,7 @@ void trueDepthTransfer(Device& game,Device& other) {
     motion.hud={};
     bridge.onWorld(m);send();
     motion.trueDepth=false;bridge.onWorld(m);send(true);take();
-    expect(!f.info.trueDepth && f.info.cameraOnly && !f.world && !f.color && !f.hud && f.depth &&
+    expect(!f.info.trueDepth && !f.info.pivot.clock && f.info.cameraOnly && !f.world && !f.color && !f.hud && f.depth &&
            f.info.pointerTile.cols==128 && other.read(f.depth.Get(),108,122)==0x3D800000,
            "Leaving True Depth did not restore the native pointer crop");
     bridge.onWorld(m);send(true);

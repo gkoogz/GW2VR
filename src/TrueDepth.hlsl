@@ -123,7 +123,8 @@ float labelDepth(float2 uv,float z) {
     if(clear.x==0 || !(z>0))return z;
     float2 xy=eyeSlope(uv);
     float3 dir=xy.x*across.xyz+xy.y*up.xyz-back.xyz;
-    float3 p=dir+float3(across.w,up.w,back.w)*(z/.08);
+    float3 origin=float3(across.w,up.w,back.w)+clear.yzw;
+    float3 p=dir+origin*(z/.08);
     if(-p.z<=.01)return z;
     float2 at=(p.xy/(-p.z)-drawn.xw)*size.zw/float2(drawn.y-drawn.x,drawn.z-drawn.w);
     if(any(at<0) || any(at>=size.zw))return z;
@@ -131,7 +132,7 @@ float labelDepth(float2 uv,float z) {
     float top=depth.Load(loc);
     if(abs(top*(-p.z)-z)>=.08*z)return z;
     float behind=solid.Load(loc);
-    float divisor=1+back.w*behind/.08;
+    float divisor=1+origin.z*behind/.08;
     return behind<top && divisor>0 ? max(0,-dir.z*behind/divisor):z;
 }
 float4 trueDepth(float4 pos:SV_Position,out float reached:SV_Target1):SV_Target0 {

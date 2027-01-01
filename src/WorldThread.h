@@ -4,6 +4,7 @@
 // shows the newest finished pair, moved to the newest pose (see HeadView.h).
 // Makes no OpenXR call. Owns the only active lab::Eyes while it runs.
 #include "EyeWarp.h"
+#include "DepthTurn.h"
 #include "LabEyes.h"
 #include "PairExchange.h"
 #include "PairWake.h"
@@ -77,6 +78,7 @@ struct WorldPair {
     Eye seats[2];         // poses in the room, with the wider lenses
     HeadRoom room{};
     lab::Eyes::Seat seat{};
+    DepthTurn nativeTurn{};
     uint64_t serial{},generation{};
     uint64_t visit{};     // sequence numbers start again with each visit
     double requestMs{};
@@ -898,6 +900,8 @@ private:
 #endif
         if(live)gpu.finish(ctx);
         pair.seat=eyes.seat();
+        pair.nativeTurn=live && pair.seat.observer.follows(q.info.camera,s.depthCamera()) ?
+            DepthTurn::read(q.info) : DepthTurn{};
         // The map can retire late work without replacing this picture.
         pair.sequence=eyes.pictureSequence();
         pair.packet=eyes.takeImport();

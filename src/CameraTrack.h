@@ -259,6 +259,9 @@ class CameraTrack {
         return std::hypot(a[0]-b[0],a[1]-b[1],a[2]-b[2]);
     }
 public:
+    // The current source interval, before any interpolation or lead.
+    // Only packets observed along the same continuous track may share it.
+    double sourceClock() const noexcept {return current_.view.turn.clock;}
     static double now() {
         return std::chrono::duration<double,std::milli>(std::chrono::steady_clock::now().time_since_epoch()).count();
     }

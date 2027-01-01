@@ -295,8 +295,12 @@ struct Runtime {
     EyeWarp::Reached directDepth[2];
     TrueDepth directSource{};
     unsigned centerEyes{};
+    enum class CenterStep {NoSource,Seat,Placement,Binding};
+    CenterStep centerStep{};
+    bool turnRescue{},turnLimited{};
     void armCone(TrueDepth source={}) {
         directSource=source;
+        centerStep=source.image ? CenterStep::Binding : CenterStep::NoSource;
         if(!(coneFade.amount()>0) && !source.image) {materialEyes.beforeHud=nullptr;return;}
         if(!materialEyes.beforeHud)
             materialEyes.beforeHud=[this](ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& placed,
@@ -973,9 +977,9 @@ struct Runtime {
         world->post(std::move(q));
     }
     bool warpEye(ID3D11RenderTargetView* rt,unsigned w,unsigned h,unsigned i,const Eye& eye,bool orbitMotion,
-                 const EyeWarp::Center* center=nullptr) {
+                 const EyeWarp::Center* center=nullptr,EyeWarp::Surround backdrop={}) {
         drewPair=true;
-        if(headView.draw(ctx.Get(),rt,w,h,*pair,i,eye,orbitMotion,center)) {
+        if(headView.draw(ctx.Get(),rt,w,h,*pair,i,eye,orbitMotion,center,backdrop)) {
             if(center && headView.usedCenter())centerEyes|=1u<<i;
             return true;
         }
@@ -1039,12 +1043,21 @@ struct Runtime {
             TrueDepth::acquire(frame,pair->generation,now) : TrueDepth{};
         const auto visibleTurn=pairTurn.forDisplay(pair->requestMs,pair->seat.turn,tracked,
                                                    sameSeat && !pair->seat.delayed,pair->seat.desk);
+        EyeWarp::Surround backdrop;
         const bool orbitMotion=HeadView::place(*pair,currentEyes.eyes,placed,observer,visibleTurn,
-                                              sameSeat?&displayedDesk:nullptr,pivot,liveDepth.image?&frame.info:nullptr);
-        // Never stretch a fresh source across a surround that could not
-        // follow it within the existing two-eye travel limits.
+                                              sameSeat?&displayedDesk:nullptr,pivot,liveDepth.image?&frame.info:nullptr,&backdrop);
+        // Only the verified older-image lookup may be bounded. A fresh
+        // center, a label ray and a hand always use the same physical eyes.
         const bool registered=liveDepth.image && observer.follows(liveDepth.camera,driver);
         const auto center=registered ? liveDepth.from(pair->seat.source):EyeWarp::Center{};
+        if(settings.isTrueDepth()) {
+            centerStep=!sameSeat ? CenterStep::Seat : !liveDepth.image ? CenterStep::NoSource :
+                       !center ? CenterStep::Placement : CenterStep::Binding;
+            turnLimited=backdrop.limited();
+            turnRescue=center && orbitMotion &&
+                (!EyeWarp::withinTravel(placed[0],pair->seat.placed[0],orbitSeat) ||
+                 !EyeWarp::withinTravel(placed[1],pair->seat.placed[1],orbitSeat));
+        }
         pendingTurn=driver==DepthDrive::Separate && visibleTurn.valid && observer.valid && std::isfinite(pair->seat.desk) ?
             std::remainder(displayedDesk-pair->seat.desk,6.28318530718f):0.f;
 #ifdef GW2VR_MOTION_AUDIT
@@ -1093,7 +1106,7 @@ struct Runtime {
             const unsigned w=target.width,h=target.height;
             coverage+=.5f*rotationCoverage(placed[i],frame.info.lens);
             target.draw([&](ID3D11RenderTargetView* rt) {
-                if(warpEye(rt,w,h,i,placed[i],orbitMotion,center?&center:nullptr))
+                if(warpEye(rt,w,h,i,placed[i],orbitMotion,center?&center:nullptr,backdrop))
                     shadeCone(rt,w,h,placed[i],pair->seat.source,headView.depth(i));
                 else pendingTurn=0;
                 const auto side=currentEyes.offset(i);
@@ -1891,6 +1904,8 @@ void Session::run(LUID adapter) {
 #ifdef GW2VR_LAB
             r.locateAt=0;
             r.centerEyes=0;
+            r.centerStep=Runtime::CenterStep::NoSource;
+            r.turnRescue=r.turnLimited=false;
 #ifdef GW2VR_HEAD_THREAD
             r.periodMs=float(time.predictedDisplayPeriod)*1.e-6f;
             // Leave the world producer free to replace a completed pair
@@ -2472,11 +2487,18 @@ void Session::run(LUID adapter) {
                         ++state_.trueDepthViews;
                         if(r.centerEyes==3 && source.trueDepth) {
                             ++state_.centerPairs;
+                            state_.turnRescues+=r.turnRescue;
+                            state_.turnLimits+=r.turnLimited;
                             state_.centerAgeMs+=GetTickCount64()-source.capturedMs;
                             if(source.sequence!=lastCenter || source.generation!=lastCenterGeneration) {
                                 ++state_.centerSources;
                                 lastCenter=source.sequence;lastCenterGeneration=source.generation;
                             }
+                        } else switch(r.centerStep) {
+                            case Runtime::CenterStep::NoSource:++state_.centerNoSource;break;
+                            case Runtime::CenterStep::Seat:++state_.centerSeat;break;
+                            case Runtime::CenterStep::Placement:++state_.centerPlacement;break;
+                            case Runtime::CenterStep::Binding:++state_.centerBinding;break;
                         }
                     }
 #ifdef GW2VR_HEAD_THREAD

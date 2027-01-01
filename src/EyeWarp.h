@@ -17,6 +17,16 @@ class EyeWarp {
 public:
     static constexpr unsigned tile=16;
     static constexpr EyeExtent tiles(EyeExtent size) noexcept {return {(size.width+tile-1)/tile,(size.height+tile-1)/tile};}
+    // A translation shared by both older surround reads. Never applied
+    // to the actual viewing rays, the native center, labels or hands.
+    struct Surround {
+        float shift[3]{};
+        bool limited() const noexcept {return shift[0]!=0 || shift[1]!=0 || shift[2]!=0;}
+        Eye sample(Eye eye) const noexcept {
+            for(int k=0;k<3;++k)eye.position[k]+=shift[k];
+            return eye;
+        }
+    };
     struct Picture {
         ID3D11ShaderResourceView* color{};   // sRGB view, linear when read
         ID3D11ShaderResourceView* depth{};   // .08 / metres, 0 is sky
@@ -25,6 +35,7 @@ public:
         Eye eye;                             // the eye it was drawn for
         ID3D11ShaderResourceView* solid{};   // depth without water and glass, null without any
         bool orbitMotion{};                 // verified motion about the same pivot
+        Surround surround{};
     };
     struct Constants {
         float across[4],up[4],back[4];       // new eye axes in the old eye, w is the new position

@@ -149,7 +149,8 @@ public:
     // The pose of each eye in the game world, for new poses in the room.
     static bool place(const WorldPair& pair,const Eye (&seats)[2],Eye (&out)[2],WalkObserver& observer,
                       const TrackedView& tracked={},float* displayedDesk=nullptr,OrbitOffset pivot={},
-                      const FrameInfo* native=nullptr) noexcept {
+                      const FrameInfo* native=nullptr,EyeWarp::Surround* surround=nullptr) noexcept {
+        if(surround)*surround={};
         if(displayedDesk)*displayedDesk=pair.seat.desk;
         observer=pair.seat.observer;
         const auto finish=[&](bool orbit) {
@@ -190,16 +191,25 @@ public:
                     auto yaw=native->deskYaw;
                     Eye eyes[2]{seats[0],seats[1]};
                     if(aligned.depthPosition(source,native->camera,yaw,observer.depthCamera) &&
-                       aligned.apply(source,eyes[0]) && aligned.apply(source,eyes[1]) &&
-                       EyeWarp::withinTravel(eyes[0],pair.seat.placed[0],orbit) &&
-                       EyeWarp::withinTravel(eyes[1],pair.seat.placed[1],orbit)) {
-                        observer=aligned;
-                        std::copy_n(eyes,2,out);
-                        if(displayedDesk)*displayedDesk=yaw;
-                        return orbit;
+                       aligned.apply(source,eyes[0]) && aligned.apply(source,eyes[1])) {
+                        const bool ordinary=EyeWarp::withinTravel(eyes[0],pair.seat.placed[0],orbit) &&
+                                            EyeWarp::withinTravel(eyes[1],pair.seat.placed[1],orbit);
+                        // A fresh game image is already at the right
+                        // viewpoint. Only the old periphery needs a warp.
+                        const bool turning=surround && (!ordinary || orbit) &&
+                            pair.nativeTurn.continues(*native,pair.seats,seats) &&
+                            DepthTurn::surround(pair.seat.placed,eyes,*surround);
+                        if(ordinary || turning) {
+                            observer=aligned;
+                            if(DepthTurn::read(*native).arm.valid)
+                                std::copy_n(native->pivot.feet,3,observer.avatar);
+                            std::copy_n(eyes,2,out);
+                            if(displayedDesk)*displayedDesk=yaw;
+                            return orbit || turning;
+                        }
                     }
                 }
-                // A teleport or a large turn can exceed the warp limit.
+                // No evidence of a continuous turn across this gap.
                 // Leave both eyes at the older coherent location. No
                 // synthetic mouse preview or second orbit is applied.
                 if(observer.apply(source,out[0]) && observer.apply(source,out[1]))
@@ -258,14 +268,15 @@ public:
     }
     // One eye of the shown pair from its present pose in the game world.
     bool draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,unsigned w,unsigned h,const WorldPair& pair,
-              unsigned index,Eye eye,bool orbitMotion,const EyeWarp::Center* center=nullptr) noexcept {
+              unsigned index,Eye eye,bool orbitMotion,const EyeWarp::Center* center=nullptr,
+              EyeWarp::Surround surround={}) noexcept {
         if(slot_<0)return false;
         const auto& side=opened_[unsigned(slot_)].eye[index];
         auto drawn=pair.seat.placed[index];
         drawn.left=pair.seats[index].left;drawn.right=pair.seats[index].right;
         drawn.down=pair.seats[index].down;drawn.up=pair.seats[index].up;
         const EyeWarp::Picture picture{side.color.Get(),side.depth.Get(),side.nearest.Get(),pair.size.eye[index],drawn,
-                                       pair.eye[index].clear?side.solid.Get():nullptr,orbitMotion};
+                                       pair.eye[index].clear?side.solid.Get():nullptr,orbitMotion,surround};
         drawn_=true;reachedBy_=-1;
         auto& depth=reached_[index && (reached_[0].w!=w || reached_[0].h!=h)];
         auto* reached=lab::nameCover?depth.fit(device_.Get(),w,h):nullptr;

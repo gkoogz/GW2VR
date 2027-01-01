@@ -63,6 +63,9 @@ struct Status {
     // Source pair supplied to both shaders. Visibility is determined
     // per pixel and never inferred from presentation or read back here.
     uint64_t trueDepthViews{},centerPairs{},centerSources{},centerAgeMs{};
+    // Mutually exclusive reasons for views without a center. A rescue
+    // and a limited surround are subsets of the successful pairs.
+    uint64_t centerNoSource{},centerSeat{},centerPlacement{},centerBinding{},turnRescues{},turnLimits{};
     uint64_t easedViews{},fullEaseViews{};
     bool asleep=false;     // the headset asks for no images
     SessionEnd end=SessionEnd::None;

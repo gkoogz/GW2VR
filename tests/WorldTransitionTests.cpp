@@ -900,6 +900,9 @@ void exerciseTrueDepth(ID3D11Device* gpu) {
             return h.xr.status().centerSources>=base.centerSources+count;
         },"No fresh True Depth center through the display session");
         const auto state=h.xr.status();
+        expect(state.centerPairs+state.centerNoSource+state.centerSeat+state.centerPlacement+
+               state.centerBinding==state.trueDepthViews && state.turnRescues<=state.centerPairs &&
+               state.turnLimits<=state.centerPairs && !state.centerBinding,"Unaccounted center gap");
         expect(state.centerSources<=state.centerPairs && state.centerPairs<=state.trueDepthViews &&
                state.trueDepthViews<=state.worldViews && state.centerPairs>base.centerPairs &&
                state.projected && h.control.currentPair(),"Center counts not tied to paired projection");

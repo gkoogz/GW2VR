@@ -921,6 +921,11 @@ struct Addon {
                         "True Depth totals at %llu ms. Views %llu, both eyes supplied %llu, distinct center sources %llu, source age sum %llu ms.",
                         lastResources,display.trueDepthViews,display.centerPairs,display.centerSources,display.centerAgeMs);
                     api->Log(LOGL_INFO,title,line);
+                    std::snprintf(line,sizeof line,
+                        "True Depth turns at %llu ms. Kept %llu, bounded %llu. Missing source %llu, seat %llu, placement %llu, binding %llu.",
+                        lastResources,display.turnRescues,display.turnLimits,display.centerNoSource,
+                        display.centerSeat,display.centerPlacement,display.centerBinding);
+                    api->Log(LOGL_INFO,title,line);
                 }
             }
         }

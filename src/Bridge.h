@@ -66,6 +66,9 @@ struct FrameInfo {
     // A matched pre-HUD world and full depth accompany a native camera.
     // width and height still describe the hand and HUD, not the scene raster.
     bool trueDepth{};
+    // These coordinates and the clock are from this native image only.
+    // Never borrow an interpolated or later avatar to validate a turn.
+    struct Pivot {double clock{};float feet[3]{};} pivot{};
 };
 
 struct SharedFrames;

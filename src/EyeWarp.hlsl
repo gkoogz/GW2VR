@@ -3,7 +3,7 @@ cbuffer Warp:register(b0) {
     float4 fresh,drawn;    // left, right, down, up tangents
     float4 size;           // output, source
     float4 limits;         // longest path, edge fade, near distance, scale
-    float4 clear;          // 1 with `solid`
+    float4 clear;          // x: solid. Hybrid yzw: real minus bounded origin. Direct y: scene Z.
 };
 Texture2D<float4> picture:register(t0);
 Texture2D<float> depth:register(t1);

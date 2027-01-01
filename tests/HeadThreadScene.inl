@@ -515,8 +515,210 @@ void fromNativeDepth() {
     std::printf("Shared native camera. %u pairs. Peak origin error %.8f m, axis error %.8f.\n",count,peak,rayError);
     expect(count==252 && peak<.001f && rayError<.00001f,"Eyes do not match native depth camera");
 }
+void turnCuts() {
+    auto storage=std::make_unique<WorldPair>();
+    auto& pair=*storage;
+    pair.generation=88;
+    auto& source=pair.seat.source;
+    source.aspect=16.f/9;source.fov=1.12f;source.front[2]=source.up[1]=1;
+    source.position[1]=2;source.position[2]=-14;
+    FrameInfo first{};
+    first.camera=source;
+    first.trueDepth=first.cameraOnly=true;
+    first.pivot.clock=935;first.capturedMs=1000;first.sequence=100;
+    first.generation=pair.generation;first.map=350;
+    pair.nativeTurn=DepthTurn::read(first);
+    auto next=first;
+    ++next.sequence;
+    next.capturedMs+=55;
+    const float a=.36f;
+    next.camera.front[0]=-std::sin(a);next.camera.front[2]=std::cos(a);
+    next.camera.position[0]=-14*next.camera.front[0];
+    next.camera.position[2]=-14*next.camera.front[2];
+    for(const auto drive:{DepthDrive::Mouse,DepthDrive::Head}) {
+        auto& base=pair.seat.observer;
+        base={};base.valid=true;pair.seat.desk=0;
+        expect(base.depthPosition(source,source,pair.seat.desk,drive),"No initial camera for cut check");
+        for(unsigned i=0;i<2;++i) {
+            auto& room=pair.seats[i];
+            room.position[0]=i?.032f:-.032f;
+            pair.seat.placed[i]=room;
+            expect(base.apply(source,pair.seat.placed[i]),"Eyes could not be placed at start");
+        }
+        auto check=[&](const FrameInfo& image,bool continuous,bool roomJump=false) {
+            Eye fresh[2]{pair.seats[0],pair.seats[1]},out[2]{};
+            if(roomJump)fresh[1].position[2]+=.30f;
+            EyeWarp::Surround shift{{9,9,9}};
+            WalkObserver placed;
+            float yaw=0;
+            const bool wide=HeadView::place(pair,fresh,out,placed,{},&yaw,{},&image,&shift);
+            expect(shift.limited()==continuous,"Leaked surround offset or lost a continuous turn");
+            expect(placed.follows(continuous?next.camera:source,drive),"Incorrect turn across a cut");
+            for(int i=0;i<2;++i)
+                expect(EyeWarp::withinTravel(shift.sample(out[i]),pair.seat.placed[i],wide),"Unsafe turn sample");
+        };
+        check(next,true);
+        check(next,false,true);
+        auto bad=next;bad.pivot.clock=0;check(bad,false);
+        bad=next;++bad.pivot.clock;check(bad,false);
+        bad=next;++bad.map;check(bad,false);
+        bad=next;++bad.generation;check(bad,false);
+        bad=next;bad.sequence=first.sequence;check(bad,false);
+        bad=next;bad.capturedMs=first.capturedMs+251;check(bad,false);
+        bad=next;bad.capturedMs=first.capturedMs-1;check(bad,false);
+        bad=next;bad.pivot.feet[0]=NAN;check(bad,false);
+        bad=next;bad.camera.position[1]+=7;check(bad,false);
+        bad=next;bad.camera.position[0]+=7;bad.pivot.feet[0]+=7;check(bad,false);
+        bad=next;bad.cameraOnly=false;check(bad,false);
+        bad=next;bad.panel=GamePanel::WorldMap;check(bad,false);
+        pair.held=true;check(next,false);pair.held=false;
+    }
+    // Walk over the transfer limit in both directions in 1 mm increments.
+    // Changing only the old sampling origin must never move the IPD.
+    Eye from[2]{},to[2]{};
+    from[0].position[0]=-.065f;from[1].position[0]=.065f;
+    for(float sign:{-1.f,1.f}) {
+        float prev=0;
+        for(unsigned step=0;step<15001;++step) {
+            const float x=step*.001f*sign;
+            to[0].position[0]=x-.02f;to[1].position[0]=x+.02f;
+            EyeWarp::Surround s;
+            expect(DepthTurn::surround(from,to,s),"Bounded sample rejected");
+            const float l=s.sample(to[0]).position[0],r=s.sample(to[1]).position[0];
+            const float sample=.5f*(l+r);
+            const float diff=sign*(sample-prev);
+            expect(std::abs(r-l-.04f)<.00001f && diff>-.00001f && diff<.00101f,
+                   "Changed binocular axis or snapped to a different surround");
+            prev=sample;
+        }
+    }
+    std::puts("Native turn: cuts, one-eye discontinuity, both drives and continuous travel limit passed.");
+}
+// Replay native turns against an intentionally slower stereo surround.
+// No input driver, device or desktop. A reversal means the submitted desk
+// angle stepped against an advancing native camera, not just a missed tick.
+void nativeTurns() {
+    turnCuts();
+    auto storage=std::make_unique<WorldPair>();
+    auto& pair=*storage;
+    auto& source=pair.seat.source;
+    source.aspect=16.f/9;source.fov=1.12f;source.front[2]=source.up[1]=1;
+    source.position[0]=-653;source.position[1]=39;source.position[2]=392;
+    pair.generation=87;
+    constexpr float rad=.01745329252f;
+    struct Totals {unsigned views{},lost{},reverse{},limited{};float peak{};};
+    Totals all;
+    for(const int speed:{0,30,60,120,200,320}) {
+        Totals band;
+        for(const int hz:{72,90,120})
+        for(const float boom:{6.f,14.f,22.f})
+        for(const int gap:{2,4,6}) // up to 100 ms between completed pairs
+        for(const float side:{-1.f,1.f})
+        for(const bool walk:{false,true}) {
+            const auto angle=[&](int tick) {
+                // First hold, turn, release, reverse, stop. Cross the yaw wrap.
+                return 3.08f+side*speed*rad/60*float(std::clamp(tick-10,0,23)-std::clamp(tick-41,0,23));
+            };
+            const auto frame=[&](int tick,FrameInfo& packet,float (&feet)[3]) {
+                const float a=angle(tick);
+                const float tilt=walk && speed?.2f+.13f*std::sin(.15f*tick):.2f;
+                const float u=std::sin(a),f=std::cos(a),v=std::sin(tilt),h=std::cos(tilt);
+                feet[0]=-653+(walk?tick*.075f:0.f);feet[1]=37;feet[2]=406;
+                packet.generation=87;packet.sequence=tick+1;packet.map=350;
+                packet.capturedMs=1000+tick*1000/60;
+                packet.trueDepth=packet.cameraOnly=true;
+                packet.deskYaw=std::remainder(a,2*3.14159265f);
+                auto& c=packet.camera;
+                c=source;
+                c.position[0]=feet[0]+boom*h*u+.13f*f;
+                c.position[1]=feet[1]+2+boom*v;
+                c.position[2]=feet[2]-boom*h*f+.13f*u;
+                c.front[0]=-u*h;c.front[1]=-v;c.front[2]=f*h;
+                c.up[0]=-u*v;c.up[1]=h;c.up[2]=f*v;
+            };
+            float shown=angle(0),game=shown;
+            const auto locate=[&](Eye& eye,int i,float tick) {
+                const float head=walk?.35f*std::sin(tick*.21f):0.f;
+                const float half=(i?.5f:-.5f)*(walk?.07552f:.064f);
+                eye.left=i?-.97f:-1.21f;eye.right=i?1.21f:.97f;eye.down=-.91f;eye.up=1.05f;
+                eye.position[0]=half*std::cos(head)+(walk?.12f*std::sin(.05f*tick):0.f);
+                eye.position[2]=-half*std::sin(head);
+                eye.orientation[1]=std::sin(.5f*head);eye.orientation[3]=std::cos(.5f*head);
+            };
+            CameraTrack track;
+            double clocks[80]{};
+            for(int tick=0;tick<80;++tick) {
+                FrameInfo f;
+                float feet[3]{};
+                frame(tick,f,feet);
+                track.record(f.generation,1000+tick*1000./60.,f.camera.position,f.deskYaw,0,0,
+                             feet,f.capturedMs,f.camera.front,false);
+                clocks[tick]=track.sourceClock();
+            }
+            for(int step=0;step<hz*4/3;++step) {
+                const int tick=step*60/hz;
+                const int old=std::max(0,tick/gap*gap-1);
+                FrameInfo prior,packet;
+                float then[3]{},now[3]{};
+                frame(old,prior,then);frame(tick,packet,now);
+                prior.pivot.clock=clocks[old];packet.pivot.clock=clocks[tick];
+                std::copy_n(then,3,prior.pivot.feet);std::copy_n(now,3,packet.pivot.feet);
+                pair.nativeTurn=DepthTurn::read(prior);
+                auto& base=pair.seat.observer;
+                base={};base.valid=true;std::copy_n(then,3,base.avatar);
+                pair.seat.desk=prior.deskYaw;
+                expect(base.depthPosition(source,prior.camera,pair.seat.desk,DepthDrive::Mouse),"Missing turn origin");
+                Eye fresh[2]{},out[2]{};
+                for(int i=0;i<2;++i) {
+                    locate(pair.seats[i],i,float(old));
+                    pair.seat.placed[i]=pair.seats[i];
+                    expect(base.apply(source,pair.seat.placed[i]),"Missing original turn eye");
+                    locate(fresh[i],i,step*60.f/hz);
+                }
+                WalkObserver at;
+                float yaw=0;
+                EyeWarp::Surround bound;
+                const bool wide=HeadView::place(pair,fresh,out,at,{},&yaw,{},&packet,&bound);
+                constexpr float tau=6.28318530718f;
+                const float delta=std::remainder(yaw-shown,tau);
+                const float request=std::remainder(packet.deskYaw-game,tau);
+                const float error=std::abs(std::remainder(yaw-packet.deskYaw,tau))/rad;
+                const bool kept=at.follows(packet.camera,DepthDrive::Mouse) && error<.001f;
+                for(auto* t:{&band,&all}) {
+                    ++t->views;
+                    if(!kept)++t->lost;
+                    if(bound.limited())++t->limited;
+                    if(request*delta<-.000001f)++t->reverse;
+                    t->peak=std::max(t->peak,error);
+                }
+                for(unsigned i=0;i<2;++i)
+                    expect(EyeWarp::withinTravel(bound.sample(out[i]),pair.seat.placed[i],wide),"Exceeded surround travel");
+                HeadPoseSample head;head.valid=true;head.stamp=100;head.epoch=1;
+                const auto rig=PointerRig::locate(head,fresh[0],fresh[1],yaw,at.pos,at.avatar,false,87);
+                expect(rig.time && kept,"Lost camera or ray on a continuous turn");
+                for(int k=0;k<3;++k) {
+                    const float p=.5f*(out[0].position[k]+out[1].position[k])*(k==2?-1.f:1.f);
+                    expect(std::abs((rig.origin[k]-source.position[k])-p)<.0002f &&
+                           std::abs(rig.arm[k]+now[k]-packet.camera.position[k])<.0002f,
+                           "Ray followed old scenery or pivot instead of native eyes");
+                    const float a=bound.sample(out[0]).position[k],b=bound.sample(out[1]).position[k];
+                    expect(std::abs((a-b)-(out[0].position[k]-out[1].position[k]))<.00001f,
+                           "Split the binocular axis");
+                }
+                shown=yaw;game=packet.deskYaw;
+            }
+        }
+        std::printf("Turn %3d deg/s, %u views, %u lost, %u reversed, %u limited, max %.3f deg.\n",
+                    speed,band.views,band.lost,band.reverse,band.limited,band.peak);
+        if(!speed)expect(!band.lost && !band.reverse,"Lost stationary or straight-walking center");
+    }
+    std::printf("Turn total %u views, %u lost, %u reversed, %u limited, max %.3f deg.\n",
+                all.views,all.lost,all.reverse,all.limited,all.peak);
+    expect(all.views==81216 && !all.lost && !all.reverse && all.limited && all.peak<.001f,
+           "A continuous native turn dropped, reversed or missed the surround limit");
+}
 void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
-    fromDesk();travelLimit();fromNativeDepth();
+    fromDesk();travelLimit();fromNativeDepth();nativeTurns();
     pace();
     step("Pictures from the ordinary renderer");
     const auto id=adapterId(device);

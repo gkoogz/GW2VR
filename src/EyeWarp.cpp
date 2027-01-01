@@ -201,8 +201,17 @@ bool EyeWarp::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
                    ID3D11RenderTargetView* reached,const Center* live) noexcept {
     usedCenter_=false;
     Constants data{};
-    if(!ready_ || !c || !rt || !p.color || !p.depth || !p.nearest || !constants(fresh,w,h,p.eye,p.size,data,p.orbitMotion))return false;
+    if(!ready_ || !c || !rt || !p.color || !p.depth || !p.nearest ||
+       !constants(p.surround.sample(fresh),w,h,p.eye,p.size,data,p.orbitMotion))return false;
     data.clear[0]=reached && p.solid;
+    // The optional glass check inside the current frame must read the
+    // old depth from the real eye. Outside, the older picture and its
+    // own occlusion data travel together at the bounded position.
+    if(data.clear[0] && p.surround.limited()) {
+        float basis[3][3];axes(p.eye,basis);
+        for(int k=0;k<3;++k)for(int j=0;j<3;++j)
+            data.clear[k+1]-=p.surround.shift[j]*basis[k][j];
+    }
     const auto n=tiles(p.size);
     // Reuse one scratch target for equal tile grids, two for asymmetric
     // eyes. Only the allocation survives. The spread pass repaints it.
