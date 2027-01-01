@@ -2,6 +2,7 @@
 #include "View.h"
 #include "HudTiles.h"
 #include "HudRelief.h"
+#include "HudDetail.h"
 #include "good_render.h"
 #include <atomic>
 #include <memory>
@@ -131,7 +132,10 @@ struct HudFrame {
     static constexpr unsigned pageSide=256;
     unsigned extraRows{},nameRows{},letterRows{},letterWidth{};
     bool lowerWindow{},namePass{},separateWindows{};
+    bool flatText{}; // native names baked into this frame's primary page
     HudRelief relief{};
+    HudDetail detail;
+    bool raised() const noexcept {return relief.count || detail.active();}
     HudRelief::Profile profile() const noexcept {
         return relief.profile(width,height,extraRows,lowerWindow);
     }
@@ -191,6 +195,15 @@ struct HudFrame {
     }
     // Already routed to the HUD. Only the visible tip follows relief.
     float contactScale(float u,float v,const HudPlacement* placement=nullptr) const noexcept {
+        const float parent=parentScale(u,v,placement);
+        if(!detail.active())return parent;
+        const float gain=placement?HudDetail::gain(*placement):1.f;
+        // The detector clears covered desk controls before publishing the
+        // immutable field. The front window and menu always take precedence.
+        const float amount=std::max(detail.height(u,v,true),detail.height(u,v,false));
+        return std::min(parent,1.f-gain*amount);
+    }
+    float parentScale(float u,float v,const HudPlacement* placement) const noexcept {
         const auto p=placement?profile().seated(*placement):profile();
         if(!p.active() || !(u>=0 && u<1 && v>=0 && v<1))return 1;
         bool base=false,late=false;

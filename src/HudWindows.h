@@ -95,6 +95,7 @@ class HudWindows {
     unsigned width_{},height_{};
     WindowReadback readback_;
 public:
+    static constexpr unsigned drawLimit=3072;
     void begin(unsigned w,unsigned h) noexcept;
     void draw(ID3D11DeviceContext*,unsigned n,bool quad) noexcept;
     bool started() const noexcept;

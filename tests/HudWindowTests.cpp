@@ -722,7 +722,7 @@ void lifetime(Device& device) {
     for(unsigned j=0;j<5;++j)d.paint(card({400.f+260*j,400,600.f+260*j,540}));
     require(!d.finish().relief.count,"Excess menus published a partial stack");
     d.begin();d.paint(card(child));
-    for(unsigned i=0;i<768;++i)HudQuads::boundary(d.c.Get(),12);
+    for(unsigned i=0;i<HudWindows::drawLimit;++i)HudQuads::boundary(d.c.Get(),12);
     require(!d.finish().relief.count,"Window overflow published a truncated list");
     d.begin();d.paint(card(menu));
     for(unsigned j=0;j<360;++j)d.stats[j*Device::pitch+364]=0;

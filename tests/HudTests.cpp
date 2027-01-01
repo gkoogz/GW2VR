@@ -1646,7 +1646,7 @@ struct Fixture {
     void windowRelief() {
         constexpr unsigned page=540,rows=192;
         constexpr float focal=1280.f;
-        enum class Lift {None,Popup,Early,Late,Away};
+        enum class Lift {None,Popup,Early,Late,Away,Globe,Marker,Tab,Item};
         struct Case {const char* name; Lift lift; bool lateInk; float scale;};
         const Case views[]={
             {"HUD",Lift::None,false,1}, {"inventory",Lift::None,true,1},
@@ -1654,6 +1654,8 @@ struct Fixture {
             {"other window",Lift::Away,true,1},
             {"primary dialog",Lift::Early,false,.955f}, {"window above primary",Lift::Early,true,1},
             {"late dialog",Lift::Late,true,.955f}, {"HUD under dimmer",Lift::Late,false,1},
+            {"health",Lift::Globe,false,.982f}, {"symbol",Lift::Marker,false,.9915f},
+            {"tab",Lift::Tab,true,.9835f}, {"slot",Lift::Item,true,.988f},
             {"inventory again",Lift::None,true,1}
         };
         HudDraw panels;
@@ -1668,6 +1670,12 @@ struct Fixture {
             frame->camera.up[1]=1;frame->camera.front[2]=1;frame->lens={1,.5625f};
             frame->modal=v.lift==Lift::Early || v.lift==Lift::Late;
             if(lift) {
+                if(v.lift>=Lift::Globe){
+                    auto kind=HudDetail::Kind(unsigned(v.lift)-unsigned(Lift::Globe));
+                    expect(frame->detail.add(960,page,kind,480,270,31,31),"Lost control");
+                    expect(std::abs(frame->contactScale(.5f,.5f)-v.scale)<.0001f &&
+                           frame->contactScale(.35f,.5f)==1,"Control and ray depth differ");
+                }
                 if(v.lift==Lift::Popup)frame->relief.popup(420,210,540,330);
                 if(v.lift==Lift::Away)frame->relief.popup(20,24,240,170);
                 if(frame->modal)frame->relief.modal(420,210,540,330,v.lift==Lift::Late);
@@ -1864,6 +1872,18 @@ struct Fixture {
         }
         s.depthLayout.worldLabels=false;
         expect(!prep().image,"Disabled depth labels drew a second UI");
+        {
+            auto flat=std::make_shared<HudFrame>(*data.hud);
+            flat->labels.clear();flat->flatText=true;
+            flat->detail.add(960,540,HudDetail::Globe,480,500,31,31);
+            const auto old=data.hud;
+            data.hud=flat;
+            auto held=prep();
+            expect(held.image && held.hud && !held.names,"Theater lost controls with ordinary flat names");
+            s.depthLayout.worldLabels=true;
+            expect(!prep().image,"A flat HUD reached a later split name frame");
+            data.hud=old;
+        }
         s.depthLayout.worldLabels=true;data.info.panel=GamePanel::Loading;
         expect(!prep().image,"Names on a loading screen");
         data.info.panel=GamePanel::Ordinary;++data.info.generation;
@@ -3118,7 +3138,7 @@ struct Scene {
         expect(letters/lettersN>.9,"Letters on a tinted backing lost their opacity");
         expect(beside/besideN<.45 && solidBeside*10<besideN,"A faint backing came out solid beside its letters");
     }
-    void lateIcons() {
+    void lateIcons(bool flatText) {
         // The native Hero control paints its dark backing first, then
         // resumes painting icons AFTER the service's UI_FINISHED marker.
         // The host draws its overlays later still. Only include the middle.
@@ -3145,13 +3165,13 @@ struct Scene {
         auto begin=[&](unsigned now,bool any){
             c->OMSetRenderTargets(1,game.GetAddressOf(),nullptr);
             m.moment=good_render::MOMENT_WORLD_FINISHED;bridge.onWorld(m);
-            extract.observe(m,bridge,now,{},true);
+            extract.observe(m,bridge,now,{},true,flatText);
             c->OMSetRenderTargets(1,desk.GetAddressOf(),nullptr);
-            m.moment=good_render::MOMENT_BEFORE_WINDOWS;extract.observe(m,bridge,now,{},true);
+            m.moment=good_render::MOMENT_BEFORE_WINDOWS;extract.observe(m,bridge,now,{},true,flatText);
             c->UpdateSubresource(output.Get(),0,nullptr,partial.data(),4*w,0);
             c->OMSetRenderTargets(1,window.GetAddressOf(),nullptr);
             if(any)HudQuads::boundary(c,24);
-            m.moment=good_render::MOMENT_UI_FINISHED;extract.observe(m,bridge,now,{},true);
+            m.moment=good_render::MOMENT_UI_FINISHED;extract.observe(m,bridge,now,{},true,flatText);
             expect(any==extract.awaitingGame(),"Wrong control finish path");
             c->OMSetRenderTargets(0,nullptr,nullptr);
         };
@@ -3170,6 +3190,8 @@ struct Scene {
         const auto src=extract.current(1040,bridge.generation());
         expect(src.layout && src.color && extract.counts().lateWindows && src.layout->lowerWindow,
                "Lost the window with late icons");
+        expect(src.layout->flatText==flatText && (!flatText || src.layout->labels.empty()),
+               "Wrong name state on the completed desktop");
         D3D11_TEXTURE2D_DESC desc{};src.color->GetDesc(&desc);
         desc.BindFlags=0;desc.Usage=D3D11_USAGE_STAGING;desc.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
         Image read;
@@ -4215,7 +4237,7 @@ int main(int argc,char** argv) try {
         Scene{f.d.Get(),f.c.Get()}.confirmation(late,false);
         Scene{f.d.Get(),f.c.Get()}.confirmation(late,true,true);
     }
-    Scene{f.d.Get(),f.c.Get()}.lateIcons();
+    for(bool flat:{false,true})Scene{f.d.Get(),f.c.Get()}.lateIcons(flat);
     for(bool direct:{false,true})Scene{f.d.Get(),f.c.Get()}.run(direct);
     for(int i=1;i<=3;++i)Scene{f.d.Get(),f.c.Get()}.run(true,i,i==2?&f:nullptr);
     for(bool readable:{false,true})for(bool gap:{false,true})

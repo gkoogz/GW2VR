@@ -44,10 +44,8 @@ bool owned(ID3D11DeviceChild* item,ID3D11Device* dev) noexcept {
 // The shader admits a single inset rectangle. Its right edge is within
 // max(6,1.2% width) of the client edge before the two-pixel inset and
 // whole-tile rounding. Search just that band, only on a possible overlap.
-HudFrame::Area mapUnderWindow(const HudFrame& f,const uint32_t* cells,unsigned pitch) noexcept {
-    if(!f.compassTiles || !f.lowerWindow || !cells)return {};
-    const auto pane=f.windowArea();
-    if(pane.r<=f.width/2)return {};
+HudFrame::Area mapBounds(const HudFrame& f,const uint32_t* cells,unsigned pitch) noexcept {
+    if(!f.compassTiles || !cells)return {};
     const unsigned w=(f.width+3)/4,h=(f.height+3)/4;
     const unsigned band=(3*w+249)/250+3;
     if(w<band || pitch<w)return {};
@@ -60,7 +58,6 @@ HudFrame::Area mapUnderWindow(const HudFrame& f,const uint32_t* cells,unsigned p
             const unsigned rows=f.compassTiles/(r-l);
             if(!rows || (r-l)*rows!=f.compassTiles || r*4>f.width || (y+rows)*4>f.height)return {};
             const HudFrame::Area a{4*l,4*y,4*r,4*(y+rows)};
-            if(a.l>=pane.r || a.r<=pane.l || a.t>=pane.b || a.b<=pane.t)return {};
             return a;
         }
     }
@@ -277,7 +274,8 @@ void HudExtract::collect(uint64_t now) {
 #ifdef GW2VR_TEST_POST_COST
         PostCost::Scope quadCost(PostCost::HudQuads);
 #endif
-        if(!s.quads.decode(ctx_.Get(),width_,height_,labels,&rejects)){
+        HudGlobe health;
+        if(!s.quads.decode(ctx_.Get(),width_,height_,labels,&rejects,&health)){
             s.pending=true;
             continue;
         }
@@ -313,13 +311,33 @@ void HudExtract::collect(uint64_t now) {
 #ifdef GW2VR_TEST_POST_COST
             labelCost.finish();
 #endif
+            s.layout->detail.clear();
+            health.apply(*s.layout);
             DecisionShape shape{};
             const auto outcome=s.quads.windows.resolve(*s.layout,cells,pitch,s.layout->tileStats?names:nullptr,&shape);
             if(const auto usable=counts_.dialogs.record(*s.layout,outcome,shape)){
                 ++(s.layout->modal?counts_.raisedDialogs:counts_.raisedMenus);
                 counts_.maxStack=std::max(counts_.maxStack,usable);
             }
-            s.layout->compass=mapUnderWindow(*s.layout,cells,pitch);
+            auto& frame=*s.layout;
+            const auto map=mapBounds(frame,cells,pitch);
+            const auto paper=frame.windowArea();
+            const bool overlap=frame.lowerWindow && map.l<map.r && map.t<map.b &&
+                map.l<paper.r && map.r>paper.l && map.t<paper.b && map.b>paper.t;
+            frame.compass=overlap?map:HudFrame::Area{};
+            if(!overlap)compass_.apply(frame,map,cells,pitch,names);
+            if(frame.detail.active() && frame.lowerWindow){
+                // Do not let a window or a transparent tooltip inherit the
+                // globe's contact depth. Limit the guard to its footprint.
+                frame.detail.flatten(float(paper.l)/width_,float(paper.t)/height_,
+                                     float(paper.r)/width_,float(paper.b)/height_,false);
+                for(unsigned k=0;k<frame.relief.count;++k){
+                    const auto& a=frame.relief.regions[k];
+                    if(a.rise>0)frame.detail.flatten(float(a.l)/width_,float(a.t)/height_,
+                                                   float(a.r)/width_,float(a.b)/height_,true);
+                }
+            }
+            for(unsigned i=0;i<HudDetail::Kinds;++i)counts_.accent[i]+=frame.detail.count[i];
 #if defined(GW2VR_TEST_COPY_TIME) && defined(GW2VR_TEST_HUD_BLANK)
             // This layout belongs to a previous dispatch, never to whatever
             // game picture happens to be open while we decode it.
@@ -422,7 +440,7 @@ void HudExtract::collect(uint64_t now) {
 }
 
 void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint64_t now,
-                         const DrawCamera::Ticket& view,bool beforeHost) noexcept {
+                         const DrawCamera::Ticket& view,bool beforeHost,bool flatText) noexcept {
 #ifdef GW2VR_TEST_HUD_SCAN
     // The pending read belongs to the preceding post. The world finish
     // notification alone can be less than a millisecond before collection.
@@ -442,7 +460,8 @@ void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint6
             paneltest::begin(m.context,bridge.generation());
 #endif
             worldView_=view;
-            native_.begin(m.context,this,nameEdge);
+            flatText_=flatText;
+            native_.begin(m.context,this,flatText?nullptr:nameEdge,flatText);
         }
         return;
     }
@@ -559,7 +578,8 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
     D3D11_TEXTURE2D_DESC pass{};
     if(namePass_ && endInk_.texture)endInk_.texture->GetDesc(&pass);
     f.nameRows=nameRows_;
-    f.namePass=nameRows_ && namePass_ && pass.Width==ui.Width && pass.Height==ui.Height &&
+    f.flatText=flatText_;
+    f.namePass=!flatText_ && nameRows_ && namePass_ && pass.Width==ui.Width && pass.Height==ui.Height &&
         input(pass.Format)==input(ui.Format);
     const bool resumed=f.namePass && resumed_;
     f.separateWindows=windows && f.extraRows==height_ && !resumed;

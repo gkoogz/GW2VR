@@ -173,7 +173,7 @@ struct Addon {
         return false;
 #else
         if(!settings.immersive || settings.demo)return false;
-        if(!labControl.wantsGeometry())return settings.depthLayout.worldLabels ||
+        if(!labControl.wantsGeometry())return settings.hud || settings.depthLayout.worldLabels ||
             (settings.mode==unsigned(Mode::DepthOrbit) && settings.menuGuard);
         return (settings.gameHud || settings.worldLabels) && labControl.currentPair() && labControl.walking();
 #endif
@@ -187,8 +187,7 @@ struct Addon {
     // interface in either mode finishes before these windows are painted.
     void showMenus(ID3D11Device* device,ID3D11Texture2D* back,IDXGISwapChain* swap,bool live) {
         const bool shown=settings.immersive && !settings.demo && live &&
-            (labControl.wantsGeometry() ? labControl.walking() && labControl.currentPair() :
-                                         settings.depthLayout.worldLabels || !settings.hud);
+            (!labControl.wantsGeometry() || (labControl.walking() && labControl.currentPair()));
         const bool theater=shown && !labControl.wantsGeometry();
         pane::Menus boxes;
         const bool rayMenus=settings.controllerRay && settings.worldCursor && xr.capturing();
@@ -1605,6 +1604,10 @@ struct Addon {
                     snprintf(msg,sizeof msg,"HUD depth. Frames with menus %u, confirmations %u, most simultaneous panels %u. Changed window targets %u. Window reads deferred %u.",
                         c.raisedMenus,c.raisedDialogs,c.maxStack,c.noOwner,c.windowBusy);
                     api->Log(LOGL_INFO,title,msg);
+                    snprintf(msg,sizeof msg,"HUD controls. Completed windows %u, missed %u. Globes %u, compass symbols %u, active tabs %u, slots %u.",
+                        c.lateWindows,c.lostWindows,c.accent[HudDetail::Globe],c.accent[HudDetail::Marker],
+                        c.accent[HudDetail::Tab],c.accent[HudDetail::Item]);
+                    api->Log(LOGL_INFO,title,msg);
                     if(c.modals || c.dialogs.plainShape){
                         const auto& proof=c.dialogs;
                         snprintf(msg,sizeof msg,"Dialog depth. Shape %u, tiles %u. Flat primary %u, missing list %u, page %u, shape %u, bounds %u, ink %u. Drops %u, one-frame dips %u."
@@ -2058,7 +2061,7 @@ struct Addon {
             if(aimAvatar.valid) motion.feet=aimAvatar.position;
         }
         if(!hideWorld && panel==GamePanel::Ordinary && wantsHud() &&
-           (labControl.wantsGeometry() || settings.depthLayout.worldLabels) &&
+           (labControl.wantsGeometry() || settings.depthLayout.worldLabels || settings.hud) &&
            (motion.nativePair || !labControl.wantsGeometry()))
             motion.hud=hud.current(GetTickCount64(),xr.bridge.generation());
         if(hideWorld || !settings.immersive || (labControl.wantsGeometry() ?
@@ -2681,7 +2684,8 @@ void world(const good_render::Moment* moment) {
 #ifdef GW2VR_TEST_POST_COST
             PostCost::Scope hudClock(PostCost::Hud);
 #endif
-            a.hud.observe(*moment,a.xr.bridge,GetTickCount64(),view,true);
+            a.hud.observe(*moment,a.xr.bridge,GetTickCount64(),view,true,
+                          !a.labControl.wantsGeometry() && !a.settings.depthLayout.worldLabels);
         }
 #endif
     }

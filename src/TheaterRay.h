@@ -34,7 +34,7 @@ struct TheaterRay {
         const auto& hud=*src.hud;
         if(hud.modal || hud.over(x,y)!=HudPlane::None){
             r.layer=Layer::Panel;
-            if(hud.relief.count)r.contact=hud.contactScale(x,y,&room.panel);
+            if(hud.raised())r.contact=hud.contactScale(x,y,&room.panel);
         }
         else if(hud.width && hud.height && hud.coverage.size()!=size_t((hud.width+3)/4)*((hud.height+3)/4))
             r.layer=Layer::Artwork;

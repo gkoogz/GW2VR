@@ -2,6 +2,7 @@
 #include "Bridge.h"
 #include "DrawCamera.h"
 #include "HudQuads.h"
+#include "HudCompass.h"
 #include <array>
 #include <d3d11_1.h>
 #ifdef GW2VR_TEST_HUD_SCAN
@@ -27,7 +28,7 @@ public:
         DrawCamera::Coverage camera{};
         unsigned lettering{},textRuns{},modals{},maxDecode{};
         unsigned raisedMenus{},raisedDialogs{},maxStack{},noOwner{},windowBusy{};
-        unsigned lateWindows{},lostWindows{};
+        unsigned lateWindows{},lostWindows{},accent[HudDetail::Kinds]{};
         DialogEvidence dialogs{};
         // What the headset does not get to show, and why.
         unsigned hiddenText{},coveredText{},duplicates{},unpaged{},looseInk{};
@@ -38,6 +39,7 @@ public:
 private:
     Counts counts_{};
     HudQuads native_;
+    HudCompass compass_;
     using Texture=ComPtr<ID3D11Texture2D>;
     using View=ComPtr<ID3D11ShaderResourceView>;
     struct Image {
@@ -89,7 +91,7 @@ private:
     std::array<Slot,3> slots_{};
     unsigned width_{},height_{};
     uint64_t generation_{},sequence_{};
-    bool valid_{},beforeWindows_{};
+    bool valid_{},beforeWindows_{},flatText_{};
     struct EndGame {
         uint64_t generation{},began{};
         unsigned width{},height{};
@@ -106,7 +108,7 @@ private:
 #endif
 public:
     void observe(const good_render::Moment& m,const Bridge&,uint64_t now,
-                 const DrawCamera::Ticket& view={},bool beforeHost=false) noexcept;
+                 const DrawCamera::Ticket& view={},bool beforeHost=false,bool flatText=false) noexcept;
     bool awaitingGame() const noexcept {return tail_.generation!=0;}
     bool endGame(ID3D11Texture2D* output,const Bridge&,uint64_t now) noexcept;
     bool submit(ID3D11DeviceContext*,ID3D11Texture2D* final,ID3D11ShaderResourceView* mask,
@@ -116,7 +118,7 @@ public:
     // omitted a HUD or UI moment during a map or focus transition.
     void finish() noexcept {
         native_.clear();worldView_.reset();tail_={};
-        beforeWindows_=namePass_=resumed_=false;target_=firstWindowTarget_=0;
+        flatText_=beforeWindows_=namePass_=resumed_=false;target_=firstWindowTarget_=0;
     }
     void reset() noexcept { finish();if(device_ || ctx_ || counts_.hud || counts_.ui)*this={};}
     HudSource current(uint64_t now,uint64_t generation) const noexcept {

@@ -41,6 +41,32 @@ bool HudDraw::init(ID3D11Device* d) {
     return ready_;
 }
 
+// One small height field per changed layout, never per eye. Leave the
+// original desk intact if the optional texture cannot be allocated.
+bool HudDraw::upload(ID3D11DeviceContext* c,const HudDetail& data) noexcept {
+    if(!data.active())return false;
+    D3D11_TEXTURE2D_DESC d{};
+    if(detail_)detail_->GetDesc(&d);
+    if(d.Width!=data.nx || d.Height!=data.ny || !detailView_){
+        d.Width=data.nx;d.Height=data.ny;d.Format=DXGI_FORMAT_R8G8_UNORM;
+        d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
+        d.Usage=D3D11_USAGE_DYNAMIC;d.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        d.CPUAccessFlags=D3D11_CPU_ACCESS_WRITE;
+        ComPtr<ID3D11Texture2D> image;
+        ComPtr<ID3D11ShaderResourceView> read;
+        if(FAILED(device_->CreateTexture2D(&d,nullptr,&image)) ||
+           FAILED(device_->CreateShaderResourceView(image.Get(),nullptr,&read)))return false;
+        detail_=std::move(image);detailView_=std::move(read);
+    }
+    D3D11_MAPPED_SUBRESOURCE mapped{};
+    if(FAILED(c->Map(detail_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
+    for(unsigned j=0;j<data.ny;++j)
+        std::memcpy(static_cast<char*>(mapped.pData)+size_t(j)*mapped.RowPitch,
+                    data.field.data()+size_t(j)*data.nx,size_t(data.nx)*sizeof(HudDetail::Pixel));
+    c->Unmap(detail_.Get(),0);
+    return true;
+}
+
 // Cut holes only where a real, positioned label will draw. A changed
 // rectangle list costs one small vertex upload, no second HUD bitmap.
 bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const HudFrame>& frame,bool curved) {
@@ -269,6 +295,7 @@ bool HudDraw::partition(ID3D11DeviceContext* ctx,const std::shared_ptr<const Hud
     if(FAILED(ctx->Map(rectangles_.Get(),0,D3D11_MAP_WRITE_DISCARD,0,&mapped)))return false;
     std::memcpy(mapped.pData,quads.data(),quads.size()*sizeof(Rect));
     ctx->Unmap(rectangles_.Get(),0);
+    accented_=upload(ctx,frame->detail);
     panelArea_=panelArea;
     curved_=curved;
     frame_=frame;bands_=sizes;panels_=panels;words_=unsigned(quads.size())-panels;return true;
@@ -283,8 +310,11 @@ HudDraw::Pair HudDraw::prepare(ID3D11DeviceContext* c,const Sample& sample,const
     const float size=theater?s.depthLayout.nameSize:s.nameSize;
     const bool source=theater ? !sample.info.cameraOnly && sample.info.panel==GamePanel::Ordinary &&
         theater->aperture.valid() && sample.color && sample.world && sample.depth && sample.info.lens.valid() &&
-        labels : sample.info.cameraOnly;
+        (enabled || labels) : sample.info.cameraOnly;
+    // Reusing an atlas baked with the opposite label policy would either
+    // hide all lettering or paint it twice during the mode switch.
     if(!c || (!enabled && !labels) || !hud || !sample.hudColor || !source ||
+       hud->flatText!=(theater && !labels) ||
        hud->extraRows>hud->height || hud->width!=sample.info.width ||
        hud->height!=sample.info.height || !(s.worldScale>0.f) ||
        (hud->nameRows && hud->nameRows!=hud->height) || (hud->namePass && !hud->nameRows) ||
@@ -334,7 +364,7 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     p.atlas[1]=frame_->extraRows/rows;
     p.atlas[2]=.5f/frame_->width;p.atlas[3]=.5f/rows;
     const bool valid=p.place(pair.panel,desk,pair.scale,pair.theater?pair.theater->center:nullptr);
-    if(valid && frame_->relief.count)p.raise(frame_->profile(),pair.panel);
+    if(valid && frame_->raised())p.raise(frame_->profile(),pair.panel);
     const bool panel=pair.hud && panels_ && valid;
     const auto& map=frame_->compass;
     if(panel && map.l<map.r && map.t<map.b && map.r<=frame_->width && map.b<=frame_->height &&
@@ -343,6 +373,9 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
         // raised primary page would require a different inverse projection.
         p.mapUV[0]=(map.l+.5f)/frame_->width;p.mapUV[1]=(map.t+.5f)/rows;
         p.mapUV[2]=(map.r-.5f)/frame_->width;p.mapUV[3]=(map.b-.5f)/rows;
+    }
+    if(panel && (accented_ || p.mapUV[2]>0)){
+        if(accented_)p.mapOrigin[3]=255.f*HudDetail::unit*HudDetail::gain(pair.panel);
         p.mapOrigin[0]=.5f*w*(p.seatOrigin[3]+p.seatOrigin[0]);
         p.mapOrigin[1]=.5f*h*(p.seatOrigin[3]-p.seatOrigin[1]);
         p.mapOrigin[2]=p.seatOrigin[3];
@@ -411,9 +444,10 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
     c->GSSetShader(nullptr,nullptr,0);
     c->VSSetShader(vs_.Get(),nullptr,0);c->VSSetConstantBuffers(0,1,params_.GetAddressOf());
     c->PSSetShader(ps_.Get(),nullptr,0);c->PSSetConstantBuffers(0,1,params_.GetAddressOf());
-    ID3D11ShaderResourceView* inputs[]{pair.image->hudColor.Get(),p.coverEye[3]?scene->depth:nullptr};
+    ID3D11ShaderResourceView* inputs[]{pair.image->hudColor.Get(),p.coverEye[3]?scene->depth:nullptr,
+                                     accented_?detailView_.Get():nullptr};
     c->VSSetShaderResources(0,1,inputs);
-    c->PSSetShaderResources(0,2,inputs);
+    c->PSSetShaderResources(0,3,inputs);
     c->PSSetSamplers(0,1,sampler_.GetAddressOf());
     if(labels)c->DrawInstanced(4,words_,0,panels_);
     if(panel){
@@ -426,9 +460,9 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
             }
         }
     }
-    ID3D11ShaderResourceView* empty[2]{};
+    ID3D11ShaderResourceView* empty[3]{};
     c->VSSetShaderResources(0,1,empty);
-    c->PSSetShaderResources(0,2,empty);
+    c->PSSetShaderResources(0,3,empty);
     ID3D11Buffer* none=nullptr;
     c->IASetVertexBuffers(0,1,&none,&stride,&offset);c->IASetInputLayout(nullptr);
     c->OMSetRenderTargets(0,nullptr,nullptr);c->OMSetBlendState(nullptr,nullptr,~0u);c->RSSetState(nullptr);

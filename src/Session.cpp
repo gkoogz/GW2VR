@@ -1292,7 +1292,7 @@ struct Runtime {
         const bool inspecting=materialEyes.prepare(device.Get(),ctx.Get(),frame.info,bridge,settings.lockHeading,
                                                   settings.cameraOrigin,geometrySelected,settings.fullZoom,settings.playerCamera(),settings.depthCamera());
 #endif
-        if(!inspecting && (geometrySelected || !settings.depthLayout.worldLabels ||
+        if(!inspecting && (geometrySelected || (!settings.depthLayout.worldLabels && !settings.hud) ||
                            settings.demo || !frame.hud))hud.interrupt();
         const auto hudNow=GetTickCount64();
         auto overlay=inspecting ? hud.prepare(ctx.Get(),frame,settings,hudNow) : HudDraw::Pair{};
@@ -1399,7 +1399,7 @@ struct Runtime {
         const float sceneScale=seated?theater.sceneScale:settings.worldScale;
         bool split=false;
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
-        if(seated && !geometrySelected && settings.depthLayout.worldLabels){
+        if(seated && !geometrySelected && (settings.depthLayout.worldLabels || settings.hud)){
             overlay=hud.prepare(ctx.Get(),frame,settings,hudNow,&theater);
             split=overlay.image!=nullptr;
         }
@@ -1594,7 +1594,7 @@ struct Runtime {
                         // A desktop fallback or the add-on's own window
                         // deliberately keeps the original sheet placement.
                         if(split && !desktop && !overlay.displayOnly && settings.hud &&
-                           frame.hud && frame.hud->relief.count){
+                           frame.hud && frame.hud->raised()){
                             float u=frame.info.cursorX,v=frame.info.cursorY;
                             if(!windows.pointer(u,v) && frame.hud->over(u,v)!=HudPlane::None)
                                 point=point.atRange(frame.hud->contactScale(u,v,&point));

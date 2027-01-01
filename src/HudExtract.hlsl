@@ -391,6 +391,7 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
     if(any(start>=size))return;
     uint extra=(flags&64)!=0?size.y:(size.y+2)/3;
     uint count=0,hue=0,votes=0,tags=0,baseCount=0,veil=0;
+    uint mapInk=0,mapColor=0,mapWhite=0;
     float strong=0;
     float3 moments=0;
     float strongest=0;
@@ -501,7 +502,11 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
             // already contains the change. Outside it 'a' is the final
             // colour. Never paste the final picture onto both surfaces.
             ink[p]=float4(a,1);
-            strongest=max(strongest,peak(a));
+            float top=peak(a),low=min(a.x,min(a.y,a.z));
+            strongest=max(strongest,top);
+            mapInk+=uint(top<.25);
+            mapColor+=uint(top>.78 && top-low>.29);
+            mapWhite+=uint(low>.68 && top>.83);
             continue;
         }
         float change=peak(abs(a-b));
@@ -551,6 +556,10 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
     // A faint single texel may have alpha even below the click/noise
     // threshold. Retain its block without making it a clickable tile.
     if(!baseCount && strongest>0)baseCount=17;
+    // 17..31 all mean occupied but excluded from ordinary panel counts.
+    // Only on the proven compass, use the spare bits for compact symbols.
+    if(compass && strongest>0)
+        baseCount=17u|(mapColor>=2?2u:0u)|(mapInk>=2?4u:0u)|(mapWhite>=2?8u:0u);
     uint range=depth<.998?f32tof16(min(65504.,depth*farPlane)):0;
     // Keep the exact 16 name bits. The unused upper half carries
     // per-pass occupancy and transmission, even on a label-free frame.

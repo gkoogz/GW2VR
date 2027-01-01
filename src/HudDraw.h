@@ -24,6 +24,10 @@ class HudDraw {
     ComPtr<ID3D11PixelShader> ps_;
     ComPtr<ID3D11InputLayout> layout_;
     ComPtr<ID3D11Buffer> rectangles_,params_;
+    ComPtr<ID3D11Texture2D> detail_;
+    ComPtr<ID3D11ShaderResourceView> detailView_;
+    bool accented_{};
+    bool upload(ID3D11DeviceContext*,const HudDetail&) noexcept;
     ComPtr<ID3D11BlendState> blend_;
     ComPtr<ID3D11SamplerState> sampler_;
     ComPtr<ID3D11RasterizerState> raster_;
@@ -73,7 +77,7 @@ public:
         const HudPlacement* contact(const FrameInfo& f,bool shown,HudPlacement& local) const noexcept {
             const auto* result=control(f);
             if(!result || !shown || !hud || !image || !image->hud ||
-               !image->hud->relief.count || displayOnly)return result;
+               !image->hud->raised() || displayOnly)return result;
             const float ratio=image->hud->contactScale(f.grid.x,f.grid.y,result);
             if(ratio>=1.f)return result;
             local=result->atRange(ratio);

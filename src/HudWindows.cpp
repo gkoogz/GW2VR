@@ -1,6 +1,7 @@
 #include "HudWindows.h"
 #include "HudFrame.h"
 #include "PanelLocator.h"
+#include "PanelControls.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -124,11 +125,11 @@ void supportActions(HudFrame& f,const Draw* draws,unsigned count,const panels::B
 
 // Only viewport-wide quads can start a new floating surface. Clipped
 // content and text still establish painting order and ownership.
-bool viewport(ID3D11DeviceContext* c,float w,float h,Box& box,bool& full) noexcept {
+bool viewport(ID3D11DeviceContext* c,float w,float h,Box& box,Box& port,bool& full) noexcept {
     D3D11_VIEWPORT v{};
     UINT n=1;c->RSGetViewports(&n,&v);
     if(n!=1 || !(v.Width>0 && v.Height>0))return false;
-    box={v.TopLeftX,v.TopLeftY,v.TopLeftX+v.Width,v.TopLeftY+v.Height};
+    box=port={v.TopLeftX,v.TopLeftY,v.TopLeftX+v.Width,v.TopLeftY+v.Height};
     full=std::abs(box.l)<.5f && std::abs(box.t)<.5f &&
          std::abs(box.r-w)<.5f && std::abs(box.b-h)<.5f;
     ComPtr<ID3D11RasterizerState> state;c->RSGetState(&state);
@@ -162,7 +163,9 @@ void dimensions(ID3D11DeviceContext* c,Draw& d) noexcept {
 struct HudWindows::List {
     // Lazily allocated only while a window actually paints. No image
     // readbacks. Only a bounded set of full viewport sprite transforms.
-    static constexpr unsigned limit=768,matrixLimit=128,step=512;
+    static constexpr unsigned limit=drawLimit,matrixLimit=panels::Controls::limit,step=512;
+    panels::Controls controls;
+    Box ports[matrixLimit]{};
     unsigned count{},matrices{};
     bool overflow{};
     uintptr_t owner{};
@@ -170,7 +173,7 @@ struct HudWindows::List {
     unsigned index[matrixLimit]{};
     ComPtr<ID3D11Buffer> read;
 
-    void record(ID3D11DeviceContext* c,unsigned n,bool quad,const Box& box) noexcept {
+    void record(ID3D11DeviceContext* c,unsigned n,bool quad,const Box& box,const Box& port,bool full) noexcept {
         if(count==limit){overflow=true;return;}
         Draw& d=draws[count++];
         d={};d.clip=box;d.indices=n;
@@ -179,6 +182,13 @@ struct HudWindows::List {
         UINT offset{};c->IAGetVertexBuffers(0,1,&vb,&d.stride,&offset);
         if(!vb || (d.stride!=56 && d.stride!=80))return;
         dimensions(c,d);
+        // Retain the original clip evidence for lists and menu bodies.
+        // Inventory grids are usually scissored. A clipped square still
+        // lands in the actual viewport, not the bounding scissor.
+        if(!full && !(d.inkW==d.inkH && d.inkW>=64 && d.inkW<=256)){
+            d.stride=d.inkW=d.inkH=0;
+            return;
+        }
         if(matrices==matrixLimit){overflow=true;return;}
         ComPtr<ID3D11Buffer> vs;c->VSGetConstantBuffers(0,1,&vs);
         D3D11_BUFFER_DESC b{};
@@ -194,6 +204,7 @@ struct HudWindows::List {
         // A constant buffer requires a whole-resource copy. There is no
         // dependence on the address or the contents after this draw.
         c->CopySubresourceRegion(read.Get(),0,matrices*step,0,0,vs.Get(),0,nullptr);
+        ports[matrices]=port;
         index[matrices++]=count-1;
     }
     HRESULT load(ID3D11DeviceContext* c) noexcept {
@@ -206,6 +217,8 @@ struct HudWindows::List {
             auto& d=draws[index[i]];
             std::memcpy(d.vs,static_cast<const char*>(data.pData)+step*i,sizeof(d.vs));
             d.read=true;
+            Box at{};
+            if(panels::landing(d,ports[i],at))controls.record(at,d.clip,index[i],d.inkW,d.inkH);
         }
         c->Unmap(read.Get(),0);
         return S_OK;
@@ -216,6 +229,7 @@ void HudWindows::clear() noexcept {
     width_=height_=0;readback_={};
     if(list_){
         list_->count=list_->matrices=0;
+        list_->controls.used=0;list_->controls.overflow=false;
         list_->owner=0;list_->overflow=false;
     }
 }
@@ -241,9 +255,9 @@ void HudWindows::draw(ID3D11DeviceContext* c,unsigned n,bool quad) noexcept {
         if(list_->owner){list_->overflow=true;return;}
         list_->owner=token;
     }
-    Box box{};bool full=false;
-    if(viewport(c,float(width_),float(height_),box,full))
-        list_->record(c,n,quad && n==6 && full,box);
+    Box box{},port{};bool full=false;
+    if(viewport(c,float(width_),float(height_),box,port,full))
+        list_->record(c,n,quad && n==6,box,port,full);
 }
 bool HudWindows::started() const noexcept {
     return width_ && list_ && list_->owner && list_->count;
@@ -320,6 +334,7 @@ WindowResult HudWindows::resolve(HudFrame& f,
     if((f.modal && (!f.windowModal || !windowStats || !f.separateWindows)) ||
        !f.lowerWindow || !f.extraRows || f.extraRows>f.height ||
        !cells || pitch<(f.width+3)/4)return WindowResult::WrongPage;
+    run.controls.apply(f,windowStats?windowStats:cells,pitch,windowStats!=nullptr);
     panels::Body bodies[16]{};
     panels::Seen seen{};
     unsigned n=0;

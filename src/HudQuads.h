@@ -1,5 +1,6 @@
 #pragma once
 #include "HudFrame.h"
+#include "HudGlobe.h"
 #include "HudWindows.h"
 #include <array>
 #include <d3d11.h>
@@ -20,14 +21,14 @@ static_assert(sizeof(HudQuadData)==400);
 struct HudQuadBatch {
     static constexpr unsigned limit=192;
     Microsoft::WRL::ComPtr<ID3D11Buffer> read;
-    unsigned count{},isolated{};
+    unsigned count{},isolated{},orbs{};
     unsigned over{},late{}; // draws beyond the limit, and names after both runs
     using Rejects=std::array<unsigned,size_t(HudReject::Count)>;
     struct Layout {unsigned stride;WorldCaption::Kind kind;unsigned page;};
     Layout draws[limit]{};
     float farMetres{};
     HudWindows windows;
-    bool decode(ID3D11DeviceContext*,unsigned w,unsigned h,std::vector<WorldCaption>&,Rejects* rejects=nullptr) const;
+    bool decode(ID3D11DeviceContext*,unsigned w,unsigned h,std::vector<WorldCaption>&,Rejects* rejects=nullptr,HudGlobe* health=nullptr) const;
 };
 
 // Only the game thread inside the world -> HUD interval can enqueue a
@@ -44,7 +45,7 @@ class HudQuads {
     // GW2's compass is already composited from a view of the live map.
     // Its own transform identifies the footprint independently of UI size.
     Microsoft::WRL::ComPtr<ID3D11Buffer> compass_;
-    bool inside_{},haveCompass_{};
+    bool inside_{},haveCompass_{},fixedOnly_{};
     unsigned pendingIcons_{};
     Microsoft::WRL::ComPtr<ID3D11Texture2D> letters_;
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sheet_;
@@ -53,6 +54,8 @@ class HudQuads {
     Microsoft::WRL::ComPtr<ID3D11ShaderResourceView> sources_[12]{};
     unsigned used_{};
     unsigned remember(ID3D11ShaderResourceView* ink) noexcept;
+    bool staging() noexcept;
+    void globe() noexcept;
     bool capture(INT base) noexcept;
     void close() noexcept {
         const bool resumed=batch_.isolated!=0;
@@ -67,9 +70,9 @@ public:
     unsigned pages() const noexcept {return used_;}
     ID3D11ShaderResourceView* sheet() const noexcept {return used_?sheet_.Get():nullptr;}
     ~HudQuads(){stop();}
-    void begin(ID3D11DeviceContext* c,void* owner=nullptr,Edge edge=nullptr) noexcept {
+    void begin(ID3D11DeviceContext* c,void* owner=nullptr,Edge edge=nullptr,bool fixedOnly=false) noexcept {
         clear();
-        if(c){context_=c;active_=this;owner_=owner;edge_=edge;}
+        if(c){context_=c;active_=this;owner_=owner;edge_=edge;fixedOnly_=fixedOnly;}
     }
     void stop() noexcept {
         if(active_==this)active_=nullptr;
@@ -86,7 +89,7 @@ public:
     void clear() noexcept {
         stop();context_=nullptr;owner_=nullptr;edge_=nullptr;inside_=haveCompass_=false;
         batch_.windows.clear();
-        batch_.count=batch_.isolated=batch_.over=batch_.late=pendingIcons_=used_=0;
+        batch_.orbs=batch_.count=batch_.isolated=batch_.over=batch_.late=pendingIcons_=used_=0;
     }
     // The first different draw is the last safe point to copy the
     // finished name pass. Never read a context from clear()/destruction.

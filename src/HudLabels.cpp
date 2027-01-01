@@ -1101,6 +1101,9 @@ bool HudLabels::separate(HudFrame& f,const uint32_t* cells,unsigned pitch,const 
             previous->height==f.height && previous->skills.line ? previous->skills :
             SkillArea::fallback(f.width,f.height);
     } else f.skills=skillArea(f,g);
+    // Depth's flat text setting leaves names and hits at their original
+    // pixels. Stop before a single glyph can cut a hole in the desk.
+    if(f.flatText)return !f.namePass;
     auto detach=[&](const Box& box) {
         for(int y=box.t;y<box.b;y++)
             std::fill_n(f.coverage.data()+y*g.w+box.l,box.width(),uint8_t(0x80));

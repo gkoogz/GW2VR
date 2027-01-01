@@ -20,6 +20,7 @@ cbuffer Placement:register(b0) {
 };
 Texture2D<float4> artwork:register(t0);
 Texture2D<float> sceneDepth:register(t1); // .08 / metres, 0 where nothing was drawn, negative past the picture
+Texture2D<float2> controlDepth:register(t2); // fixed and window height, same native UV
 SamplerState linearClamp:register(s0);
 struct Vertex {
     float4 p:SV_Position;
@@ -265,6 +266,7 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
     } else {
         float3 p=deskPoint(o.uv);
         o.p=mul(float4(p.xy,1,p.z),desk);
+        if(mapOrigin.w>0)o.spot.y=o.p.w;
         [branch] if(rises.x!=0) {
             // Same smooth join as HudRelief::Profile::strength. The opaque
             // part of a menu may share its page with the panel beneath.
@@ -283,7 +285,7 @@ Vertex vs(uint id:SV_VertexID,float4 rect:TEXCOORD0,float z:TEXCOORD1,float2 cli
             o.p+=seatOrigin*offsetScale;
             // The perspective interpolation of vertex W gives local clip W.
             // Carry it explicitly, independent of pixel-position semantics.
-            if(z==-2)o.spot.xy=float2(offsetScale,o.p.w);
+            if(z==-2 || mapOrigin.w>0)o.spot.xy=float2(offsetScale,o.p.w);
         }
     }
     float offset=nameLayer>0 ? atlas.x+atlas.y:(z==-2 ? atlas.y:0);
@@ -397,12 +399,40 @@ float2 mapBelow(Vertex v) {
     float3 sampleAt=a.xyz+offset.x*dx.xyz+offset.y*dy.xyz;
     return sampleAt.z>1.e-6?sampleAt.xy/sampleAt.z:float2(-1,-1);
 }
+// Resolve a sub-cell relief surface on the same sheet as the big menus.
+// The desk already projects B+sO, O is the homogeneous seated origin.
+// An icon projects B+tO instead. For destination p its undisturbed page
+// coordinate q satisfies q-p=(p*O.w-O.xy)*((t-s)/clip.w)(q). Each of
+// uv/w, s/w and 1/w is affine on that triangle. Solve exactly for a given
+// t, then refine once on the shoulder. No repeated artwork on either eye.
+float2 controlAt(Vertex v) {
+    const float2 pageOffset=float2(0,v.label<0?atlas.y:0);
+    const float2 parentUV=v.uv-pageOffset;
+    float4 a=float4(parentUV,1,v.spot.x)/max(v.spot.y,.0001);
+    float2 away=v.p.xy*mapOrigin.z-mapOrigin.xy;
+    float4 d=ddx(a)*away.x+ddy(a)*away.y;
+    float2 result=parentUV;
+    [unroll] for(uint iteration=0;iteration<2;iteration++) {
+        float2 r=controlDepth.SampleLevel(linearClamp,float2(result.x,result.y/atlas.x),0);
+        float h=(v.label<0?r.y:r.x)*mapOrigin.w;
+        float t=h/(1-h);
+        float approach=t*a.z-a.w;
+        [branch] if(approach<=0 || v.spot.y<.0001)return iteration?result+pageOffset:v.uv;
+        float det=1-(t*d.z-d.w);
+        if(!(det>.1))return v.uv;
+        float4 sampleAt=a+d*(approach/det);
+        if(!(sampleAt.z>1.e-6))return v.uv;
+        result=sampleAt.xy/sampleAt.z;
+    }
+    return result+pageOffset;
+}
 float4 ps(Vertex v):SV_Target {
     float2 mapAt=float2(-1,-1);
     [branch] if(v.label<0 && mapUV.z>0)mapAt=mapBelow(v);
     if(v.test.x==-2 && (any(v.spot.xy<0) || any(v.spot.xy>1)))discard;
     // Pixels hold premultiplied display RGB. Undo premultiplication
     // before decoding for the headset's sRGB render target.
+    [branch] if(mapOrigin.w>0 && v.label<=0)v.uv=controlAt(v);
     float4 ink=visibleInk(v);
     if(ink.a<.002) discard;
     [branch] if(v.label<0) {

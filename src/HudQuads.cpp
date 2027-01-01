@@ -135,17 +135,50 @@ unsigned HudQuads::remember(ID3D11ShaderResourceView* ink) noexcept {
     return ++used_;
 }
 
+bool HudQuads::staging() noexcept {
+    if(batch_.read)return true;
+    ComPtr<ID3D11Device> d;context_->GetDevice(&d);
+    D3D11_BUFFER_DESC read{};
+    read.ByteWidth=HudQuadBatch::limit*sizeof(Packed)+HudGlobe::limit*HudGlobe::step;
+    read.Usage=D3D11_USAGE_STAGING;read.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
+    return d && SUCCEEDED(d->CreateBuffer(&read,nullptr,&batch_.read));
+}
+
+// Piggyback the small sprite transforms on the existing asynchronous
+// lettering buffer. Never reserve a name slot or touch the source pixels.
+void HudQuads::globe() noexcept {
+    if(batch_.orbs>=HudGlobe::limit)return;
+    ComPtr<ID3D11ShaderResourceView> view;context_->PSGetShaderResources(0,1,&view);
+    if(!view)return;
+    ComPtr<ID3D11Resource> surface;view->GetResource(&surface);
+    ComPtr<ID3D11Texture2D> tex;
+    if(!surface || FAILED(surface.As(&tex)))return;
+    D3D11_TEXTURE2D_DESC image{};tex->GetDesc(&image);
+    if(image.Width!=128 || image.Height!=128)return;
+    ComPtr<ID3D11Buffer> vs;context_->VSGetConstantBuffers(0,1,&vs);
+    if(!vs)return;
+    D3D11_BUFFER_DESC desc{};vs->GetDesc(&desc);
+    if(desc.ByteWidth<96 || desc.ByteWidth>HudGlobe::step || !(desc.BindFlags&D3D11_BIND_CONSTANT_BUFFER))return;
+    if(!staging())return;
+    context_->CopySubresourceRegion(batch_.read.Get(),0,
+        HudQuadBatch::limit*sizeof(Packed)+batch_.orbs*HudGlobe::step,0,0,vs.Get(),0,nullptr);
+    ++batch_.orbs;
+}
+
 bool HudQuads::capture(INT base) noexcept {
     auto* c=context_;
     ComPtr<ID3D11Buffer> vb,vs,ps;
     UINT stride=0,offset=0;
     c->IAGetVertexBuffers(0,1,&vb,&stride,&offset);
     if(!vb || (stride!=32 && stride!=56 && stride!=80))return false;
+    if(stride==80)globe();
+    if(fixedOnly_ && (stride!=80 || haveCompass_))return false;
     c->PSGetConstantBuffers(0,1,&ps);
     if(!ps)return false;
     D3D11_BUFFER_DESC desc{};
     ps->GetDesc(&desc);
     const bool compass=stride==80 && desc.ByteWidth==64 && !haveCompass_;
+    if(fixedOnly_ && !compass)return false;
     const bool combat=desc.ByteWidth==48;
     if(!compass && (combat ? (stride==32 || (!inside_ && !batch_.isolated)):desc.ByteWidth!=96))return false;
     c->VSGetConstantBuffers(0,1,&vs);
@@ -228,14 +261,7 @@ bool HudQuads::capture(INT base) noexcept {
         }
         batch_.late+=!inside_ && batch_.isolated;
     }
-    if(!batch_.read){
-        ComPtr<ID3D11Device> d;
-        c->GetDevice(&d);
-        D3D11_BUFFER_DESC read{};
-        read.ByteWidth=HudQuadBatch::limit*sizeof(Packed);
-        read.Usage=D3D11_USAGE_STAGING;read.CPUAccessFlags=D3D11_CPU_ACCESS_READ;
-        if(!d || FAILED(d->CreateBuffer(&read,nullptr,&batch_.read)))return false;
-    }
+    if(!staging())return false;
     auto* dst=batch_.read.Get();
     const UINT at=batch_.count*sizeof(Packed);
     const unsigned index=inside_ && kind==Kind::Text && page==DXGI_FORMAT_B4G4R4A4_UNORM ?
@@ -248,10 +274,11 @@ bool HudQuads::capture(INT base) noexcept {
     return true;
 }
 void HudQuads::transfer(ID3D11DeviceContext* c,float z,HudQuadBatch& dest) noexcept {
-    dest.count=dest.isolated=dest.over=dest.late=0;
+    dest.orbs=dest.count=dest.isolated=dest.over=dest.late=0;
     if(c && c==context_)batch_.windows.transfer(dest.windows);
     else dest.windows.clear();
-    if(c && context_==c && batch_.count){
+    if(c && context_==c && (batch_.count || batch_.orbs)){
+        dest.orbs=batch_.orbs;
         batch_.read.Swap(dest.read);
         dest.count=batch_.count;
         dest.isolated=batch_.isolated;
@@ -262,11 +289,12 @@ void HudQuads::transfer(ID3D11DeviceContext* c,float z,HudQuadBatch& dest) noexc
     clear();
 }
 bool HudQuadBatch::decode(ID3D11DeviceContext* c,unsigned w,unsigned h,std::vector<WorldCaption>& out,
-                          Rejects* rejects) const {
+                          Rejects* rejects,HudGlobe* health) const {
+    if(health)*health={};
     out.clear();
     if(rejects)rejects->fill(0);
-    if(!count)return true;
-    if(count>limit || !read || !c)return false;
+    if(!count && (!health || !orbs))return true;
+    if(orbs>HudGlobe::limit || count>limit || !read || !c)return false;
     out.reserve(count);
     D3D11_MAPPED_SUBRESOURCE m{};
     if(FAILED(c->Map(read.Get(),0,D3D11_MAP_READ,D3D11_MAP_FLAG_DO_NOT_WAIT,&m)))return false;
@@ -296,6 +324,13 @@ bool HudQuadBatch::decode(ID3D11DeviceContext* c,unsigned w,unsigned h,std::vect
             }
             out.push_back(label);
         } else if(rejects)++(*rejects)[size_t(why)];
+    }
+    if(health)for(unsigned i=0;i<orbs;++i){
+        const auto* p=static_cast<const char*>(m.pData)+limit*sizeof(Packed)+i*HudGlobe::step;
+        panels::Draw t{};t.read=true;
+        std::memcpy(t.vs,p,sizeof(t.vs));
+        panels::Box a{};
+        if(panels::landing(t,{0,0,float(w),float(h)},a))health->offer(w,h,a);
     }
     c->Unmap(read.Get(),0);
     return true;
