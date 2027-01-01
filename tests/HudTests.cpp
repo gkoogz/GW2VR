@@ -3138,7 +3138,7 @@ struct Scene {
         expect(letters/lettersN>.9,"Letters on a tinted backing lost their opacity");
         expect(beside/besideN<.45 && solidBeside*10<besideN,"A faint backing came out solid beside its letters");
     }
-    void lateIcons(bool flatText) {
+    void lateIcons(bool flatText,Fixture& eyes) {
         // The native Hero control paints its dark backing first, then
         // resumes painting icons AFTER the service's UI_FINISHED marker.
         // The host draws its overlays later still. Only include the middle.
@@ -3203,6 +3203,53 @@ struct Scene {
             expect(p[0]>221 && p[1]>221 && p[2]>221 && p[3]>221,"An icon was missing or covered by host ink");
         }
         c->Unmap(read.Get(),0);
+        // Verify the complete output, not just the source atlas. The
+        // synthetic column is the only white content, so a row cluster
+        // cannot be supplied by the empty panel or by an add-on menu.
+        desc.Usage=D3D11_USAGE_DEFAULT;desc.CPUAccessFlags=0;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        Image atlas;
+        check(d->CreateTexture2D(&desc,nullptr,&atlas),"Late icons atlas");
+        c->CopyResource(atlas.Get(),src.color);
+        Sample packet{};
+        packet.hud=src.layout;
+        packet.info.width=w;packet.info.height=h;
+        packet.info.generation=packet.hud->generation;
+        packet.info.capturedMs=packet.hud->time;
+        packet.info.camera=cam;packet.info.lens={1.f,float(h)/w};
+        packet.info.zFar=m.z_far;
+        check(d->CreateShaderResourceView(atlas.Get(),nullptr,&packet.hudColor),"Late icons view");
+        packet.depth=linear;
+        packet.color=packet.world=packet.hudColor;
+        Settings prefs;
+        prefs.hud=prefs.gameHud=true;
+        prefs.depthLayout.worldLabels=prefs.worldLabels=!flatText;
+        for(bool depth:{false,true}) {
+            if(!depth && flatText)continue; // This source policy applies only to Depth.
+            packet.info.cameraOnly=!depth;
+            Eye desk[]{pose(-.032f),pose(.032f)};
+            Theater room;
+            expect(room.fit(desk[0],desk[1],prefs.worldScale,float(w)/h,prefs.depthLayout),"Late icons room");
+            const auto pair=eyes.draw.prepare(c,packet,prefs,1040,depth?&room:nullptr);
+            expect(pair.hud && pair.image && !pair.displayOnly,"Lost Hero view");
+            for(unsigned side=0;side<2;++side){
+                const auto& eye=depth?room.eyes[side]:desk[side];
+                auto rgba=eyes.look(eye,cam,pair);
+                unsigned rows=0,run=0;
+                for(unsigned y=0;y<H;++y){
+                    unsigned ink=0;
+                    for(unsigned x=0;x<W;++x){
+                        const auto p=rgba[y*W+x];
+                        ink+=(p&255)>210 && ((p>>8)&255)>210 && ((p>>16)&255)>210;
+                    }
+                    if(ink>=3)++run;
+                    else {rows+=run>=3;run=0;}
+                }
+                rows+=run>=3;
+                std::printf("Late controls. Theater %u, flat lettering %u, eye %u, rows %u.\n",
+                            unsigned(depth),unsigned(flatText),side,rows);
+                expect(rows==7,"Lost or merged a Hero icon in one eye");
+            }
+        }
         begin(1041,false);
     }
     void confirmation(bool late,bool controls,bool unrelated=false,Fixture* eyes=nullptr) {
@@ -4219,6 +4266,12 @@ void bubbles() {
 }
 int main(int argc,char** argv) try {
     if(argc==2 && std::string_view(argv[1])=="--tracking"){trackingMatrix();return 0;}
+    if(argc==2 && std::string_view(argv[1])=="--late-controls"){
+        Fixture eyes;
+        expect(eyes.open(true),"No software eye target");
+        for(bool flat:{false,true})Scene{eyes.d.Get(),eyes.c.Get()}.lateIcons(flat,eyes);
+        return 0;
+    }
     panelTransition();sweepPanel();continuousDesk();placement();slide();movement();crowd();rangeChecks();turning();sourceCadence();verticalOffset();acquireAndOrbit();movingContact();headShake();emblems();unseenNames();floating();floating(2);bubbles();spriteChecks();
     Fixture f;
     const bool warp=test::software(argc,argv);
@@ -4237,7 +4290,7 @@ int main(int argc,char** argv) try {
         Scene{f.d.Get(),f.c.Get()}.confirmation(late,false);
         Scene{f.d.Get(),f.c.Get()}.confirmation(late,true,true);
     }
-    for(bool flat:{false,true})Scene{f.d.Get(),f.c.Get()}.lateIcons(flat);
+    for(bool flat:{false,true})Scene{f.d.Get(),f.c.Get()}.lateIcons(flat,f);
     for(bool direct:{false,true})Scene{f.d.Get(),f.c.Get()}.run(direct);
     for(int i=1;i<=3;++i)Scene{f.d.Get(),f.c.Get()}.run(true,i,i==2?&f:nullptr);
     for(bool readable:{false,true})for(bool gap:{false,true})
