@@ -6,7 +6,7 @@ import json
 import re
 
 from BenchPlan import START, END, MODEL, DESKTOP_TESTS, STAGE_TESTS, validate
-from BenchScore import measure
+from BenchScore import measure, center_stats
 from SessionEvidence import verify
 
 
@@ -152,6 +152,9 @@ def compare(pairs, variant):
         decision="INCONCLUSIVE"
     if variant in DESKTOP_TESTS:
         decision="DIAGNOSTIC"
+    if variant in ("truedepth","tdinspect"):
+        result["notes"].append("Separate center and surround rates. Pixel agreement needs a visual check.")
+        decision="SEPARATE STREAMS" if decision!="HOLD" else decision
     return dict(result, decision=decision, flags=sorted(reasons|uncertain),
                 sceneFloorHz=round(hz_floor,3), ageFloorMs=round(age_floor,2))
 
@@ -193,6 +196,14 @@ def summarize(folder, *, stages=False):
             raise ValueError("Incomplete request history")
     admission = stages and plan["variant"]=="lightmarksAdmission"
     analyzer = measure
+    pictures=plan and plan["variant"]=="tdinspect"
+    if not pictures and any(folder.glob("center-*.tdp")):
+        raise ValueError("Unexpected center picture record")
+    if pictures:
+        def analyzer(path,rows,info):
+            if path.name!=f"pace-{len(plan['takes']):02}.tsv":
+                return measure(path,rows,info)
+            return center_stats([r for r in rows if START<=r["s"]<END])
     if admission:
         from functools import partial
         analyzer = partial(measure, admission=True)
@@ -207,6 +218,10 @@ def summarize(folder, *, stages=False):
         if not plan:
             continue
         case = plan["takes"][i]
+        if pictures and case["arm"]=="V":
+            if not take["timing"].get("trueDepth") or "selected True Depth, paused 0." not in block:
+                raise ValueError("Wrong mode on untimed visual check")
+            continue
         expected_limit=DESKTOP_TESTS.get(plan["variant"],("",0))[1] if case["arm"]=="B" else 0
         if stages:
             expected_limit=STAGE_TESTS[plan["variant"]]
@@ -224,12 +239,21 @@ def summarize(folder, *, stages=False):
         stops = re.findall(r"VR capture stopped\..*?errors (\d+), captures (\d+), failed (\d+)\.", block)
         if len(stops) != 1 or int(stops[0][0])+int(stops[0][2]) or not int(stops[0][1]):
             raise ValueError("Incomplete or failed capture")
-        mode = "Orbit" if plan["orbit"] else "Fixed"
-        if not re.search(r"Render state \w+, selected True VR "+mode+r", paused 0\..*?active 1, failed 0",block):
-            raise ValueError("Missing confirmation of the requested True VR mode")
+        hybrid=plan["variant"] in ("truedepth","tdinspect") and case["arm"]=="B"
+        mode="True Depth" if hybrid else "True VR "+("Orbit" if plan["orbit"] else "Fixed")
+        if not re.search(r"Render state \w+, selected "+mode+r", paused 0\..*?active 1, failed 0",block):
+            raise ValueError("Missing confirmation of the requested stereo mode")
+        if (plan["variant"] in ("truedepth","tdinspect") or "trueDepth" in timing) and timing.get("trueDepth")!=hybrid:
+            raise ValueError("Unexpected center renderer selection")
         take["arm"], take["pair"] = case["arm"], case["pair"]
         if observed:
             take["orbitTiming"]=review(folder,i+1,take)
+    if pictures:
+        if len(data["takes"])!=len(plan["takes"]) or len(blocks)!=len(data["takes"]):
+            raise ValueError("Missing distinct visual take")
+        probe=data["takes"].pop()
+        data["visualOnly"]=dict(file=probe["file"],sha256=probe["sha256"],
+                                images=len(list(folder.glob("center-*.tdp"))))
     if observed:
         from BenchOrbit import gates
         data["orbitGates"]=gates(data["takes"])
@@ -285,6 +309,9 @@ def table(runs, *, motion=False):
                   f"{v['gameHz']:5.1f} {v['displayHz']:5.1f} {v['pairsHz']:5.1f} {v['scenesHz']:5.1f} "
                   f"{v['first50']:5.1f} {v['first95']:5.1f} {v['hold99']:6.1f} {v['missedPct']:6.2f} "
                   f"{late:>8} {v['pressurePct'][2]:6.1f} {v['pan95']:7.2f} {v['outsidePct']:7.3f} {v['split']:4}")
+            if v.get("trueDepth"):
+                print(f"     center {v['centerHz']:.2f} Hz, both eyes supplied {v['centerPct']:.2f}%, "
+                      f"packet age median/p95 {v['centerAge50']}/{v['centerAge95']} ms")
             if "orbitTiming" in r:
                 o=r["orbitTiming"]
                 b=o["steady"]

@@ -12,6 +12,28 @@ from SceneDelivery import SOURCE
 from PoseArrivalTiming import observed
 
 
+def center_stats(rows):
+    """Count delivered game packets independently of scene swaps and XR submissions.
+    A packet offered to both eyes does not prove every pixel used that packet.
+    """
+    if not any(k in rows[0] for k in ("tdMode","tdEyes","tdAge")):
+        return {}
+    mode=rows[0].get("tdMode")
+    if mode not in (0,1) or any(r.get("tdMode")!=mode or r.get("tdEyes") not in (0,3)
+            or not 0<=r.get("tdAge",-1)<60000 or (not r["tdEyes"] and r["tdAge"])
+            or (r["tdEyes"] and (not mode or r["source"]<=0)) for r in rows):
+        raise ValueError("Incoherent stereo center trace")
+    live=[r for r in rows if r["tdEyes"]==3]
+    changes=sum(a["source"]!=b["source"] for a,b in zip(live,live[1:]))
+    span=rows[-1]["submit"]-rows[0]["submit"]
+    if span<=0:
+        raise ValueError("Invalid center timing interval")
+    return dict(trueDepth=bool(mode),centerPct=100*len(live)/len(rows),
+                centerHz=1000*changes/span,
+                centerAge50=median(r["tdAge"] for r in live) if live else None,
+                centerAge95=percentile([r["tdAge"] for r in live],.95) if live else None)
+
+
 def trace_quality(rows):
     if not rows:
         raise ValueError("No rows for quality checks")
@@ -174,6 +196,7 @@ def measure(path, data, info, *, admission=False):
     poses=observed(rows) if any(r.get("adPose",0)>0 for r in rows) else {}
     inner = 100*sum(r["interior"] for r in rows)/(len(rows)*1568)
     result = dict(
+        **center_stats(rows),
         start=START, end=END, jobsSha256=hashlib.sha256(jobs_path.read_bytes()).hexdigest(),
         displayHz=rate*len(steps), gameHz=rate*source, pairsHz=rate*len(fresh),
         desktopLimit=desktop_limit(rows,jobs),

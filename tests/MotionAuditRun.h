@@ -4,6 +4,9 @@
 #endif
 #include "MotionPose.h"
 #include "AuditName.h"
+#ifdef GW2VR_TEST_TRUE_DEPTH_PROOF
+#include "CenterProof.h"
+#endif
 #ifdef GW2VR_TEST_WINDOW_SHAPES
 #include "WindowShapes.h"
 #endif
@@ -114,6 +117,9 @@ inline bool timedOut() noexcept {
     return seconds>=duration || (cameraTest && cameraObservation.failed());
 }
 inline void close() noexcept {
+#ifdef GW2VR_TEST_TRUE_DEPTH_PROOF
+    centerProof={};
+#endif
 #ifdef GW2VR_TEST_WINDOW_SHAPES
     // Shut the game callback gate before serializing timing data, including
     // error exits which never saw xrEndSession. No graphics calls here.
@@ -205,6 +211,10 @@ inline bool begin() noexcept {
         return probe && GetFileAttributesA(probe.path())!=INVALID_FILE_ATTRIBUTES;
     };
     if(!rig.select(marker)){close();return false;}
+#ifdef GW2VR_TEST_TRUE_DEPTH_PROOF
+    if(marker("tdpixels") && (!marker("truedepth") || !marker("scale60") || !marker("glance") ||
+       !centerProof.arm(GW2VR_AUDIT_DIR,take))) {close();return false;}
+#endif
     hertz=rig.hz;
 #ifdef GW2VR_TEST_SIBLING_AUDIT
     if(marker("sibling")) {
@@ -540,16 +550,21 @@ inline bool begin() noexcept {
     std::fputs(" dlGeneral dlOpaque dlStockGeneral dlStockOpaque",stream);
     std::fputs(" colEnabled colRequested colIssued",stream);
     std::fputs(" srSurplus srPhase srOpen srOffered srStarts srHigh srSustained srDisplay srSingleLead"
-               " srSlotBudget srFenceClock srDeferred srRig srDemand srDelayed srGlance srHeadYaw srOwnLoad srTraceUs\n",stream);
+               " srSlotBudget srFenceClock srDeferred srRig srDemand srDelayed srGlance srHeadYaw srOwnLoad srTraceUs"
+               " tdMode tdEyes tdAge\n",stream);
     return true;
 }
 template<class W>
 inline void record(double submitted,const W& work,bool projected,bool staged,bool geometry,bool threaded,
                    unsigned scene,uint64_t source,uint64_t pair,double age,bool fresh,float warp,unsigned ease,
                    bool failed,unsigned w,unsigned h,double turn,double move,unsigned outside,unsigned interior,float lead,double dwell,
-                   bool ownLoad,const ActorDelta& actorDelta={}) noexcept {
+                   bool ownLoad,const ActorDelta& actorDelta={},bool trueDepth=false,unsigned centerEyes=0,
+                   uint64_t centerAge=0) noexcept {
     if(!stream) return;
     const auto rowStart=std::chrono::steady_clock::now();
+#ifdef GW2VR_TEST_TRUE_DEPTH_PROOF
+    centerProof.seconds=seconds;
+#endif
 #ifdef GW2VR_TEST_WORLD_SPLIT
     worldSplit.update(seconds);
 #endif
@@ -696,6 +711,7 @@ inline void record(double submitted,const W& work,bool projected,bool staged,boo
                  unsigned(slotBudget.load()),unsigned(fenceClock),deferredRefreshes,rig.id);
     std::fprintf(stream," %u %u",unsigned(onDemand.load()),delayedStarts.load());
     const double us=std::chrono::duration<double,std::micro>(std::chrono::steady_clock::now()-rowStart).count();
-    std::fprintf(stream," %u %.7f %u %.2f\n",unsigned(glance),fake::currentYaw(),unsigned(ownLoad),us);
+    std::fprintf(stream," %u %.7f %u %.2f %u %u %llu\n",unsigned(glance),fake::currentYaw(),unsigned(ownLoad),us,
+                 unsigned(trueDepth),centerEyes,centerAge);
 }
 } // namespace vr::audit::motion

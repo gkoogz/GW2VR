@@ -1484,8 +1484,9 @@ public:
     // On the finished world of one eye, before anything of the interface:
     // target, its size, the eye in the space of the game's camera, that
     // camera, and what the eye sees as reversed depth. Empty: nothing.
-    std::function<void(ID3D11RenderTargetView*,unsigned,unsigned,const Eye&,const good_render::Camera&,
-                       ID3D11ShaderResourceView*)> beforeHud;
+    using ZView=ID3D11ShaderResourceView*;
+    std::function<ZView(ID3D11RenderTargetView*,unsigned,unsigned,const Eye&,const good_render::Camera&,
+                        ZView,ZView,unsigned)> beforeHud;
     // Set for one eye: the headset's picture is not taken yet, and the target
     // given to draw() only shows its kind. Asked once, after the world was
     // handed to the card, or at the start if there is no own picture to draw
@@ -2132,8 +2133,9 @@ public:
         // aligned pose for labels. Post-processing is already complete.
         // The registered UI has its own generation, camera and clock.
         // A long scene build must not blink an otherwise current HUD.
-        if(beforeHud)beforeHud(rt,w,h,eye,anchor_,live_?live_->depthView():nullptr);
-        const HudDraw::Scene surroundings{solidDepth(),eye,complete_[index]};
+        auto* labelDepth=solidDepth();
+        if(beforeHud)labelDepth=beforeHud(rt,w,h,eye,anchor_,live_?live_->depthView():nullptr,labelDepth,index);
+        const HudDraw::Scene surroundings{labelDepth,eye,complete_[index]};
 #ifdef GW2VR_NAME_PROBE
         if(hud && overlay && deskEye)
             audit_.names.measure(ctx,w,h,audit_.labelRun(),audit_.labelPicture(),index,

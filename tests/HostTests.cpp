@@ -132,10 +132,9 @@ void clickButton(const char* label, bool modes) {
             frame();
             return ImGui::GetCurrentContext()->HoveredId;
         };
-        // Two columns in the main menu, one on a narrow panel. The
-        // center of either half also reaches a full-width button.
+        // Three main choices, stacked on a narrow panel.
         if (std::strcmp(label,"Orbit")==0 ? hover(.08f)!=id :
-            modes ? hover(.25f)!=id && hover(.75f)!=id : hover(.5f)!=id) continue;
+            modes ? hover(.17f)!=id && hover(.5f)!=id && hover(.83f)!=id : hover(.5f)!=id) continue;
         io.MouseDown[0] = true;
         frame();
         check(ImGui::GetCurrentContext()->ActiveId == id, "button did not accept mouse down");
@@ -169,8 +168,8 @@ void exerciseRetry(IDXGISwapChain* swap,bool lab,bool light) {
         // The last start stays selected for the unload check.
         if (!lab) clickButton("Start VR", false);
         else {
-            // Each seeded profile starts with Orbit off. Exercise all four
-            // combinations via the actual two buttons and shared checkbox.
+            // Each seeded profile starts with Orbit off. Exercise the four
+            // combinations that share the Orbit checkbox.
             if(attempt==2 || (attempt==3 && !light) || attempt==4) {
                 clickButton("Orbit",false);
                 frame();

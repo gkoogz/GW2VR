@@ -120,6 +120,7 @@ struct Surface {
 
 // Theater: final, pre-HUD, linear depth, optional split HUD.
 // True VR: just the pointer depth tile and the split HUD.
+// True Depth: pre-HUD, full linear depth, optional split HUD.
 // Game panels: final colour and optionally the matching stacked snapshots.
 using Surfaces = std::array<Surface, 4>;
 struct Locks {
@@ -143,6 +144,7 @@ struct SharedFrames {
     Surfaces planes;
     FrameInfo info;
     std::shared_ptr<const HudFrame> hud;
+    DrawCamera::Ticket registration;
     bool ready = false;
 };
 struct ReadState {
@@ -177,6 +179,10 @@ void Bridge::onWorld(const good_render::Moment& m,const DrawCamera::Ticket& regi
     m.context->CopyResource(world_.Get(), color.Get());
     m.context->CopyResource(depth_.Get(), depth.Get());
     pendingLens_ = Lens::perspective(m.camera->fov, m.camera->aspect);
+    // Render sampling scales the scene separately from the window. Keep
+    // the projection's own aspect, allowing a pixel of rounding per axis.
+    matchedRaster_=c.Width==d.Width && c.Height==d.Height && c.Width==m.width && c.Height==m.height &&
+        pendingLens_.valid() && std::abs(double(c.Width)-double(c.Height)*m.camera->aspect)<=1.+m.camera->aspect;
     pendingCamera_ = *m.camera;
     pendingView_ = registration;
     pending_ = m.z_far;
@@ -297,7 +303,9 @@ bool Bridge::clearOrbitStart(ID3D11Texture2D* back,POINT* offset,OrbitSites* att
 
 bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool mapped,PointerContact contact,
                      ViewMotion motion,GamePanel panel) {
-    const float farPlane = std::exchange(pending_, 0.f);
+    const auto pendingFar=std::exchange(pending_,0.f);
+    const bool nativeDepth=motion.trueDepth && motion.nativePair;
+    const float farPlane=nativeDepth && panel!=GamePanel::Ordinary ? 0.f : pendingFar;
     // Invalidate even when a paused headset still owns the preceding packet.
     const auto now=GetTickCount64();
     if ((hadWorld_ && !(farPlane>0)) || (previousMs_ && now-previousMs_>=maxFrameAgeMs))
@@ -318,8 +326,18 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
                       deskYaw,x,y,motion.feet,now,pendingCamera_.front,display.pan);
     }
     flatFrames_=hadWorld_ ? 0u : (flatFrames_<90 ? flatFrames_+1 : 90);
+    const bool matched=nativeDepth && hadWorld_ && matchedRaster_ && !covered_;
+    // The very first full copy can be busy before the reader has a
+    // camera-only packet. Announce that path before taking the writer lock.
+    fullNative_.store(matched,std::memory_order_release);
     std::unique_lock guard(lock_, std::try_to_lock);
     if(!guard) { ++skipped; return false; }
+    // A queued crop and a queued full world have different plane layouts.
+    // Neither is a valid fallback after switching between those modes.
+    if(slot_ && slot_->ready && slot_->info.cameraOnly && slot_->info.trueDepth!=matched) {
+        slot_->ready=false;
+        if(standby_)standby_->ready=false;
+    }
     const bool pending=slot_ && slot_->ready;
     // Under load an entire newly decoded label frame can expire behind an
     // older one. Bound supersession to one newer True VR layout. Never
@@ -346,6 +364,7 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         stereo = device.Get() == owner.Get();
     }
     const bool camera=motion.nativePair && stereo && panel==GamePanel::Ordinary;
+    const bool trueDepth=camera && matched;
     auto layers=PanelLayers::None;
     D3D11_TEXTURE2D_DESC atlas{};
     if(!stereo && motion.panelAtlas && validLayers(motion.layers,panel,d.Width,d.Height)) {
@@ -356,18 +375,26 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     }
     const bool pointing=camera && x>=0 && x<1 && y>=0 && y<1;
     auto transfer=d;
+    D3D11_TEXTURE2D_DESC grid{};
     PointerRect tile{};
     if(camera) {
-        const auto grid=descriptor(depth_.Get());
-        const auto u=pointing ? std::min(UINT(x*grid.Width),grid.Width-1):0;
-        const auto v=pointing ? std::min(UINT(y*grid.Height),grid.Height-1):0;
-        tile=PointerRect::tile(int(grid.Width),int(grid.Height),int(u),int(v));
-        transfer.Width=UINT(tile.cols);
-        transfer.Height=UINT(tile.rows);
-        transfer.Format=DXGI_FORMAT_R32_FLOAT;
+        grid=descriptor(depth_.Get());
+        if(trueDepth) {
+            transfer=descriptor(world_.Get());
+            // LitStereo uses this rectangle to find the same depth texel.
+            // The full image already contains the pick, even at its edges.
+            tile={int(grid.Width),int(grid.Height),0,0,int(grid.Width),int(grid.Height)};
+        } else {
+            const auto u=pointing ? std::min(UINT(x*grid.Width),grid.Width-1):0;
+            const auto v=pointing ? std::min(UINT(y*grid.Height),grid.Height-1):0;
+            tile=PointerRect::tile(int(grid.Width),int(grid.Height),int(u),int(v));
+            transfer.Width=UINT(tile.cols);
+            transfer.Height=UINT(tile.rows);
+            transfer.Format=DXGI_FORMAT_R32_FLOAT;
+        }
     }
     const auto& overlay=motion.hud;
-    const unsigned uiPlane=camera?1:3;
+    const unsigned uiPlane=trueDepth?2:camera?1:3;
     bool hud=stereo && panel==GamePanel::Ordinary && overlay.color && overlay.layout &&
         overlay.layout->current(now,generation_.load()) &&
         overlay.layout->width==d.Width && overlay.layout->height==d.Height;
@@ -384,16 +411,19 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
             ui.Format==DXGI_FORMAT_R8G8B8A8_UNORM && matches(overlay.color,device.Get(),ui);
     }
     // Only identical surfaces can share the XR reader's private texture.
-    // Limit the optional plane to 64 MiB, including name and window rows.
-    if(pending && (!hud || uint64_t(ui.Width)*ui.Height>16u*1024*1024 ||
+    // Charge both full image planes to the optional 64 MiB standby budget.
+    const auto scenePixels=trueDepth ? 2ull*grid.Width*grid.Height:0ull;
+    if(pending && (!hud || uint64_t(ui.Width)*ui.Height+scenePixels>16u*1024*1024 ||
         !matches(slot_->planes[0].tex.Get(),device.Get(),transfer) ||
-        !matches(slot_->planes[1].tex.Get(),device.Get(),ui))) { ++skipped; return false; }
+        (trueDepth && !matches(slot_->planes[1].tex.Get(),device.Get(),grid)) ||
+        !matches(slot_->planes[uiPlane].tex.Get(),device.Get(),ui))) { ++skipped; return false; }
     auto& out=pending?standby_:slot_;
     const bool trim=flatFrames_==90 && !stereo;
     if(trim) { world_.Reset(); depth_.Reset(); pendingCamera_={}; }
-    if (!out || (trim && layers==PanelLayers::None && out->planes[1].tex) ||
+    if (!out || out->info.trueDepth!=trueDepth || (trim && layers==PanelLayers::None && out->planes[1].tex) ||
         (layers!=PanelLayers::None && !matches(out->planes[1].tex.Get(),device.Get(),atlas)) ||
         !matches(out->planes[0].tex.Get(), device.Get(), transfer) ||
+        (trueDepth && !matches(out->planes[1].tex.Get(),device.Get(),grid)) ||
         (hud && !matches(out->planes[uiPlane].tex.Get(),device.Get(),ui)) ||
         (stereo && !camera && (!matches(out->planes[1].tex.Get(), device.Get(), descriptor(world_.Get())) ||
                     !matches(out->planes[2].tex.Get(), device.Get(), descriptor(depth_.Get()))))) {
@@ -401,6 +431,7 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         try {
             auto next = std::make_shared<SharedFrames>();
             next->planes[0].create(device.Get(), transfer);
+            if(trueDepth) next->planes[1].create(device.Get(),grid);
             if(layers!=PanelLayers::None) {
                 // A failed optional allocation must not take the primary
                 // picture, or the rest of the headset session, with it.
@@ -422,13 +453,17 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
         }
     }
     const bool uploadHud=hud && out->hud!=overlay.layout;
-    const auto copies=layers!=PanelLayers::None ? detail::TransferPlanes{0,2} :
+    const auto copies=trueDepth ? detail::TransferPlanes{0,uploadHud?3u:2u} :
+                      layers!=PanelLayers::None ? detail::TransferPlanes{0,2} :
                       detail::transferPlanes(camera,stereo,pointing,uploadHud);
     Locks locks{out->planes};
     if (!locks.take(copies)) { ++skipped; return false; }
     ComPtr<ID3D11DeviceContext> ctx;
     if(!copies.empty()) device->GetImmediateContext(&ctx);
-    if(pointing) {
+    if(trueDepth) {
+        ctx->CopyResource(out->planes[0].tex.Get(),world_.Get());
+        ctx->CopyResource(out->planes[1].tex.Get(),depth_.Get());
+    } else if(pointing) {
         const D3D11_BOX region{UINT(tile.left),UINT(tile.top),0,
                                UINT(tile.left+tile.cols),UINT(tile.top+tile.rows),1};
         ctx->CopySubresourceRegion(out->planes[0].tex.Get(),0,0,0,0,depth_.Get(),0,&region);
@@ -446,11 +481,6 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
                    stereo ? pendingLens_ : Lens{}, stereo ? pendingCamera_ : good_render::Camera{},
                    generation_.load(),now,stereo ? deskYaw : DeskTurn::unset};
     if(stereo) out->info.grid=hand;
-    if(stereo && !camera && motion.theaterFeet && panel==GamePanel::Ordinary && !covered_) {
-        auto& feet=out->info.theaterFeet;
-        for(unsigned i=0;i<3;++i)feet[i]=motion.theaterFeet[i]-pendingCamera_.position[i];
-        feet[3]=1;
-    }
     if(!hand) pointer_.sample(now,generation_.load(),x,y,d.Width,d.Height);
     out->info.edge=pointer_.at(now);
     out->info.mapped=mapped;
@@ -458,6 +488,8 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     out->info.layers=layers;
     out->info.panelOpen=std::isfinite(motion.panelOpen)?std::clamp(motion.panelOpen,0.f,1.f):1.f;
     out->info.cameraOnly=camera;
+    out->info.trueDepth=trueDepth;
+    if(trueDepth)out->registration=std::move(pendingView_);
     if(pointing) out->info.pointerTile=tile;
     out->info.cursorContact=stereo && mapped && std::isfinite(contact.z) ? contact:PointerContact{};
     out->ready = true;
@@ -465,17 +497,29 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     return true;
 }
 
+// A matrix vote may finish after the texture transfer. Accept it only
+// for the retained packet, once per pair and never from a different lens.
+void Bridge::Reader::registerWorld() noexcept {
+    if(!frame.info.trueDepth) {registration_.reset();return;}
+    good_render::Camera draw;
+    if(!registration_ || registration_->apply(draw)==DrawCamera::Result::Unavailable)return;
+    const auto& report=frame.info.camera;
+    if(draw.fov==report.fov && draw.aspect==report.aspect)frame.info.camera=draw;
+    registration_.reset();
+}
+
 bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceContext* ctx,
                             bool staticSource, bool keepFlat) {
     // A driver stall in the producer's Flush must not block head tracking.
     // While True VR has a valid source, keep the last atomic transfer until
-    // the next pair. First startup, transitions and flat sources still wait.
+    // the next pair. True Depth also skips a busy initial full transfer.
     std::unique_lock guard(bridge.lock_,std::defer_lock);
-    if(!keepFlat || !frame.info.cameraOnly || staticSource)guard.lock();
+    if(!keepFlat || staticSource || (!frame.info.cameraOnly && !bridge.fullNative_.load(std::memory_order_acquire)))guard.lock();
     else if(!guard.try_lock())++bridge.busyWriter;
     const auto generation=bridge.generation_.load(), now=GetTickCount64();
     auto stale=[&](const FrameInfo& f) {
-        return f.generation!=generation || (!staticSource && now-f.capturedMs>=maxFrameAgeMs);
+        return f.generation!=generation || (f.trueDepth && !bridge.fullNative_.load(std::memory_order_acquire)) ||
+               (!staticSource && now-f.capturedMs>=maxFrameAgeMs);
     };
     // Loading can stall Present for seconds. Only retain a previously
     // displayed colour-only screen, never depth, a pending old packet,
@@ -484,6 +528,7 @@ bool Bridge::Reader::update(Bridge& bridge, ID3D11Device* device, ID3D11DeviceCo
                      frame.info.generation==generation;
     if((frame.color && !panel && stale(frame.info)) ||
        (frame.info.cameraOnly && (!keepFlat || stale(frame.info)))) frame={};
+    if(registration_)registerWorld();
     if(!guard)return false;
     auto& packet = bridge.slot_;
     if (!packet || !packet->ready) return false;
@@ -507,11 +552,13 @@ bool Bridge::Reader::transfer(const std::shared_ptr<SharedFrames>& packet,
                               const std::shared_ptr<SharedFrames>& other,
                               ID3D11Device* device,ID3D11DeviceContext* ctx) {
     const bool camera=packet->info.cameraOnly;
-    const unsigned uiPlane=camera?1:3;
+    const bool trueDepth=packet->info.trueDepth;
+    const unsigned uiPlane=trueDepth?2:camera?1:3;
     const bool hud=bool(packet->hud);
-    if(camera && !hud && !(packet->info.cursorX>=0 && packet->info.cursorX<1 &&
+    if(camera && !trueDepth && !hud && !(packet->info.cursorX>=0 && packet->info.cursorX<1 &&
                    packet->info.cursorY>=0 && packet->info.cursorY<1)) {
         frame={};
+        registration_.reset();
         frame.info=packet->info;
         return true;
     }
@@ -543,10 +590,11 @@ bool Bridge::Reader::transfer(const std::shared_ptr<SharedFrames>& packet,
     }
     const bool stereo = !camera && packet->info.zFar > 0;
     // A hidden mouse must not disable HUD updates or touch old pointer data.
-    const bool pointer=camera && packet->info.pointerTile.cols>0;
+    const bool pointer=camera && !trueDepth && packet->info.pointerTile.cols>0;
     const bool downloadHud=hud && source_->copiedHud.lock()!=packet->hud;
     const bool panels=packet->info.layers!=PanelLayers::None;
-    const auto copies=panels ? detail::TransferPlanes{0,2} :
+    const auto copies=trueDepth ? detail::TransferPlanes{0,downloadHud?3u:2u} :
+                      panels ? detail::TransferPlanes{0,2} :
                       detail::transferPlanes(camera,stereo,pointer,downloadHud);
     Locks locks{source_->input};
     if (!locks.take(copies)) return false;
@@ -560,9 +608,12 @@ bool Bridge::Reader::transfer(const std::shared_ptr<SharedFrames>& packet,
     }
     if(!copies.empty())ctx->Flush();
     frame.info = packet->info;
+    registration_=std::move(packet->registration);
+    if(registration_)registerWorld();
     frame.color = camera ? nullptr : source_->views[0].Get();
-    frame.world = stereo ? source_->views[1].Get() : nullptr;
-    frame.depth = pointer ? source_->views[0].Get() : stereo ? source_->views[2].Get() : nullptr;
+    frame.world = trueDepth ? source_->views[0].Get() : stereo ? source_->views[1].Get() : nullptr;
+    frame.depth = trueDepth ? source_->views[1].Get() : pointer ? source_->views[0].Get() :
+                  stereo ? source_->views[2].Get() : nullptr;
     frame.hud=hud?packet->hud:nullptr;
     frame.hudColor=hud?source_->views[uiPlane].Get():nullptr;
     frame.panelAtlas=panels?source_->views[1].Get():nullptr;
@@ -598,6 +649,7 @@ void Bridge::reset() {
     depth_.Reset();
     orbitBefore_.Reset();orbitAfter_.Reset();
     discardWorld();
+    fullNative_.store(false,std::memory_order_release);
     pendingLens_ = {};
     pendingCamera_ = {};
     ++generation_;

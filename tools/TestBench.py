@@ -10,7 +10,33 @@ from BenchLab import MAX_DATA, MIN_FREE, capacity, exclusive, sha, write_json
 from BenchPlan import design, validate, View, MODEL, START, END
 from BenchReport import compare, decide
 from BenchRun import Trial, checked_id, progress, request
-from BenchScore import desktop_limit, display_jobs, motion_windows, trace_quality
+from BenchScore import center_stats, desktop_limit, display_jobs, motion_windows, trace_quality
+
+
+class TrueDepthDelivery(unittest.TestCase):
+    def test_both_eyes_and_distinct_packets(self):
+        with self.assertRaises(ValueError):
+            design(350,"truedepth")
+        plan=design(350,"truedepth",orbit=True,repeat=True)
+        validate(plan)
+        self.assertIn("tdcompare",plan["markers"])
+        self.assertEqual([m for m in plan["markers"] if m.startswith("truedepth-")],
+                         ["truedepth-02","truedepth-03"])
+        rows=[dict(tdMode=1,tdEyes=e,tdAge=a,submit=25*i,source=n)
+              for i,(n,e,a) in enumerate([(1,3,10),(1,0,0),(1,3,60),(2,3,5),(3,3,10)])]
+        values=center_stats(rows)
+        self.assertEqual((values["centerPct"],values["centerHz"],values["centerAge50"]),(80,20,10))
+        self.assertEqual(center_stats([{}]),{})
+        visual=design(350,"tdinspect",orbit=True,repeat=True,glance=True,strict=True)
+        validate(visual)
+        self.assertEqual("ABBAV","".join(x["arm"] for x in visual["takes"]))
+        self.assertEqual(["tdpixels-05"],[m for m in visual["markers"] if m.startswith("tdpixels-")])
+        self.assertEqual(visual["maxBytes"]-plan["maxBytes"],132*1024*1024)
+        with self.assertRaises(ValueError):
+            design(350,"tdinspect",orbit=True,views=["frame:90:100"],glance=True,strict=True)
+        for bad in [dict(tdEyes=1),dict(tdEyes=2),dict(tdAge=-1),dict(tdMode=0),dict(source=0)]:
+            with self.assertRaises(ValueError):
+                center_stats([dict(rows[0],**bad),*rows[1:]])
 
 
 class WindowReader(unittest.TestCase):

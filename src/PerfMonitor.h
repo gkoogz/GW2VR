@@ -11,6 +11,8 @@ struct PerfInput {
     float gpuMs{},displayMs{};
     unsigned ageMs{},world{},eye{}; // sides in pixels
     bool active{},trueVr{},adaptive{};
+    bool trueDepth{};
+    uint64_t centers{};  // distinct live posts supplied to both display eyes
 };
 struct PerfView {
     enum class Hint { None, Heavy, GameLimit, TooSharp };
@@ -19,17 +21,19 @@ struct PerfView {
     float gpuMs{},budgetMs{};
     unsigned ageMs{},world{},eye{};
     Hint hint{Hint::None};
+    bool trueDepth{};
+    float centerHz{};
     unsigned share() const {return eye?unsigned(100.f*world/eye+.5f):0;}
 };
 // Rates over the last two seconds, refreshed twice a second, so that the
 // numbers can be read and the text does not change on every frame.
 class PerfMonitor {
-    struct Mark {uint64_t at{},pairs{},updates{},posts{};};
+    struct Mark {uint64_t at{},pairs{},updates{},posts{},centers{};};
     static constexpr uint64_t stepMs=500;
     std::array<Mark,5> marks_{};
     unsigned count_{};
     uint64_t posts_{};
-    bool trueVr_{};
+    bool trueVr_{},trueDepth_{};
     PerfView view_{};
 public:
     const PerfView& view() const noexcept {return view_;}
@@ -37,11 +41,13 @@ public:
     void sample(uint64_t now,const PerfInput& in) noexcept {
         ++posts_;
         const uint64_t updates=in.trueVr?in.scenes:in.copied;
-        const Mark mark{now,in.pairs,updates,posts_};
+        const Mark mark{now,in.pairs,updates,posts_,in.centers};
         const auto& last=marks_[count_?count_-1:0];
-        if(!in.active || in.trueVr!=trueVr_ || !count_ || in.pairs<last.pairs || updates<last.updates || now<last.at ||
+        if(!in.active || in.trueVr!=trueVr_ || in.trueDepth!=trueDepth_ || !count_ ||
+           in.pairs<last.pairs || updates<last.updates || in.centers<last.centers || now<last.at ||
            now-last.at>3000) {
             trueVr_=in.trueVr;
+            trueDepth_=in.trueDepth;
             view_={};
             count_=in.active?1:0;
             marks_[0]=mark;
@@ -55,6 +61,8 @@ public:
         const float seconds=float(now-from.at)*.001f;
         view_.valid=true;
         view_.trueVr=in.trueVr;
+        view_.trueDepth=in.trueDepth;
+        view_.centerHz=float(mark.centers-from.centers)/seconds;
         view_.headset=float(in.pairs-from.pairs)/seconds;
         view_.updates=float(updates-from.updates)/seconds;
         view_.game=float(posts_-from.posts)/seconds;

@@ -1,4 +1,4 @@
-"""Finite, stationary, timing-only trials. No desktop or game actions."""
+"""Finite stationary trials. Only tdinspect adds a separate local world-image take."""
 from dataclasses import asdict, dataclass
 from MotionTiming import DISPLAY_RATES
 from SessionEvidence import RIGS
@@ -8,7 +8,7 @@ MODEL = "timing-rig-1"
 START, END = 4, 29
 RATE_TAG = {rate: tag for tag, rate in DISPLAY_RATES.items()}
 # Each trace reserves 20 MiB plus 4 MiB of copy events. Also reserve log
-# rollover, receipts, short reports and slack. Never reserve a media take.
+# rollover, receipts, short reports and slack. Budget tdinspect separately.
 MIB = 1 << 20
 BASE = ("pan", "fixedpx", "actors", "copytime", "splitguard", "contactturn", "surplus",
         "phasecapture", "tailmask", "demandpose", "residentjoints", "columns", "sustained",
@@ -23,6 +23,8 @@ VARIANTS = {**{name:("lightmarks",) for name in STAGE_TESTS}, "same": (), "one":
             "demand": ("ondemand",), "demandSlots": ("ondemand","slotbudget"),
             "blank": ("hudblank",), "demandBlank": ("ondemand","hudblank"),
             "hudproof": ("hudproof",),
+            "truedepth": ("truedepth",),
+            "tdinspect": ("truedepth",),
             "windowstudy": ("windowstudy",),
             "both": ("singlelead", "slotbudget"),
             **{name:(marker,) for name,(marker,_) in DESKTOP_TESTS.items()}}
@@ -68,9 +70,15 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
         raise ValueError("Unknown trial or suite")
     if player and variant!="same":
         raise ValueError("A player comparison uses a single committed renderer for the whole launch")
+    hybrid=variant in ("truedepth","tdinspect")
+    if hybrid and not orbit:
+        raise ValueError("The True Depth reference must be Orbit")
     if views is not None and (suite != "quick" or not 1 <= len(views) <= 3):
         raise ValueError("Choose one suite or one to three explicit views")
     specs = [View.parse(x) for x in (views if views is not None else SUITES[suite])]
+    pictures=variant=="tdinspect"
+    if pictures and (list(map(str,specs))!=["frame:90:60"] or not (strict and glance)):
+        raise ValueError("Center inspection requires a single 60% Frame with --strict and --glance")
     if len(set(specs)) != len(specs) or (repeat and len(specs) != 1):
         raise ValueError("Use a single view with --repeat for a reversed confirmation")
     staged = variant in STAGE_TESTS
@@ -90,8 +98,13 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
     # arm comes first. A second launch with --reverse balances a sweep.
     pairs = specs * (2 if repeat else 1)
     takes, markers = [], ["worker"] + (["orbit"] if orbit else [])
+    if hybrid:
+        markers.append("tdcompare")
     for index, view in enumerate(pairs):
-        for arm in ("V" if proof else "BA" if bool(index % 2) != reverse else "AB"):
+        order="V" if proof else "BA" if bool(index % 2) != reverse else "AB"
+        if pictures and index==len(pairs)-1:
+            order+="V"
+        for arm in order:
             flags = ([] if player else list(BASE)) + [RATE_TAG[view.hz], f"scale{view.scale}"]
             if view.rig != "frame":
                 flags.append(view.rig)
@@ -113,6 +126,8 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
                 flags.append("lightmarks" if arm=="B" else "stagetime")
             elif arm in ("B","V"):
                 flags.extend(VARIANTS[variant])
+                if pictures and arm=="V":
+                    flags.append("tdpixels")
             number = len(takes)+1
             markers.extend(f"{tag}-{number:02}" for tag in flags)
             takes.append(dict(arm=arm, pair=index+1, **asdict(view), extent=view.extent()))
@@ -121,7 +136,8 @@ def design(target, variant="same", suite="quick", views=None, *, repeat=False, r
                 **({"glance":True} if glance else {}),
                 repeat=repeat, reverse=reverse, strict=strict, orbit=orbit,
                 **({"stageSchema":STAGE_MODEL} if staged else {}),
-                maxBytes=(64+len(takes)*(36 if windows else 25 if staged or timed else 24))*MIB, markers=markers, takes=takes,
+                maxBytes=(64+len(takes)*(36 if windows else 25 if staged or timed else 24)+(108 if pictures else 0))*MIB,
+                markers=markers, takes=takes,
                 scalePercent=[t["scale"] for t in takes])
 
 
@@ -148,6 +164,8 @@ def describe(plan):
         arms="inspect late interface geometry only, no timing verdict"
     if plan['variant']=='desktop22':
         arms="A stock / B 22 ms, camera handoffs in both, diagnostic only"
+    if plan['variant']=='tdinspect':
+        arms="Orbit / True Depth + separate V local pre-HUD images, excluded from timing"
     print(f"{MODEL}  map {plan['requestedMap']}  {'Orbit' if plan['orbit'] else 'Fixed'}  "
           f"{'one-slot' if plan['strict'] else 'ordinary'}  {arms}")
     print("60/120/200 deg/s glances" if plan.get("glance") else "circle and continuous turn")

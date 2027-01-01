@@ -55,7 +55,7 @@ struct Settings {
     float behind = 8.f;
     float above = 5.f;
     bool effects = true;
-    unsigned cameraOrigin = 0; // Fixed Mode 0, Orbit mode 2
+    unsigned cameraOrigin = 0; // Fixed Mode 0, Orbit and True Depth 2
     bool worldCursor = true;
     bool arrowTurn = false; // Requires Turn Left / Right on the two arrow keys.
     float turnSensitivity = 100.f; // Percent of the independent right-drag scale.
@@ -63,7 +63,12 @@ struct Settings {
     float depthOrbitSensitivity=100.f; // GW2 free look inside the theater
     float playerHeight{},playerPitch{}; // Vertical metres, optical pitch in degrees
     bool controllerRay=true;
-    PlayerCamera playerCamera() const noexcept {return PlayerCamera{playerHeight,playerPitch,orbitSensitivity}.bounded();}
+    PlayerCamera playerCamera() const noexcept {
+        // Align the native image with the surrounding world without
+        // overwriting the user's True VR camera adjustments.
+        if(mode==unsigned(Mode::TrueDepth))return {};
+        return PlayerCamera{playerHeight,playerPitch,orbitSensitivity}.bounded();
+    }
     bool wheelZoom = true; // v3 compatibility only
     bool fullZoom = true; // Fixed Mode uses GW2's measured orbit outside close-ups.
     unsigned eyePixels = 0; // Zero follows the runtime at renderScale. Otherwise square pixels per eye.
@@ -103,6 +108,9 @@ struct Settings {
 
     // Version 4 fields, stored by name in settings.ini.
     unsigned mode = unsigned(Mode::Fixed); // Last mode, see PlayMode.h for persisted IDs.
+    bool orbitBeforeTrueDepth = false; // Shared True VR / Depth choice while True Depth is selected.
+    void selectMode(Mode selected) noexcept;
+    Mode nextMode() const noexcept {return vr::nextMode(mode,orbitBeforeTrueDepth);}
     bool autoStart = false;     // Start VR in the last mode when a headset is connected.
     bool quickMenu = true;      // Small start / stop window at character select.
     bool showIcon = true;

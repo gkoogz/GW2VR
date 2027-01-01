@@ -16,6 +16,7 @@ using Slot=std::variant<bool*,float*,unsigned*,KeyChord*>;
 // The only list of stored names. Reading, writing and defaults follow it.
 template<class Visit> void fields(Settings& s,Visit&& at) {
     at("mode",&s.mode); at("autoStart",&s.autoStart); at("quickMenu",&s.quickMenu);
+    at("orbitBeforeTrueDepth",&s.orbitBeforeTrueDepth);
     at("showIcon",&s.showIcon); at("iconPlace",&s.iconPlace); at("iconSlots",&s.iconSlots);
     at("iconX",&s.iconX); at("iconY",&s.iconY); at("interfaceScale",&s.interfaceScale);
     at("performance",&s.performance); at("focusNotice",&s.focusNotice); at("flatNotice",&s.flatNotice);
@@ -169,6 +170,15 @@ bool KeyChord::parse(const std::string& text,KeyChord& out) {
     return true;
 }
 
+void Settings::selectMode(Mode selected) noexcept {
+    const auto next=validMode(unsigned(selected));
+    // Repeated starts, including automatic starts after reloading the
+    // profile, must keep the choice made before entering True Depth.
+    if(next==Mode::TrueDepth && mode!=unsigned(next))orbitBeforeTrueDepth=orbits(validMode(mode));
+    mode=unsigned(next);
+    if(!theaterMode(next))cameraOrigin=orbits(next)?2u:0u;
+}
+
 void Settings::clamp() {
     const Settings defaults;
     auto safe = [](float value, float low, float high, float fallback) {
@@ -207,6 +217,7 @@ void Settings::clamp() {
     // presets now use wheel control. Preserve the v3 fields for rollback.
     if(cameraOrigin!=2) cameraOrigin=defaults.cameraOrigin;
     mode=unsigned(validMode(mode));
+    if(mode==unsigned(Mode::TrueDepth))cameraOrigin=2;
     if(iconPlace>2) iconPlace=defaults.iconPlace;
     if(!iconSlots || iconSlots>30) iconSlots=defaults.iconSlots;
     iconX=safe(iconX,-8000.f,8000.f,0.f);

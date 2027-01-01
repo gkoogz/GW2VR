@@ -7,14 +7,6 @@ namespace vr {
 // and no GPU result is mapped back to the CPU.
 class TheaterRoom {
 public:
-    struct Probes {
-        struct Site { float u{},v{},z{},slope{}; };
-        Site sites[8]{};
-        float farPlane{},feetHeight{},radius{},restartFrom=-1;
-        static Probes place(const FrameInfo&) noexcept;
-    };
-    static_assert(sizeof(Probes)==9*16);
-
     // OpenXR predicted display times are in nanoseconds. The tick advances
     // once per submitted pair, independently of the two eye draws.
     static constexpr int64_t interval=200000000;

@@ -48,7 +48,6 @@ struct Rig {
         auto& f=frame.info;
         f.width=nx;f.height=ny;f.lens={1.2f,.675f};f.zFar=400;
         f.camera.front[2]=1;f.camera.up[1]=1;
-        f.theaterFeet[1]=-1.6f;f.theaterFeet[2]=6;f.theaterFeet[3]=1;
         f.generation=200;
         return true;
     }
@@ -63,25 +62,23 @@ struct Rig {
         check(device->CreateShaderResourceView(t.Get(),nullptr,&view),"Probe view");
         return view;
     }
-    // Lower plane at the avatar's feet. All but the eight sampled sites
-    // can be replaced with a decoy. The UI is always a third colour.
-    void scene(bool inverse=false,bool flash=false,bool decoy=false,bool occluded=false) {
+    // Place the only representative colours in the intended screen bands.
+    // Everything between them, the hero and the entire final HUD are decoys.
+    void scene(bool inverse=false,bool flash=false,bool decoy=false,bool invalidDepth=false) {
         constexpr Rgba green{32,168,45,255},blue{56,104,225,255},magenta{255,0,255,255};
         Image colors(nx*ny,magenta);
         std::vector<float> z(nx*ny,1);
-        const auto sites=TheaterRoom::Probes::place(frame.info);
         for(unsigned y=0;y<ny;++y)for(unsigned x=0;x<nx;++x) {
             float u=(x+.5f)/nx,v=(y+.5f)/ny;
             const bool sky=v<.5f;
             const auto j=y*nx+x;
             const float slope=(1-2*v)*frame.info.lens.tanY;
             if(!sky)z[j]=std::min(1.f,-1.6f/(slope*frame.info.zFar));
-            bool sampled=false;
-            for(const auto& p:sites.sites)
-                if(std::abs(u-p.u)<.011 && std::abs(v-p.v)<.011)sampled=true;
+            bool sampled=sky ? u>.09f && u<.91f && v>.04f && v<.22f :
+                std::abs(u-.5f)>.066f && std::abs(u-.5f)<.30f && v>.76f && v<.93f;
             if(!decoy || sampled)colors[j]=(sky!=inverse)?blue:green;
             if(flash)colors[j]={255,255,255,255};
-            if(occluded) {z[j]=.4f/frame.info.zFar;colors[j]=magenta;}
+            if(invalidDepth)z[j]=0;
         }
         frame.world=texture(DXGI_FORMAT_R8G8B8A8_UNORM,colors.data());
         frame.color=texture(DXGI_FORMAT_R8G8B8A8_UNORM,Image(nx*ny,magenta).data());
@@ -116,26 +113,6 @@ struct Rig {
         const auto pixels=background(eye);
         return pixels[(height/2)*width+width/2];
     }
-    void coordinates() {
-        auto f=frame.info;
-        f.lens={1.35f,1.3f};
-        f.theaterFeet[0]=.21f;
-        const auto taps=TheaterRoom::Probes::place(f);
-        for(int i=0;i<8;++i) {
-            const auto& p=taps.sites[i];
-            const float r=i<4?.90f:5.1f*.48f;
-            const float y=i<4?-1.6f:3.5f;
-            expect(std::abs(p.z-(6+((i&2)?r:-r)))<.0001f,"Wrong corner range");
-            expect(std::abs((2*p.u-1)*f.lens.tanX*p.z-(.21f+((i&1)?r:-r)))<.0001f,
-                "Does not follow a horizontal player offset");
-            expect(std::abs((1-2*p.v)*f.lens.tanY*p.z-y)<.0001f &&
-                   std::abs(p.slope*p.z-y)<.0001f,"Wrong projected height");
-        }
-        f.theaterFeet[3]=0;
-        for(auto p:TheaterRoom::Probes::place(f).sites)
-            expect(p.z<0 && p.u>0 && p.u<1 && p.v>0 && p.v<1,"Invalid fallback");
-    }
-
     void lighting() {
         scene(false,false,true);
         expect(!room.ready(),"Uninitialised palette");
@@ -148,9 +125,9 @@ struct Rig {
         scene(false,true);step();
         scene();step();step();step();
         expect(sky.difference(pole(true))<=1 && floor.difference(pole(false))<=1,"Single flash affected the palette");
-        scene(false,false,false,true);
+        scene(false,false,true,true);
         for(int i=0;i<25;++i)step();
-        expect(sky.difference(pole(true))<=1 && floor.difference(pole(false))<=1,"Foreground stole the palette");
+        expect(sky.difference(pole(true))<=1 && floor.difference(pole(false))<=1,"Depth invalidated the screen samples");
         for(auto panel:{GamePanel::Loading,GamePanel::WorldMap,GamePanel::CharacterSelect}) {
             frame.info.panel=panel;
             expect(!room.prepare(device.Get(),ctx.Get(),frame,time+=tick),"Menu used as scenery");
@@ -179,14 +156,17 @@ struct Rig {
         expect(pole(true).g>pole(true).b+25 && pole(false).b>pole(false).g+25,
                "New scene did not take over");
         expect(old!=background(),"Room is still a static clear");
-        // A downward view has no captured zenith. Unseen sky should
-        // not take on the colour of the wall or ground.
-        const auto held=pole(true);
+        // No sky ray, no projected feet, no depth. Visible colour is still valid.
         auto saved=frame.info.camera;
         auto& cam=frame.info.camera;
         cam.front[2]=0;cam.front[1]=-1;cam.up[1]=0;cam.up[2]=1;
-        scene();for(int i=0;i<24;++i)step();
-        expect(held.difference(pole(true))<=1,"Missing ceiling sampled the ground");
+        scene(false,false,true,true);frame.depth.Reset();settle();
+        expect(sky.difference(pole(true))<=1 && floor.difference(pole(false))<=1,
+               "Screen colour lost when the camera pitched or the depth was unavailable");
+        auto savedWorld=frame.world;
+        frame.world.Reset();
+        expect(!room.prepare(device.Get(),ctx.Get(),frame,time+=tick),"Sampled the final HUD");
+        frame.world=savedWorld;
         frame.info.camera=saved;
         scene();settle();
     }
@@ -283,7 +263,7 @@ struct Rig {
 int main(int argc,char** argv)try {
     Rig t;
     if(!t.init(test::software(argc,argv)))return 77;
-    t.coordinates();t.lighting();t.interruption();t.mesh();
-    std::puts("PASS: room probes, occlusion, flash rejection, stereo, rim and opaque panel preservation");
+    t.lighting();t.interruption();t.mesh();
+    std::puts("PASS: room screen bands, HUD rejection, missing depth, flash rejection, stereo, rim and opaque panel preservation");
     return 0;
 } catch(const std::exception& e) {std::fprintf(stderr,"FAILED: %s\n",e.what());return 1;}

@@ -740,7 +740,14 @@ struct Addon {
         settings.headThread=GetFileAttributesA(GW2VR_AUDIT_DIR "worker")!=INVALID_FILE_ATTRIBUTES;
         settings.renderScale=float(scale)/100.f;settings.eyePixels=0;settings.hudAspect=0;
         settings.autoStart=settings.panes=visible=false;
-        choose(depth?Mode::Depth:orbit?Mode::Orbit:Mode::Fixed,true);
+        const auto marker=audit::AuditName::control(GW2VR_AUDIT_DIR,"truedepth",samples);
+        const bool hybrid=marker && GetFileAttributesA(marker.path())!=INVALID_FILE_ATTRIBUTES;
+        if(GetFileAttributesA(GW2VR_AUDIT_DIR "tdcompare")!=INVALID_FILE_ATTRIBUTES) {
+            // Compare against Orbit with exactly the same unmodified boom.
+            settings.playerHeight=settings.playerPitch=0;
+            settings.orbitSensitivity=100;
+        }
+        choose(hybrid?Mode::TrueDepth:depth?Mode::Depth:orbit?Mode::Orbit:Mode::Fixed,true);
         if(api->Log) {
             char line[104];
             snprintf(line,sizeof line,"Timing %s. Take %u, map %u, target %u, current %u.",
@@ -901,6 +908,12 @@ struct Addon {
                     display.easedViews,display.fullEaseViews,h.missed,unsigned(h.active),size.width,size.height,
                     h.active?h.periodMs:display.displayMs,h.gpuMs,h.charge,h.intervalMs,h.latencyMs,h.warpMs);
                 api->Log(LOGL_INFO,title,line);
+                if(settings.mode==unsigned(Mode::TrueDepth)) {
+                    std::snprintf(line,sizeof line,
+                        "True Depth totals at %llu ms. Views %llu, both eyes supplied %llu, distinct center sources %llu, source age sum %llu ms.",
+                        lastResources,display.trueDepthViews,display.centerPairs,display.centerSources,display.centerAgeMs);
+                    api->Log(LOGL_INFO,title,line);
+                }
             }
         }
         // The headset thread watches this window's place in Windows.
@@ -2002,11 +2015,10 @@ struct Addon {
         motion.confirmed=head.takeDeskMotion();
         if(!hideWorld && labControl.walking()) {
             motion.nativePair=settings.immersive && !settings.demo && labControl.currentPair() && projected;
+            motion.trueDepth=motion.nativePair && settings.mode==unsigned(Mode::TrueDepth);
             motion.mousePan=head.mousePan();
             if(aimAvatar.valid) motion.feet=aimAvatar.position;
         }
-        if(!hideWorld && panel==GamePanel::Ordinary && theaterMode(Mode(settings.mode)) && aimAvatar.valid)
-            motion.theaterFeet=aimAvatar.position;
         if(!hideWorld && panel==GamePanel::Ordinary && wantsHud() &&
            (labControl.wantsGeometry() || settings.depthLayout.worldLabels) &&
            (motion.nativePair || !labControl.wantsGeometry()))
@@ -2328,8 +2340,7 @@ struct Addon {
     // The only way into a mode. Buttons, keys and the automatic start use it.
     void choose(Mode m,bool launch,bool automatic=false) {
         const bool busy=xr.active() || start;
-        settings.mode=unsigned(m);
-        if(!theaterMode(m)) settings.cameraOrigin=m==Mode::Orbit ? 2 : 0;
+        settings.selectMode(m);
         if(busy || launch) {
             error.clear();
             settings.immersive=true;
@@ -2486,7 +2497,7 @@ struct Addon {
         }
 #endif
         if(pressed(KeyAction::FullScreen) && active) {settings.immersive=!settings.immersive;configure();}
-        if(pressed(KeyAction::NextMode)) choose(nextMode(settings.mode),false);
+        if(pressed(KeyAction::NextMode)) choose(settings.nextMode(),false);
         if(pressed(KeyAction::Performance)) {
             settings.performance=!settings.performance;
             configure();
@@ -2504,6 +2515,8 @@ struct Addon {
         in.adaptive=settings.adaptiveWorld;
 #ifdef GW2VR_LAB
         in.trueVr=settings.immersive && labControl.wantsGeometry();
+        in.trueDepth=in.trueVr && settings.mode==unsigned(Mode::TrueDepth);
+        in.centers=current.centerSources;
 #endif
         perf.sample(now,in);
 
@@ -2599,7 +2612,7 @@ void world(const good_render::Moment* moment) {
             a.settings.wantsDepth() && a.xr.capturing()) {
 #ifdef GW2VR_LAB
 #ifdef GW2VR_RIG
-            if(!drawsurvey::graphics().spare.picture() || !a.xr.bridge.coverWorld(*moment))
+            if(a.settings.mode==unsigned(Mode::TrueDepth) || !drawsurvey::graphics().spare.picture() || !a.xr.bridge.coverWorld(*moment))
 #endif
             {
 #ifdef GW2VR_TEST_POST_COST

@@ -375,6 +375,7 @@ void monitor() {
         for(double t=0;t<ms;t+=1000./31) {
             pairs+=30.1/31;scenes+=8.7/31;now+=32+(unsigned(t)%31==0);
             in.pairs=uint64_t(pairs);in.scenes=uint64_t(scenes);in.copied=uint64_t(pairs);
+            if(in.trueDepth)in.centers=in.pairs/2;
             m.sample(now,in);
             const auto& v=m.view();
             require(!v.valid || (v.headset>=0 && v.headset<60),"A jump in the numbers");
@@ -389,7 +390,12 @@ void monitor() {
     run(1000);
     run(4000);
     require(m.view().valid && about(m.view().headset,29.2f),"A new session starts new numbers");
-    in.trueVr=false;run(4000);
+    in.trueDepth=true;run(150);
+    require(!m.view().valid,"True Depth inherited old world counts");
+    run(3500);
+    require(m.view().trueDepth && about(m.view().centerHz,14.6f) && about(m.view().updates,8.4f),
+            "True Depth must count independent center and surround updates");
+    in.trueVr=in.trueDepth=false;run(4000);
     require(!m.view().trueVr && about(m.view().updates,29.2f),"Depth counts game pictures");
     in.active=false;run(100);
     require(!m.view().valid,"No numbers without VR");
@@ -683,19 +689,47 @@ void menu() {
     Desk d;
     unsigned seen=0;
     for(auto m:playModes) {
-        d.s.mode=unsigned(m);d.frame();d.frame();
-        const bool on=orbits(m),depth=theaterMode(m);
+        d.s.selectMode(m);d.frame();d.frame();
+        const bool on=m==Mode::TrueDepth?d.s.orbitBeforeTrueDepth:orbits(m);
         require(d.click("GW2 VR",{"##Tabs","Start","True VR"}).mode==int(on?Mode::Orbit:Mode::Fixed) &&
-                d.click("GW2 VR",{"##Tabs","Start","Depth"}).mode==int(on?Mode::DepthOrbit:Mode::Depth),"Primary mode lost Orbit");
-        const auto request=d.click("GW2 VR",{"##Tabs","Start","Orbit"});
-        require(request.mode==-1 && request.prefer==int(playMode(depth,!on)),"Turning on Orbit started a stopped session");
-        require(!(seen&(1u<<unsigned(m))) && nextMode(unsigned(m))==playMode(!depth,on) &&
-            nextMode(unsigned(nextMode(unsigned(m))))==m,"Mode cycle");
+                d.click("GW2 VR",{"##Tabs","Start","Depth"}).mode==int(on?Mode::DepthOrbit:Mode::Depth) &&
+                d.click("GW2 VR",{"##Tabs","Start","True Depth"}).mode==4,"Primary mode lost Orbit or True Depth");
+        if(m==Mode::TrueDepth) {
+            require(!d.seen("GW2 VR",{"##Tabs","Start","Orbit"}),"True Depth offered an unmatched camera");
+        } else {
+            const auto request=d.click("GW2 VR",{"##Tabs","Start","Orbit"});
+            require(request.mode==-1 && request.prefer==int(playMode(theaterMode(m),!on)),
+                    "Turning on Orbit started a stopped session");
+        }
+        require(!(seen&(1u<<unsigned(m))),"Duplicate mode ID");
         seen|=1u<<unsigned(m);
     }
-    require(seen==15 && runningMode(2,false,2)==Mode::Depth &&
+    require(seen==31 && validMode(0)==Mode::Depth && validMode(1)==Mode::Orbit &&
+            validMode(2)==Mode::Fixed && validMode(3)==Mode::DepthOrbit && validMode(4)==Mode::TrueDepth &&
+            validMode(5)==Mode::Fixed && nextMode(5)==Mode::Fixed && runningMode(2,false,2)==Mode::Depth &&
             runningMode(3,false,0)==Mode::DepthOrbit && runningMode(3,true,2)==Mode::Orbit &&
-            !renderingGeometry(3) && !renderingGeometry(-1),"Depth Orbit and True VR confused");
+            runningMode(4,true,2)==Mode::TrueDepth && runningMode(4,false,2)==Mode::Depth &&
+            orbits(Mode::TrueDepth) && !theaterMode(Mode::TrueDepth) && renderingGeometry(4) &&
+            !renderingGeometry(3) && !renderingGeometry(-1) && !std::strcmp(modeName(Mode::TrueDepth),"True Depth"),
+            "Mode ID, routing, or fallback changed");
+    for(bool orbit:{false,true}) {
+        const auto original=orbit?Mode::Orbit:Mode::Fixed;
+        d.s.selectMode(original);
+        d.s.selectMode(d.s.nextMode());
+        require(d.s.mode==unsigned(orbit?Mode::DepthOrbit:Mode::Depth),"Next mode lost the shared Orbit choice");
+        d.s.selectMode(d.s.nextMode());
+        require(d.s.mode==4 && d.s.cameraOrigin==2 && restored(d.s).nextMode()==original,
+                "True Depth lost the previous mode on reset");
+        d.v.running=4;d.frame();
+        const auto back=d.click("GW2 VR",{"##Tabs","Start","True VR"});
+        require(back.mode==int(original) && d.s.nextMode()==original,"Returning from True Depth changed Orbit");
+        d.v.running=int(Mode::Depth);d.frame();
+        require(d.click("GW2 VR",{"##Tabs","Start","Depth"}).mode==int(Mode::Depth) &&
+                d.click("GW2 VR",{"##Tabs","Start","True VR"}).mode==int(original),
+                "Fallback enabled Depth steering or forgot the True VR camera");
+        d.s.selectMode(d.s.nextMode());
+        require(d.s.mode==unsigned(original) && d.s.cameraOrigin==(orbit?2u:0u),"Mode cycle changed the camera");
+    }
     d.v.running=3;d.frame();
     d.liveSlider({"##Tabs","Start","Depth orbit","Orbit sensitivity","##value"});
     const auto depthPercent=d.s.depthOrbitSensitivity;
@@ -717,6 +751,10 @@ void menu() {
     d.liveSlider({"##Tabs","Picture","Vertical offset","##value"});
     d.liveSlider({"##Tabs","Picture","Angle offset","##value"});
     require(d.s.playerHeight<0 && d.s.playerPitch<0,"Camera offset controls");
+    d.v.running=int(Mode::TrueDepth);d.frame();
+    require(!d.seen("GW2 VR",{"##Tabs","Picture","Center camera offsets"}) &&
+            d.s.playerHeight<0 && d.s.playerPitch<0,"True Depth exposed or erased camera offsets");
+    d.v.running=-1;d.frame();
     require(d.click("GW2 VR",{"##Tabs","Picture","Center camera offsets"}).changed &&
             d.s.playerHeight==0 && d.s.playerPitch==0,"Center camera");
     require(d.s.stereoDepth==100 && d.s.depthLayout.stereoDepth==100,"New user depth");
@@ -870,6 +908,16 @@ void menu() {
     require(d.click("##GW2VRQuick",{"Cancel"}).stop,"Cancel");
     d.v.countdown=0;d.frame();d.frame();
     require(d.click("##GW2VRQuick",{"Start VR"}).start,"Quick start");
+    d.s.selectMode(Mode::Fixed);d.frame();
+    for(const auto label:{"True Depth","True VR"}){
+        d.click("##GW2VRQuick",{"##mode"});
+        auto& stack=ImGui::GetCurrentContext()->OpenPopupStack;
+        require(stack.Size==1 && stack[0].Window,"Quick mode picker did not open");
+        const auto choice=d.click(stack[0].Window->Name,{label});
+        require(choice.prefer==int(d.s.mode==4?Mode::Fixed:Mode::TrueDepth) && choice.mode==-1 && !choice.start,
+                "Quick selection changed Orbit or started VR");
+        d.s.selectMode(Mode(choice.prefer));d.frame();d.frame();
+    }
     d.click("##GW2VRQuick",{"x"});
     require(!ImGui::FindWindowByName("##GW2VRQuick")->Active,"The quick menu must close");
     d.menu.newWorld();d.frame();

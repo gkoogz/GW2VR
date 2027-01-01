@@ -1,17 +1,15 @@
-// Only the private pre-interface colour and its own linear depth are sampled.
-// No live scene texture is bound while the headset background is shaded.
+// This is the game image before the HUD. Neither the final desktop
+// picture nor the depth texture can contribute to the room palette.
 Texture2D<float4> scenery : register(t0);
-Texture2D<float> depths : register(t1);
 Texture2D<float4> palette : register(t2);
 RWTexture2D<float4> result : register(u0);
 SamplerState linearClamp : register(s0);
 
 cbuffer Probes : register(b0) {
-    float4 sites[8]; // uv, expected view Z in metres (-1 if unknown), vertical slope
-    float4 capture;  // zFar, feet Y, radius, restart at last visible fraction (-1 = continue)
+    float4 capture; // w = restart at last visible fraction (-1 = continue)
 };
 
-// Columns are the two square footprints, one at the ground and one overhead.
+// Each column tracks a band of the actual visible game image.
 // Rows hold the ends of the current fade and the two most recent readings.
 [numthreads(2,1,1)]
 void roomSample(uint3 thread:SV_DispatchThreadID) {
@@ -26,39 +24,24 @@ void roomSample(uint3 thread:SV_DispatchThreadID) {
         old=lerp(palette.Load(int3(x,1,0)),old,capture.w);
         previous=older=0;
     }
-    uint w,h;
-    depths.GetDimensions(w,h);
+    // Six patches across each of two rows. Keep the lower band on the
+    // ground beside the player, leaving a gap for mounts and equipment.
+    // Upper taps span a wider area so a roof, sky or canopy can all colour
+    // the room. Even a whole band without depth can contribute its hue.
     float3 total=0;
     float weight=0;
-    [unroll] for(uint j=0;j<4;++j) {
-        float4 site=sites[x*4+j];
-        if(site.z==0)continue;
-        float depth=depths.Load(int3(site.xy*float2(w,h),0));
-        if(!(depth>0 && depth<=1.01))continue;
-        float z=depth*capture.x;
-        float y=site.w*z;
-        float influence=0;
-        if(above) {
-            // Prefer the sky. An actual overhead roof or canopy can also
-            // light the ceiling. A low wall or the character cannot.
-            if(depth>=.998 && site.w>-.035)influence=1;
-            else if(z>.65 && y>max(.35,capture.y+2.15))
-                influence=.42*smoothstep(.35,1.6,y);
-        } else if(depth<.998 && z>.32) {
-            if(site.z>0) {
-                // Reject a silhouette in front of the intended footprint,
-                // or a distant object across the edge of a cliff.
-                float miss=max(abs(z-site.z),abs(y-capture.y));
-                influence=1-smoothstep(.36*capture.z,.95*capture.z,miss);
-            } else if(y<-.12) {
-                influence=smoothstep(.12,1.15,-y);
-            }
-        }
-        if(influence>0) {
-            float3 tint=scenery.SampleLevel(linearClamp,site.xy,0).rgb;
-            // Reduce the influence of a hot individual highlight. Uniform
-            // snow or a pale sky still produce their own full hue.
-            influence/=1+1.7*dot(tint,tint);
+    [loop] for(uint j=0;j<12;++j) {
+        float side=(float)(j%6)-2.5;
+        float dx=above?side*.145:side*.090+sign(side)*.045;
+        float2 center=float2(.5+dx,above?.074+.112*(j/6):.792+.104*(j/6));
+        [unroll] for(uint k=0;k<4;++k) {
+            float2 uv=center+float2((k&1)?.012:-.012,(k&2)?.018:-.018);
+            float3 tint=saturate(scenery.SampleLevel(linearClamp,uv,0).rgb);
+            float peak=max(tint.r,max(tint.g,tint.b));
+            float chroma=peak-min(tint.r,min(tint.g,tint.b));
+            // Prefer visible colour to featureless shade or near-white fog.
+            // Bound each vote so one bright weapon cannot light a whole wall.
+            float influence=(.55+.45*smoothstep(.035,.42,peak))*(1+1.8*smoothstep(.035,.46,chroma));
             total+=tint*influence;
             weight+=influence;
         }
@@ -97,7 +80,7 @@ float3 swatch(int x) {
     float3 b=palette.Load(int3(x,0,0)).rgb;
     float3 c=lerp(a,b,seat.w);
     float light=dot(c,float3(.2126,.7152,.0722));
-    return lerp(light.xxx,c,.86)/(.80+.20*light);
+    return saturate(lerp(light.xxx,c,1.12)/(.80+.20*light));
 }
 float3 linearRgb(float3 c) {
     return pow((c+.055)/1.055,2.4);

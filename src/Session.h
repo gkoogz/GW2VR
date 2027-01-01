@@ -60,6 +60,9 @@ struct Status {
     // Cumulative counts of projected world views only. A fresh stereo draw
     // can reuse a scene. A refresh of the head view can reuse both.
     uint64_t worldViews{},freshViews{},worldAgeMs{};
+    // Source pair supplied to both shaders. Visibility is determined
+    // per pixel and never inferred from presentation or read back here.
+    uint64_t trueDepthViews{},centerPairs{},centerSources{},centerAgeMs{};
     uint64_t easedViews{},fullEaseViews{};
     bool asleep=false;     // the headset asks for no images
     SessionEnd end=SessionEnd::None;

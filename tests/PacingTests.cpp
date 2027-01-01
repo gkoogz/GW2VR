@@ -1070,11 +1070,18 @@ int main(int argc,char** argv) {
         work.submit=.5f;
         work.gpu=ms==1062.5?15.f:ms==1075?5.f:0.f;
         if(ms==1062.5 || ms==1075) work.packet={15,2,2,ms==1075?4.f:6.f};
-        if(ms==1062.5) work.packet.evidence.fit={15,12,10,0,10,1,.23f,.87f};
+        if(ms==1062.5) {
+            auto& fit=work.packet.evidence.fit;
+            fit.examined=15;fit.matrices=12;fit.absolute=10;fit.inliers=10;
+            fit.corrected=1;fit.displacement=.23f;fit.degrees=.87f;
+        }
         // A scene is taken into use; its builder ran for part of that time.
         if(ms==1087.5) {work.packet.adopt=20.f;work.packet.build=6.f;}
         if(ms==1100) {work.packet.adopt=30.f;work.packet.build=10.f;}
-        if(ms==1075) work.packet.evidence.fit={11,11,10,2,10,0,0,0};
+        if(ms==1075) {
+            auto& fit=work.packet.evidence.fit;
+            fit.examined=fit.matrices=11;fit.absolute=fit.inliers=10;fit.relative=2;
+        }
         if(ms==1100) work.packet.evidence.held=3;
         return pace.pair(result,ms,period,generation,scene,scene>10?4.f:3.7f,4.f,scene==8,scene*3,work);
     };

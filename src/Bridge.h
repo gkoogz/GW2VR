@@ -38,7 +38,7 @@ struct ViewMotion {
     float panelOpen=1; // the game's own map animation, 0 closed to 1 open
     PanelLayers layers{};
     ID3D11Texture2D* panelAtlas{}; // borrowed only through publish()
-    const float* theaterFeet{}; // this picture only, independent of walk/steering history
+    bool trueDepth{}; // ordinary native gameplay can also use the pre-HUD picture
 };
 
 struct FrameInfo {
@@ -63,7 +63,9 @@ struct FrameInfo {
     PointerRect pointerTile{};
     uint32_t map{}; // GW2 map number, 0 if this path does not know it
     PanelLayers layers{};
-    float theaterFeet[4]{}; // camera-relative metres in map axes, w = valid
+    // A matched pre-HUD world and full depth accompany a native camera.
+    // width and height still describe the hand and HUD, not the scene raster.
+    bool trueDepth{};
 };
 
 struct SharedFrames;
@@ -106,6 +108,8 @@ public:
     private:
         bool transfer(const std::shared_ptr<SharedFrames>&,const std::shared_ptr<SharedFrames>&,
                       ID3D11Device*,ID3D11DeviceContext*);
+        void registerWorld() noexcept;
+        DrawCamera::Ticket registration_;
         std::shared_ptr<struct ReadState> source_;
     };
 
@@ -163,7 +167,8 @@ private:
     good_render::Camera depthCamera_{};
     Lens depthLens_;
     DrawCamera::Ticket depthView_;
-    bool covered_{};
+    bool covered_{},matchedRaster_{};
+    std::atomic<bool> fullNative_{false};
     std::atomic<uint64_t> generation_{1};
     uint64_t previousMs_ = 0;
     bool hadWorld_ = false;

@@ -1,5 +1,5 @@
 cmake_minimum_required(VERSION 3.24)
-project(GW2VR VERSION 0.9.51.36 LANGUAGES C CXX RC ASM_MASM)
+project(GW2VR VERSION 0.9.51.37 LANGUAGES C CXX RC ASM_MASM)
 if(NOT WIN32 OR NOT MSVC OR NOT CMAKE_SIZEOF_VOID_P EQUAL 8)
     message(FATAL_ERROR "Build for Windows x64 using Visual Studio 2022 or newer")
 endif()
@@ -36,6 +36,13 @@ endfunction()
 add_executable(BakeHud tools/BakeHud.cpp)
 target_link_libraries(BakeHud PRIVATE d3dcompiler)
 set(hud_dir "${CMAKE_CURRENT_BINARY_DIR}/hud/$<CONFIG>")
+add_custom_command(OUTPUT "${hud_dir}/EyePrograms.h"
+    COMMAND ${CMAKE_COMMAND} -E make_directory "${hud_dir}"
+    COMMAND BakeHud "${CMAKE_CURRENT_SOURCE_DIR}/src/EyeWarp.hlsl"
+        "${CMAKE_CURRENT_SOURCE_DIR}/src/TrueDepth.hlsl" --eyes "${hud_dir}/EyePrograms.tmp"
+    COMMAND ${CMAKE_COMMAND} -E rename "${hud_dir}/EyePrograms.tmp" "${hud_dir}/EyePrograms.h"
+    DEPENDS BakeHud src/EyeWarp.hlsl src/TrueDepth.hlsl VERBATIM)
+add_custom_target(EyePrograms DEPENDS "${hud_dir}/EyePrograms.h")
 add_custom_command(OUTPUT "${hud_dir}/HudPrograms.h"
     COMMAND ${CMAKE_COMMAND} -E make_directory "${hud_dir}"
     COMMAND BakeHud "${CMAKE_CURRENT_SOURCE_DIR}/src/HudExtract.hlsl"
@@ -63,6 +70,7 @@ add_library(video STATIC src/Blit.cpp src/Bridge.cpp src/Settings.cpp src/Projec
     src/panes/Place.cpp src/panes/Types.cpp src/panes/WindowList.cpp src/panes/WindowCapture.cpp src/panes/PaneText.cpp
     src/panes/PanePainter.cpp src/panes/InputThread.cpp src/panes/DeskWorker.cpp src/panes/PaneRoom.cpp)
 target_sources(video PRIVATE "${hud_dir}/MaterialPrograms.h")
+add_dependencies(video EyePrograms)
 target_compile_definitions(video PRIVATE GW2VR_MATERIAL_PROGRAMS)
 target_include_directories(video PUBLIC src third_party/good_render PRIVATE "${hud_dir}")
 target_link_libraries(video PUBLIC d3d11 dxgi d3dcompiler user32 gdi32
@@ -821,6 +829,9 @@ if(BUILD_TESTING)
     target_link_libraries(WorldTransitionTests PRIVATE imgui video)
     add_test(NAME WorldTransitions COMMAND WorldTransitionTests)
     add_test(NAME SourceLayoutSoftware COMMAND WorldTransitionTests --warp --source-layout)
+    add_test(NAME TrueDepthWorldSoftware COMMAND WorldTransitionTests --warp --true-depth)
+    add_test(NAME TrueDepthWorkerSoftware COMMAND WorldTransitionTests --warp --true-depth --head-thread)
+    set_tests_properties(TrueDepthWorldSoftware TrueDepthWorkerSoftware PROPERTIES RUN_SERIAL TRUE TIMEOUT 120 LABELS "offline-vr")
     add_test(NAME SourceLayoutHardware COMMAND WorldTransitionTests --source-layout --overlap)
     set_tests_properties(SourceLayoutSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TRUE TIMEOUT 135)
     set_tests_properties(SourceLayoutHardware PROPERTIES SKIP_RETURN_CODE 77 RUN_SERIAL TRUE TIMEOUT 135)
@@ -1188,11 +1199,19 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     add_test(NAME SourceProjectionSoftware COMMAND SourceProjection --test)
     set_tests_properties(SourceProjectionSoftware PROPERTIES LABELS "offline-vr" TIMEOUT 30)
     add_executable(EyeWarpTests tests/EyeWarpTests.cpp src/EyeWarp.cpp tests/WarpCover.cpp)
-    target_include_directories(EyeWarpTests PRIVATE src tests)
+    target_include_directories(EyeWarpTests PRIVATE src tests "${hud_dir}")
+    add_dependencies(EyeWarpTests EyePrograms)
     target_compile_definitions(EyeWarpTests PRIVATE GW2VR_WARP_COVER_TRIAL)
     target_compile_options(EyeWarpTests PRIVATE /W4)
     target_link_libraries(EyeWarpTests PRIVATE d3d11 dxgi d3dcompiler user32)
     add_test(NAME EyeWarpSoftware COMMAND EyeWarpTests --warp)
+    add_executable(TrueDepthTests tests/TrueDepthTests.cpp)
+    target_link_libraries(TrueDepthTests PRIVATE video)
+    target_compile_options(TrueDepthTests PRIVATE /W4)
+    add_test(NAME TrueDepthSoftware COMMAND TrueDepthTests --warp)
+    add_test(NAME TrueDepthHardware COMMAND TrueDepthTests)
+    set_tests_properties(TrueDepthSoftware PROPERTIES LABELS "offline-vr" TIMEOUT 90 RUN_SERIAL TRUE)
+    set_tests_properties(TrueDepthHardware PROPERTIES SKIP_RETURN_CODE 77 TIMEOUT 90 RUN_SERIAL TRUE)
     add_test(NAME WarpCoverSoftware COMMAND EyeWarpTests --cover-warp)
     add_test(NAME WarpCoverHardware COMMAND EyeWarpTests --cover)
     set_tests_properties(WarpCoverSoftware WarpCoverHardware PROPERTIES TIMEOUT 90 RUN_SERIAL TRUE)
@@ -1275,7 +1294,7 @@ set_tests_properties(BridgeSoftware PROPERTIES LABELS "offline-vr" RUN_SERIAL TR
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_CONSTANT_STORAGE)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_MATERIAL_TIMING GW2VR_TEST_INPUT_BATCH GW2VR_TEST_WORLD_SPLIT)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_LAYOUT_SHARE GW2VR_TEST_PAIR_TIMELINE)
-    target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_SCENE_JOB)
+    target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_TEST_SCENE_JOB GW2VR_TEST_TRUE_DEPTH_PROOF)
     target_include_directories(GW2VRMotionHost PRIVATE ${openxr_SOURCE_DIR}/include)
     target_compile_definitions(GW2VRMotionHost PRIVATE GW2VR_STANDALONE
         GW2VR_PLAYER_RELEASE GW2VR_MOTION_AUDIT GW2VR_TEST_LOCAL_BASE GW2VR_TEST_BLOCK_DELTA GW2VR_TEST_INDEX_PAGES

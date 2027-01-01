@@ -1,4 +1,5 @@
 #include "Session.h"
+#include "TrueDepth.h"
 #include "PointerPresentation.h"
 #include "Blit.h"
 #include "Project.h"
@@ -287,13 +288,32 @@ struct Runtime {
     ProbeEyes probe;
 #elif defined(GW2VR_LAB)
     lab::Eyes materialEyes;
-    // The same shade for a world drawn on this thread. Before each pair.
-    void armCone() {
-        if(!(coneFade.amount()>0)) {materialEyes.beforeHud=nullptr;return;}
+    // A threaded session composites inside EyeWarp. When rendering on
+    // this thread the target already contains the world. Composite now,
+    // returning a matching occlusion image for the one native label pass.
+    EyeWarp directWarp;
+    EyeWarp::Reached directDepth[2];
+    TrueDepth directSource{};
+    unsigned centerEyes{};
+    void armCone(TrueDepth source={}) {
+        directSource=source;
+        if(!(coneFade.amount()>0) && !source.image) {materialEyes.beforeHud=nullptr;return;}
         if(!materialEyes.beforeHud)
             materialEyes.beforeHud=[this](ID3D11RenderTargetView* rt,unsigned w,unsigned h,const Eye& placed,
-                                          const good_render::Camera& game,ID3D11ShaderResourceView* depth) {
-                shadeCone(rt,w,h,placed,game,depth);
+                                          const good_render::Camera& game,ID3D11ShaderResourceView* depth,
+                                          ID3D11ShaderResourceView* solid,unsigned index) {
+                auto* cover=solid;
+                if(directSource.image && directWarp.init(device.Get())) {
+                    const auto live=directSource.from(game);
+                    auto& z=directDepth[index && (directDepth[0].w!=w || directDepth[0].h!=h)];
+                    auto* reached=lab::nameCover?z.fit(device.Get(),w,h):nullptr;
+                    if(directWarp.over(ctx.Get(),rt,w,h,placed,depth,solid,live,reached)) {
+                        centerEyes|=1u<<index;
+                        if(reached)cover=z.view.Get();
+                    }
+                }
+                shadeCone(rt,w,h,placed,game,cover!=solid?cover:depth);
+                return cover;
             };
     }
     HudDraw hud;
@@ -950,9 +970,13 @@ struct Runtime {
 #endif
         world->post(std::move(q));
     }
-    bool warpEye(ID3D11RenderTargetView* rt,unsigned w,unsigned h,unsigned i,const Eye& eye,bool orbitMotion) {
+    bool warpEye(ID3D11RenderTargetView* rt,unsigned w,unsigned h,unsigned i,const Eye& eye,bool orbitMotion,
+                 const EyeWarp::Center* center=nullptr) {
         drewPair=true;
-        if(headView.draw(ctx.Get(),rt,w,h,*pair,i,eye,orbitMotion))return true;
+        if(headView.draw(ctx.Get(),rt,w,h,*pair,i,eye,orbitMotion,center)) {
+            if(center && headView.usedCenter())centerEyes|=1u<<i;
+            return true;
+        }
         constexpr float black[]{0,0,0,1};
         ctx->ClearRenderTargetView(rt,black);
         return false;
@@ -1007,6 +1031,11 @@ struct Runtime {
                                                    sameSeat && !pair->seat.delayed,pair->seat.desk);
         const bool orbitMotion=HeadView::place(*pair,currentEyes.eyes,placed,observer,visibleTurn,
                                               sameSeat?&displayedDesk:nullptr);
+        // Use the actual placed eyes, including any head travel limit.
+        // The same registration, generation and expiry apply to both eyes.
+        const auto center=settings.mode==unsigned(Mode::TrueDepth) && sameSeat &&
+                          pair->generation==bridge.generation() && stage.room<1 ?
+            TrueDepth::acquire(frame,pair->generation,now).from(pair->seat.source):EyeWarp::Center{};
         pendingTurn=visibleTurn.valid && observer.valid && std::isfinite(pair->seat.desk) ?
             std::remainder(displayedDesk-pair->seat.desk,6.28318530718f):0.f;
 #ifdef GW2VR_MOTION_AUDIT
@@ -1055,7 +1084,8 @@ struct Runtime {
             const unsigned w=target.width,h=target.height;
             coverage+=.5f*rotationCoverage(placed[i],frame.info.lens);
             target.draw([&](ID3D11RenderTargetView* rt) {
-                if(warpEye(rt,w,h,i,placed[i],orbitMotion))shadeCone(rt,w,h,placed[i],pair->seat.source,headView.depth(i));
+                if(warpEye(rt,w,h,i,placed[i],orbitMotion,center?&center:nullptr))
+                    shadeCone(rt,w,h,placed[i],pair->seat.source,headView.depth(i));
                 else pendingTurn=0;
                 const auto side=currentEyes.offset(i);
 #ifdef GW2VR_PANES
@@ -1375,7 +1405,8 @@ struct Runtime {
 #ifdef GW2VR_LAB
         // Select a *pair* before acquiring the first eye. Don't change
         // swapchains or the projected FOV to relieve fragment pressure.
-        armCone();
+        armCone(geometrySelected && inspecting && settings.mode==unsigned(Mode::TrueDepth) && stage.room<1 ?
+                TrueDepth::acquire(frame,bridge.generation(),now):TrueDepth{});
         const bool adaptive=inspecting && geometrySelected && settings.adaptiveWorld &&
             materialEyes.canResolveWorld();
         budget.configure(submitted,eyeLimits,adaptive,frame.info.generation,GetTickCount64(),settings.leastWorld(),
@@ -1644,6 +1675,7 @@ void Session::run(LUID adapter) {
         StereoPacing stereoPacing;
         [[maybe_unused]] ImportWindow importWindow;
         unsigned lastScene=0;
+        uint64_t lastCenter{},lastCenterGeneration{};
 #endif
         Settings s;
         {
@@ -1848,6 +1880,7 @@ void Session::run(LUID adapter) {
             xr(xrBeginFrame(r.session, &begin), "Begin XR frame");
 #ifdef GW2VR_LAB
             r.locateAt=0;
+            r.centerEyes=0;
 #ifdef GW2VR_HEAD_THREAD
             r.periodMs=float(time.predictedDisplayPeriod)*1.e-6f;
             // Leave the world producer free to replace a completed pair
@@ -2309,7 +2342,9 @@ void Session::run(LUID adapter) {
                 reader.frame.info.sequence,displayed?uint64_t(r.pair->requestMs*1.e3):0,displayed?submitted-r.pair->started:0.,
                 displayed?r.freshPair:projected,headState.warpMs,headState.ease,headState.failed,
                 r.projected[0].width,r.projected[0].height,r.sight.rotation,r.sight.displacement,r.sight.outside,r.sight.safety,displayed?r.pair->leadMs:0.f,
-                displayed?work.prediction-r.pair->requestMs:0.,ownLoad,displayed?r.pair->actorDelta:audit::ActorDelta{});
+                displayed?work.prediction-r.pair->requestMs:0.,ownLoad,displayed?r.pair->actorDelta:audit::ActorDelta{},
+                s.mode==unsigned(Mode::TrueDepth),r.centerEyes,
+                r.centerEyes?GetTickCount64()-reader.frame.info.capturedMs:0);
 #endif
             const bool report=stereoPacing.pair(window,submitted,
                 float(time.predictedDisplayPeriod)*1.e-6f,reader.frame.info.generation,
@@ -2423,6 +2458,17 @@ void Session::run(LUID adapter) {
                     state_.sceneAge=unsigned(work.age);
                     ++state_.worldViews;
                     state_.worldAgeMs+=state_.sceneAge;
+                    if(s.mode==unsigned(Mode::TrueDepth)) {
+                        ++state_.trueDepthViews;
+                        if(r.centerEyes==3 && source.trueDepth) {
+                            ++state_.centerPairs;
+                            state_.centerAgeMs+=GetTickCount64()-source.capturedMs;
+                            if(source.sequence!=lastCenter || source.generation!=lastCenterGeneration) {
+                                ++state_.centerSources;
+                                lastCenter=source.sequence;lastCenterGeneration=source.generation;
+                            }
+                        }
+                    }
 #ifdef GW2VR_HEAD_THREAD
                     if(displayed) {
                         state_.freshViews+=r.freshPair;

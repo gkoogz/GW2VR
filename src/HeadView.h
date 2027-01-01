@@ -6,6 +6,9 @@
 #include "DisplayRetirement.h"
 #include "HeadPace.h"
 #include "WorldThread.h"
+#ifdef GW2VR_TEST_TRUE_DEPTH_PROOF
+#include "../tests/CenterProof.h"
+#endif
 #include <DirectXMath.h>
 #include <array>
 #include <future>
@@ -31,24 +34,8 @@ class HeadView {
     PointerPress press_{};
     // Depth of the picture as this eye sees it now. The names of an eye are
     // drawn right after its picture, so eyes of one size share an image.
-    struct Reached {
-        Ptr<ID3D11RenderTargetView> target;
-        Ptr<ID3D11ShaderResourceView> view;
-        unsigned w{},h{};
-        ID3D11RenderTargetView* fit(ID3D11Device* device,unsigned width,unsigned height) noexcept {
-            if(w==width && h==height)return target.Get(); // null after a failure, names then show as before
-            *this={};w=width;h=height;
-            D3D11_TEXTURE2D_DESC d{};
-            d.Width=w;d.Height=h;d.Format=DXGI_FORMAT_R16_FLOAT;
-            d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
-            d.BindFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
-            Ptr<ID3D11Texture2D> image;
-            if(FAILED(device->CreateTexture2D(&d,nullptr,&image)) ||
-               FAILED(device->CreateShaderResourceView(image.Get(),nullptr,&view)) ||
-               FAILED(device->CreateRenderTargetView(image.Get(),nullptr,&target)))target.Reset();
-            return target.Get();
-        }
-    } reached_[2];
+    using Reached=EyeWarp::Reached;
+    Reached reached_[2];
     const Reached* shownDepth_{};
     Eye shownFrom_{};
     int reachedBy_=-1;
@@ -241,7 +228,7 @@ public:
     }
     // One eye of the shown pair from its present pose in the game world.
     bool draw(ID3D11DeviceContext* ctx,ID3D11RenderTargetView* rt,unsigned w,unsigned h,const WorldPair& pair,
-              unsigned index,Eye eye,bool orbitMotion) noexcept {
+              unsigned index,Eye eye,bool orbitMotion,const EyeWarp::Center* center=nullptr) noexcept {
         if(slot_<0)return false;
         const auto& side=opened_[unsigned(slot_)].eye[index];
         auto drawn=pair.seat.placed[index];
@@ -252,10 +239,15 @@ public:
         drawn_=true;reachedBy_=-1;
         auto& depth=reached_[index && (reached_[0].w!=w || reached_[0].h!=h)];
         auto* reached=lab::nameCover?depth.fit(device_.Get(),w,h):nullptr;
-        const bool shown=warp_.draw(ctx,rt,w,h,eye,picture,reached);
+        const bool shown=warp_.draw(ctx,rt,w,h,eye,picture,reached,center);
+#ifdef GW2VR_TEST_TRUE_DEPTH_PROOF
+        if(shown && center && warp_.usedCenter() && audit::centerProof.take)
+            audit::centerProof.examine(index,device_.Get(),ctx,eye,picture,*center);
+#endif
         if(shown && reached) {reachedBy_=int(index);shownFrom_=eye;shownDepth_=&depth;}
         return shown;
     }
+    bool usedCenter() const noexcept {return warp_.usedCenter();}
     // Depth of the picture draw() has just made for this eye, reversed.
     // Null when it was not asked for.
     ID3D11ShaderResourceView* depth(unsigned index) const noexcept {

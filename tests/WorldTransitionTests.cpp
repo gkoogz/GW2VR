@@ -619,6 +619,8 @@ struct Host {
         if(control.pendingStart) xr.bridge.recenterDesk();
         ViewMotion motion{};
         motion.panelOpen=mapOpen;
+        if(settings.mode==unsigned(Mode::TrueDepth) && control.currentPair() && display.projected)
+            motion.trueDepth=motion.nativePair=true;
         if(playerHud && control.currentPair() && display.projected) {
             motion.nativePair=true;
             motion.hud=playerHud->next(scene.camera,xr.bridge.generation());
@@ -884,6 +886,47 @@ void exerciseSourceLayout(ID3D11Device* gpu,bool warp) {
 // Short, deterministic version of a session with an animated event
 // camera, lost gameplay, respawn, mode changes and an instance change.
 // No actual inputs or external game. The source is the small panel scene.
+void exerciseTrueDepth(ID3D11Device* gpu) {
+    Host h(gpu);
+    h.play(4);
+    const auto visit=h.visits;
+    auto choose=[&](Mode mode) {
+        h.settings.selectMode(mode);
+        h.xr.configure(h.settings);
+    };
+    const auto seeCenter=[&](unsigned count) {
+        const auto base=h.xr.status();
+        h.until(Frame::World,[&]{
+            return h.xr.status().centerSources>=base.centerSources+count;
+        },"No fresh True Depth center through the display session");
+        const auto state=h.xr.status();
+        expect(state.centerSources<=state.centerPairs && state.centerPairs<=state.trueDepthViews &&
+               state.trueDepthViews<=state.worldViews && state.centerPairs>base.centerPairs &&
+               state.projected && h.control.currentPair(),"Center counts not tied to paired projection");
+        std::printf("Live center %llu/%llu, distinct %llu, surrounds %llu.\n",state.centerPairs-base.centerPairs,
+                    state.trueDepthViews-base.trueDepthViews,state.centerSources-base.centerSources,state.scenes-base.scenes);
+    };
+    expect(!h.xr.status().centerPairs,"True VR unexpectedly used the live game image");
+    choose(Mode::TrueDepth);seeCenter(6);
+    fake::setHead({.2f,.12f,0});seeCenter(3);
+    choose(Mode::Orbit);
+    const auto ordinary=h.xr.status().worldViews;
+    h.until(Frame::World,[&] {return h.xr.status().worldViews>=ordinary+3;},"Could not return to ordinary Orbit");
+    const auto control=h.xr.status();
+    h.until(Frame::World,[&] {return h.xr.status().worldViews>=control.worldViews+4;},"Ordinary projection stalled");
+    expect(h.xr.status().centerPairs==control.centerPairs && h.visits==visit,"Center leaked into Orbit or reset capture");
+    choose(Mode::TrueDepth);seeCenter(3);
+    h.post(Frame::NoCamera);h.post(Frame::Loading);
+    const auto missing=h.xr.status().centerPairs;
+    for(int i=0;i<8;++i)h.post(Frame::Loading);
+    expect(h.xr.status().centerPairs<=missing+1,"Stale center leaked over travel");
+    ++h.map;h.play(2);seeCenter(4);
+    choose(Mode::Depth);h.depth();
+    h.until(Frame::World,[&]{return h.control.parked && h.xr.status().projected;},"Could not park True Depth",false);
+    choose(Mode::TrueDepth);h.geometry();h.play(2);seeCenter(4);
+    std::puts("PASS: True Depth, Orbit, travel, new map, theater and resume.");
+}
+
 void exerciseRecovery(ID3D11Device* gpu) {
     const bool character=headThread && lab::sceneSlots.load();
     Host h(gpu,character ? Outfit{3,2} : Outfit{},true);
@@ -1725,6 +1768,8 @@ int main(int argc,char** argv) try {
     } flow;
     // Last argument of any scenario.
     if(argc>1 && !std::strcmp(argv[argc-1],"--head-thread")) {headThread=true;--argc;}
+    const bool hybrid=argc==3 && !std::strcmp(argv[1],"--warp") && !std::strcmp(argv[2],"--true-depth");
+    if(hybrid)--argc;
     const bool recovery=(argc==2 || (argc==3 && !std::strcmp(argv[1],"--warp"))) &&
                         !std::strcmp(argv[argc-1],"--recovery");
     if(recovery)--argc;
@@ -1846,7 +1891,8 @@ int main(int argc,char** argv) try {
        gpu->GetFeatureLevel()<D3D_FEATURE_LEVEL_11_0)
         return 77;
     if(!warp && !vr::test::hardware(gpu.Get())) return 77;
-    if(actor) exerciseActorPipeline(gpu.Get(),withHud,strafe,outfit,postHz);
+    if(hybrid)exerciseTrueDepth(gpu.Get());
+    else if(actor) exerciseActorPipeline(gpu.Get(),withHud,strafe,outfit,postHz);
     else if(layout) exerciseSourceLayout(gpu.Get(),warp);
     else if(recovery) exerciseRecovery(gpu.Get());
     else if(idle) idleSoak(gpu.Get());

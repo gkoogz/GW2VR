@@ -199,8 +199,12 @@ constexpr const char* modeTexts[]{
     "The game stays on a wide 3D screen at your desk.",
     "Stand in the world. Looking around moves you around your character.",
     "Stand in the world, always behind your character. Scroll to zoom.",
-    "The screen stays put. Turn your head to orbit the camera inside it."};
+    "The screen stays put. Turn your head to orbit the camera inside it.",
+    "GW2 supplies depth in the center. True VR fills the edges. Turn your head to steer."};
 static_assert(std::size(modeTexts)==playModes.size());
+constexpr const char* primaryName(Mode mode) noexcept {
+    return mode==Mode::TrueDepth?"True Depth":theaterMode(mode)?"Depth":"True VR";
+}
 // Dynamic resolution as the menu shows it: 0 off, 1 light, 2 medium, 3 strong.
 unsigned dynamic(const Settings& s) {return s.adaptiveWorld ? s.dynamicLevel : 0;}
 void dynamic(Settings& s,unsigned level) {
@@ -302,7 +306,7 @@ void otherExperiments(Settings& s,const MenuView& v,MenuWish& out) {
 } // namespace
 
 const char* modeName(Mode m) {
-    constexpr const char* names[]{"Depth","True VR Orbit","True VR Fixed","Depth Orbit"};
+    constexpr const char* names[]{"Depth","True VR Orbit","True VR Fixed","Depth Orbit","True Depth"};
     static_assert(std::size(names)==playModes.size());
     return names[unsigned(validMode(unsigned(m)))];
 }
@@ -314,6 +318,7 @@ Settings restored(const Settings& old) {
     s.renderScale=.70f;
     s.keys=old.keys;s.unknown=old.unknown;
     s.mode=old.mode;s.cameraOrigin=old.cameraOrigin;
+    s.orbitBeforeTrueDepth=old.orbitBeforeTrueDepth;
     s.autoStart=old.autoStart;s.quickMenu=old.quickMenu;
     s.showIcon=old.showIcon;s.iconPlace=old.iconPlace;s.iconSlots=old.iconSlots;
     s.iconX=old.iconX;s.iconY=old.iconY;s.interfaceScale=old.interfaceScale;
@@ -437,20 +442,26 @@ void VrMenu::start(Settings& s,const MenuView& v,MenuWish& out) {
     if(v.trueVr) {
         const auto current=validMode(v.running<0?s.mode:unsigned(v.running));
         const bool theater=theaterMode(current);
-        bool orbit=orbits(current);
+        auto choices=primaryModes(current,s.orbitBeforeTrueDepth);
+        // A failed geometry start can leave ordinary Depth running. Keep
+        // that screen unsteered while restoring the saved True VR choice.
+        if(current==Mode::Depth && s.mode==unsigned(Mode::TrueDepth))
+            choices.front()=playMode(false,s.orbitBeforeTrueDepth);
         const float room=ImGui::GetContentRegionAvail().x;
-        const bool pair=room>=2.f*ImGui::CalcTextSize("True VR").x+gap+em;
-        const ImVec2 size{pair?(room-gap)*.5f:room,em*1.94f};
-        for(bool depth:{true,false}) {
-            if(!depth && pair)ImGui::SameLine();
-            if(wide(depth?"Depth":"True VR",v.running>=0 && theater==depth,size,
-                    v.running<0 && theater==depth))
-                out.mode=int(playMode(depth,orbit));
+        const float column=(room-2*gap)/3;
+        const bool row=column>=ImGui::CalcTextSize("True Depth").x+2*ImGui::GetStyle().FramePadding.x;
+        const ImVec2 size{row?column:room,em*1.94f};
+        for(const auto choice:choices) {
+            if(row && choice!=choices.front())ImGui::SameLine();
+            if(wide(primaryName(choice),v.running>=0 && choice==current,size,v.running<0 && choice==current))
+                out.mode=int(choice);
         }
-        if(check("Orbit",orbit,"Keep this choice when switching between Depth and True VR."))
+        const bool matched=current==Mode::TrueDepth;
+        bool orbit=orbits(current);
+        if(!matched && check("Orbit",orbit,"Keep this choice when switching between Depth and True VR."))
             out.prefer=int(playMode(theater,orbit));
-        note(modeTexts[unsigned(playMode(theater,orbit))]);
-        if(orbit) {
+        note(modeTexts[unsigned(matched?current:playMode(theater,orbit))]);
+        if(!matched && orbit) {
             auto& sensitivity=theater?s.depthOrbitSensitivity:s.orbitSensitivity;
             ImGui::PushID(theater?"Depth orbit":"True VR orbit");
             out.changed|=slide("Orbit sensitivity",sensitivity,25.f,200.f,"%.0f%%",
@@ -496,7 +507,10 @@ void VrMenu::performance(Settings& s,const MenuView& v,MenuWish& out) {
         };
         if(p.display>0) line("Headset",p.slow,"%.0f of %.0f images per second",p.headset,p.display);
         else line("Headset",p.slow,"%.0f images per second",p.headset);
-        if(p.trueVr) line("World",false,"%.0f updates per second, %u ms old",p.updates,p.ageMs);
+        if(p.trueDepth) {
+            line("Center",false,"%.0f new game images per second",p.centerHz);
+            line("Surround",false,"%.0f updates per second, %u ms old",p.updates,p.ageMs);
+        } else if(p.trueVr) line("World",false,"%.0f updates per second, %u ms old",p.updates,p.ageMs);
         line("Game",false,"%.0f images per second",p.game);
         if(p.gpuMs>0 && p.budgetMs>0) line("Graphics card",p.gpuOver,"%.1f of %.1f ms",p.gpuMs,p.budgetMs);
         if(p.world && p.eye) line("Sharpness",false,"World %u px, menus %u px (%u%%)",p.world,p.eye,p.share());
@@ -546,21 +560,25 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
         const auto& world=v.state.worldSize.eye[0];
         ImGui::TextDisabled("Now: world %u x %u, menus %u x %u",world.width,world.height,v.state.width,v.state.height);
     }
+    const auto current=validMode(v.running<0?s.mode:unsigned(v.running));
     if(v.trueVr) {
         section("Player camera");
-        const bool depth=theaterMode(validMode(v.running<0?s.mode:unsigned(v.running)));
-        if(depth)note("Set these for True VR. Depth uses GW2's camera. Move the screen under Interface.");
-        out.changed|=slide("Vertical offset",s.playerHeight,-5.f,5.f,"%+.2f m","Positive raises your viewpoint. The HUD stays at its current height.");
-        out.changed|=slide("Angle offset",s.playerPitch,-30.f,30.f,"%+.1f deg","Positive looks up. Negative looks down.");
-        if(ImGui::Button("Center camera offsets")) {
-            s.playerHeight=s.playerPitch=0;
-            out.changed=true;
+        if(current==Mode::TrueDepth) {
+            note("True Depth matches GW2's camera. Your camera offsets are saved for True VR.");
+        } else {
+            if(theaterMode(current))note("Set these for True VR. Depth uses GW2's camera. Move the screen under Interface.");
+            out.changed|=slide("Vertical offset",s.playerHeight,-5.f,5.f,"%+.2f m","Positive raises your viewpoint. The HUD stays at its current height.");
+            out.changed|=slide("Angle offset",s.playerPitch,-30.f,30.f,"%+.1f deg","Positive looks up. Negative looks down.");
+            if(ImGui::Button("Center camera offsets")) {
+                s.playerHeight=s.playerPitch=0;
+                out.changed=true;
+            }
         }
     }
     section("World");
     out.changed|=slide("World size",s.worldScale,.5f,2.f,"%.2fx","Increase to make the world feel larger. At 2x a 10 cm lean moves you 5 cm in the game. Camera zoom stays the same.");
     if(v.trueVr) {
-        const bool theater=theaterMode(v.running>=0?Mode(v.running):Mode(s.mode));
+        const bool theater=theaterMode(current);
         auto& depth=theater?s.depthLayout.stereoDepth:s.stereoDepth;
         int percent=int(depth);
         field("Stereo depth","Changes depth in the game world. Your headset, menus and pointer handle stay at their normal spacing.");
@@ -572,9 +590,9 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
         char summary[192];
         std::snprintf(summary,sizeof summary,"%s Combined stereo effect %.0f%% of normal. "
             "Both sliders apply immediately. A larger world reduces the effect. Look past a nearby object to compare.",
-            theater?"Both Depth modes.":"Fixed and Orbit.",100.f*WorldStereo::gain(depth)/s.worldScale);
+            theater?"Depth and Depth Orbit.":"True VR and True Depth.",100.f*WorldStereo::gain(depth)/s.worldScale);
         note(summary);
-        if((v.running>=0 ? v.running : int(s.mode))==int(Mode::Fixed)) {
+        if(current==Mode::Fixed) {
             out.changed|=check("Match GW2 zoom",s.fullZoom,nullptr);
             note("Scroll out as far as GW2 allows. Turn this off for a closer view with less pop-in on head turns.");
         }
@@ -582,18 +600,19 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
 }
 
 void VrMenu::hudPage(Settings& s,const MenuView& v,MenuWish& out) {
-    const bool theater=theaterMode(v.running>=0?Mode(v.running):Mode(s.mode));
+    const auto current=validMode(v.running<0?s.mode:unsigned(v.running));
+    const bool theater=theaterMode(current);
     auto& depth=s.depthLayout;
     auto& shown=theater?s.hud:s.gameHud;
     auto& labels=theater?depth.worldLabels:s.worldLabels;
-    section(theater?"Depth Mode theater":"True VR HUD",true);
+    section(theater?"Depth Mode theater":current==Mode::TrueDepth?"True Depth HUD":"True VR HUD",true);
     out.changed|=check("Show the game HUD",shown,"Skills, map, chat and game windows.");
     // Different IDs prevent a held drag from editing the other layout
     // if the mode hotkey is used while a slider is active.
     ImGui::PushID(theater?"Depth":"TrueVR");
     if(theater) {
         out.changed|=check("Match room to the scene",depth.room,
-            "Softly light the floor and sky around the screen. Turn off to keep the surroundings dark.");
+            "The floor and sky slowly pick up colors from the bottom and top of the game, without the HUD.");
         if(v.busy && v.state.projected && !v.state.passthrough)
             note("This headset session does not offer room view.");
         else if(s.worldCursor && s.cursor)
@@ -1154,15 +1173,14 @@ void VrMenu::quick(const IconRect& at,const Settings& s,const MenuView& v,MenuWi
             } else if(v.trueVr) {
                 const auto current=validMode(s.mode);
                 bool orbit=orbits(current);
-                const bool depth=theaterMode(current);
                 ImGui::SetNextItemWidth(-1);
-                if(ImGui::BeginCombo("##mode",depth?"Depth":"True VR")) {
-                    for(bool d:{true,false}) if(ImGui::Selectable(d?"Depth":"True VR",d==depth))
-                        out.prefer=int(playMode(d,orbit));
+                if(ImGui::BeginCombo("##mode",primaryName(current))) {
+                    for(const auto choice:primaryModes(current,s.orbitBeforeTrueDepth))
+                        if(ImGui::Selectable(primaryName(choice),choice==current))out.prefer=int(choice);
                     ImGui::EndCombo();
                 }
-                if(check("Orbit",orbit,"Orbit around your character as you turn your head."))
-                    out.prefer=int(playMode(depth,orbit));
+                if(current!=Mode::TrueDepth && check("Orbit",orbit,"Orbit around your character as you turn your head."))
+                    out.prefer=int(playMode(theaterMode(current),orbit));
             }
             if(v.tone==MenuView::Tone::Warn || v.busy) note(v.title.c_str(),v.tone==MenuView::Tone::Warn?amber:soft);
             if(ImGui::Button("Settings",{-1,0})) out.toggle=true;
@@ -1182,7 +1200,8 @@ void VrMenu::monitor(const IconRect& at,const PerfView& p,Settings& s,MenuWish& 
     const bool movable=s.iconPlace==2;
     const bool placed=movable && s.monitorX>=0 && s.monitorY>=0;
     const auto pad=ImGui::GetStyle().WindowPadding;
-    const ImVec2 size{std::ceil(em*19.f+2*pad.x),std::ceil(2*ImGui::GetTextLineHeight()+1+2*pad.y)};
+    const float rows=s.mode==unsigned(Mode::TrueDepth) || p.trueDepth ? 3.f:2.f;
+    const ImVec2 size{std::ceil(em*19.f+2*pad.x),std::ceil(rows*ImGui::GetTextLineHeight()+rows-1+2*pad.y)};
     const float dx=std::max(0.f,io.DisplaySize.x-size.x),dy=std::max(0.f,io.DisplaySize.y-size.y);
     const float beside=at.right()+4.f<=dx ? at.right()+4.f : at.x-size.x-4.f;
     const ImVec2 pos{placed?dx*s.monitorX:std::clamp(beside,0.f,dx),placed?dy*s.monitorY:std::clamp(at.y,0.f,dy)};
@@ -1219,9 +1238,11 @@ void VrMenu::monitor(const IconRect& at,const PerfView& p,Settings& s,MenuWish& 
         else {
             if(p.display>0) cell(0,"VR",p.slow,"%.0f / %.0f",p.headset,p.display);
             else cell(0,"VR",p.slow,"%.0f",p.headset);
-            if(p.trueVr) cell(second,"World",false,"%.0f/s  %u ms",p.updates,p.ageMs);
+            if(p.trueDepth)cell(second,"Center",false,"%.0f/s",p.centerHz);
+            else if(p.trueVr)cell(second,"World",false,"%.0f/s  %u ms",p.updates,p.ageMs);
             cell(0,"Game",false,"%.0f",p.game);
             if(p.gpuMs>0 && p.budgetMs>0) cell(second,"GPU",p.gpuOver,"%.1f / %.1f ms",p.gpuMs,p.budgetMs);
+            if(p.trueDepth)cell(0,"Sides",false,"%.0f/s  %u ms",p.updates,p.ageMs);
         }
         ImGui::SameLine(em*18.f);
         ImGui::Dummy({0,0});

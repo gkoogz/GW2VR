@@ -1,5 +1,33 @@
 # Depth theater surroundings
 
+## G37 · Visible color for the floor and ceiling
+
+The G32 ray test below is historical. In ordinary Depth gameplay, G37 reads
+the same pre-interface world image shown inside the screen. The old ceiling
+test could miss everything when the game camera pointed down. A missing
+sample held the old room color. With enough misses the room could stay at
+its initial gray-blue even in a vivid scene.
+
+Each band has six patches across two rows. Four bilinear lookups per patch
+give 48 taps per band, at most five times a second, shared by both eyes.
+The lower rows sit at 79.2% and 89.6% of screen height with a gap over the
+character. Wider upper rows sit at 7.4% and 18.6%. Their color can come
+from a roof or forest as well as the sky. Hue and brightness give a bounded
+vote. Uniform snow and dark scenes still participate. No ray, near-plane
+test, player position or depth readback is needed to light the room.
+
+The component median across three observations, slow blend, pause handling
+and seat-relative geometry stay in place. A single sampled white flash
+has no sustained influence. A long cast can still color the room because
+it is part of the visible game world. Map art, loading images, the HUD and
+the already composited desktop are excluded. This setting applies to the
+two Depth theater choices. The world surrounds the player in True Depth.
+
+For regression testing, the shader fixture paints the screen outside the
+intended bands and the entire interface magenta. It removes depth, tilts
+the camera straight down and checks the same upper and lower colors. It
+also exercises a repeated source, interrupted fades, seams and both eyes.
+
 ## Q-031 · Can the room borrow scene light without inheriting motion?
 
 The player control is G31 at ba2eb22, installed after the 1.3 reference

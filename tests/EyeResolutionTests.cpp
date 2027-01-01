@@ -605,6 +605,26 @@ void keyedSettings() {
                "Depth Orbit reset the theater, remembered geometry origin or automatic start");
         expect(saved.playerHeight==2.5f && saved.playerPitch==-15 && saved.orbitSensitivity==72 &&
                saved.depthOrbitSensitivity==140 && !saved.controllerRay,"Mixed player camera preferences");
+        for(auto from:{Mode::Fixed,Mode::Orbit,Mode::Depth,Mode::DepthOrbit}) {
+            auto hybrid=saved;
+            hybrid.selectMode(from);
+            hybrid.selectMode(Mode::TrueDepth);
+            expect(hybrid.mode==4 && hybrid.cameraOrigin==2 && hybrid.write(ini),"Save True Depth");
+            auto resumed=Settings::load(folder);
+            expect(resumed.mode==4 && resumed.cameraOrigin==2 && resumed.autoStart &&
+                   resumed.unknown==s.unknown && resumed.keys==s.keys,"True Depth profile round trip");
+            resumed.selectMode(Mode::TrueDepth); // automatic start after loading
+            const auto matched=resumed.playerCamera();
+            expect(matched.lift==0 && matched.degrees==0 && matched.percent==100,
+                   "True Depth camera is offset from GW2");
+            resumed.selectMode(resumed.nextMode());
+            const auto camera=resumed.playerCamera();
+            expect(resumed.mode==unsigned(orbits(from)?Mode::Orbit:Mode::Fixed) &&
+                   resumed.cameraOrigin==(orbits(from)?2u:0u) && camera.lift==2.5f &&
+                   camera.degrees==-15 && camera.percent==72 && resumed.depthOrbitSensitivity==140 &&
+                   resumed.depthLayout.curve==31 && resumed.depthLayout.stereoDepth==120,
+                   "True Depth changed a saved camera, sensitivity or layout");
+        }
         theater.playerHeight=50;theater.playerPitch=-55;theater.orbitSensitivity=245;theater.depthOrbitSensitivity=5;
         theater.clamp();
         expect(theater.playerHeight==5 && theater.playerPitch==-30 && theater.orbitSensitivity==200 &&

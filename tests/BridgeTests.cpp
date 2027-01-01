@@ -72,6 +72,138 @@ struct Device {
     }
 };
 
+// Native gameplay with its own pre-HUD source. Deliberately use a
+// differently sized client, and a unique depth outside a centred crop.
+void trueDepthTransfer(Device& game,Device& other) {
+    Bridge bridge;
+    Bridge::Reader reader;
+    constexpr unsigned whole=0xFF345678,scene=0xFF123456,ink=0xAA223344;
+    auto back=game.texture(640,400,DXGI_FORMAT_R8G8B8A8_UNORM,whole);
+    auto world=game.texture(320,180,DXGI_FORMAT_B8G8R8A8_UNORM,scene);
+    auto depth=game.texture(320,180,DXGI_FORMAT_R32_FLOAT,0x3F000000);
+    auto hud=game.texture(640,400,DXGI_FORMAT_R8G8B8A8_UNORM,ink);
+    ComPtr<ID3D11RenderTargetView> rt;
+    ComPtr<ID3D11ShaderResourceView> z;
+    check(game.gpu->CreateRenderTargetView(world.Get(),nullptr,&rt),"True Depth source");
+    check(game.gpu->CreateShaderResourceView(depth.Get(),nullptr,&z),"True Depth grid");
+    game.ctx->OMSetRenderTargets(1,rt.GetAddressOf(),nullptr);
+    good_render::Camera camera{};
+    camera.front[2]=camera.up[1]=1;camera.fov=1.1f;camera.aspect=16.f/9.f;
+    good_render::Moment m{};
+    m.moment=good_render::MOMENT_WORLD_FINISHED;m.camera=&camera;m.context=game.ctx.Get();
+    m.linear_depth=z.Get();m.z_far=500;m.width=320;m.height=180;
+    ViewMotion motion{};motion.nativePair=motion.trueDepth=true;
+    motion.grid.width=640;motion.grid.height=400;motion.grid.x=.6f;motion.grid.y=.3f;
+    constexpr float x=300.5f/320,y=174.5f/180;
+    const auto send=[&](bool mouse=false,GamePanel panel=GamePanel::Ordinary) {
+        expect(bridge.publish(back.Get(),mouse?x:-1.f,mouse?y:-1.f,DeskDrag::Follow,
+                              mouse,{x,y,4},motion,panel),"True Depth packet lost");
+    };
+    const auto read=[&]{return reader.update(bridge,other.gpu.Get(),other.ctx.Get(),false,true);};
+    const auto take=[&]{waitFor(read,"No True Depth transfer");};
+    const auto& f=reader.frame;
+    const auto mark=[&](ID3D11Texture2D* dst,unsigned pixel) {
+        const D3D11_BOX box{300,174,0,301,175,1};
+        game.ctx->UpdateSubresource(dst,0,&box,&pixel,4,0);
+    };
+    const auto artwork=[&](unsigned sequence) {
+        auto layout=std::make_shared<HudFrame>();
+        layout->width=640;layout->height=400;layout->generation=bridge.generation();
+        layout->time=GetTickCount64();layout->sequence=sequence;layout->camera=camera;
+        layout->lens=Lens::perspective(camera.fov,camera.aspect);
+        motion.hud={hud.Get(),layout};
+    };
+    const auto late=DrawCamera::begin();
+    mark(depth.Get(),0x3E000000);
+    bridge.onWorld(m,late);
+    expect(bridge.pickSource().registration==late && bridge.pickSource().depth,"Lost live pointer source");
+    mark(world.Get(),whole); // the game drew a HUD after WORLD_FINISHED
+    send();
+    // The initial full upload must not stall the first eye pair, even
+    // before an ordinary native packet has been seen.
+    {
+        std::promise<void> locked,release;
+        auto entered=locked.get_future(),leave=release.get_future();
+        auto writer=std::async(std::launch::async,[&] {
+            std::lock_guard guard(BridgeReaderTest::gate(bridge));
+            locked.set_value();
+            return leave.wait_for(std::chrono::seconds(1))==std::future_status::ready;
+        });
+        entered.wait();
+        const bool consumed=read();
+        release.set_value();
+        expect(writer.get() && !consumed && bridge.busyWriter==1 && !f.world && !f.depth,
+               "Initial True Depth transfer blocked the headset or exposed a partial picture");
+    }
+    take();
+    expect(f.info.cameraOnly && f.info.trueDepth && !f.color && f.world && f.depth && !f.hudColor &&
+           !f.info.pointerTile.cols && f.info.width==640 && f.info.height==400 && f.info.zFar==500 &&
+           std::abs(f.info.lens.tanX/f.info.lens.tanY-camera.aspect)<.00001f &&
+           other.read(f.world.Get(),300,174)==scene && other.read(f.depth.Get(),300,174)==0x3E000000 &&
+           other.read(f.depth.Get())==0x3F000000,"Hidden hand dropped the world or copied the finished screen");
+    auto measured=camera;measured.position[0]=.25f;
+    late->publish(measured,true);
+    expect(!read() && f.info.camera.position[0]==.25f && bridge.liveCamera().position[0]==0,
+           "Late view updated another input or missed its own image");
+    const auto old=DrawCamera::begin();
+    mark(world.Get(),scene);artwork(1);bridge.onWorld(m,old);send(true);take();
+    auto u=x,v=y;
+    const auto& tile=f.info.pointerTile;
+    expect(f.info.trueDepth && f.info.grid && f.info.cursorContact.z==4 && tile.cols==320 && tile.rows==180 &&
+           tile.local(u,v) && u==x && v==y && other.read(f.depth.Get(),300,174)==0x3E000000 &&
+           f.hud==motion.hud.layout && f.hudColor && other.read(f.hudColor.Get())==ink,
+           "Full-depth hand, HUD and scene did not arrive together");
+    const auto savedHud=f.hudColor,savedWorld=f.world,savedDepth=f.depth;
+    mark(world.Get(),scene+1);mark(depth.Get(),0x3E800000);
+    bridge.onWorld(m);send();take();
+    old->publish(measured,true);
+    expect(!read() && f.info.camera.position[0]==0 && f.hudColor==savedHud && f.world==savedWorld &&
+           f.depth==savedDepth && !f.info.pointerTile.cols && other.read(f.world.Get(),300,174)==scene+1 &&
+           other.read(f.depth.Get(),300,174)==0x3E800000,"Held UI froze new images or used an older view");
+    // Advance a waiting HUD without mixing either image or the draw ticket.
+    artwork(2);bridge.onWorld(m);send();
+    const auto fresh=DrawCamera::begin();
+    fresh->publish(measured,true);
+    mark(world.Get(),scene+2);mark(depth.Get(),0x3D800000);mark(hud.Get(),ink+2);
+    artwork(3);bridge.onWorld(m,fresh);send(true);
+    D3D11_QUERY_DESC query{D3D11_QUERY_EVENT};
+    ComPtr<ID3D11Query> done;
+    check(game.gpu->CreateQuery(&query,&done),"True Depth test fence");
+    game.ctx->End(done.Get());game.ctx->Flush();
+    waitFor([&]{return game.ctx->GetData(done.Get(),nullptr,0,0)==S_OK;},"True Depth test writes");
+    take();
+    expect(bridge.hudAdvanced==1 && f.hud==motion.hud.layout && f.world==savedWorld && f.depth==savedDepth &&
+           f.info.camera.position[0]==.25f && other.read(f.world.Get(),300,174)==scene+2 &&
+           other.read(f.depth.Get(),300,174)==0x3D800000 && other.read(f.hudColor.Get(),300,174)==ink+2 &&
+           !read(),"Advanced HUD mixed two native pictures");
+    // Change modes with a packet still in flight, in both directions.
+    motion.hud={};
+    bridge.onWorld(m);send();
+    motion.trueDepth=false;bridge.onWorld(m);send(true);take();
+    expect(!f.info.trueDepth && f.info.cameraOnly && !f.world && !f.color && !f.hud && f.depth &&
+           f.info.pointerTile.cols==128 && other.read(f.depth.Get(),108,122)==0x3D800000,
+           "Leaving True Depth did not restore the native pointer crop");
+    bridge.onWorld(m);send(true);
+    motion.trueDepth=true;bridge.onWorld(m);send();take();
+    expect(f.info.trueDepth && f.world && f.depth && !f.color && !read(),"Old pointer survived True Depth entry");
+    camera.aspect=1;bridge.onWorld(m);send();take();camera.aspect=16.f/9.f;
+    expect(!f.info.trueDepth && !f.world && !f.depth,"Mismatched projection used a stale picture");
+    ++m.width;bridge.onWorld(m);send(true);take();--m.width;
+    expect(!f.info.trueDepth && !f.world && f.info.pointerTile.cols==128,"Mismatched raster lost native fallback");
+    expect(bridge.coverWorld(m),"Could not prepare a held world");
+    send();take();
+    expect(!f.info.trueDepth && !f.world,"Previous scene borrowed the new report");
+    bridge.onWorld(m);send();
+    bridge.onWorld(m);send(false,GamePanel::WorldMap);take();
+    expect(f.info.panel==GamePanel::WorldMap && !f.info.cameraOnly && !f.info.trueDepth &&
+           !f.world && !f.depth && f.color && other.read(f.color.Get())==whole,"Menu retained native gameplay");
+    motion.nativePair=false;bridge.onWorld(m);send();take();
+    expect(!f.info.trueDepth && !f.info.cameraOnly && f.world && f.depth && f.color &&
+           other.read(f.color.Get())==whole,"Depth theater lost its composite");
+    game.ctx->OMSetRenderTargets(0,nullptr,nullptr);
+    std::puts("PASS: True Depth matched the pre-HUD world, full grid, source view and isolated overlay.");
+}
+
 void cursorReadback(Device& game) {
     constexpr int width=2560,height=162;
     auto raw=game.texture(width,height,DXGI_FORMAT_R32_FLOAT,0);
@@ -531,6 +663,7 @@ int main(int argc,char** argv) try {
     capturedPointer(game);
     LUID id = adapterId(game.gpu.Get());
     expect(sameAdapter(id, adapterId(other.gpu.Get())), "different test GPUs");
+    trueDepthTransfer(game,other);
     auto color = game.texture(640, 360, DXGI_FORMAT_R8G8B8A8_UNORM, 0xFF445566);
     auto world = game.texture(320, 180, DXGI_FORMAT_B8G8R8A8_UNORM, 0xFF665544);
     auto depth = game.texture(320, 180, DXGI_FORMAT_R32_FLOAT, 0x3F000000);
@@ -848,16 +981,10 @@ int main(int argc,char** argv) try {
         const auto whole=other.read(xr.frame.color.Get());
         for(unsigned i=0;i<3;++i){
             ui.hud.layout=i==2?nullptr:hud;
-            const float foot[3]{m.camera->position[0]+1,m.camera->position[1]-2,m.camera->position[2]+6};
-            ui.theaterFeet=i==1?foot:nullptr;
             hud->time=GetTickCount64();
             cameraFeed.onWorld(m);
             expect(cameraFeed.publish(color.Get(),x,y,DeskDrag::Disabled,false,{},ui),"Theater transfer");
-            ui.theaterFeet=nullptr;
             take();
-            const auto& offset=xr.frame.info.theaterFeet;
-            expect(i==1 ? (offset[3]==1 && offset[0]==1 && offset[1]==-2 && offset[2]==6):
-                   (offset[3]==0),"Theater lighting retained an old avatar or changed basis");
             expect(!xr.frame.info.cameraOnly && other.read(xr.frame.color.Get())==whole &&
                 other.read(xr.frame.world.Get())==shade && other.read(xr.frame.depth.Get())==0x3f000000u,
                 "A theater UI upload replaced the world, game or depth plane");

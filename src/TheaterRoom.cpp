@@ -5,63 +5,9 @@
 
 namespace vr {
 namespace {
-struct V {
-    float x,y,z;
-    V operator+(V b)const{return {x+b.x,y+b.y,z+b.z};}
-    V operator*(float k)const{return {x*k,y*k,z*k};}
-};
-float dot(V a,V b){return a.x*b.x+a.y*b.y+a.z*b.z;}
-V cross(V a,V b){return {a.y*b.z-a.z*b.y,a.z*b.x-a.x*b.z,a.x*b.y-a.y*b.x};}
-V unit(V a,V fallback) {
-    const float q=dot(a,a);
-    return q>.000001f && std::isfinite(q)?a*(1/std::sqrt(q)):fallback;
-}
-V xyz(const float* a){return {a[0],a[1],a[2]};}
 struct RoomView {
     float orientation[4],seat[4],angles[4];
 };
-}
-
-TheaterRoom::Probes TheaterRoom::Probes::place(const FrameInfo& f) noexcept {
-    Probes result{};
-    const auto lens=f.lens;
-    if(!lens.valid() || !std::isfinite(lens.tanX+lens.tanY))return result;
-    const V front=unit(xyz(f.camera.front),{0,0,1});
-    const V side=unit(cross(xyz(f.camera.up),front),{1,0,0});
-    const V up=unit(cross(front,side),{0,1,0});
-    // Keep the footprints level in map space, even while the game pitches.
-    const V ahead=unit({front.x,0,front.z},{-side.z,0,side.x});
-    const V lateral={ahead.z,0,-ahead.x};
-    const V feet=xyz(f.theaterFeet);
-    const float distance=dot(feet,front);
-    const bool actor=f.theaterFeet[3]>0 && dot(feet,feet)<=42*42 && distance>.65f;
-    result.feetHeight=actor?feet.y:0;
-    result.farPlane=f.zFar;
-    result.radius=actor?std::clamp(distance*.145f,.90f,2.8f):1;
-    const auto slope=[&](float u,float v){
-        return front.y+(2*u-1)*lens.tanX*side.y+(1-2*v)*lens.tanY*up.y;
-    };
-    for(unsigned i=0;i<8;++i) {
-        const bool top=i>=4,outer=(i&2)!=0;
-        const float sign=(i&1)?1.f:-1.f;
-        auto& site=result.sites[i];
-        // A direction outside the captured image has no colour. The spare
-        // sightline stays in the same quadrant and must still pass the
-        // depth and elevation checks. Never stretch a border texel.
-        const float u=.5f+sign*(outer?.28f:.17f),v=top?(outer?.055f:.176f):(outer?.70f:.86f);
-        site={u,v,-1,slope(u,v)};
-        if(!actor)continue;
-        const float rise=top?std::clamp(.85f*distance,4.5f,24.f):0;
-        const float r=top?rise*.48f:result.radius;
-        const V p=feet+(lateral*sign+ahead*(outer?1.f:-1.f))*r+V{0,rise,0};
-        const float z=dot(p,front);
-        if(!(z>.32f))continue;
-        const float x=.5f+.5f*dot(p,side)/(lens.tanX*z);
-        const float y=.5f-.5f*dot(p,up)/(lens.tanY*z);
-        if(x>.025f && x<.975f && y>.025f && y<.975f)
-            site={x,y,z,slope(x,y)};
-    }
-    return result;
 }
 
 bool TheaterRoom::init(ID3D11Device* d) noexcept {
@@ -74,7 +20,7 @@ bool TheaterRoom::init(ID3D11Device* d) noexcept {
        FAILED(d->CreatePixelShader(rimPs,sizeof(rimPs),nullptr,&rimPs_)))return false;
     D3D11_BUFFER_DESC cb{};
     cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
-    cb.ByteWidth=sizeof(Probes);
+    cb.ByteWidth=4*sizeof(float);
     if(FAILED(d->CreateBuffer(&cb,nullptr,&probes_)))return false;
     cb.ByteWidth=sizeof(RoomView);
     if(FAILED(d->CreateBuffer(&cb,nullptr,&view_)))return false;
@@ -118,9 +64,8 @@ bool TheaterRoom::init(ID3D11Device* d) noexcept {
 
 bool TheaterRoom::prepare(ID3D11Device* d,ID3D11DeviceContext* c,const Sample& frame,int64_t when) noexcept {
     const auto& f=frame.info;
-    if(!d || !c || !frame.world || !frame.depth || f.cameraOnly || !f.lens.valid() ||
-       f.panel!=GamePanel::Ordinary || f.layers!=PanelLayers::None ||
-       !(f.zFar>0 && std::isfinite(f.zFar)))return false;
+    if(!d || !c || !frame.world || f.cameraOnly || f.panel!=GamePanel::Ordinary ||
+       f.layers!=PanelLayers::None)return false;
     if(!attempted_) {
         attempted_=true;
         available_=init(d);
@@ -137,10 +82,9 @@ bool TheaterRoom::prepare(ID3D11Device* d,ID3D11DeviceContext* c,const Sample& f
         fraction_=float(std::min<uint64_t>(elapsed,interval))/float(interval);
         return true;
     }
-    auto p=Probes::place(f);
-    if(!sameWorld || paused)p.restartFrom=fraction_;
-    c->UpdateSubresource(probes_.Get(),0,nullptr,&p,0,0);
-    ID3D11ShaderResourceView* resources[]{frame.world.Get(),frame.depth.Get(),colors_[current_].view.Get()};
+    const float p[4]{0,0,0,!sameWorld || paused?fraction_:-1.f};
+    c->UpdateSubresource(probes_.Get(),0,nullptr,p,0,0);
+    ID3D11ShaderResourceView* resources[]{frame.world.Get(),nullptr,colors_[current_].view.Get()};
     c->CSSetShader(sample_.Get(),nullptr,0);
     c->CSSetConstantBuffers(0,1,probes_.GetAddressOf());
     c->CSSetShaderResources(0,3,resources);
