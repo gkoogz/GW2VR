@@ -745,10 +745,13 @@ public:
         audit_.orbit(control.pos,pairOrbit_.reach,pairOrbit_.rise,pairOrbit_.side,applied);
 #endif
     }
+    bool followsDepth(const good_render::Camera& camera,DepthDrive driver) const noexcept {
+        return !replay_ && observer_.follows(camera,driver);
+    }
     PointerRig locateHand(const Eye& left,const Eye& right,uint64_t generation) const {
         if(!pointerReady_ || !observer_.valid || delayed_) return {};
         return PointerRig::locate(headSample.read(),left,right,pairDeskYaw_,observer_.pos,
-                                  observer_.avatar,orbiting(),generation,observer_.tuning);
+                                  observer_.avatar,orbiting() || observer_.depthCamera==DepthDrive::Head,generation,observer_.tuning);
     }
     bool align(Eye& eye) {
         aligned_=false;
@@ -926,7 +929,8 @@ public:
         return importedThisFrame_;
     }
     bool prepare(ID3D11Device* device,ID3D11DeviceContext* ctx,FrameInfo& fresh,Bridge& bridge,bool lockHeading=true,
-                 unsigned cameraOrigin=0,bool preferSubmission=false,bool fullZoom=true,PlayerCamera camera={}) {
+                 unsigned cameraOrigin=0,bool preferSubmission=false,bool fullZoom=true,PlayerCamera camera={},
+                 DepthDrive cameraDriver=DepthDrive::Separate) {
 #ifdef GW2VR_MOTION_AUDIT
         audit::preparing[audit::Preparation::Entry]=CameraTrack::now();
         for(auto& slots:actorSlots_) slots.reset();
@@ -1266,11 +1270,14 @@ public:
         seatPose_.sample(followSeat,fresh.generation,cameraOrigin,fresh.capturedMs,tracked);
         const bool aligned=std::isfinite(seatPose_.desk);
         pairDeskYaw_=followSeat ? (aligned?seatPose_.desk:fresh.deskYaw) : DeskTurn::unset;
-        const bool fixed=chase && !cameraOrigin;
+        // True Depth uses the actual camera of the pre-HUD packet. There
+        // is no fitted arm, second contact solver, or predicted orbit.
+        const bool followDepth=chase && cameraDriver!=DepthDrive::Separate;
+        const bool fixed=chase && !cameraOrigin && !followDepth;
         const double zoomTime=CameraTrack::now();
         const auto zoom=zoomSmoothing_.pair(fixed?wheelOrbit.load():OrbitSample{},zoomTime);
-        const bool orbit=chase && cameraOrigin==2 && std::isfinite(pairDeskYaw_);
-        const bool lateFeet=(fixed || orbit) && followSeat;
+        const bool orbit=chase && !followDepth && cameraOrigin==2 && std::isfinite(pairDeskYaw_);
+        const bool lateFeet=(fixed || orbit || followDepth) && followSeat;
         if(!lateFeet) walkFollow_.reset();
         const auto seat=lateFeet ? walkFollow_.sample(player_,liveTime_,fresh.generation,tracked) : player_;
 #ifdef GW2VR_FRAME_AUDIT
@@ -1278,7 +1285,19 @@ public:
                                                sequence_,tracked,player_,seat,pairDeskYaw_);
 #endif
         observer_=chase && !stale ? walkAnchor_.measure(anchor_,seat,2.8f,1.9f,
-            pairDeskYaw_,cameraOrigin,aligned?seatPose_.position:nullptr) : WalkObserver{};
+            pairDeskYaw_,followDepth?2u:cameraOrigin,!followDepth && aligned?seatPose_.position:nullptr) : WalkObserver{};
+        if(followDepth && observer_.valid) {
+            float yaw=fresh.deskYaw;
+            if(fresh.trueDepth && fresh.cameraOnly && fresh.panel==GamePanel::Ordinary &&
+               observer_.depthPosition(anchor_,fresh.camera,yaw,cameraDriver))
+                pairDeskYaw_=yaw;
+            else {
+                // A missing packet should not switch the player to an
+                // independently fitted boom during map entry or recovery.
+                if(!observer_.depthPosition(anchor_,anchor_,pairDeskYaw_,cameraDriver))
+                    observer_={};
+            }
+        }
         // Sample the arm from a single game frame. Never measure it
         // between an old scene camera and newer avatar coordinates.
         pairOrbit_={};
@@ -1300,14 +1319,14 @@ public:
 #else
         const bool checkArc=!displays;
 #endif
-        if(observer_.valid && cameraOrigin==0 && live_ && show && !failed)
+        if(observer_.valid && fixed && live_ && show && !failed)
             boomContact_=boom_.update(device,ctx,*live_,anchor_,observer_,history_,now,sequence_,checkArc);
         // A transient gap in geometry must not discard confirmed wall
         // clearance. World, mode and avatar changes still retire it.
         else if(!fixed || !live_ || !show || failed || !player_.valid ||
                 menuActive_ || age>1000 || oldWorld)
             boom_.reset();
-        pointerReady_=lateFeet && !delayed_ && tracked.valid && observer_.valid && (fixed || orbiting());
+        pointerReady_=lateFeet && !delayed_ && tracked.valid && observer_.valid && (fixed || orbiting() || followDepth);
         avatarMargin=observer_.margin;
         fittedBack=observer_.valid ? std::hypot(observer_.pos[0]-observer_.avatar[0],
                                                observer_.pos[2]-observer_.avatar[2]) : 0.f;

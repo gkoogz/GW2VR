@@ -11,6 +11,7 @@
 #include "CameraDrive.h"
 #include "DepthOrbit.h"
 #include "PlayerCamera.h"
+#include "PlayMode.h"
 #include "LeftTurn.h"
 #include "HeadResponse.h"
 #include "HeadCalibration.h"
@@ -154,6 +155,10 @@ class HeadInputFor {
     DepthOrbitLook theaterLook{};
     float theaterSensitivity=100.f;
     PlayerCamera playerCamera{};
+    DepthDrive depthDrive_=DepthDrive::Separate;
+    HeadPoseSample steeringPose(HeadPoseSample h) const noexcept {
+        return depthDrive_==DepthDrive::Head ? playerCamera.steering(h):playerCamera.look(h);
+    }
     float screenPitch{};
     bool inTheater{};
     StereoFraming::Aim framing{};
@@ -337,7 +342,7 @@ class HeadInputFor {
         int raw=0;
         const auto press=Platform::leftRead(window,raw);
         if(!press) return false;
-        const auto h=playerCamera.look(headSample.camera());
+        const auto h=steeringPose(headSample.camera());
         const bool current=h.valid && now>=h.stamp && now-h.stamp<=85 && now>=fresh && now-fresh<=125;
         const auto offset=current ? sweep.update(framing,h.yaw,h.pitch,h.rateValid?h.yawRate:0.f,h.stamp,h.epoch)
                                   : StereoFraming::Offset{};
@@ -435,6 +440,7 @@ public:
     }
     void heading(float yaw) {deskAxis=yaw;}
     void splitSteering(bool on,float percent=100.f) {
+        if(depthDrive_==DepthDrive::Mouse)on=false;
         if(!on && splitEnabled) stopSplit();
         turnGain=dragDegrees*.01f*(std::isfinite(percent)?std::clamp(percent,25.f,200.f):100.f);
         splitEnabled=on;
@@ -482,7 +488,7 @@ public:
     void stop() {
         trace={};unsteered={};deskMotion=0;disengage("Disabled");
         automatic=sticky=enabled=visibleBefore=false;wasHeld=true;
-        inTheater=false;theaterLook={};screenPitch=0;
+        inTheater=false;theaterLook={};screenPitch=0;depthDrive_=DepthDrive::Separate;
         recommended={};calibration={};samples=0;
     }
     void automaticAim(bool theaterModeOn=false) {
@@ -499,6 +505,17 @@ public:
         status="Automatic cone tracking ready.";
         evidence={};recovery={};rightTravel=0;
         earliest=nextPatch=settleUntil=0;misses=manualYields=resumed=ctrlHolds=0;wasUnderCtrl=false;manualTurn=waitingTick=false;
+    }
+    void depthCamera(DepthDrive wanted) {
+        if(!autoAim() || inTheater || wanted==depthDrive_)return;
+        // Retire a virtual grip, its preview, and any borrowed left drag
+        // exactly once. Real mouse buttons remain owned by the player.
+        automaticAim();
+        depthDrive_=wanted;
+        if(wanted==DepthDrive::Mouse) {
+            splitSteering(false);
+            status="Mouse turns the game camera. Head tracking is independent.";
+        }
     }
     void theaterTick(AddonAPI_t* host,DepthOrbitRoute route,bool menu) {
         if(!theater())return;
@@ -639,7 +656,7 @@ public:
             return;
         }
         auto h=headSample.camera();
-        if(!inTheater)h=playerCamera.look(h);
+        if(!inTheater)h=steeringPose(h);
         if(inTheater && h.valid && now>=h.stamp && now-h.stamp<=85){
             h.valid=theaterLook.place(h,screenPitch,theaterSensitivity);
             if(h.valid)deskAxis=theaterLook.baseYaw;
@@ -1137,6 +1154,12 @@ public:
         activity_={};
         rightPan_=false;
         if(!enabled) return;
+        if(depthDrive_==DepthDrive::Mouse) {
+            // The ray still needs the physical pose. Never enter follow(),
+            // probe the UI for a click site or claim a native mouse stroke.
+            if(!poseOnly) {headSample.enable(true);poseOnly=true;}
+            return;
+        }
         if(automatic) return follow(host,blocked,cone,age,packet);
         if(sticky) return latchTick(host,blocked,cone,age);
         const bool pressed=Platform::held();

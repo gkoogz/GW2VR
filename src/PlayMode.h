@@ -11,6 +11,13 @@ constexpr bool theaterMode(Mode m) noexcept {
 constexpr bool hybridMode(Mode m) noexcept {
     return m==Mode::TrueDepth || m==Mode::TrueDepthFixed;
 }
+// Separate selects the existing theater or geometry path. True Depth
+// always follows the game image. The choice is who turns that camera.
+enum class DepthDrive : unsigned char { Separate, Mouse, Head };
+constexpr DepthDrive depthDrive(Mode m) noexcept {
+    return m==Mode::TrueDepthFixed ? DepthDrive::Mouse :
+           m==Mode::TrueDepth ? DepthDrive::Head : DepthDrive::Separate;
+}
 constexpr bool orbits(Mode m) noexcept {
     return m==Mode::Orbit || m==Mode::DepthOrbit || m==Mode::TrueDepth;
 }

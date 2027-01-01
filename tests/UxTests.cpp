@@ -772,9 +772,13 @@ void menu() {
     d.liveSlider({"##Tabs","Picture","Vertical offset","##value"});
     d.liveSlider({"##Tabs","Picture","Angle offset","##value"});
     require(d.s.playerHeight<0 && d.s.playerPitch<0,"Camera offset controls");
-    d.v.running=int(Mode::TrueDepth);d.frame();
-    require(!d.seen("GW2 VR",{"##Tabs","Picture","Center camera offsets"}) &&
-            d.s.playerHeight<0 && d.s.playerPitch<0,"True Depth exposed or erased camera offsets");
+    for(auto mode:{Mode::TrueDepth,Mode::TrueDepthFixed}) {
+        d.v.running=int(mode);d.frame();
+        require(!d.seen("GW2 VR",{"##Tabs","Picture","Center camera offsets"}) &&
+                !d.seen("GW2 VR",{"##Tabs","Picture","Match GW2 zoom"}) &&
+                d.s.fullZoom && d.s.playerHeight<0 && d.s.playerPitch<0,
+                "True Depth exposed or erased independent True VR camera options");
+    }
     d.v.running=-1;d.frame();
     require(d.click("GW2 VR",{"##Tabs","Picture","Center camera offsets"}).changed &&
             d.s.playerHeight==0 && d.s.playerPitch==0,"Center camera");

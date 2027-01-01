@@ -61,7 +61,7 @@ struct Settings {
     float turnSensitivity = 100.f; // Percent of the independent right-drag scale.
     float orbitSensitivity=100.f;      // True VR camera arm only
     float depthOrbitSensitivity=100.f; // GW2 free look inside the theater
-    float trueDepthOrbitSensitivity=100.f; // Independent True Depth boom
+    float trueDepthOrbitSensitivity=100.f; // Independent True Depth camera steering
     float playerHeight{},playerPitch{}; // Vertical metres, optical pitch in degrees
     bool controllerRay=true;
     PlayerCamera playerCamera() const noexcept {
@@ -111,6 +111,7 @@ struct Settings {
     unsigned mode = unsigned(Mode::Fixed); // Last mode, see PlayMode.h for persisted IDs.
     bool orbitBeforeTrueDepth = false; // Shared True VR / Depth choice while True Depth is selected.
     bool trueDepthOrbit = true; // Remember the third button when another renderer is selected.
+    DepthDrive depthCamera() const noexcept {return depthDrive(validMode(mode));}
     bool isTrueDepth() const noexcept {return hybridMode(validMode(mode));}
     void selectMode(Mode selected) noexcept;
     Mode nextMode() const noexcept {return vr::nextMode(mode,orbitBeforeTrueDepth,trueDepthOrbit);}

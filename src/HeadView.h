@@ -148,7 +148,8 @@ public:
     }
     // The pose of each eye in the game world, for new poses in the room.
     static bool place(const WorldPair& pair,const Eye (&seats)[2],Eye (&out)[2],WalkObserver& observer,
-                      const TrackedView& tracked={},float* displayedDesk=nullptr,OrbitOffset pivot={}) noexcept {
+                      const TrackedView& tracked={},float* displayedDesk=nullptr,OrbitOffset pivot={},
+                      const FrameInfo* native=nullptr) noexcept {
         if(displayedDesk)*displayedDesk=pair.seat.desk;
         observer=pair.seat.observer;
         const auto finish=[&](bool orbit) {
@@ -178,6 +179,35 @@ public:
         for(unsigned i=0;i<2;++i)out[i]=seats[i];
         if(observer.valid) {
             const auto& source=pair.seat.source;
+            if(observer.depthCamera!=DepthDrive::Separate) {
+                // Rebase BOTH eyes and the pointing origin together. A new
+                // game image can arrive between preparing the surround and
+                // drawing it. Only its own camera can move this pair.
+                const bool orbit=observer.depthCamera==DepthDrive::Head;
+                if(native && native->generation==pair.generation && native->trueDepth &&
+                   native->cameraOnly && native->panel==GamePanel::Ordinary && !pair.held) {
+                    auto aligned=observer;
+                    auto yaw=native->deskYaw;
+                    Eye eyes[2]{seats[0],seats[1]};
+                    if(aligned.depthPosition(source,native->camera,yaw,observer.depthCamera) &&
+                       aligned.apply(source,eyes[0]) && aligned.apply(source,eyes[1]) &&
+                       EyeWarp::withinTravel(eyes[0],pair.seat.placed[0],orbit) &&
+                       EyeWarp::withinTravel(eyes[1],pair.seat.placed[1],orbit)) {
+                        observer=aligned;
+                        std::copy_n(eyes,2,out);
+                        if(displayedDesk)*displayedDesk=yaw;
+                        return orbit;
+                    }
+                }
+                // A teleport or a large turn can exceed the warp limit.
+                // Leave both eyes at the older coherent location. No
+                // synthetic mouse preview or second orbit is applied.
+                if(observer.apply(source,out[0]) && observer.apply(source,out[1]))
+                    return finish(orbit);
+                observer={};
+                for(unsigned i=0;i<2;++i)out[i]=follow(pair.seats[i],pair.seat.placed[i],seats[i]);
+                return finish(false);
+            }
             const bool orbit=observer.lateOrbit(source,pair.seat.orbit,pair.seats,seats,pivot);
             if(observer.apply(source,out[0]) && observer.apply(source,out[1])) {
                 // A fresh head pose always wins. Spend only the remaining

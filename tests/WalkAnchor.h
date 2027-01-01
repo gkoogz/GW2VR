@@ -4,6 +4,7 @@
 #include "WheelZoom.h"
 #include "StereoFraming.h"
 #include "PlayerCamera.h"
+#include "PlayMode.h"
 #include "../src/LiveSwitch.h"
 #include <algorithm>
 #include <array>
@@ -208,6 +209,40 @@ struct WalkObserver {
     CameraDelta local{};
     PlayerCamera tuning{};
     OrbitOffset orbitOffset{}; // correction used when this pair was placed
+
+    // Lock the neutral stereo origin to the actual color/depth packet.
+    // Source is the coordinate system of the older geometry, often a
+    // different game frame. Native input owns the yaw in Fixed. In Orbit
+    // the game has already turned with the head, so use the desk heading
+    // to avoid applying that turn twice. Physical eye poses remain intact.
+    DepthDrive depthCamera=DepthDrive::Separate;
+    bool depthPosition(const good_render::Camera& source,const good_render::Camera& packet,
+                       float& desk,DepthDrive driver) noexcept {
+        if(!valid || driver==DepthDrive::Separate)return false;
+        CameraDelta check{};
+        if(!relativeCamera(packet,source,check))return false;
+        float angle=desk;
+        const float x=packet.front[0],z=packet.front[2];
+        if((driver==DepthDrive::Mouse || !std::isfinite(angle)) && std::hypot(x,z)>.05f)
+            angle=-std::atan2(x,z);
+        if(!std::isfinite(angle))return false;
+        auto next=*this;
+        next.tuning={};
+        next.orbitOffset={};
+        next.forward[0]=-std::sin(angle);
+        next.forward[1]=0;
+        next.forward[2]=std::cos(angle);
+        if(!next.place(source,packet.position))return false;
+        next.depthCamera=driver;
+        desk=angle;
+        *this=next;
+        return true;
+    }
+    bool follows(const good_render::Camera& camera,DepthDrive driver) const noexcept {
+        // Exact copy of the packet's neutral origin, before physical lean.
+        return valid && driver!=DepthDrive::Separate && depthCamera==driver &&
+               pos[0]==camera.position[0] && pos[1]==camera.position[1] && pos[2]==camera.position[2];
+    }
 
     bool adjust(const good_render::Camera& source,PlayerCamera desired) noexcept {
         if(!valid)return false;

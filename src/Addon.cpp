@@ -510,7 +510,9 @@ struct Addon {
     }
     DeskDrag steering() const {
         const auto& head=labControl.headInput;
-        return DeskTurn::mode(settings.immersive && settings.desk && settings.lockHeading && labControl.walking(),
+        const bool enabled=settings.immersive && settings.desk && settings.lockHeading && labControl.walking();
+        if(enabled && settings.depthCamera()==DepthDrive::Mouse)return DeskDrag::Follow;
+        return DeskTurn::mode(enabled,
             axis::grip.holding(axis::gameWindow) || head.handlesLeft(),axis::turning(),head.holdsHeading());
     }
     void applyTurning() {
@@ -1421,6 +1423,7 @@ struct Addon {
         // Ending a capture must release the drag. On an automatic restart
         // restore the mode, never the old drag or its queued motion.
         if(!head.autoAim() && labControl.walking() && !labControl.closed) applyTurning();
+        head.depthCamera(settings.depthCamera());
         head.orbitResponse(settings.depthOrbitSensitivity,settings.playerCamera());
         head.levelMouse(!head.theater() && settings.horizontal);
         head.splitSteering(!head.theater() && settings.arrowTurn,settings.turnSensitivity);
@@ -1523,8 +1526,9 @@ struct Addon {
             !ImGui::GetIO().WantTextInput && axis::active(axisWindow);
         const auto wheel=axis::wheelAt.exchange(0);
         const auto orbit=labControl.currentOrbit;
-        const bool zoomReady=labControl.updateZoom(!settings.cameraOrigin,zoomInput,wheel);
-        if(!labControl.walking() || settings.cameraOrigin) zoomReport={};
+        const bool fitted=!settings.cameraOrigin && !settings.isTrueDepth();
+        const bool zoomReady=labControl.updateZoom(fitted,zoomInput,wheel);
+        if(!labControl.walking() || !fitted) zoomReport={};
         else if(api->Log) {
             const auto now=GetTickCount64();
             auto& z=zoomReport;

@@ -57,7 +57,26 @@ struct PlayerCamera {
         return h;
     }
 
-    // Sensitivity only changes the camera boom. A scaled half-angle
+    // In True Depth the real game owns the boom. Apply its gain to the
+    // steering vector, never the physical view. The derivative is needed
+    // by the predictor when the turn goes through the rear hemisphere.
+    HeadPoseSample steering(HeadPoseSample h) const noexcept {
+        if(!h.valid || percent==100.f)return h;
+        const float gain=bounded().percent*.01f;
+        const float a=.5f*h.yaw,x=gain*std::sin(a),y=std::cos(a);
+        h.yaw=2*std::atan2(x,y);
+        const float scaled=h.pitch*gain;
+        h.pitch=std::clamp(scaled,-1.047197551f,.959931089f);
+        if(h.rateValid) {
+            h.yawRate*=gain/(x*x+y*y);
+            h.pitchRate=h.pitch==scaled ? gain*h.pitchRate:0;
+            if(!(std::abs(h.yawRate)<=10.f && std::abs(h.pitchRate)<=8.f)) {
+                h.rateValid=false;h.yawRate=h.pitchRate=0;
+            }
+        }
+        return h;
+    }
+    // In True VR sensitivity only changes the camera boom. A scaled half-angle
     // tangent preserves the requested gain at centre and meets at the
     // rear without a discontinuity at -pi / +pi.
     void orbit(float& sine,float& cosine,float length) const noexcept {

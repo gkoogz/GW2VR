@@ -413,8 +413,110 @@ void travelLimit() {
         }
     }
 }
+// Synthetic display pairs with the original 14 m GW2 zoom and a very
+// different Fixed observer. Stereo, cursor and the Depth query must end
+// up at the same native position even after a turn/lean and a newer post.
+void fromNativeDepth() {
+    auto storage=std::make_unique<WorldPair>();
+    auto& pair=*storage;
+    auto& source=pair.seat.source;
+    source.aspect=16.f/9;source.fov=1.12f;source.front[2]=source.up[1]=1;
+    const WalkAvatar player{{-653,37,406},true};
+    source.position[0]=-653;source.position[1]=39;source.position[2]=392;
+    pair.generation=87;
+    WalkAnchor boom;
+    auto detached=boom.measure(source,player,2.8f,1.9f,0,0);
+    expect(detached.valid && detached.pos[2]-source.position[2]>11,"Need the detached control");
+    float peak=0,rayError=0;
+    unsigned count=0;
+    for(auto drive:{DepthDrive::Mouse,DepthDrive::Head})
+    for(const float ipd:{.052f,.064f,.07552f})
+    for(const float head:{-3.08f,-1.57f,-.08f,0.f,.04f,1.4f,3.01f})
+    for(const float yawDelta:{-.63f,.01f,.75f})
+    for(const float lean:{0.f,.125f}) {
+        const bool orbit=drive==DepthDrive::Head;
+        auto& base=pair.seat.observer;
+        base=detached;
+        pair.seat.desk=0;
+        expect(base.depthPosition(source,source,pair.seat.desk,drive),"No native initial camera");
+        FrameInfo packet;
+        packet.generation=87;
+        packet.trueDepth=packet.cameraOnly=true;
+        packet.deskYaw=.023f;
+        auto& cam=packet.camera;
+        cam=source;
+        cam.position[0]+=.44f;cam.position[1]-=.15f;cam.position[2]+=.63f;
+        const float u=std::sin(yawDelta),f=std::cos(yawDelta),v=std::sin(.23f),h=std::cos(.23f);
+        cam.front[0]=-u*h;cam.front[1]=-v;cam.front[2]=f*h;
+        cam.up[0]=-u*v;cam.up[1]=h;cam.up[2]=f*v;
+        const float expectedYaw=orbit?packet.deskYaw:yawDelta;
+        Eye fresh[2]{},out[2]{};
+        for(int i=0;i<2;++i) {
+            const float half=(i?.5f:-.5f)*ipd;
+            Eye e;
+            e.position[0]=half;
+            pair.seats[i]=e;
+            expect(base.apply(source,e),"No initial eye");
+            pair.seat.placed[i]=e;
+            auto& eye=fresh[i];
+            eye.left=i?-.97f:-1.21f;eye.right=i?1.21f:.97f;
+            eye.down=-.91f;eye.up=1.05f;
+            eye.position[0]=lean+half*std::cos(head);
+            eye.position[1]=.2f*lean;
+            eye.position[2]=-half*std::sin(head)-.37f*lean;
+            const float a=.5f*(head+(i?.04f:-.04f));
+            eye.orientation[0]=std::sin(a)*std::sin(.06f);
+            eye.orientation[1]=std::sin(a)*std::cos(.06f);
+            eye.orientation[2]=std::cos(a)*std::sin(.06f);
+            eye.orientation[3]=std::cos(a)*std::cos(.06f);
+        }
+        WalkObserver at{};
+        float yaw=0;
+        TrackedView preview;
+        preview.valid=true;preview.desk=.06f;preview.turn={120,179,175};
+        const bool wide=HeadView::place(pair,fresh,out,at,preview,&yaw,{},&packet);
+        expect(wide==orbit && at.follows(cam,drive),"Desk boom still controls native position");
+        expect(std::abs(yaw-expectedYaw)<.00001f,"New packet yaw and tracking yaw combined twice");
+        EyeWarp::Center live{};
+        live.lens={1.1f,.71f};live.zFar=500;live.weight=1;
+        expect(relativeCamera(source,cam,live.toGame),"No camera registration");
+        auto identity=live;
+        expect(relativeCamera(cam,cam,identity.toGame),"Missing identity");
+        for(int i=0;i<2;++i) {
+            auto ref=fresh[i];
+            expect(Heading::desk(cam,expectedYaw,ref),"Missing direct view");
+            EyeWarp::Projection a{},b{};
+            expect(EyeWarp::project(out[i],live,a) && EyeWarp::project(ref,identity,b),"Projection failed");
+            for(auto vpair : {std::pair{a.right,b.right},std::pair{a.up,b.up},std::pair{a.forward,b.forward}}) {
+                for(int k=0;k<3;++k)rayError=std::max(rayError,std::abs(vpair.first[k]-vpair.second[k]));
+                peak=std::max(peak,std::abs(vpair.first[3]-vpair.second[3]));
+            }
+        }
+        HeadPoseSample pose;pose.valid=true;pose.stamp=100;pose.epoch=1;pose.yaw=head;
+        const auto rig=PointerRig::locate(pose,fresh[0],fresh[1],yaw,at.pos,at.avatar,orbit,87,at.tuning);
+        expect(rig.current(100,orbit,87,1)!=nullptr,"Lost the hand during camera alignment");
+        // Source above has world-aligned axes. The physical eye midpoint
+        // must equal the independently reconstructed world ray origin.
+        for(int k=0;k<3;++k) {
+            const float p=.5f*(out[0].position[k]+out[1].position[k])*(k==2?-1.f:1.f);
+            expect(std::abs((rig.origin[k]-source.position[k])-p)<.0001f,"Ray no longer shares origin");
+        }
+        ++count;
+        const auto refuse=[&](FrameInfo bad) {
+            HeadView::place(pair,fresh,out,at,preview,&yaw,{},&bad);
+            expect(at.follows(source,drive) && !at.follows(cam,drive) && yaw==0,"Stale packet moved either eye");
+        };
+        auto bad=packet;bad.camera.position[0]+=7;refuse(bad);
+        bad=packet;++bad.generation;refuse(bad);
+        bad=packet;bad.trueDepth=false;refuse(bad);
+        bad=packet;bad.camera.front[0]=NAN;refuse(bad);
+        bad=packet;bad.panel=GamePanel::Loading;refuse(bad);
+    }
+    std::printf("Shared native camera. %u pairs. Peak origin error %.8f m, axis error %.8f.\n",count,peak,rayError);
+    expect(count==252 && peak<.001f && rayError<.00001f,"Eyes do not match native depth camera");
+}
 void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
-    fromDesk();travelLimit();
+    fromDesk();travelLimit();fromNativeDepth();
     pace();
     step("Pictures from the ordinary renderer");
     const auto id=adapterId(device);

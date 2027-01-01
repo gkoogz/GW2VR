@@ -50,6 +50,15 @@ An outside click makes one direct request to bring GW2 forward. If Windows decli
 * The windows are part of the picture in the headset. The SteamVR mirror and every recording or stream of it show them too, with whatever is in them.
 * If something goes wrong inside this feature, it switches itself off until VR starts again. VR itself goes on. The add-on's log gets one line with the reason. It never contains window titles, program names or keys.
 
+## Video while playing
+
+Leave the video selected in its own visible, unminimized browser window.
+Pin the window in VR, then return to GW2. From 0.9.51.39 the add-on can
+keep a covered Chromium window painting while GW2 has focus. This can
+cost extra rendering time. Unpin it when you finish watching. It does
+not change browser settings, resume paused media or expose protected
+video. See [the playback test and limits](PinnedPlayback.md).
+
 ## How it works
 
 1. [WindowCapture](../src/panes/WindowCapture.h) receives the pictures from Windows on a thread and a D3D11 device of its own. The headset thread takes the newest finished one and never waits for it.

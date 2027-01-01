@@ -1789,9 +1789,69 @@ void delayedStart() {
     r.frame();
     require(!w.keep && !w.latched && !r.input.tracking(),"Panel kept latched mouse");
 }
+// Fixed never claims a camera gesture. A steering stop must not freeze
+// the headset used for the hand, including a fast switch from orbit.
+void depthOwnership() {
+    using vr::DepthDrive;
+    for(const float gain:{50.f,100.f,170.f}) {
+        Run r;
+        r.input.automaticAim();
+        r.input.depthCamera(DepthDrive::Head);
+        r.input.orbitResponse(100,{0,0,gain});
+        r.input.heading(0);
+        for(int i=0;i<150;++i) {
+            if(r.input.needsPatch()) r.input.patch(true);
+            r.frame(24,-7);
+        }
+        const float target=2*std::atan(gain*.01f*std::tan(12*rad))/rad;
+        std::printf("True Depth gain %.0f, measured %.3f/%.3f, expected %.3f/%.3f, moves %u, %s\n",
+            gain,w.camera,w.pitch,target,-7*gain*.01f,w.orbitMoves,r.input.message());
+        require(w.orbitMoves && std::abs(w.camera-target)<1.1f &&
+                std::abs(w.pitch+7*gain*.01f)<1,"Orbit gain did not reach native camera");
+        require(std::abs(headSample.read().yaw/rad-24)<.01f,"Steering scaled physical head");
+        // A stationary avatar can legitimately release a completed orbit.
+        // Now demand a real in-flight drag for testing the mode handoff.
+        w.nexus.IsMoving=true;
+        for(int i=0;i<120 && !w.orbiting;++i) {
+            if(r.input.needsPatch())r.input.patch(true);
+            r.frame(-32,5);
+        }
+        require(w.orbiting,"Test never entered a live camera drag");
+        r.input.depthCamera(DepthDrive::Mouse);
+        const auto start=w.starts,moves=w.orbitMoves;
+        for(unsigned i=0;i<360;++i) {
+            r.input.depthCamera(DepthDrive::Mouse);
+            r.input.splitSteering(true,180);
+            w.nexus.IsMoving=i%47<21;
+            w.held=i%79<24;
+            w.right=i%79>44;
+            w.hidden=w.held || w.right;
+            w.leftId=w.held?14:0;
+            w.rawX=int(i%9)-4;
+            w.camera=-41+float(i)/3;
+            const float angle=float(i)-179.f;
+            r.frame(angle,std::sin(angle*rad)*25,i==82?"Map open.":nullptr);
+            require(!r.input.needsPatch() && !w.allowSplit && !r.input.tracking() &&
+                    !w.orbiting && !w.arrow && !w.leftMoves && !w.sent && !w.attempted &&
+                    w.orbitMoves==moves && w.starts==start && !r.input.takeDeskMotion() &&
+                    !r.input.handlesLeft() && !r.input.holdsHeading(),"Head took the fixed camera");
+            if(i)require(headSample.read().valid &&
+                std::abs(std::remainder(headSample.read().yaw-angle*rad,6.283185307f))<.0001f,
+                "No physical motion for Fixed pointer");
+        }
+        w.held=w.right=w.hidden=false;w.leftId=0;w.camera=w.pitch=0;
+        r.input.depthCamera(DepthDrive::Separate);
+        r.input.heading(0);
+        for(int i=0;i<145;++i) {
+            if(r.input.needsPatch())r.input.patch(true);
+            r.frame(20,5);
+        }
+        require(w.orbitMoves>moves && std::abs(w.camera-20)<1.1f,"True VR did not recover its own steering");
+    }
+}
 }
 int main() try {
-    storedGain();
+    storedGain();depthOwnership();
     horizontal(); cameraPitch(); walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
     mountedTurnReports();separationPolicy();mountedLeftHandoff();
     for(bool mounted:{false,true}) {

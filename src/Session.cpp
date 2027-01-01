@@ -1030,18 +1030,22 @@ struct Runtime {
         Eye placed[2];
         WalkObserver observer;
         float displayedDesk=pair->seat.desk;
+        const auto driver=pair->seat.observer.depthCamera;
+        const bool orbitSeat=pair->seat.orbit.valid || driver==DepthDrive::Head;
         const bool sameSeat=frame.info.generation==pair->generation &&
-                            settings.cameraOrigin==(pair->seat.orbit.valid ? 2u : 0u);
+                            driver==settings.depthCamera() && settings.cameraOrigin==(orbitSeat ? 2u : 0u);
+        const auto liveDepth=settings.isTrueDepth() && sameSeat &&
+                             pair->generation==bridge.generation() && stage.room<1 ?
+            TrueDepth::acquire(frame,pair->generation,now) : TrueDepth{};
         const auto visibleTurn=pairTurn.forDisplay(pair->requestMs,pair->seat.turn,tracked,
                                                    sameSeat && !pair->seat.delayed,pair->seat.desk);
         const bool orbitMotion=HeadView::place(*pair,currentEyes.eyes,placed,observer,visibleTurn,
-                                              sameSeat?&displayedDesk:nullptr,pivot);
-        // Use the actual placed eyes, including any head travel limit.
-        // The same registration, generation and expiry apply to both eyes.
-        const auto center=settings.isTrueDepth() && sameSeat &&
-                          pair->generation==bridge.generation() && stage.room<1 ?
-            TrueDepth::acquire(frame,pair->generation,now).from(pair->seat.source):EyeWarp::Center{};
-        pendingTurn=visibleTurn.valid && observer.valid && std::isfinite(pair->seat.desk) ?
+                                              sameSeat?&displayedDesk:nullptr,pivot,liveDepth.image?&frame.info:nullptr);
+        // Never stretch a fresh source across a surround that could not
+        // follow it within the existing two-eye travel limits.
+        const bool registered=liveDepth.image && observer.follows(liveDepth.camera,driver);
+        const auto center=registered ? liveDepth.from(pair->seat.source):EyeWarp::Center{};
+        pendingTurn=driver==DepthDrive::Separate && visibleTurn.valid && observer.valid && std::isfinite(pair->seat.desk) ?
             std::remainder(displayedDesk-pair->seat.desk,6.28318530718f):0.f;
 #ifdef GW2VR_MOTION_AUDIT
         using Gate=audit::motion::PanGate;
@@ -1054,9 +1058,9 @@ struct Runtime {
         sight.sample(device.Get(),ctx.Get(),*pair,placed);
 #endif
         PointerRig rig{};
-        if(pair->seat.aim && observer.valid)
+        if(pair->seat.aim && observer.valid && (driver==DepthDrive::Separate || registered))
             rig=PointerRig::locate(headSample.read(),desk[0],desk[1],displayedDesk,observer.pos,observer.avatar,
-                                   pair->seat.orbit.valid,frame.info.generation,observer.tuning);
+                                   orbitSeat,frame.info.generation,observer.tuning);
         // From here on as in renderViews().
         Sample pointer;
         if(settings.worldCursor && frame.info.height) {
@@ -1269,10 +1273,10 @@ struct Runtime {
         // Only Depth Mode comes here while the world has its own thread.
         if(world)bridge.latest(frame.info);
         const bool inspecting=!world && materialEyes.prepare(device.Get(),ctx.Get(),frame.info,bridge,settings.lockHeading,
-                                                  settings.cameraOrigin,geometrySelected,settings.fullZoom,settings.playerCamera());
+                                                  settings.cameraOrigin,geometrySelected,settings.fullZoom,settings.playerCamera(),settings.depthCamera());
 #else
         const bool inspecting=materialEyes.prepare(device.Get(),ctx.Get(),frame.info,bridge,settings.lockHeading,
-                                                  settings.cameraOrigin,geometrySelected,settings.fullZoom,settings.playerCamera());
+                                                  settings.cameraOrigin,geometrySelected,settings.fullZoom,settings.playerCamera(),settings.depthCamera());
 #endif
         if(!inspecting && (geometrySelected || !settings.depthLayout.worldLabels ||
                            settings.demo || !frame.hud))hud.interrupt();
@@ -1410,7 +1414,8 @@ struct Runtime {
 #ifdef GW2VR_LAB
         // Select a *pair* before acquiring the first eye. Don't change
         // swapchains or the projected FOV to relieve fragment pressure.
-        armCone(geometrySelected && inspecting && settings.isTrueDepth() && stage.room<1 ?
+        armCone(geometrySelected && inspecting && settings.isTrueDepth() && stage.room<1 &&
+                materialEyes.followsDepth(frame.info.camera,settings.depthCamera()) ?
                 TrueDepth::acquire(frame,bridge.generation(),now):TrueDepth{});
         const bool adaptive=inspecting && geometrySelected && settings.adaptiveWorld &&
             materialEyes.canResolveWorld();

@@ -8,11 +8,26 @@ The quick menu has the same checkbox. Switching cameras keeps True Depth
 running. It remembers its own checkbox and sensitivity across restarts.
 True VR and Depth still share their previous Orbit choice.
 
-The original 0.9.51.37 camera remains the default, with Orbit on at 100%.
-An orbit gain farther from 100% or a fixed seat can reveal areas absent
-from the camera image. The surround supplies them. The two regular True
-VR camera offsets stay saved for True VR. ID 4 means the original True
-Depth camera. ID 5 means True Depth Fixed. Neither is a theater mode.
+## One camera for both pictures
+
+From 0.9.51.40, the camera position belongs to GW2's current image. The
+entire surround uses that same position, including wheel zoom and camera
+collisions. Both eyes still have individual positions and projections.
+Turning your head rotates your view immediately. The horizon stays level.
+
+* **Orbit off** keeps GW2 facing forward as you turn your head. Drag the
+  mouse to turn the game camera. Outside its view, you can see whatever
+  geometry the game has supplied or the scenery cache has retained.
+  Looking back cannot recover a place the game has never shown.
+* **Orbit on** lets your head turn GW2 too. Sensitivity changes how far
+  the game camera turns. It never scales the headset's optical rotation.
+  The original default is on at 100%. Saved choices are preserved.
+
+The native frame needs its own lens and its own camera. A second boom,
+a predicted mouse turn or a separate wall correction would pull the two
+pictures apart. **Match GW2 zoom** and player camera offsets are saved
+for True VR. True Depth always uses the game's zoom. ID 4 is True Depth
+with Orbit, ID 5 is True Depth Fixed. Neither is a theater mode.
 
 ## Steady orbit
 
@@ -24,9 +39,11 @@ Each axis separately releases the filter as speed or travel increases.
 At 36 degrees per second or a 0.60 degree gap the sample passes directly.
 
 The controller uses the corrected direction with its own angular rates.
-The camera boom receives the same adjustment in both stereo paths. A
-finished pair keeps its original adjustment for reconstructing its old
-origin. Only the new pivot uses the new adjustment. Physical OpenXR eyes,
+In True VR the camera boom receives the same adjustment in both stereo
+paths. A finished pair keeps its original adjustment for reconstructing
+its old origin. Only the new pivot uses the new adjustment. In True Depth
+the resulting game camera is already part of the packet. Applying that
+orbit again would move the origin a second time. Physical OpenXR eyes,
 controller rays and panels keep the measured pose. Fixed modes bypass this
 filter. Depth Orbit retains its existing response curve, neutral area and
 limits inside the stationary theater. This filter introduces no additional
@@ -55,8 +72,10 @@ generation discard the old orbit history.
   source with Depth Mode. It still requires rendering the surround, so
   matching Depth Mode's frame rate is a separate performance question.
 * Menus, map transitions, a stale source and a changed generation cannot
-  inject old world color. Full peripheral coverage remains available even
-  when the center packet disappears. No permanent hole in either eye.
+  inject old world color. If either eye cannot safely reach the new
+  camera, show the available stereo surround until both eyes can follow.
+  The area the game actually drew and the age of cached geometry still
+  limit peripheral coverage.
 
 ## Decision record TD-01
 
@@ -202,3 +221,51 @@ had a mean of 17.68 to 22.81. This is a spatial comparison in one scene.
 The wearer separately reported severe distortion. Prioritize anchoring
 both views to the native camera. Test residual lighting, missing content
 and temporal differences independently. Keep the measured ownership rule.
+
+## TD-05 · A single measured camera
+
+Q-041, IF-033, TD-03 and TD-04. The G39 source rule passed but its
+independent observer moved more than 11 m away from the native camera.
+The wearer reported severe distortion. A game color sample cannot reveal
+the hidden surfaces needed for that translation. Align the two eyes and
+the surrounding geometry to the position belonging to the *same* Depth
+packet. Keep binocular separation, lean, roll and optical orientation.
+The headset turns the native camera only in True Depth Orbit. In Fixed,
+native mouse drags own the camera and turning the head looks beyond it.
+Use the native camera for zoom and wall contact. Preserve independent
+True VR, both theater modes, window interaction and the stored choices.
+
+First replay the old counterexample in a controlled transform test.
+Check both production paths, a moved camera between worker and display,
+an asymmetric eye pair, a lean and a large heading change. The measured
+camera-to-binocular-midpoint error after intentional lean is removed must
+be below 1 mm. The angular and disparity checks from TD-03 still apply.
+Reject a stale or incompatible source, missing eye, detached pointer,
+automatic drag in Fixed, failed mode transition or relaxed warp bounds.
+Do not move just the image by zeroing one shader constant. If the new
+camera is too far to warp both old eyes safely, use a coherent stereo pair
+until a usable update arrives. No extra world passes or readbacks.
+
+If authorized, repeat the stationary 60 percent simulated Frame tdcheck
+with a camera audit at the same location. Compare the measured eye
+midpoints and both halves of TD-04, recording scene differences. Inspect
+the sky, floor, actor and join across turns. No motion or speed claim.
+One take at a time, existing storage guard and 108 MiB image ceiling.
+Stop on map change, lost focus, partial stereo proof or device trouble.
+Restore the hash-checked G39 player and preferences before any upgrade.
+
+### Measuring that camera
+
+Run `python -B tools/BenchDepthCamera.py <folder> --scale 2 --stereo 1`
+only for the stationary Fixed Frame glance. Supply the actual World size
+and True Depth stereo gain during the take. The example uses 2x and
+100%. Add `--require-aligned` for a new candidate. This repeats the
+receipt and dye checks. The proof timestamp is the last completed
+display row, so use the **following** recorded yaw, requiring both eye
+bits. Reconstruct the 86 mm neck pivot, the measured Frame baseline
+and ground-level rotation against GW2's pitched axes. Measure both eyes,
+the midpoint and the signed baseline. A rear-facing swap or a common
+11 m offset fails even on a perfectly opaque center. The angle check
+limits each axis component to an absolute error below 0.0001. This
+oracle does not cover Orbit or physical headsets. The wider synthetic
+test covers both drivers, asymmetric eyes and the stale packet rules.

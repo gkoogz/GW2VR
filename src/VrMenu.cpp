@@ -201,7 +201,7 @@ constexpr const char* modeTexts[]{
     "Stand in the world, always behind your character. Scroll to zoom.",
     "The screen stays put. Turn your head to orbit the camera inside it.",
     "Turn your head to orbit your character. GW2 supplies the center and True VR fills the edges.",
-    "Look around from behind your character. GW2 supplies the center where the views overlap. True VR fills the rest."};
+    "Drag to turn the game camera. Turn your head to look past the game view into the True VR surround."};
 static_assert(std::size(modeTexts)==playModes.size());
 constexpr const char* primaryName(Mode mode) noexcept {
     return hybridMode(mode)?"True Depth":theaterMode(mode)?"Depth":"True VR";
@@ -459,7 +459,7 @@ void VrMenu::start(Settings& s,const MenuView& v,MenuWish& out) {
         }
         const bool hybrid=hybridMode(current);
         bool orbit=orbits(current);
-        if(check("Orbit",orbit,hybrid?"Saved separately for True Depth. Turn off to stay behind your character.":
+        if(check("Orbit",orbit,hybrid?"Turn on to steer GW2 with your head. Turn off for mouse control.":
                   "Keep this choice when switching between Depth and True VR."))
             out.prefer=int(withOrbit(current,orbit));
         note(modeTexts[unsigned(withOrbit(current,orbit))]);
@@ -469,7 +469,7 @@ void VrMenu::start(Settings& s,const MenuView& v,MenuWish& out) {
             out.changed|=slide("Orbit sensitivity",sensitivity,25.f,200.f,"%.0f%%",
                 "100% uses the original response. Mouse turning speed is unchanged.");
             ImGui::PopID();
-            note(hybrid?"Saved for True Depth. 100% keeps the two views closest together.":
+            note(hybrid?"Changes how far your head turns the GW2 camera. Both views stay together.":
                  theater?"Saved for Depth. Changes how far the camera turns inside the screen.":
                  "Saved for True VR. Changes your path around the character. Head tracking stays one to one.");
         }
@@ -567,7 +567,7 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
     if(v.trueVr) {
         section("Player camera");
         if(hybridMode(current)) {
-            note("True Depth keeps the default height and angle. Your camera offsets are saved for True VR.");
+            note("True Depth follows GW2's camera and scroll zoom. Your offsets are saved for True VR.");
         } else {
             if(theaterMode(current))note("Set these for True VR. Depth uses GW2's camera. Move the screen under Interface.");
             out.changed|=slide("Vertical offset",s.playerHeight,-5.f,5.f,"%+.2f m","Positive raises your viewpoint. The HUD stays at its current height.");
@@ -595,7 +595,7 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
             "Both sliders apply immediately. A larger world reduces the effect. Look past a nearby object to compare.",
             theater?"Depth and Depth Orbit.":"True VR and True Depth.",100.f*WorldStereo::gain(depth)/s.worldScale);
         note(summary);
-        if(current==Mode::Fixed || current==Mode::TrueDepthFixed) {
+        if(current==Mode::Fixed) {
             out.changed|=check("Match GW2 zoom",s.fullZoom,nullptr);
             note("Scroll out as far as GW2 allows. Turn this off for a closer view with less pop-in on head turns.");
         }
