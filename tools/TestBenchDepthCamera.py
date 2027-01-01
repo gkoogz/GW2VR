@@ -1,9 +1,10 @@
+import hashlib
 import math
 import unittest
 
 import numpy as np
 
-from BenchDepthCamera import compare, yaw_map
+from BenchDepthCamera import compare, yaw_map, poses_from
 
 
 def fixture(yaw=.5, scale=2., stereo=1., pitch=-.1):
@@ -40,6 +41,13 @@ class NativeCamera(unittest.TestCase):
         a[0, 3] = np.nan
         with self.assertRaises(ValueError):
             compare(a, b, .5, 2., 1.)
+
+    def test_integrity(self):
+        raw = b"s srGlance srHeadYaw tdEyes\n0 1 0 0\n1 1 0 3\n2 1 .1 3\n"
+        receipt = dict(visualOnly=dict(file="pace-01.tsv", sha256=hashlib.sha256(raw).hexdigest()))
+        self.assertEqual(poses_from(raw, receipt), {1.: .1})
+        with self.assertRaisesRegex(ValueError, "receipt mismatch"):
+            poses_from(raw.replace(b".1", b".3"), receipt)
 
     def test_display_pose_after_header(self):
         keys = "s srGlance srHeadYaw tdEyes"

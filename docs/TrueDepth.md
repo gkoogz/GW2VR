@@ -269,3 +269,57 @@ the midpoint and the signed baseline. A rear-facing swap or a common
 limits each axis component to an absolute error below 0.0001. This
 oracle does not cover Orbit or physical headsets. The wider synthetic
 test covers both drivers, asymmetric eyes and the stale packet rules.
+
+## TD-05 result
+
+G40 True Depth Fixed, one stationary visual check in map 350 on a
+simulated Frame at 60%. World size was 2 and stereo gain 100%. In all
+eight pairs the neutral camera agreed to less than 1 mm. The intentional
+midpoint travel at 36 degrees was 26.575 mm. The baseline remained
+32.020 mm. Neither eye showed another source in the native footprint.
+At 23,374 edge crossings the surround averaged 17.725 codes, the hybrid
+27.417, and the mean extra step was 9.691. The two sessions saw different
+views of the map, so the contrast change from G39 cannot establish an
+improvement for an identical scene. The visible arch stays continuous
+through the broad turn. Differences in brightness and missing scenery
+are still visible at the periphery. No headset, PvP or performance verdict.
+
+## TD-06 · Do the two sets of rendered details agree?
+
+Q-041, IF-033, NAT-06, EYE-11. A match of the camera matrices can coexist
+with a displaced world image. Before any further renderer edits, compare
+the existing replay-only and native pixels in each eye of the G40 take.
+Use the G39 counterexample with its different scene as a negative check,
+not a paired speed test. No game launch, image export or new readbacks.
+
+Measure integer displacements of textured interior patches using normalized
+cross-correlation over a plus or minus four pixel search. Exclude all
+windows that could borrow the identical exterior. Demand a unique peak,
+reverse consistency and sufficient texture. Report excluded patches and
+keep both eyes. Check known shift, independent gain, occlusion, source
+ownership, a skipped pose, damaged trace and a motionless flat control.
+Do not infer alignment in the unmatched or textureless area. Also separate
+the signed brightness step in flat, nearby pairs from texture changes.
+A consistent signed displacement in reliable pairs on both sides calls for
+an audit of the lens or eye transform. If the dominant translation is zero
+but brightness differs, investigate surface shading and sky separately.
+Reject any quick fix that translates the whole picture without supporting
+evidence, blends older scene color into the game footprint, smears the
+surround or reduces resolution. Reuse the stereo receipt and pose file.
+Stop on a failed hash, invalid pose, an unpaired eye or a missing control.
+
+## TD-06 result
+
+In G40, 17,914 of 18,961 patches were textured. Of those, 15,438 passed
+both matching directions. 15,431 matched the same pixel and the remaining
+seven were within one pixel on each axis. Both eyes had median (0,0).
+The 2,476 unresolved textured patches cannot establish alignment. On
+1,949 low-texture edge pairs the median absolute step was 1.51 codes.
+Two crossed the 16-code threshold to brighter and none to darker.
+
+The G39 negative check had 14,736 textured patches out of 18,162, only
+7,062 reciprocal matches and 13 matches beyond one pixel. On 2,571 flat
+edges the median absolute step was 5.28 codes with 590 darker and 102
+brighter. The two scenes differ. There is no support here for moving
+the entire G40 view. Neither run turned the native camera by mouse.
+The measurements do not address image continuity during a native turn.

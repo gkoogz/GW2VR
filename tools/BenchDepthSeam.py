@@ -46,7 +46,7 @@ def crossings(control, composite, inner, outer):
     return np.concatenate(axes)
 
 
-def analyze(folder):
+def analyze(folder, *, observer=None):
     receipt = json.loads((folder / "stereo-ownership.json").read_text(encoding="utf-8-sig"))
     recorded = receipt["ownership"]
     if receipt.get("variant") != "tdcheck" or receipt.get("visualOnly", {}).get("images") != len(recorded):
@@ -63,6 +63,8 @@ def analyze(folder):
             raise ValueError(f"Stereo receipt mismatch at mark {m}, eye {e}")
         steps = crossings(plain, mixed, inner, outer)
         eyes[e].append(steps)
+        if observer is not None:
+            observer(row, plain, mixed, inner, outer)
         result.append(dict(mark=m, eye=e, angle=row["angle"], originGap=row["distance"],
                            **summarize(steps)))
 

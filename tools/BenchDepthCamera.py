@@ -70,15 +70,25 @@ def yaw_map(lines):
     return times
 
 
-def measure(folder, scale, stereo):
+def poses_from(raw, receipt):
+    proof = receipt["visualOnly"]
+    if proof.get("file") != "pace-01.tsv" or hashlib.sha256(raw).hexdigest() != proof.get("sha256"):
+        raise ValueError("Pose receipt mismatch")
+    return yaw_map(iter(raw.decode("utf-8-sig").splitlines()))
+
+
+def measure(folder, scale, stereo, *, observer=None):
     receipt = json.loads((folder/"stereo-ownership.json").read_text(encoding="utf-8-sig"))
-    trial = json.loads((folder/"Run.json").read_text(encoding="utf-8-sig"))["trial"]
+    run = json.loads((folder/"Run.json").read_text(encoding="utf-8-sig"))
+    trial = run["trial"]
+    if (receipt["revision"] != run["revision"] or receipt["map"] != trial["requestedMap"]
+            or receipt["orbit"] != trial["orbit"] or receipt["glance"] != trial["glance"]):
+        raise ValueError("Run and stereo receipt differ")
     if (not trial["glance"] or trial["orbit"] or len(trial["takes"]) != 1 or
             trial["takes"][0]["rig"] != "frame" or trial["variant"] != "tdcheck"):
         raise ValueError("Only the single stationary Fixed Frame glance has this oracle")
-    seam = analyze(folder)
-    with (folder/"pace-01.tsv").open(encoding="utf-8-sig") as f:
-        poses = yaw_map(f)
+    poses = poses_from((folder/"pace-01.tsv").read_bytes(), receipt)
+    seam = analyze(folder, observer=observer)
     pairs = []
     for m in range(len(MARKS)):
         samples = []
