@@ -1,4 +1,6 @@
-# GW2VR system reference · 1.4
+# GW2VR system reference · 1.5
+
+**Can a headset see the room while OBS shows black?** [Q-034](data/questions-room.psv) and DEP-11 distinguish the game eye, compositor and PC camera. [G33 operation](../docs/RoomView.md) covers the eye under the Depth screen. [SURROUND](schematics/room.psv) follow the click to both eyes. [Evidence](events/room-tests.jsonl) separates simulated pixels, the PC camera query and the verified 0.9.51.33 installation. A worn confirmation remains open.
 
 **What reaches the eyes?** See [Q-031 through Q-033](data/questions-room.psv), DEP-10, CTL-24 and BOOT-10. G31 was installed and running at the comparison cutoff. G32 is the [Depth theater](../docs/TheaterRoom.md) and [distance-sensitive contact](../docs/ContactSize.md) player package. [ROOM](schematics/room.psv) follows the source frame, physical seat, two eyes and a different overlay producer. [Local Nexus diagnosis](../docs/MonitorMenus.md) separates what a supplied window can do from what the standalone host actually receives. [G32 evidence](events/room-tests.jsonl) records the interrupted fade failure, software measurements and installer checks. Check the local install receipt before identifying the current player.
 

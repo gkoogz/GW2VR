@@ -326,3 +326,56 @@ MEASURE.software[j,k] With the pre-HUD fixture, a magenta decoy and a 64 mm test
 RECORD.package[p] The Release player has testing disabled. The checked shader tables matched the release build. Fifty-three distinct selected CTest cases passed. In the isolated installer test a 31 to 32 upgrade, rollback, upgrade and removal preserved the test settings. That rehearsal leaves the actual game untouched. Check the latest local receipt separately before identifying a live session.
 
 CHECK.play[i,j,k,n] In Interface select Depth Mode theater and toggle Match room to the scene. Verify a gentle response from daylight to shade. Turn toward the rear and hold, open a map, then return during a change. Repeat in Orbit, with an absent sky, then in True VR. Keep the optical pose, geometry mode and pre-HUD source separate in any cost comparison. Existing stereo checks cannot predict physical comfort or a device-specific time.
+
+# DEP-11 | The eye below the screen and the camera on the PC
+> mixed | passthrough room view eyeball red slash camera missing black OBS spectator Steam Frame theater orbit exterior mirror G33 | DEP-10 OXR-11 HUD-13 HUD-14 CTL-24 OXR-15
+@a G33 src/Session.cpp 702-708,1738-1754,1877-1895
+@b G33 src/Addon.cpp 1410-1422
+@c G33 src/panes/RoomEye.h 5-61
+@d G33 src/panes/SurfaceHand.h 25-44,85-119,206-214
+@e G33 src/panes/PaneRoom.cpp 94-116,170-180,230-239,387-415
+@f G33 src/panes/Types.cpp 38-58
+@g G33 src/panes/PaneRoom.h 82-92
+@h G33 src/panes/PanePainter.cpp 209-238
+@i G33 src/Session.cpp 500-518,541-552,1412-1425,1497-1529
+@j G33 src/Project.cpp 213-257
+@k G33 src/Session.cpp 1559-1568,1874-1879,2085-2099
+@l G33 tests/PaneSessionTests.cpp 812-858
+@m G33 tests/PanePlaceTests.cpp 517-571
+@n G33 tests/PanePointerTests.cpp 935-975
+@o G33 tests/TheaterRoomTests.cpp 219-255
+@p G33 tests/FakeXR.cpp 485-499,904-921,970-978
+@q W xr.frame
+@r E ROOM33
+@s E CAM33
+@t E PKG33
+
+## A controllable boundary
+
+SPEC.choice[q] OpenXR lets an application enumerate environment blend modes and select one per frame. The runtime supplies the environment. The specification allows synthetic surroundings. Advertising alpha alone cannot establish camera availability, permission, physical imagery or what a separate recording path will include.
+
+CODE.scope[a,b,e,g] In G33 the eye is local to an immersive live Depth or Depth Orbit session. Both cursor settings, presentation, an alpha-capable view and the camera focus gate are required. An initially visible runtime may precede XR focus. Once granted, losing that focus revokes the gate. Leaving Depth clears the choice. A transient missing surface can conceal an existing choice.
+
+CODE.position[c,h,m] At 7.5 percent along the lower edge, cross its local tangent with the vector from the viewer to that point. Step 3.45 degrees outward and face a 4.4 degree disc toward the viewer. Reject an aim through the sheet or outside pointer travel. For steep downward pitch try the left rim at 95, 85 and 70 percent of its height.
+
+CODE.route[b,d,e,f,n] With the eye alone, restrict exits to the lower left 30 percent in each dimension. Accumulate pressure against the edge with 16 pixels of friction. Existing windows and menus take priority. In the local path the eye runs without starting the window picker, global input worker or desktop capture.
+
+CODE.consent[c,e,h] A red slash means off. A gold eye means the request is active. The same control must own press and release. Reject packets older than 500 ms and holds longer than 3000 ms. A window released over the button still owns its release.
+
+## One decision for the pair
+
+CODE.paint[g,i,j] Resolve the hit before preparing the scene palette. While open skip palette updates, clear outside the sheet to transparent black, omit the rim and retain the same game projection. The small keyboard opening has a separate owner.
+
+CODE.pair[a,k,p] Reset the room mask before rendering each pair. Each completed eye contributes its own bit. A projected pair with mask three and alpha support can request source alpha and environment blending. One room eye and one keyboard eye cannot satisfy either condition together.
+
+MEASURE.software[l,m,n,o,p,r] The placement test covered 4860 layouts. Four shape pairs compared 219535 game pixels against the closed sheet. The simulated runtime checked opacity at the centre and alpha at the corner of both eyes. It exercised windows enabled and disabled, a missed release, an opaque runtime, Orbit and pointer removal.
+
+RECORD.delivery[t] The clean G33 installer survived upgrade, downgrade, reinstallation and removal in a fixture. Five managed file digests matched the installed player. This does not establish a session on that build.
+
+## Keep three observations separate
+
+RECORD.camera[s] A connected Steam Frame reported false from IVRTrackedCamera HasCamera with API status zero. The three frame size requests returned zero dimensions and error 100. This observation is scoped to the PC interface and session tested.
+
+CHECK.split[q,r,s] Inspect the open eye in the headset, the application mirror and the spectator output independently. Keep the game centre opaque. Check both Orbit states, a window dragged across the eye, a map transition, dashboard focus loss and re-entry. Record client, runtime, blend support, consent and source. Do not store room video for a capability check.
+
+OPEN.mirror[q,s] If the wearer sees the room but OBS sees black around the game, identify a supported spectator source that includes the final environment. A clearer game mirror or a second rendering of the rim cannot establish that source.

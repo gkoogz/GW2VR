@@ -1,8 +1,8 @@
 {
   "format": 1,
-  "document": "1.4.0",
-  "edition": "2026.12 / 05",
-  "date": "2026-12-31",
+  "document": "1.5.0",
+  "edition": "2027.01 / 01",
+  "date": "2027-01-01",
   "repository": "https://github.com/gkoogz/GW2VR",
   "player": "0.9.51.26",
   "sources": {
@@ -38,6 +38,7 @@
     "G29": {"revision":"1ad6bc6d5c1c85f6056f60a1d2aafca1de7a8f63","label":"Candidate / Depth Orbit 0.9.51.29 and left tap order"},
     "G30": {"revision":"ea4a0002617b8d9e347d93778669dc019044078a","label":"Player / 0.9.51.30 controls and first controller pass"},
     "G31": {"revision":"ba2eb222d059bc6a79f463d83dfd5313fad96b83","label":"Player / 0.9.51.31 physical ray and interval coverage"},
-    "G32": {"revision":"fc42d1c91dabe8244914588d0d6b8af5ed578cdd","label":"0.9.51.32 / Depth theater, contact size and overlay ownership"}
+    "G32": {"revision":"fc42d1c91dabe8244914588d0d6b8af5ed578cdd","label":"0.9.51.32 / Depth theater, contact size and overlay ownership"},
+    "G33": {"revision":"336d965d8ee334c504811fc33304c2c9ff6ca0f0","label":"Player / 0.9.51.33 Depth room view and compositor boundary"}
   }
 }

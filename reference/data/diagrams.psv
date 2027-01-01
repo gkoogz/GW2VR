@@ -22,3 +22,5 @@ STUDY|Replaying submenu evidence without another game launch|game tap worker gua
 HAND|Controller to game and back to mouse|runtime control ui input world game|mixed|Use one tracked hand with a synchronized input set. A correct panel hit does not establish where an extended ray meets terrain.
 
 ROOM|Light and contact around a fixed theater|game tap head gpu shader control ui headset host|mixed|Follow a game sample through the room and the gold contact. A different menu owner has a separate path. This is dependency order, not a GPU time chart.
+
+SURROUND|From the eye button to two different outputs|control ui head shader runtime headset display|mixed|Trace the opt-in from outside the theater. The last two rows are parallel observations of a headset and a spectator source.

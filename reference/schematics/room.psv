@@ -8,3 +8,12 @@ ROOM|6|control|shader|join|accepted surface|Locate the contact|Resolve hit and p
 ROOM|7|shader|headset|publish|binocular range|Draw the ring|Compare radial size and projected centre separately for both eyes.|CTL-24/law CTL-24/turn|IF-014 IF-035
 ROOM|8|host|ui|check|ImGui owner|Find the actual draw list|A menu rendered by another host can be absent from the active context.|BOOT-10/source BOOT-10/symptom|IF-012
 ROOM|9|ui|headset|branch|available feed|Show only supplied windows|The independent-source fixture reaches the consumer. Third-party callback delivery remains open.|BOOT-10/split BOOT-10/live|IF-012 IF-035
+SURROUND|1|runtime|head|issue|view configuration|Check blend support|The runtime enumerates modes. Keep an opaque default for the opening pair.|DEP-11/choice DEP-11/scope|IF-035
+SURROUND|2|head|ui|publish|finished sheet|Place the eye|Start below the lower left rim. Use the side if tilt would put the disc beyond pointer travel.|DEP-11/position|IF-014 IF-033
+SURROUND|3|control|ui|check|pressure on the edge|Confirm a deliberate click|A matching press and release on the disc can switch the room. A floating window takes priority.|DEP-11/route DEP-11/consent|IF-014
+SURROUND|4|ui|head|branch|session focus|Decide once for both eyes|Gate the request on a live theater, pointer and focus. Losing access clears the choice.|DEP-11/scope DEP-11/paint|IF-035
+SURROUND|5|head|shader|publish|current pair|Open the surround|Retain opaque game pixels. Skip the scene palette, backdrop and rim while the room is open.|DEP-11/paint DEP-11/software|IF-033 IF-035
+SURROUND|6|shader|head|join|two eye bits|Collect both completions|A keyboard eye and a room eye cannot combine. Reset the mask before the next pair.|DEP-11/pair|IF-035
+SURROUND|7|head|runtime|request|end of frame|Request alpha blending|The compositor chooses the environment behind the clear pixels.|DEP-11/choice DEP-11/pair|IF-035
+SURROUND|8|runtime|headset|external|worn observation|Look beyond the screen|Check the actual surroundings. The headset can supply an environment without exposing camera frames to the app.|DEP-11/split DEP-11/camera|IF-035
+SURROUND|9|runtime|display|observe|spectator source|Inspect the mirror separately|Verify the application eye and spectator output independently. A black background cannot diagnose both.|DEP-11/mirror DEP-11/split|IF-035
