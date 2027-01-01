@@ -160,3 +160,45 @@ unpaired eyes fail. Report the test independently of speed, controls,
 and the question of whether motion looks right to a person in a headset.
 The older `tdinspect` receipts can still be read without this stricter
 gate. See `tools/BenchCenterProof.py --help` and reference Q-039.
+
+## TD-04 · Does the handoff leave a visible line?
+
+Q-041 and IF-033. In the G39 Fixed take both eyes passed TD-03, yet the
+recorded sky and paving show straight cuts near the edge of the native
+view. A dye result alone cannot distinguish a new seam from a door frame
+already at that location. First reuse the sixteen existing pre-HUD images.
+Do not launch the game, store extra imagery, or let this comparison change
+player behavior. Use the matching all-replay rendering as the control.
+
+At each horizontal or vertical adjacent pixel pair that crosses the actual
+lens, compare the maximum absolute RGB step in the composite and control.
+Report both and their signed difference in 8-bit display codes. Count
+increases of at least 16 codes and decreases of at least 16 separately.
+These are inspection thresholds, not a human visibility standard. Keep
+both eyes and every mark, without choosing the best camera angle. Include
+a control where both images are identical at a high contrast edge and a
+failure case with a small uniform step. Reject mismatched pose, image
+identity, missing coverage, ambiguous pixels and failed ownership proof.
+
+If added contrast is substantial even near coincident origins, investigate
+sky and surface material differences separately from camera translation.
+If concentrated at displaced poses, first check geometric correspondence
+and the contracted border. A threshold crossing can be an ordinary object
+visible in only one image. Never optimize the statistic by blurring the
+whole scene, blending older color inside or silently changing the viewing
+origin. Do not score cadence, latency, temporal stability or wearer comfort
+from these samples. Keep the earlier player and G39 independently restorable.
+
+Run `python -B tools/BenchDepthSeam.py DIRECTORY` against a local tdcheck
+receipt. It revalidates pairing, hashes and ownership before producing
+anonymous counts. Each edge is a distinct four-connected crossing.
+
+Fixed, map 350, simulated Frame at 60%, G39. Across 23,184 crossings the
+control averaged 10.709 codes and the composite 29.430. Increases of 16
+or more numbered 9,297 and decreases numbered 715. Marks 2 and 3 put
+the eye 10.64 to 11.18 m from the native camera and had a composite mean
+of 32.66 to 54.25 per eye. Marks 0 and 7 put it within 0.10 m and still
+had a mean of 17.68 to 22.81. This is a spatial comparison in one scene.
+The wearer separately reported severe distortion. Prioritize anchoring
+both views to the native camera. Test residual lighting, missing content
+and temporal differences independently. Keep the measured ownership rule.

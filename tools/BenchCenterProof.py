@@ -11,7 +11,7 @@ SIZE=640
 MARKS=(6.,9.56,10.12,11.94,15.41,21.38,22.63,27.72)
 
 
-def proof(path, *, strict_owner=False):
+def proof(path, *, strict_owner=False, on_classified=None):
     if path.stat().st_size!=HEADER.size+16*SIZE*SIZE:
         raise ValueError("Incomplete world proof")
     raw=path.read_bytes()
@@ -62,10 +62,14 @@ def proof(path, *, strict_owner=False):
         if np.any(bad_inner|bad_outer):
             raise ValueError(f"Ownership mismatch in {path.name}: {record['oldInside']} inside, "
                              f"{record['newOutside']} outside")
+        if on_classified is not None:
+            on_classified(record,a,b,inside,outside)
     return record,a,b,fraction
 
 
-def inspect(folder, *, strict_owner=False):
+def inspect(folder, *, strict_owner=False, on_classified=None):
+    if on_classified is not None and not strict_owner:
+        raise ValueError("Classified pixels require strict ownership")
     run=json.loads((folder/"Run.json").read_text(encoding="utf-8-sig"))
     trial=run["trial"]
     if trial["variant"] not in ("tdinspect","tdcheck") or trial["takes"][-1]["arm"]!="V":
@@ -76,7 +80,8 @@ def inspect(folder, *, strict_owner=False):
         raise ValueError("Unexpected or missing stereo samples")
     records=[]
     for j,path in enumerate(paths):
-        r=proof(path,strict_owner=strict_owner or trial["variant"]=="tdcheck")[0]
+        r=proof(path,strict_owner=strict_owner or trial["variant"]=="tdcheck",
+                on_classified=on_classified)[0]
         if (r["mark"]!=j//2 or r["eye"]!=j%2 or
                 (j%2 and r["seconds"]!=records[-1]["seconds"])):
             raise ValueError("Unpaired display poses")
