@@ -17,3 +17,11 @@ SURROUND|6|shader|head|join|two eye bits|Collect both completions|A keyboard eye
 SURROUND|7|head|runtime|request|end of frame|Request alpha blending|The compositor chooses the environment behind the clear pixels.|DEP-11/choice DEP-11/pair|IF-035
 SURROUND|8|runtime|headset|external|worn observation|Look beyond the screen|Check the actual surroundings. The headset can supply an environment without exposing camera frames to the app.|DEP-11/split DEP-11/camera|IF-035
 SURROUND|9|runtime|display|observe|spectator source|Inspect the mirror separately|Verify the application eye and spectator output independently. A black background cannot diagnose both.|DEP-11/mirror DEP-11/split|IF-035
+PANE|1|game|head|publish|client pixel|Choose the live hand|Settings may have no local point even though the theater has a valid native pixel.|HUD-22/authority|IF-044
+PANE|2|head|ui|publish|view and pixel|Display the corrected ray|Clip against this pair of lenses. Record the drawn sight and origin together.|HUD-22/sight|IF-044
+PANE|3|ui|input|acquire|newest client message|Reconcile movement|Reuse the exact sight if stationary. Reproject newer native pixels and keep relative travel separate.|HUD-22/sight HUD-22/edge|IF-044 IF-051
+PANE|4|input|game|branch|drag owner|Preserve a real hold|A game drag cannot become a desktop action midway. Handle a missing release only on evidence of an up.|HUD-22/pair|IF-045
+PANE|5|input|head|publish|paired gesture|Withhold both observations|Check freshness and the part under the hand. Do not revive an interrupted click on a later pair.|HUD-22/pair HUD-22/stall|IF-045
+PANE|6|head|worker|request|matching release|Queue one application request|Require enabled input, the same target and travel within the content threshold.|HUD-22/request|IF-046
+PANE|7|worker|windows|check|physical coordinates|Recheck the destination|Verify identity, foreground and actual cursor position before attempting the pair.|HUD-22/delivery|IF-046 IF-051
+PANE|8|windows|player|observe|first application action|Check what was received|A positive input count does not prove application response. Keep separate evidence for returning to the game.|HUD-22/limits HUD-22/observe|IF-046

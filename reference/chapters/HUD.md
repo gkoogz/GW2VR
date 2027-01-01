@@ -683,3 +683,52 @@ CODE.scope[b,c,d] The stand-alone diagnostic target is excluded from the default
 CHECK.separate[a,d,e] Only when requested, compare closed, open Equipment, rotation, closed in one in-world session. Distinguish local depth-tested geometry on a target later sampled into the panel from a small viewport in a client-sized target. Record unresolved copy paths and cached art. A bound resource offers a candidate dependency. The binding does not prove the shader sampled it. A token has only frame-local meaning.
 
 OPEN.accept[a,e] With no unambiguous producer or final composite path, preserve the native panel. Before replacing it, require two depths within the character to give different stereo offsets in both centered and leaned views. Check partial coverage, weapons, hair, transparency and immediate close. Preserve hit coordinates and higher popups. A single card lifted forward cannot establish model relief. This question remains open pending a separate decision to resume.
+
+# HUD-22 | A visible desktop window ignores the Depth ray
+> mixed | Depth Orbit multitask Alt Tab pane Settings ray click missed paired input rim screen edge activation button up stalled windows | HUD-12 HUD-13 CTL-23 CTL-24 DEP-11 IO-14
+@a G34 src/Session.cpp 465-532
+@b G34 src/panes/PaneRoom.cpp 94-142,234-288,345-361,369-439
+@c G34 src/panes/Types.cpp 34-105
+@d G34 src/panes/SurfaceHand.h 43-95,128-172,197-278,309-399
+@e G34 src/DragAxis.h 261-277,2283-2320,2580-2611,2819-2869
+@f G34 src/panes/Shelf.h 71-110,152-161,206-217
+@g G34 src/panes/DeskWorker.cpp 72-96,150-227
+@h G34 src/panes/DeskWorker.h 9-30
+@i G34 src/Addon.cpp 373-405,911-927,1410-1451
+@j G34 tests/PanePointerTests.cpp 967-1099,1117-1179
+@k G34 tests/PanePlaceTests.cpp 481-558
+@l G34 tests/PaneSessionTests.cpp 734-742,816-873
+@m G34 tests/PaneKeysTests.cpp 18-43,532-558
+@n E PANE34
+@o E PKG34
+@p G33 src/panes/PaneRoom.cpp 384-426
+@q G33 src/panes/Types.cpp 59-75
+@r G34 docs/DepthWindowInput.md 1-34
+
+## From pixels to permission
+
+CODE.authority[a,b,i,p] Start with an actual live theater and 3D pointer. A menu supplies an absolute pixel only while the hand is on it. On exposed game pixels the live theater supplies the fallback. G33 could publish the window and a good sight while denying interaction because Settings was open. G34 accepts the live theater hand there. A free hand has a different route. No desktop permission follows from enabling the eye below the theater.
+
+CODE.sight[b,c,q] The initial sight originates at the binocular viewpoint. When the pixel is unchanged, return the stored sight including any lens correction. A new absolute mouse pixel uses the same current sheet, origin and lens limits. A menu without a rim continues without that limit. Relative travel starts at the rendered ring, carrying its angular correction. Content in front of the sheet gets priority over a menu. An off-sheet room control is considered only on the free ray.
+
+MEASURE.edge[j,k,n] With the visible contact shifted by 0.55 degrees, ignoring a shift under one degree put an edge click outside the pane. Always carrying the offset across an absolute jump also failed. In the positive Settings edge case the intended yaw was 41.5185 degrees and the displaced hand entered at 42.1439. Separating absolute and relative paths passed the edge cases and 2520 native pixel comparisons across four aspects, three curves, five head directions, two clipping states and 21 updated pixels.
+
+## Who owns the click
+
+CODE.pair[d,e] The first raw packet or window message decides the gesture owner. In the native sheet path a release with both physical and queued state up retires both game observations. An untagged unheld movement can recover a missing release. A completed game click whose entire second stream was missing can retire when that stream next moves unheld. A withheld click retains its pairing guard even across cursor parking. A legitimate game drag stays with GW2.
+
+MEASURE.recovery[j,n] Eight scripted single-release losses reproduced leakage to GW2. A follow-up with one entirely absent stream failed eight out of sixteen rapid handoffs before recovery. A candidate that also split completed pane clicks duplicated activation in two delayed replay cases. The final set covers 28 recovery paths, 16 quick switches, four delayed copies and eight interruption cases. Test order and injected failures deliberately oversample edge conditions. Do not infer the frequency of misses in gameplay.
+
+CODE.stall[d,e,j] After 100 ms without a fresh pair, the short-gap safeguard may withhold a click over a previously visible desktop target on a native sheet. The shield is bounded to 500 ms. Uncovered gameplay remains native. A stalled or invisible free hand cannot authorize a new click. A pending native sheet release can cancel. No stale click waits for a later frame. Breaking focus and restoring it are separate events.
+
+## Window acceptance and delivery
+
+CODE.request[b,d,f] A content press is followed by a release on the same ID and part. Use must be enabled. Travel must stay within 3.1 pointer pixels in angular space. Moving the bar, closing, resizing and clicking through a genuine drag are different routes. The headset queue and desktop worker run independently. A full queue can reject a request before the worker sees it.
+
+CODE.delivery[g,h,m] Check window identity, input permission, integrity, responsiveness and foreground. After waiting for ownership, recompute the pixel from the current bounds. Confirm the actual cursor pixel, application and target before inserting one marked pair. An insertion count of one permits only release cleanup. A failed placement, changed target or incomplete pair must not count as a successful entry.
+
+CHECK.observe[b,i,n,r] Compare successive aggregate reports within the same VR session. Content presses with no requests can mean view-only mode, excessive travel or a changed target. A queued request with a refusal reached the desktop worker. A sent count confirms insertion only. Compare the actual application action separately. The stall counter includes other native game sheets. Counters can cross report boundaries. Return-to-game counts and headset focus loss are separate observations.
+
+LIMIT.limits[a,l,m,n,o] Depth and Depth Orbit were exercised with two synthetic runtime configurations. Those configurations also differ in thread scheduling. They establish neither a controlled timing comparison nor a physical success rate. Tests include a view-only window, invalid handle, cursor placement failure, changed owner, partial insertion and an in-memory success sink. An OpenXR trigger over an external window is blocked to prevent a game click underneath. This path is mouse-operated.
+
+OPEN.worn[a,n,o,r] Wear the headset with a harmless application crossing the Settings edge. Test both sides, release a game drag and click once. Check the foreground owner and a harmless app response, then return to the game and repeat in Orbit. If it fails, record the active device and the first missing boundary. A successful first click does not demonstrate subsequent app input. Preserve settings when reverting to the prior installer.

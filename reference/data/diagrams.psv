@@ -24,3 +24,4 @@ HAND|Controller to game and back to mouse|runtime control ui input world game|mi
 ROOM|Light and contact around a fixed theater|game tap head gpu shader control ui headset host|mixed|Follow a game sample through the room and the gold contact. A different menu owner has a separate path. This is dependency order, not a GPU time chart.
 
 SURROUND|From the eye button to two different outputs|control ui head shader runtime headset display|mixed|Trace the opt-in from outside the theater. The last two rows are parallel observations of a headset and a spectator source.
+PANE|Why a floating window can ignore the ray|game head ui input worker windows player|mixed|Trace an initial mouse click in Depth. A renderer-visible hit, paired click, application request, Windows input and visible action are distinct outcomes.

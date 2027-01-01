@@ -1,4 +1,6 @@
-# GW2VR system reference · 1.5
+# GW2VR system reference · 1.6
+
+**A window is visible but a click misses.** Start with [Q-035](data/questions-room.psv), HUD-22 and [PANE](schematics/room.psv). [The input note](../docs/DepthWindowInput.md) covers lost releases, a Settings hand outside its own controls, lens corrections and Windows refusing an activation. [G34 evidence](events/room-tests.jsonl) preserves the failed variants and the successful synthetic checks. Mouse and controller ownership differ here.
 
 **Can a headset see the room while OBS shows black?** [Q-034](data/questions-room.psv) and DEP-11 distinguish the game eye, compositor and PC camera. [G33 operation](../docs/RoomView.md) covers the eye under the Depth screen. [SURROUND](schematics/room.psv) follow the click to both eyes. [Evidence](events/room-tests.jsonl) separates simulated pixels, the PC camera query and the verified 0.9.51.33 installation. A worn confirmation remains open.
 
