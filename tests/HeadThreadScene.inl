@@ -717,8 +717,125 @@ void nativeTurns() {
     expect(all.views==81216 && !all.lost && !all.reverse && all.limited && all.peak<.001f,
            "A continuous native turn dropped, reversed or missed the surround limit");
 }
+// TD-08. The old scene and the camera paired with it have different
+// ages. Isolate one changed condition at a time, then combine them.
+void unevenTurns() {
+    auto storage=std::make_unique<WorldPair>();
+    auto& pair=*storage;
+    pair.generation=502;
+    const auto drive=DepthDrive::Mouse;
+    auto& source=pair.seat.source;
+    source.aspect=16.f/9;source.fov=1.12f;source.front[2]=source.up[1]=1;
+    source.position[0]=-423;source.position[1]=29;source.position[2]=-652;
+    constexpr float rad=.01745329252f,tau=6.28318530718f;
+    enum Band { Control,Radial,Cadence,Late,Compound,Count };
+    constexpr const char* names[]{"fixed","arm","cadence","lag","mixed"};
+    for(int band=0;band<Count;++band){
+        unsigned views=0,lost=0,reversed=0,snap=0,accepted=0,failed[5]{};
+        float peak=0;
+        for(int hz:{72,90,120,144})
+        for(float speed:{-180.f,90.f,230.f})
+        for(float reach:{7.f,14.f,20.f}){
+            CameraTrack stream;
+            constexpr unsigned len=110;
+            auto table=std::make_unique<FrameInfo[]>(len);
+            const bool arm=band==Radial || band==Compound;
+            const bool slow=band==Cadence || band==Compound;
+            const bool late=band==Late || band==Compound;
+            const auto sample=[&](float t){
+                return rad*speed*(std::clamp(t-.09f,0.f,.85f)-std::clamp(t-1.03f,0.f,.85f));
+            };
+            uint64_t clock=1000;
+            for(unsigned j=0;j<len;++j){
+                // No missing pose. A slower native post and an older
+                // worker request must be distinguishable observations.
+                if(j)clock+=slow && j%11==7 ? 78u:(20u+j%4*3u);
+                const float t=float(clock-1000)*.001f;
+                const float yaw=sample(t);
+                const float angle=.28f+.20f*std::sin(6.f*t);
+                const float si=std::sin(yaw),co=std::cos(yaw);
+                const float ca=std::cos(angle),sa=std::sin(angle);
+                const float boom=reach+(arm?2.5f*std::sin(t*6.5f):0.f);
+                auto& f=table[j];
+                f.generation=pair.generation;f.map=350;
+                f.sequence=j+100;f.cameraOnly=f.trueDepth=true;
+                f.deskYaw=std::remainder(yaw,tau);f.capturedMs=clock;
+                auto& eyes=f.camera;eyes=source;
+                auto& feet=f.pivot.feet;
+                feet[0]=-423+3.7f*t;feet[1]=27;feet[2]=-638+1.2f*t;
+                eyes.front[0]=-si*ca;eyes.front[1]=-sa;eyes.front[2]=co*ca;
+                eyes.up[0]=-si*sa;eyes.up[1]=ca;eyes.up[2]=co*sa;
+                eyes.position[0]=feet[0]-boom*eyes.front[0]+.18f*co;
+                eyes.position[1]=feet[1]-boom*eyes.front[1]+2.f;
+                eyes.position[2]=feet[2]-boom*eyes.front[2]+.18f*si;
+                stream.record(f.generation,double(f.capturedMs),eyes.position,f.deskYaw,0,0,
+                              feet,f.capturedMs,eyes.front,false);
+                f.pivot.clock=stream.sourceClock();
+            }
+            const auto locate=[](Eye& e,unsigned i,float t) {
+                const float turn=.25f*std::sin(6*t),ipd=(i?.032f:-.032f);
+                e.position[0]=ipd*std::cos(turn)+.04f*std::sin(4.2f*t);
+                e.position[1]=.05f*std::sin(t*.8f);
+                e.position[2]=-ipd*std::sin(turn);
+                e.orientation[1]=std::sin(.5f*turn);e.orientation[3]=std::cos(.5f*turn);
+            };
+            unsigned here=0,prior=0;
+            float shown=0,game=0;
+            for(int v=0;v<hz*2;++v){
+                const uint64_t now=1000+uint64_t(v)*1000/hz;
+                while(here+1<len && table[here+1].capturedMs<=now)++here;
+                const uint64_t request=1000+((now-1000)/72)*72-(late ? 210u:63u);
+                while(prior<here && table[prior+1].capturedMs<=request)++prior;
+                const auto& base=table[prior];const auto& image=table[here];
+                auto& observer=pair.seat.observer;
+                observer={};observer.valid=true;pair.seat.desk=base.deskYaw;
+                expect(observer.depthPosition(source,base.camera,pair.seat.desk,drive),"Bad sweep seat");
+                pair.nativeTurn=DepthTurn::read(base);
+                Eye fresh[2]{},out[2]{};
+                for(unsigned i=0;i<2;++i){
+                    locate(pair.seats[i],i,(base.capturedMs-1000)*.001f);
+                    pair.seat.placed[i]=pair.seats[i];
+                    expect(observer.apply(source,pair.seat.placed[i]),"Bad sweep eye");
+                    locate(fresh[i],i,float(v)/hz);
+                }
+                WalkObserver placed;
+                EyeWarp::Surround shift;
+                float yaw{};
+                const bool wide=HeadView::place(pair,fresh,out,placed,{},&yaw,{},&image,&shift);
+                const float error=std::abs(std::remainder(yaw-image.deskYaw,tau));
+                const float a=std::remainder(yaw-shown,tau),b=std::remainder(image.deskYaw-game,tau);
+                ++views;
+                reversed+=a*b<-.000001f;
+                snap+=std::abs(a)>std::abs(b)+.01f;
+                peak=std::max(peak,error/rad);
+                if(!placed.follows(image.camera,drive) || error>.001f*rad){
+                    ++lost;
+                    const auto before=pair.nativeTurn,after=DepthTurn::read(image);
+                    ++failed[!before.arm.valid || !after.arm.valid ? 0 :
+                             before.pivot.clock!=image.pivot.clock ? 1 :
+                             image.capturedMs-base.capturedMs>250 ? 2 :
+                             !before.continues(image,pair.seats,fresh) ? 3:4];
+                } else {
+                    accepted+=shift.limited();
+                    for(unsigned i=0;i<2;++i){
+                        auto exact=fresh[i];
+                        expect(placed.apply(source,exact),"Empty current seat");
+                        for(int k=0;k<3;++k)
+                            expect(std::abs(exact.position[k]-out[i].position[k])<.00001f,"Eye changed on sweep");
+                    }
+                }
+                for(unsigned i=0;i<2;++i)
+                    expect(EyeWarp::withinTravel(shift.sample(out[i]),pair.seat.placed[i],wide),"Exceeded old eye range");
+                shown=yaw;game=image.deskYaw;
+            }
+        }
+        std::printf("Sweeps %s n=%u lost=%u reverse=%u snap=%u limited=%u invalid=%u clock=%u age=%u endpoint=%u other=%u peak=%.3f deg.\n",
+            names[band],views,lost,reversed,snap,accepted,failed[0],failed[1],failed[2],failed[3],failed[4],peak);
+        if(!band)expect(!lost && !reversed && !snap && peak<.001f,"Control loss");
+    }
+}
 void run(ID3D11Device* device,ID3D11DeviceContext* ctx) {
-    fromDesk();travelLimit();fromNativeDepth();nativeTurns();
+    fromDesk();travelLimit();fromNativeDepth();nativeTurns();unevenTurns();
     pace();
     step("Pictures from the ordinary renderer");
     const auto id=adapterId(device);
