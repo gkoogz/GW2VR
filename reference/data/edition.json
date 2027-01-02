@@ -1,8 +1,8 @@
 {
   "format": 1,
-  "document": "1.8.3",
-  "edition": "2027.01 / 08",
-  "date": "2027-01-01",
+  "document": "1.8.4",
+  "edition": "2027.01 / 09",
+  "date": "2027-01-02",
   "repository": "https://github.com/gkoogz/GW2VR",
   "player": "0.9.51.26",
   "sources": {
@@ -55,6 +55,7 @@
     "B42": {"revision":"a52cea27891be383da6eb3728178463fa0aa9527","label":"Evidence / continuous camera replay on G41 placement"},
     "D42": {"revision":"24dc0fa3dac9140108b478915197c1c0c225d90a","label":"Development / intermediate observations of native turns"},
     "G42": {"revision":"7f286837d07f340b8a0500e755bdab46df3ce1ea","label":"Player candidate / 0.9.51.42 completed HUD and control relief"},
-    "V42": {"revision":"db28a0b6fa7d9b29c2e665052a23a6d022a1b534","label":"Evidence / late icon eye images, slot and symbol transfer tests"}
+    "V42": {"revision":"db28a0b6fa7d9b29c2e665052a23a6d022a1b534","label":"Evidence / late icon eye images, slot and symbol transfer tests"},
+    "G43": {"revision":"2cadf425d6b4b9561d189fc116751e802dc4abae","label":"Player candidate / 0.9.51.43 current HUD with optional validated window completion"}
   }
 }

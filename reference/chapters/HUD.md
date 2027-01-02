@@ -798,7 +798,7 @@ LIMIT.cost[d,e,h] Keeping more of the desktop repainting consumes resources. Thi
 CHECK.next[h,i,j] On recurrence record the active lease, camera mode, pane visibility and whether an eligible stream is delivering changing pixels. Compare a visibly moving test clip under a game-sized cover and restoration before changing the reader. Never alter browser flags, focus ownership or media permissions to reproduce this result.
 
 # HUD-25 | Hero controls painted after the UI notification
-> mixed | G42 UI-43 Q-043 H missing tabs icons strip equipment Hero wardrobe build headset 3D names split final player HUD PreRender display window monitor inventory | HUD-01 HUD-02 HUD-16 HUD-26 SRC-09 BOOT-10 LIFE-01
+> mixed | G42 UI-43 Q-043 H missing tabs icons strip equipment Hero wardrobe build headset 3D names split final player HUD PreRender display window monitor inventory | HUD-01 HUD-02 HUD-16 HUD-26 HUD-27 HUD-28 SRC-09 BOOT-10 LIFE-01
 @a E TAB42
 @b E RAISE42
 @c G41 src/HudExtract.cpp 423-482
@@ -882,3 +882,88 @@ MEASURE.disparity[o,p] Compare a known colored mark at its calculated location i
 LIMIT.user[c,e,g,j,p,r] A window bounding rectangle can span unrelated points. A late overlay can suppress multiple unobstructed accents. Thin details or a heavily clipped row can stay at parent depth. The contact calculation assumes the detail texture upload succeeds. The stage record cannot establish runtime speed, selected-state legibility or comfort for a physical headset.
 
 CHECK.next[c,e,g,p,r] Distinguish missing ordinary artwork from absent control depth. For a flat symbol check the rectangle, palette, connected size and actual overlying window ink first. For missing item depth compare viewport, clipped core and final order. For any offset click compare raw game UV with contact and both eye images. Keep opaque map reconstruction and the original cursor address ahead of optional relief.
+
+# HUD-27 | All HUD layers disappear while the world keeps moving
+> history | UI-44 G42 Q-046 all missing gone hidden lost interface no skills labels health map blank True Depth Fixed rollback | HUD-01 HUD-02 HUD-25 HUD-28 LIFE-01 FAST-09
+@a E LOSS42
+@b E PKG42
+@c E TAB42
+@d E RED43
+@e G42 src/HudExtract.cpp 444-535,542-562,662-672
+@f G42 src/HudWindows.cpp 233-271
+@g G41 src/HudExtract.cpp 423-490
+@h G43 tools/HudDelivery.py 1-105
+@i G43 tools/TestHudDelivery.py 1-61
+@j G43 docs/PanelContinuity.md 135-186
+@k G42 src/Addon.cpp 1595-1613,2683-2705,2997-3004
+@l G43 src/Addon.cpp 127-145,1604-1633
+
+## Supersession and signatures
+
+RECORD.rollout[a,b,j] PKG42 described a stage. The five installed files subsequently matched the staged build and the player entered two sessions. LOSS42 supersedes any recommendation to use G42. The verified G41 installer and its matching player files provided recovery. Keep the earlier TAB42 observation of missing artwork separate from the new full loss.
+
+REPORT.loss[a,c] The user reported the disappearance of the whole interface on G42. In the earlier G41 symptom only the Hero strip was absent with separated names. The earlier toggle can bypass one drawing route in Depth. It is an inadequate remedy for failed submission of the whole interface.
+
+MEASURE.sessions[a,e,k] True Depth Fixed, last matched reports in the two G42 sessions. UI 2874 and 526. Submitted 7 and 21. Ready 6 and 13. Rejected 0 and 0. Late completed 0 and 0. Late missed 2867 and 505. Across the first six samples of session one, 2371 intervals had arrived with zero dispatches. The counters describe the producer at discrete checkpoints, not all pictures until exit.
+
+MEASURE.recovery[a,g,h] On G41 the first comparable ten-second period reached 402 of 402 submitted. At the later reference point there were 8142 of 8142 submitted, 7355 ready, zero rejected and 18 advancing intervals. A newer asynchronous packet can replace an unread older one. Ready need not equal submitted.
+
+CODE.path[e,f,k] G42 admitted even a single ordinary tracked drawing operation on the full-size window target. Arriving at UI_FINISHED could then return before acquiring a usable HUD slot. At the pre-render callback a size, format, device, world, time or submit failure incremented one common miss count and ended the interval. The only candidate could disappear without ever reaching the interface decoder.
+
+INFER.local[a,d,e] The combination of zero late completions and a small number of ordinary submissions is consistent with the observed sparse ready stream. There were no reported decoder rejections. The counters narrow the failure to the deferred handoff, but cannot determine which predicate failed. A successful same-allocation test did not exercise separate image representations.
+
+## How to distinguish faults
+
+MEASURE.counterexamples[d,e,j] The earlier extraction code survived a distinct same-format target. RGBA to BGRA and four invalid presentations independently yielded zero submitted in 36 attempts each. An incidental draw also armed completion. These are sufficient software reproducers, not observed device formats.
+
+CHECK.reader[h,i,k,l] Run python -B tools/HudDelivery.py with the add-on directory. It reads the last launch across rotations. Inspect activeWindows, stalled and lateLoss. Increments in a handful of direct frames can hide a dead optional route. Never sum legacy reports with the independent current reports. Ignore reset intervals. No samples or a single startup sample cannot establish continuity.
+
+CHECK.route[a,h,l] Start from a stable in-world interval with the intended HUD enabled. If there are no UI callbacks, check phase, capture ownership and toggles. Increasing UI with no submissions calls for checking the producer. Submitted with no ready calls for examining readback and rejection. Ready with missing art calls for aligning the source, atlas, selected mode and both eyes. Record the actual display result separately.
+
+LIMIT.scope[a,c,h] G42 lacked a separate code for each rejection guard. Logs cannot infer whether an individual user turned the HUD off. Advancing counts cannot certify that the player sees a tab, that a click reached GW2 or that a delayed draw felt smooth.
+
+# HUD-28 | Optional window completion over a saved current HUD
+> mixed | UI-44 G43 Q-043 Q-045 Q-046 Direct compared original late game windows checked fallback t11 BGRA RGBA Hero H buttons inventory minimap slot | HUD-02 HUD-16 HUD-25 HUD-26 HUD-27 SRC-09 BOOT-10
+@a G43 src/HudExtract.cpp 444-515,559-626
+@b G43 src/HudExtract.cpp 26-45,68-108,517-557,628-717
+@c G43 src/HudExtract.h 13-42,69-137
+@d G43 src/HudWindows.cpp 233-285
+@e G43 src/HudQuads.h 70-117
+@f G43 src/Addon.cpp 123-145,2698-2740,3015-3027
+@g G43 src/HudExtract.hlsl 1-68,250-303,386-426,464-486
+@h G43 tools/BakeHud.cpp 15-58
+@i G43 src/ComputeBindings.h 6-51
+@j G43 tests/HudTests.cpp 3140-3225,3226-3336,3337-3408,4420-4444
+@k E TAB42
+@l E RED43
+@m E HAND43
+@n E PKG43
+@o G43 docs/PanelContinuity.md 135-232
+@p G43 src/HudFrame.h 105-118,329-333
+@q G43 CMakeLists.txt 1143-1177
+
+## Producer order
+
+CODE.early[a,b,c,d,e] At the end of ordinary UI the producer validates the scene and depth, collects completed packets, reserves a free slot and copies the current source. Camera, lens, text mode, region boundaries, letter pages and sequence belong to this interval. A fullscreen draw alone cannot request a later finish. Direct frames execute immediately. A known control transform on the matching surface can request a second sample if the optional program exists.
+
+CODE.owner[d,e,j] Before UI_FINISHED, two competing full-size targets invalidate uncertain transform ownership. After that point the identified surface is pinned as an equality token. A resolve on another target cannot erase the list or append controls to it. The owner never authorizes reading through a retained game pointer. Real transforms still require local ink, ordering and coverage before an item moves forward.
+
+CODE.last[b,c,f,p] Pre-render supplies an optional game presentation before host windows. A host omitting this boundary can submit the saved HUD in post-render, with no access to the later host image. A changed generation, lost world, changed world or depth resource and expired source invalidate the reservation. An undecoded HUD must be current within 180 ms. Do not hold an old menu across a loading screen.
+
+CODE.channels[a,b,g] A presentation can be a different allocation or channel order. Copy each to its own typed storage, interpreting supported RGBA8 and BGRA8 variants via separate shader views. Check original name artwork against the original target. Do not byte-copy incompatible formats, change the name-pass test to match the monitor, sample add-on menus or bind a borrowed back buffer to the stereo consumer.
+
+## Color and delivery evidence
+
+CODE.guard[b,g,h,i] Each participating group evaluates the same 8 by 8 grid of client-space centers on both inputs. Disagreement above 3/255 on more than 16 probes, or no candidate probe brighter than 3/255, chooses the original. Every group takes the same whole-image decision. The earlier sample occupies t11 only on this route. Restore the game's compute state. Ordinary frames use the initial program. Neither route adds another CPU image readback or a second HUD dispatch.
+
+MEASURE.corpus[k,l,o] A nonzero difference in a 16-pixel evidence block is an upper bound for its sampled point. The 49 saved frames had at most 11 potentially differing probes. All ten affected frames had at most six. Before adding content validation, both the unrelated and the cleared presentation passed resource checks for all 36 attempts each and had zero ready. Before pinning, a second fullscreen target removed all twelve item depths and the active tab in both text modes.
+
+MATH.storage[a,b,g] For width W and height H the additional reusable color copy needs 4WH bytes before alignment or driver costs. At 2560 by 1440 this is 14.0625 MiB. The optional grid reads up to 128 color samples per 64 by 64 group. Do not infer time from these counts. The extra surface may stay allocated after a panel closes until reset.
+
+MEASURE.coverage[j,m,q] The sustained software test observes both eyes, the seven test rows, red-channel identity, fallback to this interval despite an overwrite, and restore of the game's t11. The separate resolve fixture also validates counts and contact for a selected tab, twelve items, globe and map marker with each label policy. HAND43 contains per-route attempts. Three intentional stale sources are excluded per case.
+
+RECORD.scope[m,n] G43 is a clean standalone player candidate. Its regular shader bytes and reversible setup are independently verified. PKG43 describes staging only. Keep the working G41 route available until a player check. The known-bad G42 is excluded from rollback.
+
+CHECK.counters[b,f,m] Direct bypasses late sampling. Compared counts GPU evaluations, not accepted substitutions. Original counts metadata or acquisition failures recovered before the shader. Missed includes expired or discarded intervals. Neither compared nor original alone counts the GPU choice. Check increments, settings, UI flow and the actual visible control before interpreting a counter.
+
+OPEN.margin[g,k,m,n] A localized unrelated overlay may evade a sparse grid. A genuine transition covering much of the panel can conservatively return the earlier image. An icon missing from both cannot be reconstructed. Exercise real H tab changes, inventory, map, settings, labels and cursor contact on the next eligible launch before promotion.
