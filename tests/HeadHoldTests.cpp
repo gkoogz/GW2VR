@@ -243,6 +243,7 @@ struct Run {
     }
 };
 
+#include "LockedPitchTests.inl"
 void horizontal() {
     RAWINPUT event{};
     event.header.dwType=RIM_TYPEMOUSE;
@@ -1852,7 +1853,9 @@ void depthOwnership() {
 }
 int main() try {
     storedGain();depthOwnership();
-    horizontal(); cameraPitch(); walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
+    horizontal(); cameraPitch(); pitchReturn(); pitchBoundaries(); forcedPitchDuringPlay();
+    pitchFeedback(); pitchCoast(); pitchInterrupted();
+    walk(); preconditions(); interruptions(); latchedLook(); delayedStart();
     mountedTurnReports();separationPolicy();mountedLeftHandoff();
     for(bool mounted:{false,true}) {
         recheckSeparation(false,mounted);

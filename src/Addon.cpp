@@ -466,6 +466,36 @@ struct Addon {
     } zoomReport;
     DragPitch pitchCheck{};
     MousePitch mousePitch{};
+    LockedPitch lockedPitch{};
+    void recoverPitch(Mode mode,bool locked,bool ready) {
+        auto& pipe=axis::pitchStep;
+        const auto& id=labControl.worldId;
+        const bool fresh=ready && labControl.worldThisPost && !labControl.overlayThisPost &&
+            id.valid() && !id.mapOpen && !labControl.parked && xr.bridge.pickSource().depth;
+        if(!lockedPitch.scope(pipe,mode,locked,fresh ?
+            LockedPitch::World{id.map,id.shard,id.instance,id.mount}:LockedPitch::World{}))return;
+        const auto now=GetTickCount64();
+        const auto& f=xr.bridge.liveCamera().front;
+        const float span=std::hypot(f[0],f[2]);
+        if(!(span>.01f && std::abs(span*span+f[1]*f[1]-1.f)<.05f) ||
+            now-labControl.lastWorld>100) {
+            lockedPitch.suspend(pipe);
+            return;
+        }
+        const float pitch=57.295779513f*std::atan2(f[1],span);
+        const bool drag=lockedPitch.returning() && axis::manualDrag && !axis::orbitWindow &&
+            !axis::grip.owns(axis::gameWindow) && !axis::held(VK_MBUTTON) &&
+            (axis::held(VK_RBUTTON)!=axis::held(VK_LBUTTON)) && axis::hidden();
+        const auto event=lockedPitch.observe(pipe,now,pitch,drag,labControl.headInput.nativePitchGain());
+        if(event!=LockedPitch::Event::None && api->Log) {
+            char message[144];
+            const char* action=event==LockedPitch::Event::Armed ? "waiting for camera drag" :
+                event==LockedPitch::Event::Restored ? "restored" : "paused until next drag";
+            snprintf(message,sizeof message,"Horizontal lock %s. Camera %.2f deg, anchor %.2f deg.",
+                action,pitch,lockedPitch.anchor());
+            api->Log(LOGL_INFO,title,message);
+        }
+    }
     bool dragBoth{},dragShift{};
     float lastDrift{-1.f};
     ULONGLONG lastAxisLog{};
@@ -589,6 +619,7 @@ struct Addon {
     void recenter() {
 #ifdef GW2VR_LAB
         mousePitch.reset(axis::pitchCounts);
+        lockedPitch.reset(axis::pitchStep);
         releasePointer();
         // Rebuild the input reference as well as the renderer reference.
         // A deliberate recenter can release a stopped steering guard.
@@ -1534,6 +1565,8 @@ struct Addon {
             axis::active(axisWindow) && projected && !display.stage && !display.asleep &&
             phase.phase()==Phase::World && !labControl.mapPaused && labControl.worldId.gameInput &&
             !axis::surface.away() && !axis::settleDue && !axis::actions.current(axisWindow,GetTickCount64());
+        recoverPitch(cameraMode,settings.horizontal && inWorld && !settings.demo && !stopping,
+            acceptTilt && display.worldReady && panelCapture.layers()==PanelLayers::None);
         const auto tilt=mousePitch.update(axis::pitchCounts,cameraMode,labControl.worldId.map,
             liveCamera?elevation:ElevationRoute::Theater,acceptTilt,GetTickCount64(),
             settings.turnSensitivity,cameraTuning.degrees);

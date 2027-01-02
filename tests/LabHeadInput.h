@@ -483,6 +483,10 @@ public:
     }
     void orbitResponse(float percent,PlayerCamera tuning={}) noexcept {theaterSensitivity=percent;playerCamera=tuning;}
     void levelMouse(bool on) {levelDrag=on;}
+    float nativePitchGain() const noexcept {
+        const float step=settledGain.y>0?settledGain.y:scaleY;
+        return invert ? step : -step;
+    }
     void frameStereo(StereoFraming::Aim aim) noexcept {framing=aim;}
     bool tracking() const noexcept {return active;}
     ConeOverlap::Activity activity() const noexcept {return activity_;}

@@ -9,6 +9,7 @@
 #include "CastSettle.h"
 #include "AimLead.h"
 #include "MouseElevation.h"
+#include "LockedPitch.h"
 #include <cstdint>
 #include <initializer_list>
 #include <atomic>
@@ -21,7 +22,8 @@ namespace vr {
 // client. Sizes, button transitions, wheel data and horizontal motion survive.
 // Never edit a header-only read, tablet/absolute input or background input.
 inline bool horizontalDrag(void* data,UINT bytes,UINT command,UINT headerSize,
-                           bool focused,bool right,bool left,bool cursorHidden) noexcept {
+                           bool focused,bool right,bool left,bool cursorHidden,
+                           PitchStep* recovery=nullptr,uint64_t now=0) noexcept {
     constexpr auto size=offsetof(RAWINPUT,data)+sizeof(RAWMOUSE);
     if(!data || command!=RID_INPUT || headerSize!=sizeof(RAWINPUTHEADER) || bytes==UINT(-1) ||
        bytes<size || !focused || !(right || left) || !cursorHidden) return false;
@@ -38,9 +40,11 @@ inline bool horizontalDrag(void* data,UINT bytes,UINT command,UINT headerSize,
         !(m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_UP);
     const bool remainingLeft=(left || (m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN)) &&
         !(m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_UP);
-    if(!m.lLastY || (m.usFlags&MOUSE_MOVE_ABSOLUTE) || !(remainingRight || remainingLeft)) return false;
-    const LONG zero=0;
-    std::memcpy(record+offsetof(RAWMOUSE,lLastY),&zero,sizeof(zero));
+    if((m.usFlags&MOUSE_MOVE_ABSOLUTE) || !(remainingRight || remainingLeft)) return false;
+    const LONG y=recovery && remainingRight!=remainingLeft && !m.usButtonFlags &&
+        (m.lLastX || m.lLastY) ? recovery->physical(now) : 0;
+    if(!m.lLastY && !y)return false;
+    std::memcpy(record+offsetof(RAWMOUSE,lLastY),&y,sizeof(y));
     return true;
 }
 // For the recentering camera GW2 converts WM_MOUSEMOVE into screen
@@ -56,12 +60,20 @@ inline bool singleDrag(WPARAM keys) noexcept {
     const auto buttons=keys&(MK_RBUTTON|MK_LBUTTON);
     return buttons==MK_LBUTTON || buttons==MK_RBUTTON;
 }
-inline bool levelCameraMove(MSG& msg,HWND game,bool focused,bool hidden,const RECT& screen) noexcept {
+inline bool levelCameraMove(MSG& msg,HWND game,bool focused,bool hidden,const RECT& screen,
+                            PitchStep* recovery=nullptr,uint64_t now=0) noexcept {
     if(!game || msg.hwnd!=game || !focused || !hidden || msg.message!=WM_MOUSEMOVE ||
        !cameraDrag(msg.wParam) ||
        screen.right<=screen.left || screen.bottom<=screen.top) return false;
-    const auto y=(int64_t(screen.top)+screen.bottom)/2-screen.top;
-    if(y<0 || y>32767 || HIWORD(msg.lParam)==WORD(y)) return false;
+    const auto x=(int64_t(screen.left)+screen.right)/2-screen.left;
+    auto y=(int64_t(screen.top)+screen.bottom)/2-screen.top;
+    if(y<0 || y>32767)return false;
+    if(recovery && singleDrag(msg.wParam) && !(msg.wParam&MK_MBUTTON) &&
+       (LOWORD(msg.lParam)!=WORD(x) || HIWORD(msg.lParam)!=WORD(y))) {
+        const auto offset=recovery->client(now);
+        if(y+offset>=0 && y+offset<=32767 && y+offset<screen.bottom-screen.top)y+=offset;
+    }
+    if(HIWORD(msg.lParam)==WORD(y)) return false;
     msg.lParam=MAKELPARAM(LOWORD(msg.lParam),WORD(y));
     return true;
 }
@@ -124,6 +136,7 @@ inline DWORD hookThread{};
 // defer an up event on the same game window. Never manufacture a down.
 inline std::atomic<bool> level{true};
 inline PitchMailbox pitchCounts;
+inline PitchStep pitchStep;
 inline std::atomic<HWND> pendingHold{},heldWindow{};
 inline std::atomic<ULONGLONG> holdThrough{};
 inline std::atomic<LPARAM> releasePoint{};
@@ -591,6 +604,7 @@ inline std::atomic<ULONGLONG> retainUntil{},turnUntil{};
 inline std::atomic<bool> manualDrag{};
 inline std::atomic<ULONGLONG> lastDragMotion{};
 inline thread_local WPARAM physicalButtons{};
+inline thread_local PitchTravel pitchTravel{};
 inline thread_local LPARAM pressClient{};
 inline thread_local WPARAM pressKeys{};
 inline thread_local POINT rawTravel{};
@@ -1858,8 +1872,10 @@ inline void levelPhysical(MSG& msg,HWND window) noexcept {
     RECT rect{};
     if(active(window) && hidden() && GetClientRect(window,&rect)) {
         POINT origin{};
+        const bool returning=pitchStep.mirrored() && manualDrag && singleDrag(physicalButtons) && (physicalButtons&msg.wParam) &&
+            !orbitWindow && !panelInput.active(window) && !CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo()));
         if(ClientToScreen(window,&origin) && OffsetRect(&rect,origin.x,origin.y) &&
-           levelCameraMove(msg,window,true,true,rect)) ++moves;
+           levelCameraMove(msg,window,true,true,rect,returning?&pitchStep:nullptr,GetTickCount64())) ++moves;
     }
     SetLastError(error);
 }
@@ -2480,6 +2496,7 @@ inline void focusLost(HWND w) noexcept {
     const HWND game=gameWindow.load();
     if(!w || (game && game!=w))return;
     pitchCounts.enable(false);
+    pitchStep.edge();
     controllers.physical();controllers.sheetHand=nullptr;controllers.displayed=HandContact{};
     releaseTrigger();
     panelInput.leave();
@@ -2641,6 +2658,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             // releases went. Our own camera packets say nothing about that.
             if(msg.message==WM_MOUSEMOVE && !cameraDrag(msg.wParam) &&
                !CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo()))) {
+                if(physicalButtons)pitchStep.edge();
                 physicalButtons=pressKeys=0;manualDrag=grip.native=false;gameLeft=0;
             }
             if(msg.message==WM_MOUSEMOVE && CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo())) &&
@@ -2682,6 +2700,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
             // from the first actual drag delta while the previous
             // camera command is still coasting.
             if(down) {
+                pitchStep.edge();
                 if(!physicalButtons) {manualDrag=false;lastDragMotion=0;}
                 beginClick(window,msg);
                 physicalButtons=msg.wParam&(MK_LBUTTON|MK_RBUTTON);
@@ -2694,6 +2713,7 @@ inline LRESULT CALLBACK cameraMessage(int code,WPARAM remove,LPARAM data) {
                       !ClickAnchor::close(pressClient,msg.lParam)) {
                 dragMotion();
             } else if(msg.message==WM_LBUTTONUP || msg.message==WM_RBUTTONUP) {
+                pitchStep.edge();
                 endClick(window,msg);
                 physicalButtons=msg.wParam&(MK_LBUTTON|MK_RBUTTON);
                 if(!physicalButtons && manualDrag.exchange(false)) {
@@ -2975,17 +2995,23 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
                !(m.usFlags&MOUSE_MOVE_ABSOLUTE))
                 leftOrbit.record(window,m.lLastX);
             const bool captured=hidden();
+            PitchStep* recovery=nullptr;
             if(captured && !orbitWindow && physicalButtons && !(m.usFlags&MOUSE_MOVE_ABSOLUTE)) {
                 rawMotion(m.lLastX,m.lLastY);
                 // Only a physical drag over the world. Never accept
                 // synthetic recentering, a controller, a release or a chord.
                 if(manualDrag && singleDrag(physicalButtons) && !panelInput.active(window) &&
-                   !(m.usButtonFlags&~(RI_MOUSE_LEFT_BUTTON_DOWN|RI_MOUSE_RIGHT_BUTTON_DOWN)))
+                   !(m.usButtonFlags&~(RI_MOUSE_LEFT_BUTTON_DOWN|RI_MOUSE_RIGHT_BUTTON_DOWN))) {
                     pitchCounts.put(m.lLastY,GetTickCount64());
+                    if(pitchStep.offered() && !m.usButtonFlags && header.hDevice && !surface.away() && !held(VK_MBUTTON) &&
+                       ((right && physicalButtons==MK_RBUTTON) || (left && physicalButtons==MK_LBUTTON)) &&
+                       pitchTravel.add(pitchStep.stroke(),m.lLastX,m.lLastY,ClickAnchor::radius))
+                        recovery=&pitchStep;
+                }
             }
-            if(level && m.lLastY) {
-                if(horizontalDrag(data,bytes,command,headerSize,true,right,left,captured)) ++filtered;
-                else ++missed;
+            if(level && (m.lLastY || recovery)) {
+                if(horizontalDrag(data,bytes,command,headerSize,true,right,left,captured,recovery,GetTickCount64())) ++filtered;
+                else if(m.lLastY)++missed;
             }
         }
     }
@@ -3004,6 +3030,7 @@ inline void enableFor(HWND window,bool sheet=false,bool theater=false) noexcept 
     const bool routeChanged=theaterInput.exchange(turnTheater)!=turnTheater || changedSheet;
     if(changed || routeChanged) {
         pitchCounts.enable(false);
+        pitchStep.edge();
         releaseTrigger();
         panelInput.leave();
         tap.abandon();popup.leave();

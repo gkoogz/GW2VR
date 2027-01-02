@@ -194,10 +194,11 @@ static MSG dispatch(MSG m) {
 static MSG event(UINT code,WPARAM value=0) {
     return dispatch({window,code,value,MAKELPARAM(500,400),DWORD(g.time),{500,400}});
 }
-static RAWMOUSE raw(int dx,int dy,USHORT button=0,ULONG tag=0) {
+static RAWMOUSE raw(int dx,int dy,USHORT button=0,ULONG tag=0,HANDLE device=nullptr) {
     event(WM_INPUT);
     RAWINPUT in{};
     in.header.dwType=RIM_TYPEMOUSE;in.header.dwSize=sizeof(in);in.header.wParam=RIM_INPUT;
+    in.header.hDevice=device;
     auto& mouse=in.data.mouse;
     mouse.lLastX=dx;mouse.lLastY=dy;mouse.usButtonFlags=button;mouse.ulExtraInformation=tag;
     UINT bytes=sizeof(in);
@@ -1251,7 +1252,12 @@ static void run() {
 #include "PointerParity.inl"
 #include "RaisedOwner.inl"
 #include "DepthOrbitTests.inl"
+#include "LockedCameraInput.inl"
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="--locked-camera-return") {
+        replay::locked_input::run();
+        return replay::failures?1:0;
+    }
     if(argc==2 && std::string(argv[1])=="--depth-orbit") {
         replay::theater_orbit::run();
         return replay::failures?1:0;

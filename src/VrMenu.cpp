@@ -567,7 +567,9 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
     if(v.trueVr) {
         section("Player camera");
         out.changed|=check("Lock to horizontal axis",s.horizontal,
-            "Turn off to look up and down with either mouse button in True VR and True Depth. Your headset always moves freely.");
+            "Turn off to look up and down with either mouse button. Your headset always moves freely.");
+        if(s.horizontal && current==Mode::TrueDepthFixed)
+            note("If GW2 tilts the camera, drag left or right to ease back to your previous angle.");
         if(s.horizontal && !v.mouseFilter)note("The mouse filter could not start. Vertical drags may still reach GW2.",amber);
         if(hybridMode(current)) {
             note("True Depth follows GW2's camera and scroll zoom. Your offsets are saved for True VR.");
