@@ -619,6 +619,7 @@ struct Addon {
     void recenter() {
 #ifdef GW2VR_LAB
         mousePitch.reset(axis::pitchCounts);
+        axis::tiltRoute.invalidate();
         lockedPitch.reset(axis::pitchStep);
         releasePointer();
         // Rebuild the input reference as well as the renderer reference.
@@ -1526,7 +1527,7 @@ struct Addon {
             phase.phase()==Phase::World && !labControl.overlayThisPost && !labControl.mapPaused &&
             panelCapture.layers()==PanelLayers::None,xr.bridge.generation(),GetTickCount64());
         const bool overMenu=menuMouse && windowsEnabled() && settings.worldCursor && projected && labControl.currentPair();
-        if((settings.horizontal || head.handsFree() || overMenu) && inWorld && labControl.walking() && lab::followAvatar &&
+        if((settings.horizontal || head.handsFree() || overMenu || elevation==ElevationRoute::Native) && inWorld && labControl.walking() && lab::followAvatar &&
            !labControl.mapPaused && (!mouseIO.WantTextInput || overMenu) &&
            api->SwapChain && GetTickCount64()-labControl.lastWorld<400) {
             DXGI_SWAP_CHAIN_DESC desc{};
@@ -1549,7 +1550,6 @@ struct Addon {
         axis::menuPointer=axisWindow && (overMenu || sheet);
         axis::worldPointer=theaterHand || (!sheet && axisWindow && projected && labControl.currentPair() &&
             head.autoAim() && settings.worldCursor && !menuMouse);
-        axis::level=!sheet && !route.selected && interceptVertical(elevation);
         axis::enableFor(axisWindow,sheet,theaterHand);
         // Only our own host can route the physical Settings mouse and the
         // virtual free-look drag independently. Keep the game pick off in
@@ -1565,6 +1565,13 @@ struct Addon {
             axis::active(axisWindow) && projected && !display.stage && !display.asleep &&
             phase.phase()==Phase::World && !labControl.mapPaused && labControl.worldId.gameInput &&
             !axis::surface.away() && !axis::settleDue && !axis::actions.current(axisWindow,GetTickCount64());
+        // Protect a level pan even when a late picture, cursor action or
+        // overlay temporarily revokes tilt. Never filter a theater sheet.
+        const bool filterDrag=liveCamera && !sheet && !route.selected && axisWindow &&
+            axis::target && axis::messages && !theaterMode(cameraMode);
+        axis::level=!sheet && !route.selected && (interceptVertical(elevation) || filterDrag);
+        axis::tiltRoute.set(cameraMode,labControl.worldId.map,
+            filterDrag && acceptTilt ? elevation : ElevationRoute::Theater);
         recoverPitch(cameraMode,settings.horizontal && inWorld && !settings.demo && !stopping,
             acceptTilt && display.worldReady && panelCapture.layers()==PanelLayers::None);
         const auto tilt=mousePitch.update(axis::pitchCounts,cameraMode,labControl.worldId.map,

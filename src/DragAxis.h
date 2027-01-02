@@ -9,6 +9,7 @@
 #include "CastSettle.h"
 #include "AimLead.h"
 #include "MouseElevation.h"
+#include "MouseTilt.h"
 #include "LockedPitch.h"
 #include <cstdint>
 #include <initializer_list>
@@ -23,7 +24,7 @@ namespace vr {
 // Never edit a header-only read, tablet/absolute input or background input.
 inline bool horizontalDrag(void* data,UINT bytes,UINT command,UINT headerSize,
                            bool focused,bool right,bool left,bool cursorHidden,
-                           PitchStep* recovery=nullptr,uint64_t now=0) noexcept {
+                           PitchStep* recovery=nullptr,uint64_t now=0,int tilt=0) noexcept {
     constexpr auto size=offsetof(RAWINPUT,data)+sizeof(RAWMOUSE);
     if(!data || command!=RID_INPUT || headerSize!=sizeof(RAWINPUTHEADER) || bytes==UINT(-1) ||
        bytes<size || !focused || !(right || left) || !cursorHidden) return false;
@@ -41,8 +42,9 @@ inline bool horizontalDrag(void* data,UINT bytes,UINT command,UINT headerSize,
     const bool remainingLeft=(left || (m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_DOWN)) &&
         !(m.usButtonFlags&RI_MOUSE_LEFT_BUTTON_UP);
     if((m.usFlags&MOUSE_MOVE_ABSOLUTE) || !(remainingRight || remainingLeft)) return false;
-    const LONG y=recovery && remainingRight!=remainingLeft && !m.usButtonFlags &&
-        (m.lLastX || m.lLastY) ? recovery->physical(now) : 0;
+    LONG y=0;
+    if(remainingRight!=remainingLeft && !m.usButtonFlags && (m.lLastX || m.lLastY))
+        y=recovery ? recovery->physical(now) : std::clamp<LONG>(tilt,std::min(0L,m.lLastY),std::max(0L,m.lLastY));
     if(!m.lLastY && !y)return false;
     std::memcpy(record+offsetof(RAWMOUSE,lLastY),&y,sizeof(y));
     return true;
@@ -61,16 +63,18 @@ inline bool singleDrag(WPARAM keys) noexcept {
     return buttons==MK_LBUTTON || buttons==MK_RBUTTON;
 }
 inline bool levelCameraMove(MSG& msg,HWND game,bool focused,bool hidden,const RECT& screen,
-                            PitchStep* recovery=nullptr,uint64_t now=0) noexcept {
+                            PitchStep* recovery=nullptr,uint64_t now=0,TiltStroke* native=nullptr,
+                            uint32_t route=0,uint32_t stroke=0) noexcept {
     if(!game || msg.hwnd!=game || !focused || !hidden || msg.message!=WM_MOUSEMOVE ||
        !cameraDrag(msg.wParam) ||
        screen.right<=screen.left || screen.bottom<=screen.top) return false;
     const auto x=(int64_t(screen.left)+screen.right)/2-screen.left;
     auto y=(int64_t(screen.top)+screen.bottom)/2-screen.top;
     if(y<0 || y>32767)return false;
-    if(recovery && singleDrag(msg.wParam) && !(msg.wParam&MK_MBUTTON) &&
+    if((recovery || native) && singleDrag(msg.wParam) && !(msg.wParam&MK_MBUTTON) &&
        (LOWORD(msg.lParam)!=WORD(x) || HIWORD(msg.lParam)!=WORD(y))) {
-        const auto offset=recovery->client(now);
+        const auto offset=recovery ? recovery->client(now) :
+            native->client(route,stroke,int(short(HIWORD(msg.lParam)))-int(y),now);
         if(y+offset>=0 && y+offset<=32767 && y+offset<screen.bottom-screen.top)y+=offset;
     }
     if(HIWORD(msg.lParam)==WORD(y)) return false;
@@ -137,6 +141,13 @@ inline DWORD hookThread{};
 inline std::atomic<bool> level{true};
 inline PitchMailbox pitchCounts;
 inline PitchStep pitchStep;
+inline TiltRoute tiltRoute;
+inline thread_local TiltStroke handTilt,gripTilt;
+inline void splitPitch(unsigned stroke,int x,int y,uint64_t now) noexcept {
+    const auto route=tiltRoute.read();
+    if(TiltRoute::kind(route)==ElevationRoute::Steered)
+        pitchCounts.put(gripTilt.physical(route,stroke,x,y,now),now);
+}
 inline std::atomic<HWND> pendingHold{},heldWindow{};
 inline std::atomic<ULONGLONG> holdThrough{};
 inline std::atomic<LPARAM> releasePoint{};
@@ -1409,7 +1420,7 @@ struct RightGrip {
         if(relativeDown &&
            initial.distance && (GetAsyncKeyState(VK_RBUTTON)&0x8000)) {
             horizontal=initial.x;travel=initial.distance;drag=initial.distance>(panel?slack():3);
-            if(drag && !aside)pitchCounts.put(initial.y,initial.when);
+            if(drag && !aside)splitPitch(starts.load()+1,initial.x,initial.y,initial.when);
             if(initial.x) movedAt=strokeAt=initial.when;
             ++rawMoves;
         }
@@ -1445,7 +1456,10 @@ struct RightGrip {
         }
         const int distance=int(std::abs(dx)+std::abs(dy));
         if(travel.fetch_add(distance)+distance>(panel?slack():3)) drag=true;
-        if(dy && drag && !aside)pitchCounts.put(int(dy),GetTickCount64());
+        if(drag && !aside) {
+            if(held(VK_LBUTTON) || held(VK_MBUTTON))gripTilt={};
+            else splitPitch(starts.load(),int(dx),int(dy),GetTickCount64());
+        }
     }
     int takeMotion() noexcept {
         const int x=horizontal.exchange(0);
@@ -1858,7 +1872,10 @@ inline bool splitMessage(HWND w,MSG& msg) noexcept {
     return false;
 }
 inline void levelPhysical(MSG& msg,HWND window) noexcept {
-    if(!level || msg.message!=WM_MOUSEMOVE || !cameraDrag(msg.wParam)) return;
+    if(msg.message!=WM_MOUSEMOVE || !cameraDrag(msg.wParam))return;
+    const auto route=tiltRoute.read();
+    const bool native=TiltRoute::kind(route)==ElevationRoute::Native;
+    if(!level && !native)return;
     // Windows can repeat the down pixel when GW2 hides the cursor.
     // Centre only real camera travel. Otherwise a motionless click near
     // the top or bottom becomes a drag hundreds of pixels long.
@@ -1872,10 +1889,11 @@ inline void levelPhysical(MSG& msg,HWND window) noexcept {
     RECT rect{};
     if(active(window) && hidden() && GetClientRect(window,&rect)) {
         POINT origin{};
-        const bool returning=pitchStep.mirrored() && manualDrag && singleDrag(physicalButtons) && (physicalButtons&msg.wParam) &&
+        const bool physical=(native || pitchStep.mirrored()) && manualDrag && singleDrag(physicalButtons) && (physicalButtons&msg.wParam) &&
             !orbitWindow && !panelInput.active(window) && !CameraPackets::tagged(ULONG_PTR(GetMessageExtraInfo()));
         if(ClientToScreen(window,&origin) && OffsetRect(&rect,origin.x,origin.y) &&
-           levelCameraMove(msg,window,true,true,rect,returning?&pitchStep:nullptr,GetTickCount64())) ++moves;
+           levelCameraMove(msg,window,true,true,rect,physical && !native?&pitchStep:nullptr,GetTickCount64(),
+                           physical && native?&handTilt:nullptr,route,pitchStep.stroke())) ++moves;
     }
     SetLastError(error);
 }
@@ -2496,6 +2514,7 @@ inline void focusLost(HWND w) noexcept {
     const HWND game=gameWindow.load();
     if(!w || (game && game!=w))return;
     pitchCounts.enable(false);
+    tiltRoute.invalidate();
     pitchStep.edge();
     controllers.physical();controllers.sheetHand=nullptr;controllers.displayed=HandContact{};
     releaseTrigger();
@@ -2996,21 +3015,32 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
                 leftOrbit.record(window,m.lLastX);
             const bool captured=hidden();
             PitchStep* recovery=nullptr;
+            const auto route=tiltRoute.read();
+            const auto lane=TiltRoute::kind(route);
+            int nativeY=0;
             if(captured && !orbitWindow && physicalButtons && !(m.usFlags&MOUSE_MOVE_ABSOLUTE)) {
                 rawMotion(m.lLastX,m.lLastY);
                 // Only a physical drag over the world. Never accept
                 // synthetic recentering, a controller, a release or a chord.
                 if(manualDrag && singleDrag(physicalButtons) && !panelInput.active(window) &&
                    !(m.usButtonFlags&~(RI_MOUSE_LEFT_BUTTON_DOWN|RI_MOUSE_RIGHT_BUTTON_DOWN))) {
-                    pitchCounts.put(m.lLastY,GetTickCount64());
+                    const auto now=GetTickCount64();
+                    if(lane==ElevationRoute::Native || lane==ElevationRoute::Steered) {
+                        if(!m.usButtonFlags && !held(VK_MBUTTON) && !surface.away() && (right!=left) &&
+                           physicalButtons==WPARAM(right?MK_RBUTTON:MK_LBUTTON)) {
+                            const int dy=handTilt.physical(route,pitchStep.stroke(),m.lLastX,m.lLastY,now);
+                            if(lane==ElevationRoute::Native)nativeY=dy;
+                            else pitchCounts.put(dy,now);
+                        } else handTilt={};
+                    }
                     if(pitchStep.offered() && !m.usButtonFlags && header.hDevice && !surface.away() && !held(VK_MBUTTON) &&
                        ((right && physicalButtons==MK_RBUTTON) || (left && physicalButtons==MK_LBUTTON)) &&
                        pitchTravel.add(pitchStep.stroke(),m.lLastX,m.lLastY,ClickAnchor::radius))
                         recovery=&pitchStep;
                 }
             }
-            if(level && (m.lLastY || recovery)) {
-                if(horizontalDrag(data,bytes,command,headerSize,true,right,left,captured,recovery,GetTickCount64())) ++filtered;
+            if((level || lane==ElevationRoute::Native) && (m.lLastY || recovery)) {
+                if(horizontalDrag(data,bytes,command,headerSize,true,right,left,captured,recovery,GetTickCount64(),nativeY)) ++filtered;
                 else if(m.lLastY)++missed;
             }
         }
@@ -3030,6 +3060,7 @@ inline void enableFor(HWND window,bool sheet=false,bool theater=false) noexcept 
     const bool routeChanged=theaterInput.exchange(turnTheater)!=turnTheater || changedSheet;
     if(changed || routeChanged) {
         pitchCounts.enable(false);
+        tiltRoute.invalidate();
         pitchStep.edge();
         releaseTrigger();
         panelInput.leave();

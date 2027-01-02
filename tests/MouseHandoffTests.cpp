@@ -887,6 +887,7 @@ int main(){
     {
         const auto oldLevel=level.load();
         level=true;worldPointer=true;physicalButtons=0;
+        tiltRoute.set(vr::Mode::Fixed,50,vr::ElevationRoute::Steered);
         pitchCounts.enable(true);
         int dropped=0;
         for(unsigned n=0;n<64;++n) {
@@ -915,7 +916,7 @@ int main(){
                 if(!id || stroke!=3*dx)++dropped;
                 REQUIRE(leftOrbit.read(w,stroke)==id && !stroke);
                 const auto up=deliver(0,0,-15);
-                REQUIRE(!up.lLastY && pitchCounts.take(GetTickCount64())==-15);
+                REQUIRE(!up.lLastY && pitchCounts.take(GetTickCount64())==-2);
                 REQUIRE(pitchCounts.take(GetTickCount64())==0);
             }
             physicalLeft=hide=false;
@@ -927,6 +928,7 @@ int main(){
             manualUntil=turnUntil=0;
         }
         pitchCounts.enable(false);
+        tiltRoute.set(vr::Mode::Depth,0,vr::ElevationRoute::Theater);
         level=oldLevel;
         std::printf("32 fast left drags, %d short first strokes. 32 unclaimed taps.\n",dropped);
         REQUIRE(dropped==0);
@@ -1222,6 +1224,7 @@ int main(){
         REQUIRE(wheelAt.exchange(0)!=0);
         REQUIRE(wheel.message==WM_MOUSEWHEEL && HIWORD(wheel.wParam)==120 && !LOWORD(wheel.wParam));
         REQUIRE(grip.confirmed(w) && orbitWindow==w && !releaseQueued);
+        tiltRoute.set(vr::Mode::Fixed,50,vr::ElevationRoute::Steered);
         pitchCounts.enable(true);
         for(int i=0;i<64;++i) {
             REQUIRE(orbit(w,7,-4,false));
@@ -1230,10 +1233,13 @@ int main(){
             REQUIRE(pitchCounts.take(GetTickCount64())==0);
             const auto user=deliver(0,(i%2)?-5:13,11);
             REQUIRE(!user.lLastX && !user.lLastY && grip.horizontal.exchange(0)==((i%2)?-5:13));
-            REQUIRE(pitchCounts.take(GetTickCount64())==11);
+            REQUIRE(pitchCounts.take(GetTickCount64())==0);
             REQUIRE(push(WM_MOUSEMOVE,MK_RBUTTON).message==WM_NULL && !releaseQueued && !turning());
         }
+        REQUIRE(!deliver(0,12,0).lLastX && grip.horizontal.exchange(0)==12);
+        REQUIRE(!deliver(0,0,28).lLastY && pitchCounts.take(GetTickCount64())==12);
         pitchCounts.enable(false);
+        tiltRoute.set(vr::Mode::Depth,0,vr::ElevationRoute::Theater);
         grip.turn(w,1);grip.turn(w,1);grip.turn(w,-1);
         REQUIRE(keys.size()==3 && keys[0].message==WM_KEYDOWN && keys[0].wParam==VK_LEFT &&
             keys[1].message==WM_KEYUP && keys[2].message==WM_KEYDOWN && keys[2].wParam==VK_RIGHT);

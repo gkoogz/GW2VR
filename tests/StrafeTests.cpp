@@ -1253,7 +1253,12 @@ static void run() {
 #include "RaisedOwner.inl"
 #include "DepthOrbitTests.inl"
 #include "LockedCameraInput.inl"
+#include "PanTiltInput.inl"
 int main(int argc,char** argv) try {
+    if(argc==2 && std::string(argv[1])=="--pan-tilt") {
+        replay::pan_tilt::run();
+        return replay::failures?1:0;
+    }
     if(argc==2 && std::string(argv[1])=="--locked-camera-return") {
         replay::locked_input::run();
         return replay::failures?1:0;
