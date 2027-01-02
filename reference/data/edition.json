@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "document": "1.8.6",
-  "edition": "2027.01 / 11",
+  "document": "1.8.7",
+  "edition": "2027.01 / 12",
   "date": "2027-01-02",
   "repository": "https://github.com/gkoogz/GW2VR",
   "player": "0.9.51.26",
@@ -58,6 +58,7 @@
     "V42": {"revision":"db28a0b6fa7d9b29c2e665052a23a6d022a1b534","label":"Evidence / late icon eye images, slot and symbol transfer tests"},
     "G43": {"revision":"2cadf425d6b4b9561d189fc116751e802dc4abae","label":"Player candidate / 0.9.51.43 current HUD with optional validated window completion"},
     "G44": {"revision":"0b7f4c4e8672dd9e7230f73ff0a464a01e825b1d","label":"Player / 0.9.51.44 scaled map transfers and HUD controls"},
-    "AW1": {"revision":"3fae8e20b8d5c2d493b2b4dbcfa3b0edeef27255","label":"Study / separate D3D11 add-on windows, staged only"}
+    "AW1": {"revision":"3fae8e20b8d5c2d493b2b4dbcfa3b0edeef27255","label":"Study / separate D3D11 add-on windows, staged only"},
+    "G45": {"revision":"e3409a6a423fabbc12fc37d80b2620d093d1fcb8","label":"Player / 0.9.51.45 manual vertical camera drags and horizontal lock"}
   }
 }

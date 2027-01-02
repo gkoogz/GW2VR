@@ -762,3 +762,33 @@ LIMIT.scope[b,c,d,j] The native controller has its own input admission, pitch li
 MEASURE.sweep[i,k] Three camera IDs at 60, 72, 80, 90, 120 and 144 Hz. Inject 0.070 degree yaw at 9 Hz and 0.050 degree pitch at 12 Hz. Worst retained angular RMS 22.82 percent. Maximum final angle error after a two-degree turn across the yaw wrap and one second at rest was 0.000055 degrees. Abrupt sweeps showed at most 0.000020 degrees error. Controlled tracking inputs only. Identical physical samples feed all three IDs.
 
 CHECK.next[e,g,i,k] Validate a quiet name relative to a stationary target. Then make a slow small turn, a reversal and a recenter. Record the offset from the game direction separately from the displayed orientation and the controller response. Do not ascribe moving scenery or stale label resets to this filter without measuring those clocks.
+
+# CTL-26 | Vertical mouse drags and horizontal lock
+> mixed | G45 True Depth True VR look up down horizontal axis pitch tilt right left drag Orbit raw motion | CTL-03 CTL-08 CTL-25 DEP-16 DEP-18
+@a G45 src/MouseElevation.h 8-95
+@b G45 src/Addon.cpp 1472-1480,1521-1541,2102-2110
+@c G45 src/DragAxis.h 1212-1229,1393-1436,2906-2925,2972-2992
+@d G45 src/Bridge.cpp 488-501
+@e G45 src/HeadView.h 187-203
+@f G45 tests/WalkAnchor.h 219-242,325-350
+@g G45 src/PlayerCamera.h 10-83
+@h G45 src/VrMenu.cpp 566-580
+@i G45 tests/TrueDepthTests.cpp 27-76
+@j G45 tests/MouseHandoffTests.cpp 888-930,1224-1238
+@k G45 tests/HeadThreadScene.inl 418-530
+@l E PITCH45
+@m E PKG45
+
+## Physical direction and observer
+
+CODE.routes[a,b,c,d,h] With Orbit off, True Depth lets GW2 own vertical drag. The bridge measures pitch from the same source camera as the color and depth. With Orbit on, True Depth shares the headset steering path with both True VR cameras. There a physical count goes into a transient pitch accumulator. The raw vertical component is withheld from direct game processing to avoid steering twice. Tagged headset requests keep their own vertical component. The optional lock blocks manual elevation in all four cases. Both Depth theater choices keep their earlier controls.
+
+MATH.pose[a,d,e,f,g] Native pitch in degrees is atan2(front.y, hypot(front.x, front.z)) times 180/pi. Steered pitch subtracts accepted mouse Y times 0.0015 times turning speed in percent. Clamp its sum with camera trim to the range from -60 to +55 degrees. Apply the pitch to the neutral basis, including the interocular vector. Reuse the submitted native pitch when replacing an older pair. Keep the physical OpenXR pose unchanged. Treat the mouse pitch as the neutral reference for Orbit gain.
+
+CODE.boundary[a,b,c] The mailbox accepts recent relative input for up to 88 milliseconds. Revocation clears pending motion. Changing a map, changing the camera mode or recentering resets accumulated elevation. A temporary input pause leaves the settled steered angle intact. Suppression and headset drive require a working input filter. A button press potentially accepted as a tap can overlap the split drag threshold between four and eight counts in the world.
+
+MEASURE.fixture[i,j,k,l,m] Six camera choices and both lock states ran in software. Across 756 simulated pairs with positive, negative and level pitch the maximum origin difference was 0.00000015 metres and the maximum axis difference was 0.00000048. Thirty of 32 selected tests passed initially. The two startup failures passed on isolated rerun at normal process priority without changing the timeouts. Keep both failures in the record.
+
+LIMIT.field[c,i,j,l] The geometric checks cannot establish hand feel, cursor landing, inversion behavior or steady frame pacing. Check a stationary click with slight finger travel before assuming every tap is neutral. Record which input owner received the physical Y count on each side of the drag threshold.
+
+CHECK.next[a,b,e,h,l] If the control appears inert, first check the saved lock. With a stationary headset, separately drag each button vertically, release, reverse and change Orbit. Then lean and pan at once. Identify whether the discrepancy begins at raw motion, observed pitch, pair placement or aiming before altering sensitivity.
