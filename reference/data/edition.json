@@ -1,7 +1,7 @@
 {
   "format": 1,
-  "document": "1.8.8",
-  "edition": "2027.01 / 13",
+  "document": "1.8.9",
+  "edition": "2027.01 / 14",
   "date": "2027-01-02",
   "repository": "https://github.com/gkoogz/GW2VR",
   "player": "0.9.51.26",
@@ -60,6 +60,7 @@
     "G44": {"revision":"0b7f4c4e8672dd9e7230f73ff0a464a01e825b1d","label":"Player / 0.9.51.44 scaled map transfers and HUD controls"},
     "AW1": {"revision":"3fae8e20b8d5c2d493b2b4dbcfa3b0edeef27255","label":"Study / separate D3D11 add-on windows, staged only"},
     "G45": {"revision":"e3409a6a423fabbc12fc37d80b2620d093d1fcb8","label":"Player / 0.9.51.45 manual vertical camera drags and horizontal lock"},
-    "G46": {"revision":"1b9f3e4af1172fbed53f4e609932a8225271c627","label":"Player / 0.9.51.46 physical return after forced camera elevation"}
+    "G46": {"revision":"1b9f3e4af1172fbed53f4e609932a8225271c627","label":"Player / 0.9.51.46 physical return after forced camera elevation"},
+    "G47": {"revision":"4b36646aae87c9c500d8220260db7e4656e12ce2","label":"Player / 0.9.51.47 level mouse pans and deliberate tilt"}
   }
 }

@@ -1,6 +1,8 @@
-# GW2VR system reference · 1.8.8
+# GW2VR system reference · 1.8.9
 
-**Camera stuck high after an event?** G46 is the installed player. G45 is the rollback. Read [CTL-27](chapters/CTL.md), [Q-049](data/questions-controls.psv) and [camera recovery](../docs/CameraRecovery.md). With True Depth, Orbit off and the horizontal lock on, a real sideways drag can bring the angle back. Installation and startup are verified. A live forced-camera return still needs checking.
+**Jitter on sideways mouse turns?** G47 keeps normal left and right pans level when the horizontal lock is off. Drag mostly straight up or down to tilt on the same grip. Read [CTL-28](chapters/CTL.md), [Q-050](data/questions-controls.psv) and [the tilt decision](../docs/DeliberateTilt.md). Input replay and rollback passed. The threshold still needs a worn check. G46 is the previous player.
+
+**Camera stuck high after an event?** G46 introduced a return to the last stable angle. Read [CTL-27](chapters/CTL.md), [Q-049](data/questions-controls.psv) and [camera recovery](../docs/CameraRecovery.md). With True Depth, Orbit off and the horizontal lock on, a real sideways drag can bring the angle back. A live forced-camera return still needs checking.
 
 **Looking up while turning?** G45 introduced the horizontal lock for both mouse buttons in True Depth and True VR. See [CTL-26](chapters/CTL.md), [Q-048](data/questions-controls.psv) and [the input decision](../docs/MouseElevation.md). A saved horizontal lock survives a normal upgrade.
 
