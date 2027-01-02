@@ -131,3 +131,102 @@ still apply. Keep the older surround inside its own travel limit rather
 than displacing the native center. No new mouse prediction. Log failures
 separately from extensions. A finite replay does not show headset
 smoothness, throughput or latency in other locations.
+
+## UI-44 · Q-043 and Q-045 · Live G42 rejection and recovery gate
+
+Two True Depth Fixed sessions on the player (G42) saw 0 completed
+deferred HUDs out of 2,867 and 505 attempts by the last comparable
+reports. Immediate submissions were 7 of 2,874 and 21 of 526 total
+intervals respectively. Both ready counts were low, 6 and 13. The user
+saw the entire HUD missing. The same machine after a verified return to
+G41 submitted 402 of 402, then 7,825 of 7,825, with 7,071 ready at the
+latter point. This isolates the loss before successful late dispatch.
+G42 did not distinguish its rejection guards. Do not attribute this to
+device speed, an observed format pair or a headset compositor without
+further evidence. G42 must not be used for play or rollback.
+
+**Decision.** Keep G41's ordinary submission intact and ensure the
+extra opportunity to finish a panel cannot be a prerequisite for
+standard HUD pixels. Distinguish a real control transform from generic
+post-window drawing. In TAB42, 25 of 49 retained records had no late
+sprite transforms. All ten frames with the missing strip had 14
+full-scissor transforms before the early end marker. Avoid changing
+the game's resolution, cursor behavior or stereo mode.
+
+**Tests before a replacement.** Compare a same-device, same-size
+presentation with separate RGBA and BGRA targets. Then withhold it or
+substitute a wrong size, unusable format, dead interval or foreign
+device. Check the actual HUD in both eyes, ordinary progress,
+window contact, protected host separation, transitions and no
+duplicate submissions. Compare against the unmodified G42 extractor
+on the new reproducer first. Require normal HUD progress without
+any successful late buffer and observe the safe fallback separately.
+Use local aggregate counters only in player sessions. No desktop
+capture, simulator launch or replacement while the user is playing.
+Stop on regression. Keep the verified G41 installer and settings.
+
+**Content counterexample.** Even if shape and device agree, replace
+the late candidate with a cleared surface or an unrelated pattern.
+Check for the original seven icon rows over both stereo routes.
+If either breaks, qualify similarity against the actual same-frame
+fallback before using the new pixels. Base the gate on the retained
+change masks. Avoid CPU readback or additional work on an ordinary
+HUD. A conservative rejection gets this frame's original, never the
+previous window.
+
+### What changed and how to check it
+
+The unmodified G42 extractor passed the same-surface and separate
+same-format controls. A separate BGRA8 presentation over an RGBA8 game
+surface alone produced zero submissions on all 36 attempts. Null,
+size mismatch, unsupported format and foreign device did the same.
+This is a reproducer for the class of failure, not proof of the
+particular guard on the physical machine. A plain draw without a
+single window transform was also waiting for presentation.
+
+G43 reserves the source, camera, slot and masks on the game callback.
+A regular draw without a recorded control transform follows the G41
+route immediately. Windows get one saved same-frame source and an
+optional presentation sample taken before host UI. The original
+native control owner stays pinned, even if the presentation resolve
+is a triangle on a different target. No mixed-format CopyResource.
+Use two independently typed SRVs with the original name-pass test.
+An invalid second surface or an omitted pre-render callback submits
+the saved source. Discard any cross-generation or expired work.
+
+Size, ownership and sample type alone were insufficient. A cleared
+same-format picture and an unrelated one each reached dispatch 36
+times with zero ready frames before the content check. The isolated
+panel kernel compares a fixed global grid of 64 locations. The 49
+retained maps had at most 11 potentially changed sample cells, the
+ten affected controls at most six. Those are conservative bounds.
+An affected cell need not contain a changed sample at its midpoint.
+Reject more than 16 differences over 3/255, or an entirely dark probe.
+All tiles make the same decision. The fallback is the whole earlier
+image of this interval. This sampled gate cannot reject every local
+change or recover an icon absent from both images. The ordinary kernel
+remains byte-identical. The extra full-size color copy is only made
+for qualifying panels and takes four bytes per pixel of retained GPU
+storage, about 14.1 MiB at 2560 by 1440. No CPU image readback.
+
+Run the following before relying on a late window change.
+
+* HudTests --hud-handoff checks a 36-frame sequence per alternate
+  source plus a same-buffer control. Include both eyes, original-only
+  recovery, owner changes, channel order, stale and missing surfaces,
+  shape counts, a foreign device and preservation of compute slot 11.
+* HudTests --late-controls checks both text policies and the seven rows.
+* python -B tools/TestHudDelivery.py checks the counter reader.
+* python -B tools/HudDelivery.py <add-on directory> identifies gaps
+  using only the latest launch. Exit 2 means too little evidence.
+  Exit 1 flags a stalled interval, a lost late route or inconsistent
+  counters. Check evidence of a world transition before interpreting
+  any gap. Exit 0 is a progress check only. The compared count means
+  that the GPU evaluated a candidate. It cannot distinguish which
+  source the GPU chose. Test visibility independently of those counts.
+
+Keep the full UI on screen when a window opens and closes. Verify
+the selected tab and slot contact, resolve a tooltip, and see the
+compass and red health globe with both text policies. Check a zone
+change with 3D names active. A working test fixture is insufficient
+evidence for releasing this to players.

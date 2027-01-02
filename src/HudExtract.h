@@ -14,8 +14,8 @@
 
 namespace vr {
 // Game-thread only. The current world, interface and linear depth must
-// come from the same Good Render interval. Nothing here owns a swapchain
-// buffer or a borrowed game SRV after a callback returns.
+// come from the same Good Render interval. No swap-chain color buffer is
+// retained. A mask view is referenced only until the game boundary.
 class HudExtract {
 public:
     // Local, aggregate diagnostics. No strings, cursor samples or images.
@@ -29,6 +29,8 @@ public:
         unsigned lettering{},textRuns{},modals{},maxDecode{};
         unsigned raisedMenus{},raisedDialogs{},maxStack{},noOwner{},windowBusy{};
         unsigned lateWindows{},lostWindows{},accent[HudDetail::Kinds]{};
+        unsigned directHud{},savedHud{},tailAbsent{},tailDevice{},tailShape{},tailFormat{},tailCopy{},tailExpired{};
+        unsigned tailReordered{},tailSeparate{},gameFormat{},displayFormat{};
         DialogEvidence dialogs{};
         // What the headset does not get to show, and why.
         unsigned hiddenText{},coveredText{},duplicates{},unpaged{},looseInk{};
@@ -61,7 +63,7 @@ private:
     };
     ComPtr<ID3D11Device> device_;
     ComPtr<ID3D11DeviceContext1> ctx_;
-    ComPtr<ID3D11ComputeShader> extract_;
+    ComPtr<ID3D11ComputeShader> extract_,panelExtract_;
 #ifdef GW2VR_TEST_HUD_BLANK
     ComPtr<ID3D11ComputeShader> blank_,witness_;
     audit::HudProof hudProof_;
@@ -69,6 +71,8 @@ private:
     ComPtr<ID3D11SamplerState> linear_;
     ComPtr<ID3D11Buffer> constants_;
     Image world_,final_,depth_,panels_,startInk_,endInk_;
+    // Only a painted control panel may need the second, game-only source.
+    Image completed_;
     // Allocate these only on the first split name pass. Never sample
     // the game target while a native draw is in progress.
     Image resumedStart_,resumedEnd_;
@@ -92,12 +96,20 @@ private:
     unsigned width_{},height_{};
     uint64_t generation_{},sequence_{};
     bool valid_{},beforeWindows_{},flatText_{};
+    struct Work {
+        Slot* slot{};  // reserved from slots_, never escapes the render interval
+        unsigned sceneWidth{},sceneHeight{};
+        float farPlane{};
+        UINT flags{};
+    };
     struct EndGame {
-        uint64_t generation{},began{};
-        unsigned width{},height{};
-        DXGI_FORMAT format{};
+        Work work{};
+        uintptr_t owner{}; // original native control surface, never dereferenced
         View mask;
     } tail_;
+    bool submit(ID3D11DeviceContext*,ID3D11Texture2D*,ID3D11ShaderResourceView*,
+                const Bridge&,uint64_t now,uintptr_t windowOwner) noexcept;
+    bool dispatch(const Work&,ID3D11ShaderResourceView*,ID3D11ShaderResourceView*) noexcept;
     bool initialize(ID3D11DeviceContext*);
     bool resize(unsigned w,unsigned h);
     void collect(uint64_t now);
@@ -109,10 +121,10 @@ private:
 public:
     void observe(const good_render::Moment& m,const Bridge&,uint64_t now,
                  const DrawCamera::Ticket& view={},bool beforeHost=false,bool flatText=false) noexcept;
-    bool awaitingGame() const noexcept {return tail_.generation!=0;}
+    bool awaitingGame() const noexcept {return tail_.work.slot!=nullptr;}
+    // True means one current HUD was submitted, including original-only
+    // recovery. It does not assert that a particular icon is visible.
     bool endGame(ID3D11Texture2D* output,const Bridge&,uint64_t now) noexcept;
-    bool submit(ID3D11DeviceContext*,ID3D11Texture2D* final,ID3D11ShaderResourceView* mask,
-                const Bridge&,uint64_t now) noexcept;
     Counts counts() const noexcept {return counts_;}
     // The post-render callback also closes a partial interval if GW2
     // omitted a HUD or UI moment during a map or focus transition.

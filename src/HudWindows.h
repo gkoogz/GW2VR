@@ -93,13 +93,18 @@ class HudWindows {
     struct List;
     std::shared_ptr<List> list_;
     unsigned width_{},height_{};
+    bool pinned_{};
     WindowReadback readback_;
 public:
     static constexpr unsigned drawLimit=3072;
     void begin(unsigned w,unsigned h) noexcept;
     void draw(ID3D11DeviceContext*,unsigned n,bool quad) noexcept;
-    bool started() const noexcept;
-    void stop(ID3D11Texture2D* final) noexcept;
+    // Only real UI transforms on the owning surface justify a later look.
+    bool pinControls(uintptr_t owner) noexcept;
+    void stopOn(uintptr_t owner) noexcept;
+    void stop(ID3D11Texture2D* final) noexcept {
+        stopOn(reinterpret_cast<uintptr_t>(static_cast<ID3D11Resource*>(final)));
+    }
     void clear() noexcept;
     void transfer(HudWindows& to) noexcept;
     // False leaves the entire slot pending until a later collection.

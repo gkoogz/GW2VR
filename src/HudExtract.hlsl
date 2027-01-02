@@ -36,6 +36,35 @@ RWTexture2D<unorm float4> ink:register(u0);
 RWTexture2D<uint> cells:register(u1);
 RWTexture2D<float4> proving:register(u2);
 float peak(float3 c){return max(c.x,max(c.y,c.z));}
+#ifdef GW2VR_PANEL_COMPLETION
+// The two pictures should differ by the last controls of ONE interval.
+// Use the same global grid in every group, never a local tile decision
+// which could cut an icon in half. No query or CPU readback is needed.
+// TAB42 had <=11 suspect cells on this grid, <=6 on affected Hero frames.
+Texture2D<float4> original:register(t11);
+groupshared uint comparison;
+void comparePresentation(uint index){
+    if(index==0)comparison=0;
+    GroupMemoryBarrierWithGroupSync();
+    if(index<64){
+        uint2 pointUV=uint2(index%8,index/8);
+        uint2 q=(2*pointUV+1)*size/16;
+        float3 first=original.Load(int3(q,0)).rgb;
+        float3 candidate=after.Load(int3(q,0)).rgb;
+        // Packed independent counts. Each fits in seven bits.
+        uint count=(peak(abs(first-candidate))>3./255.?1u:0u)
+                 + (peak(candidate)>3./255.?128u:0u);
+        if(count!=0)InterlockedAdd(comparison,count);
+    }
+    GroupMemoryBarrierWithGroupSync();
+}
+#endif
+float3 readInterface(uint2 p){
+#ifdef GW2VR_PANEL_COMPLETION
+    [branch] if(comparison<128u || (comparison&127u)>16u)return original.Load(int3(p,0)).rgb;
+#endif
+    return after.Load(int3(p,0)).rgb;
+}
 float coverageFloor(float3 a,float3 b){
     // Minimum source coverage consistent with source-over in each
     // channel. Subtract the old backdrop before moving the pixel.
@@ -234,7 +263,7 @@ void measure(int2 tile,uint slot,uint extra,bool keep){
     bool touched=false;
     [loop] for(uint j=0;j<16;j++){
         uint2 p=min(start+uint2(j&3,j>>2),size-1);
-        float3 a=after.Load(int3(p,0)).rgb;
+        float3 a=readInterface(p);
         [branch] if(lower){
             float3 bar=fixedHud.Load(int3(p,0)).rgb;
             if(peak(abs(a-bar))>2./255.){touched=true;break;}
@@ -260,7 +289,7 @@ void measure(int2 tile,uint slot,uint extra,bool keep){
     }
     [loop] for(uint i=0;i<16;i++){
         uint2 p=min(start+uint2(i&3,i>>2),size-1);
-        float3 a=after.Load(int3(p,0)).rgb;
+        float3 a=readInterface(p);
         [branch] if(lower){
             float3 bar=fixedHud.Load(int3(p,0)).rgb;
             add(win,a,bar,2./255.);
@@ -359,6 +388,9 @@ float opacity(uint2 p,uint2 origin,float3 a,float3 b,bool window,float threshold
 }
 [numthreads(16,16,1)]
 void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_GroupID,uint index:SV_GroupIndex){
+#ifdef GW2VR_PANEL_COMPLETION
+    comparePresentation(index);
+#endif
     uint2 start=tid.xy*4;
     const uint2 origin=gid.xy*(groupTiles*4);
 #ifdef GW2VR_TEST_HUD_BLANK
@@ -435,7 +467,7 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
     [loop] for(uint y=0;y<4;y++) [loop] for(uint x=0;x<4;x++){
         uint2 p=start+uint2(x,y);
         if(any(p>=size))continue;
-        float3 a=after.Load(int3(p,0)).rgb;
+        float3 a=readInterface(p);
         float3 b=background(p);
         // The bottom of a tall dialog may cross the skill area. Give
         // windows an independent strip so a tooltip never drags half
@@ -544,7 +576,7 @@ void cs(uint3 tid:SV_DispatchThreadID,uint3 lane:SV_GroupThreadID,uint3 gid:SV_G
         float3 pane=0;
         [loop] for(uint i=0;i<16;i++){
             uint2 p=start+uint2(i&3,i>>2);
-            float3 a=after.Load(int3(p,0)).rgb,b=fixedHud.Load(int3(p,0)).rgb;
+            float3 a=readInterface(p),b=fixedHud.Load(int3(p,0)).rgb;
             pane+=float3(dot(b,b),dot(a,a),dot(a,b));
         }
         uint dim=dimmer(pane);

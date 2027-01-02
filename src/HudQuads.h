@@ -84,7 +84,10 @@ public:
         batch_.windows.begin(w,h);
         if(batch_.windows.observing())active_=this;
     }
-    bool paintingWindows() const noexcept {return active_==this && batch_.windows.started();}
+    bool pinControls(uintptr_t owner) noexcept {
+        return active_==this && batch_.windows.pinControls(owner);
+    }
+    void endWindowOwner(uintptr_t owner) noexcept {batch_.windows.stopOn(owner);}
     void endWindows(ID3D11Texture2D* final) noexcept {batch_.windows.stop(final);}
     void clear() noexcept {
         stop();context_=nullptr;owner_=nullptr;edge_=nullptr;inside_=haveCompass_=false;

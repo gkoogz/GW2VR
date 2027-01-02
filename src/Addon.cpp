@@ -125,6 +125,22 @@ struct Addon {
     TheaterHand theaterMouse;
     PointerPick pick;
     HudExtract hud;
+    uint64_t nextHudCheck{};
+    void reportHudPath(){
+        // The desktop HUD can disappear even while the geometry worker
+        // is paused. Observe delivery independently in every game mode.
+        const auto now=GetTickCount64();
+        if(!api->Log || now<nextHudCheck || !wantsHud() || !xr.capturing())return;
+        const auto c=hud.counts();
+        if(!c.ui)return;
+        nextHudCheck=now+10000;
+        char msg[512];
+        snprintf(msg,sizeof msg,"HUD delivery. UI %u, submitted %u, ready %u, rejected %u. Direct %u, compared %u, original %u, missed %u. Missing %u, device %u, size %u, format %u, copy %u, expired %u. Separate %u, reordered %u, last formats %u/%u.",
+                c.ui,c.submitted,c.ready,c.rejected,c.directHud,c.lateWindows,c.savedHud,c.lostWindows,
+                c.tailAbsent,c.tailDevice,c.tailShape,c.tailFormat,c.tailCopy,c.tailExpired,
+                c.tailSeparate,c.tailReordered,c.gameFormat,c.displayFormat);
+        api->Log(LOGL_INFO,title,msg);
+    }
     bool loggedCombat{};
     // One early sample per active HUD. A short fight may begin and
     // end entirely between normal coverage reports.
@@ -1588,6 +1604,7 @@ struct Addon {
             api->Log(LOGL_INFO,title,msg);
         }
         reportFirstCombat();
+        reportHudPath();
         const unsigned learned=drawsurvey::graphics().batch.autoLearnedShapes();
         if(api->Log && projected && labControl.walking() && lab::shown &&
            GetTickCount64()-lastCoverage>10000) {
@@ -1604,7 +1621,7 @@ struct Addon {
                     snprintf(msg,sizeof msg,"HUD depth. Frames with menus %u, confirmations %u, most simultaneous panels %u. Changed window targets %u. Window reads deferred %u.",
                         c.raisedMenus,c.raisedDialogs,c.maxStack,c.noOwner,c.windowBusy);
                     api->Log(LOGL_INFO,title,msg);
-                    snprintf(msg,sizeof msg,"HUD controls. Completed windows %u, missed %u. Globes %u, compass symbols %u, active tabs %u, slots %u.",
+                    snprintf(msg,sizeof msg,"HUD controls. Checked windows %u, missed %u. Globes %u, compass symbols %u, active tabs %u, slots %u.",
                         c.lateWindows,c.lostWindows,c.accent[HudDetail::Globe],c.accent[HudDetail::Marker],
                         c.accent[HudDetail::Tab],c.accent[HudDetail::Item]);
                     api->Log(LOGL_INFO,title,msg);
@@ -2699,9 +2716,9 @@ void completeGameUi() {
     auto& a=*addon;
     auto* swap=static_cast<IDXGISwapChain*>(a.api->SwapChain);
     ComPtr<ID3D11Texture2D> back;
-    if(swap && a.wantsHud() && a.xr.capturing() && SUCCEEDED(swap->GetBuffer(0,IID_PPV_ARGS(&back))))
-        a.hud.endGame(back.Get(),a.xr.bridge,GetTickCount64());
-    else a.hud.finish();
+    if(!a.wantsHud() || !a.xr.capturing()){a.hud.finish();return;}
+    if(swap && FAILED(swap->GetBuffer(0,IID_PPV_ARGS(&back))))back.Reset();
+    a.hud.endGame(back.Get(),a.xr.bridge,GetTickCount64());
 }
 #endif
 void post() {
@@ -2712,7 +2729,11 @@ void post() {
     PostCost::Scope postClock(PostCost::Post);
 #endif
     addon->panelCapture.finish();
-    addon->hud.finish();
+    // If a host omitted its pre-render callback, only the saved game
+    // picture is eligible. The live back buffer now contains add-on UI.
+    if(addon->hud.awaitingGame() && addon->wantsHud() && addon->xr.capturing())
+        addon->hud.endGame(nullptr,addon->xr.bridge,GetTickCount64());
+    else addon->hud.finish();
 #endif
     // Runs even while the host hides all add-on windows.
 #ifdef GW2VR_TEST_POST_COST

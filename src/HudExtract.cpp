@@ -100,6 +100,8 @@ bool HudExtract::initialize(ID3D11DeviceContext* c) {
     s.ComparisonFunc=D3D11_COMPARISON_NEVER;s.MaxAnisotropy=1;
     valid_=SUCCEEDED(d->CreateComputeShader(hudProgram::cs,sizeof(hudProgram::cs),nullptr,&extract_)) &&
         SUCCEEDED(d->CreateBuffer(&cb,nullptr,&constants_)) && SUCCEEDED(d->CreateSamplerState(&s,&linear_));
+    // An optional program must never block the base interface.
+    if(valid_)d->CreateComputeShader(hudProgram::csPanel,sizeof(hudProgram::csPanel),nullptr,&panelExtract_);
 #ifdef GW2VR_TEST_HUD_BLANK
     if(valid_)d->CreateComputeShader(hudProgram::csBlank,sizeof(hudProgram::csBlank),nullptr,&blank_);
     if(valid_)d->CreateComputeShader(hudProgram::csWitness,sizeof(hudProgram::csWitness),nullptr,&witness_);
@@ -471,19 +473,18 @@ void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint6
     // still painting its controls. Leave only its own sprite collector
     // open. A plain HUD takes exactly the original path.
     const bool wait=beforeHost && !m.map && m.moment==good_render::MOMENT_UI_FINISHED &&
-                    beforeWindows_ && native_.paintingWindows() && m.context==ctx_.Get() &&
-                    bridge.pendingWorld() && bridge.generation();
+                    beforeWindows_ && m.context==ctx_.Get() && bridge.pendingWorld() && bridge.generation();
     if(!wait)native_.stop();
     tail_={};
     if(m.moment==good_render::MOMENT_BEFORE_WINDOWS)++counts_.hud;
     else ++counts_.ui;
-    if(m.map || !m.context || !bridge.pendingWorld() || !initialize(m.context))return;
+    if(m.map || !m.context || !bridge.pendingWorld() || !initialize(m.context)){finish();return;}
     ComPtr<ID3D11RenderTargetView> target;
     m.context->OMGetRenderTargets(1,&target,nullptr);
-    if(!target)return;
+    if(!target){finish();return;}
     ComPtr<ID3D11Resource> image;target->GetResource(&image);
     Texture color;
-    if(FAILED(image.As(&color)))return;
+    if(!image || FAILED(image.As(&color))){finish();return;}
     if(m.moment==good_render::MOMENT_BEFORE_WINDOWS){
 #ifdef GW2VR_TEST_HUD_SCAN
         prepareLayout(now,bridge.generation());
@@ -500,41 +501,63 @@ void HudExtract::observe(const good_render::Moment& m,const Bridge& bridge,uint6
     } else {
         if(firstWindowTarget_ && firstWindowTarget_!=reinterpret_cast<uintptr_t>(image.Get()))
             ++counts_.noOwner;
-        if(wait){
-            D3D11_TEXTURE2D_DESC d{};color->GetDesc(&d);
-            tail_={bridge.generation(),now,d.Width,d.Height,input(d.Format),m.mask};
-            return;
+        // Reserve a real slot and copy the original, working game HUD
+        // now. Completing a window must never be the price of admission.
+        const auto owner=reinterpret_cast<uintptr_t>(image.Get());
+        const bool extend=wait && panelExtract_ && native_.pinControls(owner);
+        if(!extend){
+            if(wait)native_.stop();
+            native_.endWindows(color.Get());
         }
-        native_.endWindows(color.Get());
-        submit(m.context,color.Get(),m.mask,bridge,now);
-        finish();
+        submit(m.context,color.Get(),m.mask,bridge,now,extend?owner:0);
+        if(!awaitingGame())finish();
     }
 }
 
 bool HudExtract::endGame(ID3D11Texture2D* output,const Bridge& bridge,uint64_t now) noexcept {
-    if(!tail_.generation)return false;
+    if(!awaitingGame())return false;
     native_.stop();
-    // The host supplies only swap-chain buffer zero before any add-on
-    // UI. Never keep a back buffer across messages, resize or teardown.
+    auto& work=tail_.work;
+    const auto& frame=*work.slot->layout;
+    // Never revive a stopped view, changed device or prior world. This
+    // also protects the fallback when the callback is absent or late.
+    if(!ctx_ || !frame.current(now,bridge.generation()) || !bridge.pendingWorld() ||
+       world_.texture.Get()!=bridge.pendingWorld() || depth_.texture.Get()!=bridge.pickSource().depth){
+        ++counts_.tailExpired;
+        ++counts_.lostWindows;
+        finish();
+        return false;
+    }
+    // Draw transforms belong to the native UI target. The presentation
+    // surface can be an entirely different allocation or channel order.
+    // Copy into a view of that surface's OWN type. Both SRVs sample RGBA.
+    native_.endWindowOwner(tail_.owner);
+    bool newer=false;
     D3D11_TEXTURE2D_DESC d{};
     if(output)output->GetDesc(&d);
-    const bool matched=output && ctx_ && bridge.generation()==tail_.generation &&
-        bridge.pendingWorld() && owned(output,device_.Get()) && plain(d) &&
-        d.Width==tail_.width && d.Height==tail_.height &&
-        input(d.Format)==tail_.format && now>=tail_.began && now-tail_.began<=250;
-    bool submitted=false;
-    if(matched) {
-        native_.endWindows(output);
-        submitted=submit(ctx_.Get(),output,tail_.mask.Get(),bridge,now);
+    counts_.displayFormat=unsigned(d.Format);
+    if(!output)++counts_.tailAbsent;
+    else if(!owned(output,device_.Get()))++counts_.tailDevice;
+    else if(!plain(d) || d.Width!=frame.width || d.Height!=frame.height)++counts_.tailShape;
+    else if(input(d.Format)==DXGI_FORMAT_UNKNOWN)++counts_.tailFormat;
+    else if(!completed_.copy(device_.Get(),ctx_.Get(),output))++counts_.tailCopy;
+    else {
+        newer=true;
+        counts_.tailSeparate+=tail_.owner!=reinterpret_cast<uintptr_t>(static_cast<ID3D11Resource*>(output));
+        counts_.tailReordered+=input(d.Format)!=input(DXGI_FORMAT(counts_.gameFormat));
     }
-    if(submitted)++counts_.lateWindows;
+    // Exactly one decode, one atlas dispatch and one readback. A failed
+    // optional copy cannot damage the original image or its bindings.
+    const bool sent=dispatch(work,newer?completed_.view.Get():final_.view.Get(),tail_.mask.Get());
+    if(sent && newer)++counts_.lateWindows;
+    else if(sent)++counts_.savedHud;
     else ++counts_.lostWindows;
     finish();
-    return submitted;
+    return sent;
 }
 
 bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11ShaderResourceView* mask,
-                        const Bridge& bridge,uint64_t now) noexcept try {
+                        const Bridge& bridge,uint64_t now,uintptr_t windowOwner) noexcept try {
 #ifdef GW2VR_TEST_POST_COST
     PostCost::Scope submitCost(PostCost::HudSubmit);
 #endif
@@ -587,25 +610,46 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
     f.letterRows=letterRows_;
     if(f.namePass && letterRows_)
         f.letterWidth=std::min(native_.pages(),width_/HudFrame::pageSide)*HudFrame::pageSide;
-    struct Constants {UINT w,h;float farPlane;UINT flags;};
-    Constants k{width_,height_,view.farMetres,
+    Work work{slot,scene.Width,scene.Height,view.farMetres,
         UINT(scene.Width==width_ && scene.Height==height_)|(mask?2u:0u)|(windows?4u:0u)|
         (f.namePass?8u:0u)|(resumed?16u:0u)|(native_.compass()?32u:0u)|
         (f.extraRows==height_?64u:0u)|(f.tileStats?128u:0u)|(f.letterWidth<<8)};
+    if(windowOwner && windows){
+        counts_.gameFormat=unsigned(ui.Format);
+        tail_={work,windowOwner,mask};
+        return true;
+    }
+    if(windowOwner){native_.stop();native_.endWindowOwner(windowOwner);}
+    const bool sent=dispatch(work,final_.view.Get(),mask);
+    counts_.directHud+=sent;
+    return sent;
+} catch(...) {latest_={};return false;}
+
+bool HudExtract::dispatch(const Work& work,ID3D11ShaderResourceView* after,
+                          ID3D11ShaderResourceView* mask) noexcept try {
+    auto* c=ctx_.Get();
+    auto* slot=work.slot;
+    const auto& f=*slot->layout;
+    const auto now=f.time;
+    const bool windows=(work.flags&4u)!=0,resumed=(work.flags&16u)!=0;
+    struct Constants {UINT w,h;float farPlane;UINT flags;};
+    Constants k{width_,height_,work.farPlane,work.flags};
+    const bool guard=after!=final_.view.Get();
 #ifdef GW2VR_TEST_HUD_BLANK
     auto& trial=audit::hudBlank;
-    auto* twin=hudProof_.prepare(trial.current(),device_.Get(),c,generation_,width_,height_,
+    auto* twin=guard?nullptr:hudProof_.prepare(trial.current(),device_.Get(),c,generation_,width_,height_,
         slot->color.Get(),grid_.Get(),proven_[provenAt_^1].texture.Get(),witness_?blank_.Get():nullptr,
         hudProgram::csHudProof,sizeof(hudProgram::csHudProof));
     const bool firstTwin=twin && !twin->run->issued.load();
     if(firstTwin)provenValid_=false;
 #endif
-    ID3D11ShaderResourceView* sources[]{world_.view.Get(),final_.view.Get(),depth_.view.Get(),mask,
+    ID3D11ShaderResourceView* sources[]{world_.view.Get(),after,depth_.view.Get(),mask,
         windows?panels_.view.Get():nullptr,f.namePass?startInk_.view.Get():nullptr,
         f.namePass?endInk_.view.Get():nullptr,resumed?resumedStart_.view.Get():nullptr,
         resumed?resumedEnd_.view.Get():nullptr,f.letterWidth?native_.sheet():nullptr,
         // After a pause the interface may be another one.
-        provenValid_ && now-provenTime_<500?proven_[provenAt_].view.Get():nullptr};
+        provenValid_ && now-provenTime_<500?proven_[provenAt_].view.Get():nullptr,
+        guard?final_.view.Get():nullptr};
     constexpr UINT inputCount=sizeof(sources)/sizeof(sources[0]);
     ID3D11UnorderedAccessView* destinations[]{slot->output.Get(),gridOut_.Get(),proven_[provenAt_^1].out.Get()};
     c->UpdateSubresource(constants_.Get(),0,nullptr,&k,0,0);
@@ -615,13 +659,13 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
     {
         ComputeBindings saved(ctx_.Get());
         static_assert(inputCount==std::size(saved.inputs) && std::size(destinations)==std::size(saved.outputs));
-        auto* program=extract_.Get();
+        auto* program=guard?panelExtract_.Get():extract_.Get();
 #ifdef GW2VR_TEST_HUD_BLANK
         if(firstTwin) {
             for(auto& m:proven_)c->ClearUnorderedAccessViewFloat(m.out.Get(),nothing);
             for(auto& m:twin->proof)c->ClearUnorderedAccessViewFloat(m.out.Get(),nothing);
         }
-        if(!twin && trial.enabled.load(std::memory_order_relaxed)) {
+        if(!guard && !twin && trial.enabled.load(std::memory_order_relaxed)) {
             if(blank_) {program=blank_.Get();++trial.applied;}
             else ++trial.fallback;
         }
@@ -641,7 +685,7 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
 #ifdef GW2VR_TEST_HUD_BLANK
 #ifdef GW2VR_TEST_COPY_TIME
         CardStamps::hudDispatch(c,twin?3u:(program==blank_.Get()?2u:1u),width_,height_,
-                                scene.Width,scene.Height,k.flags,sources[10]!=nullptr,
+                                work.sceneWidth,work.sceneHeight,k.flags,sources[10]!=nullptr,
                                 slot->jobRun,slot->jobId);
 #endif
         // Stock is always delivered. The shadow dispatch sees the same
@@ -657,12 +701,12 @@ bool HudExtract::submit(ID3D11DeviceContext* c,ID3D11Texture2D* output,ID3D11Sha
 #endif
     }
 #ifdef GW2VR_TEST_PANEL_MAPS
-    paneltest::offer(slot->color.Get(),world_.view.Get(),final_.view.Get(),
+    paneltest::offer(slot->color.Get(),world_.view.Get(),after,
                      windows?panels_.view.Get():nullptr,width_,height_,k.flags);
 #endif
     provenAt_^=1;provenValid_=true;provenTime_=now;
     c->CopyResource(slot->read.Get(),grid_.Get());
-    native_.transfer(c,view.farMetres,slot->quads);
+    native_.transfer(c,work.farPlane,slot->quads);
     if(!f.namePass)slot->quads.isolated=0;
     ++counts_.submitted;
     counts_.resumed+=resumed;

@@ -13,7 +13,7 @@ struct ComputeBindings {
     ID3D11ClassInstance* instances[D3D11_SHADER_MAX_INTERFACES]{};
     UINT count{D3D11_SHADER_MAX_INTERFACES};
     ID3D11SamplerState* sampler{};
-    ID3D11ShaderResourceView* inputs[11]{};
+    ID3D11ShaderResourceView* inputs[12]{};
     ID3D11UnorderedAccessView* outputs[3]{};
     ID3D11Buffer* buffers[2]{};
     UINT start[2]{},size[2]{};

@@ -226,7 +226,7 @@ struct HudWindows::List {
 };
 
 void HudWindows::clear() noexcept {
-    width_=height_=0;readback_={};
+    width_=height_=0;pinned_=false;readback_={};
     if(list_){
         list_->count=list_->matrices=0;
         list_->controls.used=0;list_->controls.overflow=false;
@@ -245,6 +245,11 @@ void HudWindows::draw(ID3D11DeviceContext* c,unsigned n,bool quad) noexcept {
     if(!image)return;
     const auto token=reinterpret_cast<uintptr_t>(image.Get());
     if(!list_ || list_->owner!=token){
+        // Once UI_FINISHED identifies the actual control surface, a
+        // fullscreen resolve on a second target cannot supply (or erase)
+        // sprite transforms on the first. Before that marker, an ambiguous
+        // target sequence still invalidates the entire transform list.
+        if(pinned_)return;
         ComPtr<ID3D11Texture2D> tex;
         if(FAILED(image.As(&tex)))return;
         D3D11_TEXTURE2D_DESC desc{};tex->GetDesc(&desc);
@@ -259,12 +264,12 @@ void HudWindows::draw(ID3D11DeviceContext* c,unsigned n,bool quad) noexcept {
     if(viewport(c,float(width_),float(height_),box,port,full))
         list_->record(c,n,quad && n==6,box,port,full);
 }
-bool HudWindows::started() const noexcept {
-    return width_ && list_ && list_->owner && list_->count;
+bool HudWindows::pinControls(uintptr_t owner) noexcept {
+    pinned_=width_ && owner && list_ && list_->owner==owner && list_->matrices && !list_->overflow;
+    return pinned_;
 }
-void HudWindows::stop(ID3D11Texture2D* final) noexcept {
-    readback_.submit(width_ && list_ && final && list_->count && !list_->overflow &&
-        list_->owner==reinterpret_cast<uintptr_t>(static_cast<ID3D11Resource*>(final)));
+void HudWindows::stopOn(uintptr_t owner) noexcept {
+    readback_.submit(width_ && list_ && owner && list_->count && !list_->overflow && list_->owner==owner);
     width_=height_=0;
 }
 void HudWindows::transfer(HudWindows& to) noexcept {

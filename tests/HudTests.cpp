@@ -3141,7 +3141,7 @@ struct Scene {
     // Go through the same interception, asynchronous read, coverage votes,
     // transform reconstruction and publication as a live game frame. No
     // test-only assignment of the height field or the decoded rectangles.
-    void nativeDetails(bool flatText) {
+    void nativeDetails(bool flatText,bool cross=false) {
         const auto format=DXGI_FORMAT_R8G8B8A8_UNORM;
         Target game,desk,window;
         create(art.data(),format,&game);
@@ -3159,6 +3159,13 @@ struct Scene {
         for(int i=-2;i<=4;++i)patch(143,186+44*i,175,218+44*i,0xffaabbaa);
         for(int j=0;j<3;++j)for(int i=0;i<4;++i)
             patch(220+47*i,174+47*j,264+47*i,218+47*j,0xff508953);
+        Image resolve;
+        Target full;
+        if(cross){
+            auto bgra=art;
+            for(auto& px:bgra)px=(px&0xff00ff00u)|((px&255)<<16)|((px>>16)&255);
+            resolve=create(bgra.data(),DXGI_FORMAT_B8G8R8A8_UNORM,&full);
+        }
         ComPtr<ID3D11ShaderResourceView> linear;
         create(z.data(),DXGI_FORMAT_R32_FLOAT,nullptr,&linear);
         good_render::Camera cam{};cam.front[2]=1;cam.up[1]=1;cam.fov=1.1f;cam.aspect=float(w)/h;
@@ -3191,13 +3198,21 @@ struct Scene {
             for(int n=-2;n<=4;++n)quad(143,186+44*n,32,32,32,32);
             for(int j=0;j<3;++j)for(int u=0;u<4;++u)
                 quad(220+47*u,174+47*j,44,44,128,128);
+            if(cross){
+                // Finish the native window, then resolve through a separate
+                // fullscreen surface. No native controls are drawn on it.
+                c->OMSetRenderTargets(1,full.GetAddressOf(),nullptr);
+                HudQuads::boundary(c,3);
+            }
             c->OMSetRenderTargets(0,nullptr,nullptr);
             c->UpdateSubresource(output.Get(),0,nullptr,art.data(),4*w,0);
-            extract.endGame(output.Get(),bridge,1000+i);
+            extract.endGame(cross?resolve.Get():output.Get(),bridge,1000+i);
             c->Flush();Sleep(1);
         }
         auto result=extract.current(1040,bridge.generation());
         expect(result.layout && result.color,"No control snapshot");
+        if(cross)expect(extract.counts().tailSeparate && extract.counts().tailReordered,
+                        "Never exercised the separately resolved window");
         const auto& f=*result.layout;
         const auto* n=f.detail.count;
         std::printf("Native controls. Flat %u, globe %u, symbols %u, tabs %u, slots %u.\n",
@@ -3208,7 +3223,13 @@ struct Scene {
                "Lost native control contact");
         expect(at(159,246)==1 && at(890,474)==1 && at(460,310)==1,"Raised a neighboring element");
     }
-    void lateIcons(bool flatText,Fixture& eyes) {
+    enum class End { Same, Different, Swizzle, Missing, Size, Format, Foreign, Ordinary, Cleared, Unrelated };
+    void lateIcons(bool flatText,Fixture& eyes,End kind=End::Same) {
+        // The ordinary and fallback cases put all icons in the early frame,
+        // then overwrite that target. The headset must not need its address
+        // (or an earlier frame) to show the controls.
+        const bool current=kind==End::Same || kind==End::Different || kind==End::Swizzle;
+        const bool ordinary=kind==End::Ordinary;
         // The native Hero control paints its dark backing first, then
         // resumes painting icons AFTER the service's UI_FINISHED marker.
         // The host draws its overlays later still. Only include the middle.
@@ -3223,6 +3244,35 @@ struct Scene {
         for(unsigned i=0;i<7;i++)for(unsigned y=0;y<19;y++)for(unsigned x=0;x<18;x++)
             art[(124+30*i+y)*w+314+x]=0xfffcfcfc;
         auto complete=art;
+        // A red witness distinguishes an SRV format conversion from a
+        // byte-for-byte copy between incompatible R8 and B8 resources.
+        for(unsigned y=124;y<143;++y)for(unsigned x=338;x<356;++x)complete[y*w+x]=0xff2110ff;
+        if(!current)partial=complete;
+        Image presented;
+        ComPtr<ID3D11Device> foreign;
+        if(kind==End::Foreign){
+            check(D3D11CreateDevice(nullptr,D3D_DRIVER_TYPE_WARP,nullptr,0,nullptr,0,D3D11_SDK_VERSION,
+                                    &foreign,nullptr,nullptr),"Other game device");
+        }
+        if(kind==End::Same)presented=output;
+        else if(kind!=End::Missing && !ordinary){
+            D3D11_TEXTURE2D_DESC pd{};output->GetDesc(&pd);
+            if(kind==End::Size)--pd.Width;
+            if(kind==End::Format)pd.Format=DXGI_FORMAT_R10G10B10A2_UNORM;
+            if(kind==End::Swizzle) {
+                pd.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
+                for(auto& v:complete)v=(v&0xff00ff00u)|((v&255u)<<16)|((v>>16)&255u);
+            }
+            check((foreign?foreign.Get():d)->CreateTexture2D(&pd,nullptr,&presented),"Distinct presentation");
+            if(kind==End::Cleared || kind==End::Unrelated) {
+                // Same dimensions, format and device can still carry a
+                // cleared or unrelated game image. Protect the earlier UI.
+                std::vector<UINT> foreignPixels(w*h,0xff000000);
+                if(kind==End::Unrelated)for(size_t i=0;i<foreignPixels.size();++i)
+                    foreignPixels[i]|=UINT((i*0x9e3779b9u)&0xffffffu);
+                c->UpdateSubresource(presented.Get(),0,nullptr,foreignPixels.data(),4*w,0);
+            }
+        }
         for(unsigned y=0;y<19;y++)for(unsigned x=0;x<180;x++)art[(132+y)*w+234+x]=0xff44ea33;
         ComPtr<ID3D11ShaderResourceView> linear;
         create(z.data(),DXGI_FORMAT_R32_FLOAT,nullptr,&linear);
@@ -3240,25 +3290,57 @@ struct Scene {
             m.moment=good_render::MOMENT_BEFORE_WINDOWS;extract.observe(m,bridge,now,{},true,flatText);
             c->UpdateSubresource(output.Get(),0,nullptr,partial.data(),4*w,0);
             c->OMSetRenderTargets(1,window.GetAddressOf(),nullptr);
-            if(any)HudQuads::boundary(c,24);
+            HudQuads::boundary(c,24); // incidental geometry also occurs on a bare desk
+            if(any)PlateDraws{d,c}.send(Part::Fill,sprite(Part::Fill,304,104,435,273,304,377,0));
             m.moment=good_render::MOMENT_UI_FINISHED;extract.observe(m,bridge,now,{},true,flatText);
-            expect(any==extract.awaitingGame(),"Wrong control finish path");
+            // Only armed windows queue work. Under driver back-pressure
+            // there can also be no free asynchronous slot this frame.
+            if(!any || now<1000)expect(any==extract.awaitingGame(),"Wrong control finish path");
             c->OMSetRenderTargets(0,nullptr,nullptr);
         };
-        begin(400,true);expect(!extract.endGame(nullptr,bridge,402),"Accepted missing game image");
-        begin(500,true);expect(!extract.endGame(output.Get(),bridge,800),"Kept an expired interval");
+        begin(400,true);bridge.discardWorld();
+        expect(!extract.endGame(output.Get(),bridge,402),"Accepted a removed world");
+        begin(500,true);expect(!extract.endGame(output.Get(),bridge,681),"Kept an expired interval");
+        begin(850,true);bridge.reset();
+        expect(!extract.endGame(output.Get(),bridge,852),"Accepted across scene reset");
         begin(900,true);extract.finish();
+        expect(!extract.counts().submitted,"Stale UI escaped");
         expect(!extract.awaitingGame() && !extract.endGame(output.Get(),bridge,901),"Carried stale window");
-        for(unsigned i=0;i<36 && !extract.counts().ready;++i) {
-            begin(1000+i,true);
-            c->UpdateSubresource(output.Get(),0,nullptr,complete.data(),4*w,0);
-            extract.endGame(output.Get(),bridge,1000+i);
+        // Keep alternating buffers live long enough to cycle every
+        // readback slot. A single successful picture cannot pass a dropout.
+        const unsigned rounds=kind==End::Same?3:36;
+        c->CSSetShaderResources(11,1,linear.GetAddressOf());
+        for(unsigned i=0;i<36 && (i<rounds || !extract.counts().ready);++i) {
+            begin(1000+i,!ordinary);
+            if(current)c->UpdateSubresource(presented.Get(),0,nullptr,complete.data(),4*w,0);
+            else c->UpdateSubresource(output.Get(),0,nullptr,art.data(),4*w,0);
+            if(!ordinary && extract.awaitingGame())
+                expect(extract.endGame(presented.Get(),bridge,1000+i),"No current HUD submitted");
             c->UpdateSubresource(output.Get(),0,nullptr,art.data(),4*w,0);
             expect(!extract.endGame(output.Get(),bridge,1000+i),"Duplicated add-on menus");
+            ComPtr<ID3D11ShaderResourceView> existing;
+            c->CSGetShaderResources(11,1,&existing);
+            expect(existing.Get()==linear.Get(),"Overwrote game compute bindings");
             c->Flush();Sleep(1);
         }
         const auto src=extract.current(1040,bridge.generation());
-        expect(src.layout && src.color && extract.counts().lateWindows && src.layout->lowerWindow,
+        const auto counters=extract.counts();
+        std::printf("Window handoff %u. Submitted %u of %u, ready %u, compared %u, excluded %u.\n",
+                    unsigned(kind),counters.submitted,counters.ui-4,counters.ready,counters.lateWindows,counters.lostWindows);
+        const bool offered=current || kind==End::Cleared || kind==End::Unrelated;
+        expect(counters.lostWindows==3 && counters.tailExpired==3 && counters.rejected==0,
+               "Lost a current HUD or accepted a stale one");
+        expect(counters.submitted==counters.directHud+counters.lateWindows+counters.savedHud,
+               "Queued a HUD twice");
+        if(ordinary)expect(counters.directHud && !counters.savedHud,"Incidental geometry deferred a HUD");
+        if(!ordinary && !offered)expect(counters.savedHud && !counters.directHud,"Missing the early backup");
+        if(kind!=End::Same)expect(counters.ready>1 && src.layout && src.layout->sequence>3,
+                                  "Stuck on a single fallback frame");
+        if(kind==End::Missing)expect(counters.tailAbsent==counters.savedHud,"Missing image handling");
+        if(kind==End::Foreign)expect(counters.tailDevice==counters.savedHud,"Mixed devices");
+        if(kind==End::Size)expect(counters.tailShape==counters.savedHud,"Mixed sizes");
+        if(kind==End::Format)expect(counters.tailFormat==counters.savedHud,"Mixed unsupported formats");
+        expect(src.layout && src.color && src.layout->lowerWindow && (counters.lateWindows!=0)==offered,
                "Lost the window with late icons");
         expect(src.layout->flatText==flatText && (!flatText || src.layout->labels.empty()),
                "Wrong name state on the completed desktop");
@@ -3268,6 +3350,8 @@ struct Scene {
         check(d->CreateTexture2D(&desc,nullptr,&read),"Icon transfer");c->CopyResource(read.Get(),src.color);
         D3D11_MAPPED_SUBRESOURCE data{};
         check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&data),"Icon read");
+        const auto* red=static_cast<const BYTE*>(data.pData)+(132+src.layout->extraRows)*data.RowPitch+346*4;
+        expect(red[0]>210 && red[2]<60,"HUD channels interchanged");
         for(unsigned i=0;i<7;i++){
             const auto* p=static_cast<const BYTE*>(data.pData)+(132+30*i+src.layout->extraRows)*data.RowPitch+322*4;
             expect(p[0]>221 && p[1]>221 && p[2]>221 && p[3]>221,"An icon was missing or covered by host ink");
@@ -3320,7 +3404,7 @@ struct Scene {
                 expect(rows==7,"Lost or merged a Hero icon in one eye");
             }
         }
-        begin(1041,false);
+        if(ordinary)begin(1041,false);
     }
     void confirmation(bool late,bool controls,bool unrelated=false,Fixture* eyes=nullptr) {
         // Draw a textured scene, a skill strip, then a modal dimmer and
@@ -4336,6 +4420,22 @@ void bubbles() {
 }
 int main(int argc,char** argv) try {
     if(argc==2 && std::string_view(argv[1])=="--tracking"){trackingMatrix();return 0;}
+    if(argc==2 && std::string_view(argv[1])=="--hud-handoff"){
+        Fixture eyes;
+        expect(eyes.open(true),"No software eye target");
+        unsigned failed=0;
+        for(auto test:{Scene::End::Same,Scene::End::Different,Scene::End::Swizzle,Scene::End::Missing,
+                       Scene::End::Size,Scene::End::Format,Scene::End::Foreign,Scene::End::Ordinary,
+                       Scene::End::Cleared,Scene::End::Unrelated}){
+            try {Scene{eyes.d.Get(),eyes.c.Get()}.lateIcons(false,eyes,test);}
+            catch(const std::exception& e){++failed;std::printf("Case %u failed. %s\n",unsigned(test),e.what());}
+        }
+        for(bool flat:{false,true}) {
+            try {Scene{eyes.d.Get(),eyes.c.Get()}.nativeDetails(flat,true);}
+            catch(const std::exception& e){++failed;std::printf("Resolved controls failed. %s\n",e.what());}
+        }
+        return failed?1:0;
+    }
     if(argc==2 && std::string_view(argv[1])=="--late-controls"){
         Fixture eyes;
         expect(eyes.open(true),"No software eye target");
