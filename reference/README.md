@@ -1,8 +1,10 @@
-# GW2VR system reference · 1.8.4
+# GW2VR system reference · 1.8.5
 
-**The world moves but the HUD disappears?** G42 failed in the live game and was withdrawn. [HUD-27 and HUD-28](chapters/HUD.md) cover the counter signature, verified return to G41, and the G43 candidate. Read [Q-046](data/questions-controls.psv) before blaming label depth or replaying a headset test. [HudDelivery.py](../tools/HudDelivery.py) checks the latest launch without saving images. The recovery installer is G41.
+**Map waypoints look flat?** [HUD-29](chapters/HUD.md) and [Q-047](data/questions-controls.psv) document the scaled map transfer. [HUD-30](chapters/HUD.md) covers local minimap markers, the health globe, inventory, the active tab and contact. Start with [the measurements](../docs/MapControlDepth.md) and [the reader](../tools/ReadMapStudy.py). G44 passed a simulated live check. Physical depth and clicks are still open.
 
-**Missing Hero controls or flat items?** [HUD-25 and HUD-26](chapters/HUD.md) separate the source timing fault from local depth on the selected tab, inventory and equipment slots, compass icons and the health globe. See [Q-043 and Q-045](data/questions-controls.psv) and the [study record](../docs/PanelContinuity.md). The G42 staging record predates the failure. G43 preserves an early source and tests the later presentation separately. G41 was restored for play.
+**The world moves but the HUD disappears?** G42 failed in the live game and was withdrawn. [HUD-27 and HUD-28](chapters/HUD.md) cover the counter signature, verified return to G41, and the subsequent G43 recovery. Read [Q-046](data/questions-controls.psv) before blaming label depth or replaying a headset test. [HudDelivery.py](../tools/HudDelivery.py) checks the latest launch without saving images. The recovery installer for G44 is G43.
+
+**Missing Hero controls or flat items?** [HUD-25 and HUD-26](chapters/HUD.md) separate the source timing fault from local depth on the selected tab, inventory and equipment slots, compass icons and the health globe. See [Q-043 and Q-045](data/questions-controls.psv) and the [study record](../docs/PanelContinuity.md). The G42 staging record predates the failure. G43 preserves an early source and tests the later presentation separately. The player confirmed recovery on G43.
 
 **Does a good camera trace prove a smooth drag?** [DEP-18](chapters/DEP.md) adds irregular camera posts, zoom and delayed surroundings. Check [Q-044](data/questions-controls.psv) before changing thresholds. SWEEP42 measures accepted positions, not frame delivery.
 

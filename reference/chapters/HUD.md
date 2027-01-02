@@ -837,7 +837,7 @@ LIMIT.identity[a,b,n] Neither the transform record nor the software eye fixture 
 CHECK.recurrence[d,e,l,n] Verify the loaded version and actual mode before comparing results. With 3D labels enabled, change H tabs, scroll a bag and close it. If a strip goes missing, compare complete and missed window counters, shader inputs and sparse coverage in that order. Recording another game session requires a new disparity between observations and a specific missing boundary.
 
 # HUD-26 | Local depth for a control on a moving sheet
-> mixed | G42 UI-43 Q-045 Hero active inventory slots bags equipment minimap symbols compass central red health globe ring laser raised desk Depth True VR True Depth flat names | HUD-25 HUD-03 HUD-16 HUD-17 HUD-20 CTL-05
+> mixed | G42 UI-43 Q-045 Hero active inventory slots bags equipment minimap symbols compass central red health globe ring laser raised desk Depth True VR True Depth flat names | HUD-25 HUD-03 HUD-16 HUD-17 HUD-20 CTL-05 HUD-29 HUD-30
 @a G42 src/HudGlobe.h 7-41
 @b G42 src/HudQuads.cpp 138-182,275-338
 @c G42 src/HudCompass.h 6-79
@@ -967,3 +967,73 @@ RECORD.scope[m,n] G43 is a clean standalone player candidate. Its regular shader
 CHECK.counters[b,f,m] Direct bypasses late sampling. Compared counts GPU evaluations, not accepted substitutions. Original counts metadata or acquisition failures recovered before the shader. Missed includes expired or discarded intervals. Neither compared nor original alone counts the GPU choice. Check increments, settings, UI flow and the actual visible control before interpreting a counter.
 
 OPEN.margin[g,k,m,n] A localized unrelated overlay may evade a sparse grid. A genuine transition covering much of the panel can conservatively return the earlier image. An icon missing from both cannot be reconstructed. Exercise real H tab changes, inventory, map, settings, labels and cursor contact on the next eligible launch before promotion.
+
+# HUD-29 | World map pins vanish into a scaled painting
+> mixed | UI-45 Q-047 M waypoint pins flat map marker 9/8 supersample render sampling BGRA compass area partial transfer | HUD-01 HUD-14 HUD-26 HUD-28 HUD-30 NAT-04 SRC-09
+@a G44 src/PanelCapture.h 36-90,94-167,231-267,281-315
+@b G44 src/MapTransfer.h 7-74,75-125
+@c G44 src/PanelSurface.h 9-61
+@d G44 tests/StageTests.cpp 416-488,496-649,1090-1107
+@e G44 tests/MapStudy.h 1-52,57-125
+@f G44 tools/ReadMapStudy.py 1-76
+@g G44 docs/MapControlDepth.md 1-89
+@h E MAP44
+@i E STEREO44
+@j G44 src/Session.cpp 613-644,906-930
+
+## Which image disappeared
+
+REPORT.origin[g,h] The owner reported a working HUD and a flat world map after recovery from G42. Pressing M changes the panel path. The minimap stays in the gameplay HUD. Its marker detector cannot repair a missing full map atlas.
+
+MEASURE.paint[e,g,h] The prior route posted 1116 map images with no complete stack and drew 1064 single-plane pictures in each simulated eye. Native tiles and labels shared a 2880 x 1620 surface. A six-index transfer read it into the 2560 x 1440 client. The simulator used 1821 by 1821 per eye. Waiting for tiles at client dimensions lost the painting.
+
+CODE.proof[a,b] Keep a tile candidate from stride 72 and six indices. Before the first stride 32 ink on that resource, save the unmarked surface. Require that same resource at input zero of a full-client draw. The normal equal-size route keeps its original copy. Clear evidence each Present. A reused allocation is never proof of content.
+
+CODE.transfer[a,b] Copy the live destination into the private first row to retain the blend background. Replay one native indexed composite with the pre-ink texture, original shader and sampler. Restore bindings before GW2 draws normally. Sample that result for the next row before the menu. Reject multiple outputs, writes through UAVs, predication, stream output, active depth or stencil and unsupported view or viewport. Use current flat color on uncertainty.
+
+MATH.bounds[a,b] Either dimension may scale from half to double, with aspect rounding up to eight pixels. The two rows and scratch together may use at most 48 Mi texels. At these dimensions the logical storage is 45.92 MiB. Actual allocations can be larger. Exit from the map or a device or size change resets the scratch.
+
+## Read three clocks
+
+MEASURE.delivery[e,f,h,j] For the scaled candidate, 680 of 844 source posts completed. The receiver stored 460 of 460 offered stacks. Each eye drew 462 layered and 153 single-plane images. During 3500 consecutive milliseconds with complete source posts each eye drew 280 layered images and none flat. Incomplete bins coincide with opening and closing. Source, receiver and display counts cannot be subtracted to obtain dropped frames.
+
+MEASURE.optics[c,d,i] Separate fixture eyes saw 0.464 and 0.947 pixels of added disparity at 1821 and 3036 eye pixels for the pin. Menu values were 1.627 and 2.824. Tile residual was at most 0.001. This verifies projection. Live icon recognition needs a separate check.
+
+CHECK.stop[a,f,h] If a settled map has a complete stack, inspect actual ink and binocular contact. If posts advance without rows, test resource identity, size, views and state first. Never promote a run without a map opening, replace absent rows with earlier images or increase gain to compensate for absent input.
+
+# HUD-30 | How far should a small active control rise
+> mixed | G44 UI-45 Q-043 Q-045 Q-046 minimap icons depth markers red health globe active tab equipment inventory slots item compass ray hit tip zero IPD relief | HUD-16 HUD-17 HUD-25 HUD-26 HUD-28 HUD-29 IO-14
+@a G44 src/HudDetail.h 10-101
+@b G44 src/HudCompass.h 12-87
+@c G44 src/HudExtract.cpp 307-360
+@d G44 src/HudFrame.h 180-228
+@e G44 src/HudDraw.cpp 357-391
+@f G44 src/HudDraw.hlsl 385-450
+@g G44 tests/HudTests.cpp 1647-1794,1797-1898
+@h G44 docs/MapControlDepth.md 62-129
+@i E MAP44
+@j E STEREO44
+@k E PKG44
+@l G44 tests/MapStudy.h 12-25,98-127
+
+## Detect and bound
+
+REPORT.request[h,i] The owner wanted an understated lift on individual controls. They reported recovery of the missing HUD in G43. The remaining full map issue has a different cause from weak local depth. See HUD-29 before changing both paths.
+
+CODE.units[a,d] G44 stores 8-bit amplitudes in two channels for desk and window. One unit is 1/8000 of the local range. Globe, compass, active tab and slot maxima are 224, 160, 200 and 176 units. These correspond to 2.8, 2.0, 2.5 and 2.2 percent. A small radius reduces the peak before sampling. The grid stays within 1024 by 640 entries.
+
+CODE.cover[b,c] If a lower window overlaps a corner of the minimap, check each identified symbol against the expanded window bounds. Omit the whole symbol under the contact guard. Do not flatten all exposed markers because one edge overlaps. A bounding box can still reject valid controls in a gap between unrelated panels.
+
+CODE.priority[a,d,e,f] The ray uses the nearer of the parent and active detail. Window and popup protection clears covered local ranges. Both stereo shader and contact attenuate narrow placements. The native window coordinates still decide actions. Decorative lift has no authority to remap a slot or pick a different item.
+
+## Compare pixels with a neutral control
+
+MEASURE.failure[e,g,j] The initial Radeon HUD test changed an original sample at zero interocular distance. The software run passed. Skip the optional texture displacement when the projected seat origin has zero x, y and w. This case has no parallax. Keep byte identity at neutral translation and the previous nonzero-eye tolerances.
+
+MEASURE.stereo[g,j] At 1821 per eye, globe, symbol, tab and slot gained 0.451, 0.192, 0.392 and 0.391 px of disparity over flat in the Radeon world fixture. In theater the values were 0.606, 0.250, 0.444 and 0.434 px. The worst absolute centroid to contact difference across both placements at 1821 and 3036 was 0.115 px.
+
+MEASURE.routes[i,l] One stationary 60 percent game probe counted 2477 submissions with tab detail and 2644 with slot detail in each eye. The final map probe counted 13485 submissions with globe and minimap in each eye. The counters observe a nonempty field on submitted frames. Repeated frames count again. They cannot identify an individual icon under a tooltip.
+
+RECORD.release[k] The G44 installer passed an isolated upgrade, downgrade, reinstall and uninstall. Five installed files were verified and preferences preserved. G43 is the working recovery choice for this update. G42 remains withdrawn.
+
+OPEN.contact[d,h,j] Check physical hover while leaning, partial rows, tabs and occlusion with real controls and the user's preferred interface size. A missing candidate, an occluded region and a correct but weak binocular shift require different tests. Preserve the working action over an uncertain accent.
