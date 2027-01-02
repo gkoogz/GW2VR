@@ -1,4 +1,6 @@
-# GW2VR system reference · 1.8.5
+# GW2VR system reference · 1.8.6
+
+**ArcDPS visible on M but missing in play?** Read [BOOT-11](chapters/BOOT.md), [Q-033](data/questions-room.psv) and [the staged study](../docs/MonitorMenus.md) before changing native HUD extraction. AW1 passed synthetic checks. The live test remains deferred. G44 remains installed.
 
 **Map waypoints look flat?** [HUD-29](chapters/HUD.md) and [Q-047](data/questions-controls.psv) document the scaled map transfer. [HUD-30](chapters/HUD.md) covers local minimap markers, the health globe, inventory, the active tab and contact. Start with [the measurements](../docs/MapControlDepth.md) and [the reader](../tools/ReadMapStudy.py). G44 passed a simulated live check. Physical depth and clicks are still open.
 

@@ -306,3 +306,42 @@ MEASURE.split[e,f] A software test created two contexts on a source device. Draw
 PROPOSE.bridge[c,d,e,g] A future opt-in contributor could draw from its own compatible post-render callback, finish on the producing device, and share one premultiplied transparent surface with bounded lifetime. Retain neither borrowed draw lists nor borrowed graphics handles past their contracts. Specify overlay order, hover, game input, device replacement, unload and a stale source timeout. A second VR renderer in the same game would violate the single-owner rule.
 
 OPEN.live[d,f,g] Establish callback timing and compatible interface version in an explicitly authorized integration before claiming support. Check the visible source, both eyes and input separately. Changing the theater background or increasing VR resolution cannot deliver another host's missing commands.
+
+# BOOT-11 | ArcDPS visible over M and missing in ordinary VR
+> mixed | ArcDPS dps meter missing vanish external add-on Nexus Ctrl O menus overlay only map gameplay ImGui split HUD AW1 | BOOT-05 BOOT-10 HUD-28 HUD-29 ENV-14 CTL-24
+@a G44 src/Addon.cpp 200-233,2085-2109,2710-2752
+@b AW1 docs/MonitorMenus.md 50-154
+@c AW1 src/Addon.cpp 208-239,2721-2768,2775-2808,2972-3019
+@d AW1 tests/DrawSurvey.h 638-663
+@e AW1 tests/AddonWindows.cpp 14-113,114-237
+@f AW1 src/MenuCapture.cpp 10-38,131-241,326-370
+@g AW1 tests/ExternalMenuTests.inl 1-124,125-225
+@h AW1 src/Session.cpp 1572-1598,2053-2069
+@i AW1 tests/MapStudy.h 21-36,51-87
+@j AW1 tools/ReadWindowStudy.py 1-83
+@k E WINDOWAW1
+@l AW1 CMakeLists.txt 789-805,1010-1033
+
+## Start with the two ownership boundaries
+
+REPORT.meter[b,k] The user saw external overlays over the world map while ordinary gameplay in VR lost them. ArcDPS meters were visible on the monitor in gameplay. A simultaneously open Nexus options panel was not established. Do not use the latter as the control without explicitly opening it.
+
+CODE.context[a,c] The standalone host renders from its own ImGui context. Gameplay can separate native game UI from the final image. G44 window completion may extend a native panel to pre-render. The general external meter is a distinct contributor. The map includes late pixels that are absent from an earlier image.
+
+MEASURE.map[b,k] Thirteen old map samples contain the same full-client transfer followed by stride 20 draws with RGBA inputs of 512 by 128 and 64 by 64. The earlier collector can stop when the map stack completes. Missing later rows after G44 cannot establish that an add-on stopped drawing.
+
+## Staged producer and bounds
+
+CODE.bracket[c,d,e] AW1 checks ordinary indexed draws on the immediate context after UI_FINISHED and before host pre-render. Require the current presentation surface and compatible geometry, scissor, blend, viewport, matrix and sampler. Reject predication, depth testing, unsupported atlas views or a missing checkpoint. Stop recording before local settings draw.
+
+CODE.storage[e,f] Copy dynamic vertices, indices and the matching 64-byte projection on the GPU. Keep at most eight packets, 512 commands and 16 MiB of geometry. Preserve a pending native window before the first eligible command with a separate image up to 64 MiB. Failure selects the earlier HUD. Release source references through the same post.
+
+CODE.overlay[e,f,h] Use controlled shaders and source clipping on a transparent sheet. Place local controls last. Drop an over-budget group. A closed meter must disappear even within the 24 ms interval. An unsplit image already includes its late windows. Never add a second sheet over the map.
+
+## What has actually been checked
+
+MEASURE.origin[g,k] The first two-device software fixture reproduced 28,800 covered pixels but a nonzero ImGui origin displaced the window. At minus 327 and plus 153 client pixels, preserving the projection repaired placement. The 960 by 540 comparison had zero different pixels and both eye views had coverage. Twelve CTests and four counter tests passed.
+
+LIMIT.receipt[h,i,j,k] The combined sheet may contain only local controls. Count a common revision only for an extra contribution seen in both eyes of the same pair. A producer advancing between checks can reduce the count. No identity, visual comfort, click or throughput claim follows.
+
+OPEN.future[b,c,j,k,l] AW1 is staged outside the player, unarmed. After permission compare stationary meters alone and Nexus open and closed at 60 percent. Inspect candidate gates, publication and common eye revisions. Check H, inventory and M for double ink and missing local controls. Recover G44 and the exact prior settings.
