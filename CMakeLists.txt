@@ -790,6 +790,17 @@ if(BUILD_TESTING)
     target_link_libraries(StageTests PRIVATE imgui video)
     target_compile_options(StageTests PRIVATE /W4)
     add_test(NAME Stage COMMAND StageTests)
+    # A second, independently compiled producer with the actual DX11 backend.
+    # StageTests stays on precisely the same code path as the player.
+    add_executable(ExternalMenuTests tests/StageTests.cpp tests/AddonWindows.cpp
+        src/MenuCapture.cpp src/FlatNotice.cpp ${IMGUI}/backends/imgui_impl_dx11.cpp)
+    target_include_directories(ExternalMenuTests PRIVATE tests)
+    target_compile_definitions(ExternalMenuTests PRIVATE GW2VR_TEST_ADDON_WINDOWS GW2VR_AUDIT_DIR="?:/recording-disabled/")
+    target_link_libraries(ExternalMenuTests PRIVATE imgui video)
+    target_compile_options(ExternalMenuTests PRIVATE /W4)
+    add_test(NAME ExternalMenus COMMAND ExternalMenuTests --external-menus)
+    add_test(NAME ExternalMenuStage COMMAND ExternalMenuTests)
+    set_tests_properties(ExternalMenus ExternalMenuStage PROPERTIES LABELS "offline-vr" TIMEOUT 90 RUN_SERIAL TRUE)
     add_test(NAME ScaledMapStereo COMMAND StageTests --scaled-map-eyes)
     set_tests_properties(ScaledMapStereo PROPERTIES LABELS "offline-vr" TIMEOUT 90 RUN_SERIAL TRUE)
     set_tests_properties(Stage PROPERTIES LABELS "offline-vr" TIMEOUT 60 RUN_SERIAL TRUE)
@@ -1006,6 +1017,19 @@ if(BUILD_TESTING)
         RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/map-study"
         ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/map-study")
     gw2vr_capture_storage(GW2VRMapStudy frame-audit)
+    # Optional late add-on window study. No OpenXR loader, desktop capture or installer.
+    add_library(GW2VRWindowStudy SHARED EXCLUDE_FROM_ALL tests/FakeXR.cpp tests/AddonWindows.cpp
+        src/FlatNotice.cpp "${CMAKE_CURRENT_BINARY_DIR}/version/BuildRelease.cpp")
+    gw2vr_renderer(GW2VRWindowStudy)
+    target_include_directories(GW2VRWindowStudy PRIVATE ${openxr_SOURCE_DIR}/include)
+    target_compile_definitions(GW2VRWindowStudy PRIVATE GW2VR_PLAYER_RELEASE GW2VR_STANDALONE
+        GW2VR_TEST_MAP_CHECK GW2VR_TEST_ADDON_WINDOWS)
+    target_link_libraries(GW2VRWindowStudy PRIVATE PlayerMenu GW2VRHost imgui video)
+    gw2vr_version(GW2VRWindowStudy "Add-on window counters (one-use simulation)" GW2VR.dll)
+    set_target_properties(GW2VRWindowStudy PROPERTIES OUTPUT_NAME GW2VR
+        RUNTIME_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/window-study"
+        ARCHIVE_OUTPUT_DIRECTORY "${CMAKE_CURRENT_BINARY_DIR}/window-study")
+    gw2vr_capture_storage(GW2VRWindowStudy frame-audit)
     # Local, reduced coverage study only. No output option on player binaries.
     add_library(GW2VRPanelStudy SHARED EXCLUDE_FROM_ALL "${CMAKE_CURRENT_BINARY_DIR}/version/BuildRelease.cpp")
     gw2vr_renderer(GW2VRPanelStudy)

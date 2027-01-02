@@ -220,6 +220,9 @@ struct Addon {
         }
         if(!shown) {
             menuCapture.stop(xr.menus);
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+            mapstudy::extraRevision=0;
+#endif
             return;
         }
         ComPtr<ID3D11DeviceContext> context;
@@ -229,6 +232,10 @@ struct Addon {
         {
             const drawsurvey::Drawing own; // never part of the game's scene
             menuCapture.update(device,context.Get(),ImGui::GetDrawData(),size.Width,size.Height,xr.menus,GetTickCount64());
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+            // One MenuCapture publishes to one feed for this session.
+            mapstudy::extraRevision=menuCapture.extraRevision();
+#endif
         }
         const auto& io=ImGui::GetIO();
         float x=-1,y=-1;
@@ -2062,7 +2069,7 @@ struct Addon {
         drag=steering();
         panel=screen;
         motion.layers=stack;
-#ifdef GW2VR_TEST_MAP_CHECK
+#if defined(GW2VR_TEST_MAP_CHECK) && !defined(GW2VR_TEST_ADDON_WINDOWS)
         mapstudy::log.post(panel==GamePanel::WorldMap,stack==PanelLayers::Map,hud.counts());
 #endif
         motion.panelAtlas=panelCapture.pixels();
@@ -2099,6 +2106,9 @@ struct Addon {
 #ifdef GW2VR_LAB
 #ifdef GW2VR_TEST_PANEL_MAPS
         paneltest::present(!hideWorld && panel==GamePanel::Ordinary ? back.Get():nullptr);
+#endif
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+        if(panel!=GamePanel::Ordinary || hideWorld)menuCapture.windows.discard();
 #endif
         showMenus(current.Get(),back.Get(),swap,projected);
 #endif
@@ -2712,12 +2722,25 @@ void world(const good_render::Moment* moment) {
 #else
         constexpr bool leaveHud=false;
 #endif
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+        if(moment->map || moment->moment==good_render::MOMENT_WORLD_FINISHED)
+            a.menuCapture.windows.discard();
+#endif
         if(!leaveHud && a.wantsHud() && a.xr.capturing()) {
 #ifdef GW2VR_TEST_POST_COST
             PostCost::Scope hudClock(PostCost::Hud);
 #endif
             a.hud.observe(*moment,a.xr.bridge,GetTickCount64(),view,true,
                           !a.labControl.wantsGeometry() && !a.settings.depthLayout.worldLabels);
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+            if(!moment->map && moment->moment==good_render::MOMENT_UI_FINISHED && mapstudy::log.fp) {
+                auto* swap=static_cast<IDXGISwapChain*>(a.api->SwapChain);
+                ComPtr<ID3D11Texture2D> back;
+                if(swap && SUCCEEDED(swap->GetBuffer(0,IID_PPV_ARGS(&back))))
+                    a.menuCapture.windows.begin(moment->context,back.Get(),a.hud.awaitingGame(),
+                                                a.menuCapture.due(GetTickCount64()));
+            }
+#endif
         }
 #endif
     }
@@ -2727,13 +2750,21 @@ void world(const good_render::Moment* moment) {
 // The last presentation owned by GW2. POST also includes the Nexus or
 // standalone add-on windows and would duplicate them on the game HUD.
 void completeGameUi() {
-    if(!addon || drawsurvey::inDraw || !addon->hud.awaitingGame())return;
+    if(!addon || drawsurvey::inDraw)return;
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    addon->menuCapture.windows.seal();
+#endif
+    if(!addon->hud.awaitingGame())return;
     auto& a=*addon;
     auto* swap=static_cast<IDXGISwapChain*>(a.api->SwapChain);
     ComPtr<ID3D11Texture2D> back;
     if(!a.wantsHud() || !a.xr.capturing()){a.hud.finish();return;}
     if(swap && FAILED(swap->GetBuffer(0,IID_PPV_ARGS(&back))))back.Reset();
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    a.hud.endGame(a.menuCapture.windows.nativeImage(back.Get()),a.xr.bridge,GetTickCount64());
+#else
     a.hud.endGame(back.Get(),a.xr.bridge,GetTickCount64());
+#endif
 }
 #endif
 void post() {
@@ -2744,6 +2775,9 @@ void post() {
     PostCost::Scope postClock(PostCost::Post);
 #endif
     addon->panelCapture.finish();
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    addon->menuCapture.windows.requireSealed();
+#endif
     // If a host omitted its pre-render callback, only the saved game
     // picture is eligible. The live back buffer now contains add-on UI.
     if(addon->hud.awaitingGame() && addon->wantsHud() && addon->xr.capturing())
@@ -2765,6 +2799,11 @@ void post() {
         addon->capture();
     }
     catch (const std::exception& e) { addon->fail(e.what()); }
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    // Also release a sealed group on skipped posts or a mode transition.
+    addon->menuCapture.windows.discard();
+    mapstudy::log.windowPost(addon->menuCapture.windows.counts,addon->menuCapture.updates());
+#endif
 #ifdef GW2VR_LAB
     addon->nextPanel();
     try { addon->showCard(); } catch(...) {}
@@ -2976,7 +3015,7 @@ void load(AddonAPI_t* api) {
     a.settings.autoStart=a.settings.panes=a.visible=false;
     a.settings.hudAspect=0;a.settings.eyePixels=0;a.settings.renderScale=.60f;
     a.settings.hud=a.settings.depthLayout.worldLabels=true;
-    if(!mapstudy::log.start() && api->Log)api->Log(LOGL_WARNING,title,"Map study inactive.");
+    if(!mapstudy::log.start() && api->Log)api->Log(LOGL_WARNING,title,"Local counter study inactive.");
 #endif
     textureQuality=a.settings.detail;
     lab::wheelOrbit=OrbitSample{};

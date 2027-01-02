@@ -31,6 +31,8 @@ public:
         // Fills everything except the placement. False when there is
         // nothing to draw.
         bool sheet(CurvedScreen::Sheet&) const noexcept;
+        // Consumer-side receipt. Never infer image delivery from a producer tick.
+        uint64_t revision() const noexcept {return visible_ && image_ ? sequence_ : 0;}
         // The same physical hand that ImGui accepted. Never reuse a
         // hidden sheet's last pixel as a live pointer on another window.
         bool pointer(float& u,float& v) const noexcept {

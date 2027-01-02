@@ -1,5 +1,8 @@
 #pragma once
 #include "MenuFeed.h"
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+#include "AddonWindows.h"
+#endif
 #include <cstdint>
 
 struct ImDrawData;
@@ -17,6 +20,11 @@ public:
     // Draws straight onto a picture and keeps what is there. No feed involved.
     void onto(ID3D11Device*,ID3D11DeviceContext*,ID3D11RenderTargetView*,const ImDrawData&,unsigned width,unsigned height) noexcept;
     unsigned updates() const noexcept {return updates_;}
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    AddonWindows windows;
+    bool due(uint64_t now) const noexcept {return now>=next_;}
+    uint64_t extraRevision() const noexcept {return hadWindows_ ? updates_ : 0;}
+#endif
 private:
     static constexpr uint64_t intervalMs=24; // at most about 40 images a second
     static constexpr uint64_t refreshMs=400; // a texture can animate in place
@@ -35,5 +43,8 @@ private:
     unsigned vertexRoom_{},indexRoom_{},updates_{};
     uint64_t next_{},refresh_{},hash_{};
     bool ready_{},shown_{};
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    bool hadWindows_{};
+#endif
 };
 } // namespace vr

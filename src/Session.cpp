@@ -1584,7 +1584,11 @@ struct Runtime {
                             sheet.panel=theater.panel;
                             sheet.scale=1;
                             sheet.cursorX=sheet.cursorY=-1;
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+                            if(screen.sheet(ctx.Get(),rt,w,h,eye,sheet))mapstudy::menuDrawn(i,windows.revision());
+#else
                             screen.sheet(ctx.Get(),rt,w,h,eye,sheet);
+#endif
                         }
                     }
 #endif
@@ -2051,6 +2055,9 @@ void Session::run(LUID adapter) {
                 lastWorldGeneration=frame.info.generation;
                 VrStage::View look{};
 #if defined(GW2VR_LAB) && !defined(GW2VR_SIM)
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+                mapstudy::leftRevision=0;
+#endif
                 if(anchor.valid && (geometrySelected || (s.immersive && !s.demo)))
                     r.windows.update(menus,r.device.Get(),r.ctx.Get());
 #endif

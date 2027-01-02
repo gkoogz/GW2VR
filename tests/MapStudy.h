@@ -1,6 +1,6 @@
 #pragma once
 // Private, one-use map path check. No mapped surfaces or user content.
-// Only compiled in the explicit GW2VRMapStudy target. One game-thread
+// Only for GW2VRMapStudy and GW2VRWindowStudy. One game-thread
 // writer. The XR thread increments counts only.
 #include "CaptureStorage.h"
 #include <d3d11.h>
@@ -8,6 +8,7 @@
 #include <array>
 #include <atomic>
 #include <cstdio>
+#include <cstdint>
 #include <share.h>
 
 namespace vr::mapstudy {
@@ -20,6 +21,21 @@ void submitted(unsigned eye,const Detail& detail) noexcept {
     ++applied[eye];
     for(unsigned k=0;k<4;++k)if(detail.count[k])++exposed[k][eye];
 }
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+inline std::atomic<unsigned> menuDraws[2]{},extraDraws[2]{},extraPairs{};
+inline std::atomic<uint64_t> extraRevision{};
+inline thread_local uint64_t leftRevision{};
+inline void menuDrawn(unsigned eye,uint64_t revision) noexcept {
+    if(eye>=2)return;
+    ++menuDraws[eye];
+    // Count a matching revision only. A writer that gets ahead can make
+    // this a lower bound. A local-only panel must not count as proof.
+    if(!revision || revision!=extraRevision.load())return;
+    ++extraDraws[eye];
+    if(!eye)leftRevision=revision;
+    else if(leftRevision==revision)++extraPairs;
+}
+#endif
 struct Summary {
     unsigned stride{},count{},format{},width{},height{},sourceFormat{},sw{},sh{},relation{},repeats{};
     bool same(const Summary& v) const noexcept {
@@ -35,14 +51,44 @@ struct Log {
     Summary rows[384]{};
     bool start() noexcept {
         if(!audit::storage::reserve(4ULL*1000*1000))return false;
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+        fp=_fsopen(GW2VR_AUDIT_DIR "windows-study.txt","wx",_SH_DENYWR);
+#else
         fp=_fsopen(GW2VR_AUDIT_DIR "map-study.txt","wx",_SH_DENYWR);
+#endif
         if(!fp)return false;
         until=GetTickCount64()+300000;
         return true;
     }
     void close() noexcept {if(fp)std::fclose(fp);fp=nullptr;}
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    template<class T>
+    void windowPost(const T& v,unsigned updates) noexcept {
+        if(!fp)return;
+        const auto now=GetTickCount64();
+        if(now>=until || lines>=600){close();return;}
+        if(now<next)return;
+        next=now+500;
+        // Counts are cumulative for the process. Eyes count the combined
+        // sheet, which may contain local panels as well as extra windows.
+        const auto result=std::fprintf(fp,
+            "windows %llu frames %u indexed %u packed %u output %u blend %u raster %u matrix %u matched %u sampled %u "
+            "packets %u KiB %u saved %u missing %u aborted %u overflow %u sent %u busy %u closed %u "
+            "atlas %ux%u updated %u eyes %u/%u extra %u/%u same %u pairs %u size %ux%u\n",
+            now,v.frames,v.indexed,v.packed,v.output,v.blend,v.raster,v.matrix,v.matched,v.sampled,
+            v.packets,v.copiedKiB,v.saved,v.missing,v.aborted,v.overflow,v.sent,v.busy,v.closed,
+            v.maxWidth,v.maxHeight,updates,menuDraws[0].load(),menuDraws[1].load(),
+            extraDraws[0].load(),extraDraws[1].load(),extraPairs.load(),pairs.load(),width.load(),height.load());
+        ++lines;
+        if(result<0 || std::fflush(fp))close();
+    }
+#endif
     void begin(bool map) noexcept {
         probing=false;
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+        // Never write map or per-draw rows in the windows study.
+        map=false;
+#endif
         if(!fp || !map || probes>=24)return;
         const auto now=GetTickCount64();
         if(now<sample || now>=until)return;

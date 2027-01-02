@@ -8,12 +8,24 @@
 namespace vr {
 using Microsoft::WRL::ComPtr;
 namespace {
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+// Match the stock DX11 backend projection including nonzero DisplayPos.
+// Only the transform varies. The shader itself is always ours.
+constexpr char shader[]=R"hlsl(
+cbuffer Params:register(b0) {float4x4 projection;};
+struct Point {float4 p:SV_Position;float4 c:COLOR0;float2 uv:TEXCOORD0;};
+Point vs(float2 p:POSITION,float4 c:COLOR0,float2 uv:TEXCOORD0) {
+    Point o;
+    o.p=mul(projection,float4(p,0,1));)hlsl"
+#else
 constexpr char shader[]=R"hlsl(
 cbuffer Params:register(b0) {float4 scale;};
 struct Point {float4 p:SV_Position;float4 c:COLOR0;float2 uv:TEXCOORD0;};
 Point vs(float2 p:POSITION,float4 c:COLOR0,float2 uv:TEXCOORD0) {
     Point o;
-    o.p=float4(p*scale.xy+scale.zw,0,1);
+    o.p=float4(p*scale.xy+scale.zw,0,1);)hlsl"
+#endif
+R"hlsl(
     o.c=c;o.uv=uv;
     return o;
 }
@@ -120,13 +132,33 @@ void MenuCapture::stop(MenuFeed& feed) noexcept {
     if(shown_)feed.hide();
     shown_=false;
     hash_=next_=refresh_=0;
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    if(hadWindows_)++windows.counts.closed;
+    hadWindows_=false;
+    windows.discard();
+#endif
 }
 
 void MenuCapture::update(ID3D11Device* device,ID3D11DeviceContext* ctx,const ImDrawData* data,
                          unsigned width,unsigned height,MenuFeed& feed,uint64_t now) noexcept try {
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    // Consume the command list at most once, including a busy writer or
+    // an early return. No borrowed texture crosses the frame boundary.
+    struct Release {AddonWindows& w;~Release(){w.discard();}} release{windows};
+    if(!device || !ctx || !width || !height){stop(feed);return;}
+    const bool external=windows.valid(device,width,height) && windows.present();
+    const bool closed=hadWindows_ && !external;
+    const bool local=drawable(data);
+    if(!external && !local){stop(feed);return;}
+    if(!closed && (now<next_ || (external && !windows.sampled())))return;
+    ImDrawData client{};
+    client.DisplaySize=ImVec2(float(width),float(height));
+    if(!local)data=&client;
+#else
     if(!device || !ctx || !width || !height)return;
     if(!drawable(data)) {stop(feed);return;}
     if(now<next_)return;
+#endif
     // Bounds of the visible geometry, so the headset only shades the
     // part of the sheet that holds windows.
     float l=data->DisplaySize.x,t=data->DisplaySize.y,r=0,b=0;
@@ -153,21 +185,54 @@ void MenuCapture::update(ID3D11Device* device,ID3D11DeviceContext* ctx,const ImD
         digest.add(list.VtxBuffer.Data,size_t(list.VtxBuffer.Size)*sizeof(ImDrawVert));
         digest.add(list.IdxBuffer.Data,size_t(list.IdxBuffer.Size)*sizeof(ImDrawIdx));
     }
-    const float bounds[]{std::clamp((l-1)/data->DisplaySize.x,0.f,1.f),std::clamp((t-1)/data->DisplaySize.y,0.f,1.f),
+    float bounds[]{std::clamp((l-1)/data->DisplaySize.x,0.f,1.f),std::clamp((t-1)/data->DisplaySize.y,0.f,1.f),
                          std::clamp((r+1)/data->DisplaySize.x,0.f,1.f),std::clamp((b+1)/data->DisplaySize.y,0.f,1.f)};
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    if(external) {
+        if(!(l<r && t<b)){bounds[0]=bounds[1]=1;bounds[2]=bounds[3]=0;}
+        windows.expand(bounds);
+    }
+    if(!(bounds[0]<bounds[2] && bounds[1]<bounds[3])) {stop(feed);return;}
+#else
     if(!(l<r && t<b)) {stop(feed);return;}
+#endif
     next_=now+intervalMs;
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    // A meter can change in place with identical local ImGui data.
+    if(external || closed)refresh_=0;
+#endif
     if(shown_ && digest.value==hash_ && now<refresh_)return;
     if(!initialize(device))return;
     auto* target=feed.begin(device,width,height);
-    if(!target) {next_=now;return;} // the headset is reading, try on the next frame
+    if(!target) {
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+        if(external)++windows.counts.busy;
+        if(closed)stop(feed);
+#endif
+        next_=now;return; // the headset is reading, try on the next frame
+    }
     {
         SavedState saved(ctx);
         constexpr float clear[4]{};
         ctx->ClearRenderTargetView(target,clear);
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+        if(external) {
+            // An empty client-sized list binds the same trusted pipeline,
+            // with no external callbacks or shader code.
+            draw(ctx,target,client,width,height);
+            windows.draw(ctx);
+        }
+        if(local && upload(ctx,*data))draw(ctx,target,*data,width,height);
+#else
         if(upload(ctx,*data))draw(ctx,target,*data,width,height);
+#endif
     }
     feed.end(ctx,bounds);
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    windows.counts.sent+=external;
+    windows.counts.closed+=closed;
+    hadWindows_=external;
+#endif
     hash_=digest.value;
     refresh_=now+refreshMs;
     shown_=true;
@@ -186,6 +251,9 @@ bool MenuCapture::initialize(ID3D11Device* device) {
     device_=device;
     ready_=false;
     vertexRoom_=indexRoom_=0;
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    vertices_.Reset();indices_.Reset();
+#endif
     const auto vs=compile("vs","vs_4_0"),ps=compile("ps","ps_4_0");
     if(!vs || !ps)return false;
     const D3D11_INPUT_ELEMENT_DESC inputs[]{
@@ -193,6 +261,9 @@ bool MenuCapture::initialize(ID3D11Device* device) {
         {"TEXCOORD",0,DXGI_FORMAT_R32G32_FLOAT,0,UINT(offsetof(ImDrawVert,uv)),D3D11_INPUT_PER_VERTEX_DATA,0},
         {"COLOR",0,DXGI_FORMAT_R8G8B8A8_UNORM,0,UINT(offsetof(ImDrawVert,col)),D3D11_INPUT_PER_VERTEX_DATA,0}};
     D3D11_BUFFER_DESC cb{};cb.ByteWidth=16;cb.BindFlags=D3D11_BIND_CONSTANT_BUFFER;
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    cb.ByteWidth=64;
+#endif
     D3D11_SAMPLER_DESC sd{};
     sd.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
     sd.AddressU=sd.AddressV=sd.AddressW=D3D11_TEXTURE_ADDRESS_WRAP;
@@ -255,7 +326,12 @@ bool MenuCapture::upload(ID3D11DeviceContext* ctx,const ImDrawData& data) {
 void MenuCapture::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* target,const ImDrawData& data,unsigned w,unsigned h) {
     const float scale[]{2/data.DisplaySize.x,-2/data.DisplaySize.y,
                         -1-2*data.DisplayPos.x/data.DisplaySize.x,1+2*data.DisplayPos.y/data.DisplaySize.y};
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    const float projection[]{scale[0],0,0,0, 0,scale[1],0,0, 0,0,.5f,0, scale[2],scale[3],.5f,1};
+    c->UpdateSubresource(params_.Get(),0,nullptr,projection,0,0);
+#else
     c->UpdateSubresource(params_.Get(),0,nullptr,scale,0,0);
+#endif
     c->OMSetRenderTargets(1,&target,nullptr);
     // The overlay is laid out in client pixels. Fill the whole image in
     // case the game's picture was created at another size.

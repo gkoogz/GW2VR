@@ -31,6 +31,9 @@
 #include "WindowShapes.h"
 #endif
 #include "PanelCapture.h"
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+#include "AddonWindows.h"
+#endif
 #ifdef GW2VR_FRAME_AUDIT
 #include "PanelAudit.h"
 #endif
@@ -643,6 +646,9 @@ inline void STDMETHODCALLTYPE draw(ID3D11DeviceContext* c,UINT n,UINT first,INT 
 #endif
 #ifdef GW2VR_LAB
     if(!inDraw){
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+        vr::AddonWindows::observe(c,n,first,base);
+#endif
         vr::PanelCapture::observe(c,n,{originalDraw,portraitPrograms,first,base});
 #ifdef GW2VR_TEST_PANEL_MAPS
         if(n==6)vr::paneltest::draw(c);

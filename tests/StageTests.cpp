@@ -10,6 +10,10 @@
 #include "WorldStereo.h"
 #include "FrameLens.h"
 #include "imgui.h"
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+#include "backends/imgui_impl_dx11.h"
+#include "MapStudy.h"
+#endif
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -1459,6 +1463,9 @@ void testMenuOwner(Gpu& game,Gpu& headset) {
 // The standalone host and an independently hosted overlay can share a
 // swap chain without sharing any ImGui draw lists. Use synthetic producers
 // to distinguish source ownership from a failure of the cross-device copy.
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+#include "ExternalMenuTests.inl"
+#endif
 void testMenuSources(Gpu& game,Gpu& headset) {
     constexpr unsigned w=960,h=540;
     Gui host(game,float(w),float(h)),other(game,float(w),float(h));
@@ -1705,6 +1712,9 @@ void testCard(Gpu& gpu,const char* path) {
 int main(int argc,char** argv) try {
     if(argc==2 && !std::strcmp(argv[1],"--logic")) {testLogic();return 0;}
     Gpu game,headset;
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    if(argc==2 && !std::strcmp(argv[1],"--external-menus")){windowtest::test(game,headset);return 0;}
+#endif
     if(argc==2 && !std::strcmp(argv[1],"--scaled-map-eyes")){scaledMap::test(game,&headset);return 0;}
     if(argc==2 && !std::strcmp(argv[1],"--menu-owner")) {testMenuOwner(game,headset);return 0;}
     if(argc==3 && !std::strcmp(argv[1],"--picture")) {picture(game,headset,argv[2]);return 0;}

@@ -43,11 +43,16 @@ void FlatNotice::draw(float width,float height,void (*paint)(void*,const ImDrawD
 #ifdef GW2VR_TEST_MAP_CHECK
     // Visible to a tester standing at the monitor. The temporary build
     // never operates the keyboard or selects a destination.
+#ifdef GW2VR_TEST_ADDON_WINDOWS
+    constexpr const char* title="Add-on window check";
+    constexpr const char* text="Leave meters visible. Open and close Nexus with Ctrl+O.";
+#else
     constexpr const char* title="World map depth check";
     const auto pairs=std::min(mapstudy::raised[0].load(),mapstudy::raised[1].load());
     const char* text=pairs>=240 ? "Both eyes received the map. Close it with M." :
         mapstudy::offered.load() || mapstudy::noLayers.load() ? "Leave the map open for five seconds." :
         "Press M to show the map for five seconds.";
+#endif
 #else
     constexpr const char* title="VR mode is running";
     constexpr const char* text="Cursor and camera follow your headset";
