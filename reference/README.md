@@ -1,6 +1,8 @@
-# GW2VR system reference · 1.8.7
+# GW2VR system reference · 1.8.8
 
-**Looking up while turning?** G45 adds one horizontal lock for both mouse buttons in True Depth and True VR. See [CTL-26](chapters/CTL.md), [Q-048](data/questions-controls.psv) and [the input decision](../docs/MouseElevation.md). G45 is the installed player. G44 is its rollback. A saved horizontal lock survives a normal upgrade.
+**Camera stuck high after an event?** G46 is the installed player. G45 is the rollback. Read [CTL-27](chapters/CTL.md), [Q-049](data/questions-controls.psv) and [camera recovery](../docs/CameraRecovery.md). With True Depth, Orbit off and the horizontal lock on, a real sideways drag can bring the angle back. Installation and startup are verified. A live forced-camera return still needs checking.
+
+**Looking up while turning?** G45 introduced the horizontal lock for both mouse buttons in True Depth and True VR. See [CTL-26](chapters/CTL.md), [Q-048](data/questions-controls.psv) and [the input decision](../docs/MouseElevation.md). A saved horizontal lock survives a normal upgrade.
 
 **ArcDPS visible on M but missing in play?** Read [BOOT-11](chapters/BOOT.md), [Q-033](data/questions-room.psv) and [the staged study](../docs/MonitorMenus.md) before changing native HUD extraction. AW1 passed synthetic checks. The live test remains deferred.
 

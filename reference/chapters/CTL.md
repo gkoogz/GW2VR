@@ -792,3 +792,40 @@ MEASURE.fixture[i,j,k,l,m] Six camera choices and both lock states ran in softwa
 LIMIT.field[c,i,j,l] The geometric checks cannot establish hand feel, cursor landing, inversion behavior or steady frame pacing. Check a stationary click with slight finger travel before assuming every tap is neutral. Record which input owner received the physical Y count on each side of the drag threshold.
 
 CHECK.next[a,b,e,h,l] If the control appears inert, first check the saved lock. With a stationary headset, separately drag each button vertically, release, reverse and change Orbit. Then lean and pan at once. Identify whether the discrepancy begins at raw motion, observed pitch, pair placement or aiming before altering sensitivity.
+
+# CTL-27 | Stuck elevation after a game camera takeover
+> mixed | G46 True Depth Fixed camera death cutscene event horizontal lock stuck high forced steep pitch regrip mouse pan recovery | CTL-26 CTL-08 DEP-16 DEP-18
+@a G45 src/Addon.cpp 510-538,1473-1478,1521-1541
+@b G46 src/Addon.cpp 467-499,620-625,1560-1575
+@c G46 src/LockedPitch.h 8-61,62-158,159-233
+@d G46 src/DragAxis.h 19-80,1860-1880,2699-2722,2990-3035
+@e G46 tests/LockedPitchTests.inl 1-94,95-207,209-274,275-312
+@f G46 tests/LockedCameraInput.inl 1-76
+@g G46 src/VrMenu.cpp 566-576
+@h E STUCK45
+@i E RETURN46
+@j E PKG46
+
+## Camera owner and observation
+
+MEASURE.source[a,h] Existing post-drag summaries on G45 showed a game pitch of minus 13 degrees followed by repeated readings of minus 45. One right drag then filtered 42 vertical raw movements and centered 18 client moves in 26 frames. Peak drift was 0.02 degrees. A later unfiltered drag moved from minus 45 to plus 7.97 degrees.
+
+LIMIT.trigger[a,h] These readings show the lock working during a stuck view. They do not establish the event identity or the trajectory between drags. No death indicator was read. A forced camera change, a collision and a changed boom length are distinct hypotheses.
+
+CODE.owner[b,c,g] Use this return only for True Depth Fixed with the horizontal lock on. Depth theater retains its game controls. True Depth Orbit and True VR already have headset steering. The native pitch reference comes from the fresh game camera. Never derive it from the direction the user looks.
+
+CODE.scope[b,c] Acquire a stable angle within a quarter degree over 160 milliseconds. A departure of at least six degrees must settle independently. Invalid input, a map overlay or an interruption can suspend the return. A new map, shard, instance, mount, unlocked camera, mode switch, actual stop or recenter clears the anchor.
+
+## Physical return and safety
+
+CODE.stroke[b,c,d] An existing hidden single-button drag carries a vertical step only after net relative mouse travel exceeds the click allowance. A matching client move needs a preceding real packet. The maximum ages are 80 and 32 milliseconds. Button edges invalidate old steps. A stationary click, a second button and a center repeat cannot generate a new pan.
+
+CODE.feedback[c] Observe two frames after the first small step. Estimate the remaining response from the ratio of successive pitch changes and account for it before requesting further movement. Near the endpoint reserve room for continued motion. Stop at 0.55 degrees of residual, a reversed response or two unanswered attempts. Release the button before retrying a blocked return.
+
+MEASURE.falsifiers[e,i] The fixed estimate failed 27 of 162 sensitivity cases. A single response sample missed 118 of 144 coasting cases. The first tail estimate missed four of 96 interrupted drags. Preserve the slow sweep and the post-release tail as separate checks.
+
+MEASURE.software[e,f,i] The revised tests passed 1008 matched responses, 162 unknown responses, 144 coasting cases, 96 interrupted cases, 36 headset-driven recoveries and 12 combined raw and client paths. These are synthetic inputs. The slowest matched return took 5.8 seconds at low sensitivity and ten observations per second.
+
+RECORD.install[j] The installed five files matched the release fixture. The normal process started the G46 player. Settings survived upgrade and the private recovery copy stays local.
+
+CHECK.next[b,c,g,i,j] At the next natural event compare pitch and the stored angle in the Horizontal lock messages with the actual position of the character. A recovered pitch with continued high placement points to camera position or distance. Never classify a package check as a live return. Reacquire a preferred starting angle by unlocking, adjusting and relocking.
