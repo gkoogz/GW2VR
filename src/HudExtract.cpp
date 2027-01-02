@@ -327,7 +327,9 @@ void HudExtract::collect(uint64_t now) {
             const bool overlap=frame.lowerWindow && map.l<map.r && map.t<map.b &&
                 map.l<paper.r && map.r>paper.l && map.t<paper.b && map.b>paper.t;
             frame.compass=overlap?map:HudFrame::Area{};
-            if(!overlap)compass_.apply(frame,map,cells,pitch,names);
+            // A window may touch only a corner of the compass. Keep
+            // visible markers on the other side at their original relief.
+            compass_.apply(frame,map,cells,pitch,names);
             if(frame.detail.active() && frame.lowerWindow){
                 // Do not let a window or a transparent tooltip inherit the
                 // globe's contact depth. Limit the guard to its footprint.

@@ -19,6 +19,8 @@ public:
            a.l>=a.r || a.t>=a.b || a.r>f.width || a.b>f.height ||
            (a.l|a.t|a.r|a.b)%4!=0)return 0;
         const unsigned w=(a.r-a.l)/4,h=(a.b-a.t)/4;
+        const auto pane=f.compass.r && f.lowerWindow?f.windowArea():HudFrame::Area{};
+        if(pane.l<=a.l && pane.r>=a.r && pane.t<=a.t && pane.b>=a.b)return 0;
         if(w<8 || h<8 || w>768 || h>768 || f.compassTiles!=w*h)return 0;
         try {flags_.resize(w*h);visits_.resize(w*h);}catch(...){return 0;}
         unsigned seeds=0;
@@ -71,6 +73,12 @@ public:
             const float x=float(a.l+2*(l+r+1)),y=float(a.t+2*(t+b+1));
             const float radius=2.f*std::max(sx,sy)+5;
             if(x-radius<a.l || y-radius<a.t || x+radius>a.r || y+radius>a.b)continue;
+            // Never bend a fragment of an icon around the front window.
+            // Include a full bilinear footprint in the exclusion.
+            const float pad=std::max({4.f,float(f.width)/HudDetail::maxColumns,
+                                     float(f.height)/HudDetail::maxRows});
+            if(pane.r && x+radius+pad>pane.l && x-radius-pad<pane.r &&
+               y+radius+pad>pane.t && y-radius-pad<pane.b)continue;
             found+=f.detail.add(f.width,f.height,HudDetail::Marker,x,y,radius,radius);
         }
         return found;

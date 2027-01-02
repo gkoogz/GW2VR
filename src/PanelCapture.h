@@ -1,6 +1,10 @@
 #pragma once
 #include "TravelScreen.h"
+#include "MapTransfer.h"
 #include "PortraitStereo.h"
+#ifdef GW2VR_TEST_MAP_CHECK
+#include "MapStudy.h"
+#endif
 #include <algorithm>
 #include <d3d11.h>
 #include <wrl/client.h>
@@ -19,6 +23,7 @@ class PanelCapture {
     unsigned w_{},h_{},rows_{};
     bool map_{};
     PortraitStereo model_;
+    MapTransfer scaled_;
     PortraitView eyes_{};
     PanelLayers portrait_=PanelLayers::Portrait;
     // Follow the first model batch from the depth-only pass to the
@@ -35,7 +40,7 @@ class PanelCapture {
     struct Progress {
         FirstBatch depth{},prepass{},expected{};
         unsigned events{},cards{},large{},filled{};
-        bool art{},candidate{},actor{},decoration{},raw{},labels{},mapCopy{};
+        bool art{},candidate{},actor{},decoration{},raw{},labels{},scaled{},mapCopy{};
         PanelLayers complete{};
     } p_;
     unsigned nextMiddle_=10;
@@ -57,8 +62,8 @@ class PanelCapture {
             (d.Format==DXGI_FORMAT_B8G8R8A8_UNORM || d.Format==DXGI_FORMAT_B8G8R8A8_TYPELESS ||
              d.Format==DXGI_FORMAT_B8G8R8A8_UNORM_SRGB);
     }
-    void save(Tex* from,PanelLayers mode,unsigned row) noexcept {
-        if(!from || row>=unsigned(mode) || !validLayers(mode,panelFor(mode,GamePanel::Ordinary),w_,h_))return;
+    bool prepare(PanelLayers mode,unsigned row) noexcept {
+        if(row>=unsigned(mode) || !validLayers(mode,panelFor(mode,GamePanel::Ordinary),w_,h_))return false;
         // Reuse the first three rows whichever way this frame ends.
         // If support changes mid-frame, migrate only this painting, never
         // an eye left behind from a different character or a prior Present.
@@ -69,8 +74,9 @@ class PanelCapture {
             d.ArraySize=d.MipLevels=d.SampleDesc.Count=1;
             d.Format=DXGI_FORMAT_B8G8R8A8_UNORM;
             d.Usage=D3D11_USAGE_DEFAULT;
+            if(mode==PanelLayers::Map)d.BindFlags=D3D11_BIND_RENDER_TARGET;
             Ptr<Tex> next;
-            if(FAILED(device_->CreateTexture2D(&d,nullptr,&next)))return;
+            if(FAILED(device_->CreateTexture2D(&d,nullptr,&next)))return false;
             if(banks && row>=3) {
                 const D3D11_BOX box{0,0,0,w_,3*h_,1};
                 context_->CopySubresourceRegion(next.Get(),0,0,0,0,atlas_.Get(),0,&box);
@@ -79,6 +85,10 @@ class PanelCapture {
             atlas_=std::move(next);
             rows_=unsigned(mode);
         }
+        return true;
+    }
+    void save(Tex* from,PanelLayers mode,unsigned row) noexcept {
+        if(!from || !prepare(mode,row))return;
         context_->CopySubresourceRegion(atlas_.Get(),0,0,row*h_,0,from,0,nullptr);
         p_.filled|=1u<<row;
     }
@@ -91,6 +101,9 @@ class PanelCapture {
         if(++p_.events>1800){active_=nullptr;return;}
         auto* c=context_.Get();
         const unsigned s=stride(c);
+#ifdef GW2VR_TEST_MAP_CHECK
+        if(map_)mapstudy::log.draw(c,n,s,paint_.Get(),resolve_.Get());
+#endif
         // After the final scene blit, capture immediately before the first
         // UI paint. If the carousel has faded out the blit may be last.
         const bool ui=s==32 || s==56 || s==80 || s==64;
@@ -131,6 +144,20 @@ class PanelCapture {
             }
         }
         if(!t || !full(d)) {
+            // Render sampling can change the scale of the map painting
+            // independently of the desktop and of the headset. Only
+            // follow a tile pass, never a scaled loading image or model.
+            if(t && map_ && !p_.art && !p_.labels && (s==72 || s==32) &&
+               MapTransfer::fits(w_,h_,d)) {
+                if(s==72 && n==6){
+                    if(t!=paint_){p_.cards=0;paint_=t;}
+                    ++p_.cards;
+                } else if(s==32 && p_.cards && t==paint_){
+                    p_.labels=true;
+                    p_.scaled=scaled_.save(device_.Get(),c,t.Get(),view.Get(),d);
+                    if(!p_.scaled)active_=nullptr;
+                }
+            }
             if(p_.raw && resolve_ && s==20 && n==4) {
                 save(resolve_.Get(),portrait_,4);
                 done(portrait_);
@@ -209,16 +236,24 @@ class PanelCapture {
             return;
         }
         if(map_) {
-            // The map is a full-client tile pass, distinct from the later
-            // square compass pass. The transfer back into the window is a
-            // separate blend. Capture its output so the menu delta is exact.
+            // The transfer into the full client is distinct from the
+            // square compass pass. Observe the same source resource.
+            // Never publish a scaled painting without the client blend.
             if(s==72 && n==6 && !p_.labels) {
                 if(t!=paint_){p_.cards=0;paint_=t;}
                 ++p_.cards;
             } else if(p_.cards && !p_.labels && s==32 && paint_==t) {
                 save(t.Get(),PanelLayers::Map,0);
                 p_.labels=true;
-            } else if(p_.labels && s==32 && ink==paint_ && t!=paint_ && full(q)) {
+            } else if(p_.labels && s==32 && ink==paint_ && t!=paint_) {
+                if(p_.scaled){
+                    if(!prepare(PanelLayers::Map,0) ||
+                       !scaled_.transfer(device_.Get(),c,call,n,source.Get(),t.Get(),view.Get(),atlas_.Get(),w_,h_)){
+                        active_=nullptr;
+                        return;
+                    }
+                    p_.filled|=1;
+                } else if(!full(q) || !(p_.filled&1))return;
                 p_.mapCopy=true;
                 resolve_=t;
             }
@@ -255,8 +290,9 @@ public:
     }
     void begin(ID3D11Device* device,unsigned w,unsigned h,bool map,PortraitView eyes={}) noexcept {
         finish();p_={};portrait_=PanelLayers::Portrait;
+        if(!map && map_)scaled_.reset();
         if(device_.Get()!=device || w_!=w || h_!=h) {
-            model_.reset();atlas_.Reset();rows_=0;nextMiddle_=10;
+            scaled_.reset();model_.reset();atlas_.Reset();rows_=0;nextMiddle_=10;
             context_.Reset();device_=device;
             w_=w;h_=h;
             if(device)device->GetImmediateContext(&context_);
@@ -264,6 +300,9 @@ public:
         if(map && !map_)model_.reset();
         model_.nextFrame();
         map_=map;eyes_=eyes;
+#ifdef GW2VR_TEST_MAP_CHECK
+        mapstudy::log.begin(map);
+#endif
         if(context_ && w && h)active_=this;
     }
     void reset() noexcept {begin(nullptr,0,0,false);}

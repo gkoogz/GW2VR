@@ -1,6 +1,10 @@
 // Nexus v6 entry points and ImGui setup adapted from Garret's TexRip.
 #include "EstimateUse.h"
 #include "HudDraw.h"
+#ifdef GW2VR_TEST_MAP_CHECK
+#include "FakeXR.h"
+#include "MapStudy.h"
+#endif
 #include "Session.h"
 #include "Survey.h"
 #include "ViewWatch.h"
@@ -51,7 +55,7 @@
 #include "TimingMap.h"
 #include "TimingScale.h"
 #endif
-#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT)
+#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_MAP_CHECK)
 #include "AuditRun.h"
 #include "CaptureStorage.h"
 #ifdef GW2VR_FRAME_AUDIT
@@ -635,7 +639,7 @@ struct Addon {
     }
 
     void save() {
-#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT)
+#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_MAP_CHECK)
         saveAfter=0;
 #else
         if (!saveAfter) return;
@@ -1870,7 +1874,7 @@ struct Addon {
 #ifdef GW2VR_EYE_AUDIT
             tested=recorderStarted=true;
 #endif
-#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT)
+#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_MAP_CHECK)
             fake::reset(adapter);
 #endif
 #if defined(GW2VR_LAB) && !defined(GW2VR_RIG)
@@ -2058,6 +2062,9 @@ struct Addon {
         drag=steering();
         panel=screen;
         motion.layers=stack;
+#ifdef GW2VR_TEST_MAP_CHECK
+        mapstudy::log.post(panel==GamePanel::WorldMap,stack==PanelLayers::Map,hud.counts());
+#endif
         motion.panelAtlas=panelCapture.pixels();
         // No callback arrives while the map covers the whole window.
         motion.panelOpen=std::exchange(mapOpen,1.f);
@@ -2371,6 +2378,9 @@ struct Addon {
     GamePhase phase;
 #ifdef GW2VR_LAB
     PanelCapture panelCapture;
+#ifdef GW2VR_TEST_MAP_CHECK
+    bool countedMap{};
+#endif
     void nextPanel() noexcept {
         // The expensive work is confined to screens that lack a live
         // world. The phase and the map callback can lead one another.
@@ -2586,7 +2596,12 @@ struct Addon {
 #endif
         perf.sample(now,in);
 
-#if !defined(GW2VR_EYE_AUDIT) && !defined(GW2VR_MOTION_AUDIT) && !defined(GW2VR_TEST_HERO_STUDY)
+#if defined(GW2VR_TEST_MAP_CHECK)
+        if(!countedMap && phase.playing() && mapstudy::log.fp) {
+            countedMap=true;
+            choose(Mode::Depth,true,true);
+        } else if(countedMap && !mapstudy::log.fp && !stopping && xr.active())stopVr();
+#elif !defined(GW2VR_EYE_AUDIT) && !defined(GW2VR_MOTION_AUDIT) && !defined(GW2VR_TEST_HERO_STUDY)
         AutoStart::Input status;
         status.now=now;status.enabled=settings.autoStart;status.sign=headset.sign();
         status.ready=where==Phase::CharacterSelect || phase.playing();
@@ -2891,7 +2906,7 @@ void load(AddonAPI_t* api) {
         return;
     }
 #endif
-#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT)
+#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_MAP_CHECK)
     // Never scan a data drive on an ordinary, unarmed launch. Validate
     // storage before consuming a request or subscribing to callbacks.
     const bool requested=GetFileAttributesA(GW2VR_AUDIT_DIR "run.once")!=INVALID_FILE_ATTRIBUTES;
@@ -2956,6 +2971,12 @@ void load(AddonAPI_t* api) {
             ledger::observer->desktopEnabled() ?
             "Desktop and Geometry draw measurements enabled. Local counters only." :
             "Geometry draw measurements enabled. Local counters only.");
+#endif
+#ifdef GW2VR_TEST_MAP_CHECK
+    a.settings.autoStart=a.settings.panes=a.visible=false;
+    a.settings.hudAspect=0;a.settings.eyePixels=0;a.settings.renderScale=.60f;
+    a.settings.hud=a.settings.depthLayout.worldLabels=true;
+    if(!mapstudy::log.start() && api->Log)api->Log(LOGL_WARNING,title,"Map study inactive.");
 #endif
     textureQuality=a.settings.detail;
     lab::wheelOrbit=OrbitSample{};
@@ -3033,6 +3054,9 @@ void unload() {
 #ifdef GW2VR_TEST_HERO_STUDY
     hero::study.close();
 #endif
+#ifdef GW2VR_TEST_MAP_CHECK
+    mapstudy::log.close();
+#endif
 #ifdef GW2VR_TEST_PANEL_MAPS
     paneltest::close();
 #endif
@@ -3077,7 +3101,7 @@ void unload() {
     a.save();
     delete addon;
     addon = nullptr;
-#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT)
+#if defined(GW2VR_EYE_AUDIT) || defined(GW2VR_MOTION_AUDIT) || defined(GW2VR_TEST_MAP_CHECK)
     audit::storage::release();
 #endif
     ImGui::SetCurrentContext(nullptr);

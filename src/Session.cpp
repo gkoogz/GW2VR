@@ -1,5 +1,8 @@
 #include "Session.h"
 #include "TrueDepth.h"
+#ifdef GW2VR_TEST_MAP_CHECK
+#include "MapStudy.h"
+#endif
 #include "PointerPresentation.h"
 #include "Blit.h"
 #include "Project.h"
@@ -621,6 +624,13 @@ struct Runtime {
         // A missing or rejected snapshot invalidates the *whole* stack.
         // Never borrow the previous frame's icons, backdrop or actor.
         paneImages.store(device.Get(),ctx.Get(),frame.panelAtlas.Get(),f.layers,f.width,f.height);
+#ifdef GW2VR_TEST_MAP_CHECK
+        if(f.panel==GamePanel::WorldMap) {
+            if(f.layers==PanelLayers::Map)++mapstudy::offered;
+            else ++mapstudy::noLayers;
+            if(paneImages.layers()==PanelLayers::Map)++mapstudy::stored;
+        }
+#endif
         return true;
     }
     EyeLimits eyeLimits{};
@@ -907,7 +917,12 @@ struct Runtime {
                 heldLight=theaterRoom.draw(ctx.Get(),rt,w,h,physical,sheet.panel);
             }
             if(!heldLight)screen.room(ctx.Get(),rt,w,h,seat,settings.worldScale,stage.room,&sheet);
+#ifdef GW2VR_TEST_MAP_CHECK
+            if(screen.sheet(ctx.Get(),rt,w,h,seat,sheet))
+                ++(paneImages.layers()==PanelLayers::Map?mapstudy::raised:mapstudy::flat)[rightEye?1:0];
+#else
             screen.sheet(ctx.Get(),rt,w,h,seat,sheet);
+#endif
         } else screen.room(ctx.Get(),rt,w,h,seat,settings.worldScale,stage.room);
     }
     static void submitEye(XrCompositionLayerProjectionView& out,const XrView& view,const Target& target) {
@@ -1558,6 +1573,9 @@ struct Runtime {
                     bool desktop=false;
                     if(separate){
                         desktop=split && !hud.draw(ctx.Get(),rt,w,h,eye,eye,frame.info.camera,overlay) && settings.hud;
+#ifdef GW2VR_TEST_MAP_CHECK
+                        if(split && !desktop && settings.hud && frame.hud)mapstudy::submitted(i,frame.hud->detail);
+#endif
                         if(desktop)
                             project.draw(ctx.Get(),rt,w,h,eye,frame,true,false,false,theater.aperture,
                                          sceneScale,theater.center,&theater.panel,false,light,roomView);

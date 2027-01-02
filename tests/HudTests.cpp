@@ -10,6 +10,7 @@
 #include "HudTrack.h"
 #include "WorldStereo.h"
 #include "TestDevice.h"
+#include "FrameLens.h"
 #include <d3dcompiler.h>
 #pragma comment(lib,"d3dcompiler.lib")
 #include <algorithm>
@@ -1654,8 +1655,8 @@ struct Fixture {
             {"other window",Lift::Away,true,1},
             {"primary dialog",Lift::Early,false,.955f}, {"window above primary",Lift::Early,true,1},
             {"late dialog",Lift::Late,true,.955f}, {"HUD under dimmer",Lift::Late,false,1},
-            {"health",Lift::Globe,false,.982f}, {"symbol",Lift::Marker,false,.9915f},
-            {"tab",Lift::Tab,true,.9835f}, {"slot",Lift::Item,true,.988f},
+            {"health",Lift::Globe,false,.972f}, {"symbol",Lift::Marker,false,.980f},
+            {"tab",Lift::Tab,true,.975f}, {"slot",Lift::Item,true,.978f},
             {"inventory again",Lift::None,true,1}
         };
         HudDraw panels;
@@ -1787,6 +1788,112 @@ struct Fixture {
                 expect(both==render(v,curve,true,.064f,1,120),"World stereo gain changed menu depth");
                 expect(both==render(v,curve,true,.064f,2,100),"World scale changed physical relief");
                 measure(v,curve,.056f,render(v,curve,true,.056f,1,100));
+            }
+        }
+    }
+    // A crop looking at each control, using the measured Frame focal
+    // lengths. Keep the real 1440p source positions and subpixel sampling.
+    // Compare to the exact same page with the detail field disconnected.
+    void controlOptics() {
+        using D=HudDetail;
+        constexpr unsigned w=2560,h=1440;
+        struct Mark {D::Kind kind;const char* name;unsigned x,y,r;};
+        const Mark marks[]={{D::Globe,"globe",1280,1364,55},{D::Marker,"compass",2330,1274,14},
+                            {D::Tab,"tab",474,382,22},{D::Item,"slot",1346,884,21}};
+        std::vector<UINT> pixels(w*h*2);
+        for(const auto& m:marks){
+            const auto top=m.y+(m.kind>=D::Tab?h:0);
+            for(int y=-8;y<8;++y)for(int x=-8;x<8;++x){
+                const float square=(x+.5f)*(x+.5f)+(y+.5f)*(y+.5f);
+                const auto k=unsigned(255.f*std::exp(-square/14.f)+.5f);
+                pixels[size_t(top+y)*w+m.x+x]=k*0x01010101u;
+            }
+        }
+        D3D11_TEXTURE2D_DESC desc{};desc.Width=w;desc.Height=h*2;
+        desc.ArraySize=desc.MipLevels=desc.SampleDesc.Count=1;
+        desc.Format=DXGI_FORMAT_R8G8B8A8_UNORM;desc.BindFlags=D3D11_BIND_SHADER_RESOURCE;
+        D3D11_SUBRESOURCE_DATA raw{pixels.data(),w*4,0};
+        ComPtr<ID3D11Texture2D> image;
+        Sample data{};
+        check(d->CreateTexture2D(&desc,&raw,&image),"Control atlas");
+        check(d->CreateShaderResourceView(image.Get(),nullptr,&data.hudColor),"Control source");
+        data.info.generation=9;data.info.width=w;data.info.height=h;
+        data.info.lens={1,.5625f};data.info.camera.up[1]=data.info.camera.front[2]=1;
+        data.world=data.color=data.depth=data.hudColor;
+        Settings opt{};opt.gameHud=opt.hud=true;opt.worldScale=2.f;
+        opt.hudSize=92;opt.hudForward=.16f;opt.hudCurve=61;opt.skillDrop=44.8f;
+        opt.depthLayout.curve=70;opt.depthLayout.stereoDepth=120;opt.depthLayout.worldLabels=true;
+        auto lens=[&](unsigned i){
+            const auto& l=audit::frameLenses[i];
+            Eye e=pose(l.x/opt.worldScale);
+            e.left=l.left;e.right=l.right;e.down=l.down;e.up=l.up;
+            return e;
+        };
+        Theater theater;
+        expect(theater.fit(lens(0),lens(1),opt.worldScale,float(w)/h,opt.depthLayout),"Control theater");
+        HudDraw panels;
+        unsigned stamp=0;
+        for(bool seated:{false,true})for(unsigned res:{1821u,3036u}){
+            float flat[D::Kinds]{};
+            data.info.cameraOnly=!seated;
+            for(bool lifted:{false,true}){
+                auto f=std::make_shared<HudFrame>();
+                f->width=w;f->height=f->extraRows=h;f->generation=data.info.generation;
+                f->window={0,0,w,h};f->lowerWindow=f->separateWindows=true;
+                f->time=data.info.capturedMs=1400+(++stamp);f->sequence=stamp;
+                f->camera=data.info.camera;f->lens=data.info.lens;
+                if(lifted)for(const auto& m:marks)
+                    expect(f->detail.add(w,h,m.kind,float(m.x),float(m.y),float(m.r),float(m.r)),"Control field");
+                data.hud=f;
+                auto pair=panels.prepare(c.Get(),data,opt,f->time+1,seated?&theater:nullptr);
+                expect(pair.image && pair.hud,"Controls not submitted");
+                for(const auto& m:marks){
+                    const float u=float(m.x)/w,v=float(m.y)/h;
+                    auto a=pair.panel.placed(u,v);
+                    const float range=std::hypot(a.x,a.y,a.z);
+                    const float ratio=f->contactScale(u,v,&pair.panel);
+                    float disparity=0,ideal=0;
+                    for(unsigned side=0;side<2;++side){
+                        const auto& l=audit::frameLenses[side];
+                        const float focal=res/(l.right-l.left),fy=res/(l.up-l.down);
+                        auto e=pose(0,-std::atan2(a.x,a.z)/P::rad,std::atan2(a.y,std::hypot(a.x,a.z))/P::rad);
+                        const auto offset=Theater::rotate(e.orientation,{l.x/(seated?1.f:opt.worldScale),0,0});
+                        e.position[0]=offset.x;e.position[1]=offset.y;e.position[2]=offset.z;
+                        // Small crop around the fixation, unchanged pixel density.
+                        e.right=.5f*W/focal;e.left=-e.right;
+                        e.up=.5f*H/fy;e.down=-e.up;
+                        constexpr float black[4]{};
+                        c->ClearRenderTargetView(rt.Get(),black);
+                        expect(panels.draw(c.Get(),rt.Get(),W,H,e,e,f->camera,pair),"Control eye");
+                        const D3D11_BOX crop{W/2-48,H/2-24,0,W/2+48,H/2+24,1};
+                        c->CopySubresourceRegion(read.Get(),0,0,0,0,dst.Get(),0,&crop);
+                        D3D11_MAPPED_SUBRESOURCE mm{};
+                        check(c->Map(read.Get(),0,D3D11_MAP_READ,0,&mm),"Control readback");
+                        double sum=0,total=0;
+                        for(int y=0;y<48;++y){
+                            auto row=static_cast<const unsigned char*>(mm.pData)+y*mm.RowPitch;
+                            for(int x=0;x<96;++x){
+                                const double k=double(row[4*x]);
+                                total+=k;sum+=k*(x+.5-48);
+                            }
+                        }
+                        c->Unmap(read.Get(),0);
+                        expect(total>200,"Control outside eye crop");
+                        disparity+=(side?-1.f:1.f)*float(sum/total);
+                        ideal+=(side?1.f:-1.f)*l.x*focal/(range*ratio);
+                    }
+                    if(!lifted)flat[m.kind]=disparity;
+                    else {
+                        std::printf("Controls %s %u %s. Stereo gain %.3f px. Range gain %.2f mm. Contact error %.3f px.\n",
+                            seated?"theater":"world",res,m.name,disparity-flat[m.kind],1000*range*(1-ratio),disparity-ideal);
+                        // One pixel threshold would reject mild relief. These lower
+                        // bounds reject all four weak G43 world-space accents while
+                        // scaling with sampling density, including the 60% profile.
+                        constexpr float minimum[D::Kinds]{.39f,.15f,.30f,.30f};
+                        expect(disparity>flat[m.kind]+minimum[m.kind]*res/1821.f && std::abs(disparity-ideal)<.18f,
+                               "Insufficient stereo or ray misses control");
+                    }
+                }
             }
         }
     }
@@ -4435,6 +4542,17 @@ int main(int argc,char** argv) try {
             catch(const std::exception& e){++failed;std::printf("Resolved controls failed. %s\n",e.what());}
         }
         return failed?1:0;
+    }
+    if(argc==2 && (std::string_view(argv[1])=="--control-depth" ||
+                   std::string_view(argv[1])=="--control-depth-hardware")){
+        Fixture eyes;
+        const bool software=std::string_view(argv[1])=="--control-depth";
+        if(!eyes.open(software)){
+            expect(!software,"No software eye target");
+            return 77;
+        }
+        eyes.controlOptics();
+        return 0;
     }
     if(argc==2 && std::string_view(argv[1])=="--late-controls"){
         Fixture eyes;

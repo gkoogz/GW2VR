@@ -375,7 +375,11 @@ bool HudDraw::draw(ID3D11DeviceContext* c,ID3D11RenderTargetView* rt,unsigned w,
         p.mapUV[2]=(map.r-.5f)/frame_->width;p.mapUV[3]=(map.b-.5f)/rows;
     }
     if(panel && (accented_ || p.mapUV[2]>0)){
-        if(accented_)p.mapOrigin[3]=255.f*HudDetail::unit*HudDetail::gain(pair.panel);
+        // At the desk origin all depths project to the same pixel. Avoid a
+        // redundant perspective divide that can change a texture sample at
+        // a texel boundary even with exactly zero parallax.
+        if(accented_ && (p.seatOrigin[0]!=0 || p.seatOrigin[1]!=0 || p.seatOrigin[3]!=0))
+            p.mapOrigin[3]=255.f*HudDetail::unit*HudDetail::gain(pair.panel);
         p.mapOrigin[0]=.5f*w*(p.seatOrigin[3]+p.seatOrigin[0]);
         p.mapOrigin[1]=.5f*h*(p.seatOrigin[3]-p.seatOrigin[1]);
         p.mapOrigin[2]=p.seatOrigin[3];

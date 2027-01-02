@@ -1,4 +1,7 @@
 #include "FlatNotice.h"
+#ifdef GW2VR_TEST_MAP_CHECK
+#include "MapStudy.h"
+#endif
 #include "imgui.h"
 #include <algorithm>
 #include <cmath>
@@ -37,27 +40,37 @@ void FlatNotice::message(UINT msg,LPARAM l) noexcept {
 }
 
 void FlatNotice::draw(float width,float height,void (*paint)(void*,const ImDrawData&),void* with) {
+#ifdef GW2VR_TEST_MAP_CHECK
+    // Visible to a tester standing at the monitor. The temporary build
+    // never operates the keyboard or selects a destination.
+    constexpr const char* title="World map depth check";
+    const auto pairs=std::min(mapstudy::raised[0].load(),mapstudy::raised[1].load());
+    const char* text=pairs>=240 ? "Both eyes received the map. Close it with M." :
+        mapstudy::offered.load() || mapstudy::noLayers.load() ? "Leave the map open for five seconds." :
+        "Press M to show the map for five seconds.";
+#else
     constexpr const char* title="VR mode is running";
     constexpr const char* text="Cursor and camera follow your headset";
+#endif
     constexpr const char* label="Hold to exit VR";
     auto* font=ImGui::GetFont();
     // Small on purpose: no panel, only words on a soft shadow.
     // The host already supplies a DPI-sized font. Applying the display
     // multiplier again could put the entire exit control off the screen.
     const float em=std::round(std::max(ImGui::GetFontSize(),17.f*std::clamp(height/1080.f,1.f,2.f)));
-    const float small=std::round(em*.85f);
+    const float captionSize=std::round(em*.85f);
     const auto size=[&](float px,const char* s) {return font->CalcTextSizeA(px,1e6f,0.f,s);};
     const float sign=em*.62f,gap=em*.45f;
-    const float first=2*sign+gap+size(em,title).x,words=std::max({first,size(small,text).x,size(small,label).x+em*1.6f});
-    const float w=std::ceil(words),h=std::ceil(em*1.35f+small*1.35f+em*.45f+small*1.7f),glow=em*2.2f;
+    const float first=2*sign+gap+size(em,title).x,words=std::max({first,size(captionSize,text).x,size(captionSize,label).x+em*1.6f});
+    const float w=std::ceil(words),h=std::ceil(em*1.35f+captionSize*1.35f+em*.45f+captionSize*1.7f),glow=em*2.2f;
     card_=button_={};
     if(width<w+2*glow || height<h+2*glow) return;
     // The game puts its own questions (travel to a waypoint, yes or no) in
     // the very middle, and its target bar at the top. Stay between them.
     card_.l=std::floor((width-w)*.5f);card_.t=std::floor(height*above-h*.5f);
     card_.r=card_.l+w;card_.b=card_.t+h;
-    const float mid=(card_.l+card_.r)*.5f,half=size(small,label).x*.5f+em*.8f;
-    button_={std::round(mid-half),std::round(card_.b-small*1.7f),std::round(mid+half),card_.b};
+    const float mid=(card_.l+card_.r)*.5f,half=size(captionSize,label).x*.5f+em*.8f;
+    button_={std::round(mid-half),std::round(card_.b-captionSize*1.7f),std::round(mid+half),card_.b};
 
     ImDrawList d(ImGui::GetDrawListSharedData());
     d._ResetForNewFrame();
@@ -80,7 +93,7 @@ void FlatNotice::draw(float width,float height,void (*paint)(void*,const ImDrawD
     d.AddRectFilled({c.x-em*.055f,c.y-em*.33f},{c.x+em*.055f,c.y+em*.10f},amber,em*.05f);
     d.AddCircleFilled({c.x,c.y+em*.28f},em*.075f,amber,12);
     words_at(em,c.x+sign+gap,card_.t,IM_COL32(240,243,245,220),title);
-    words_at(small,mid-size(small,text).x*.5f,card_.t+em*1.35f,IM_COL32(205,212,218,200),text);
+    words_at(captionSize,mid-size(captionSize,text).x*.5f,card_.t+em*1.35f,IM_COL32(205,212,218,200),text);
     const ImVec2 b0{button_.l,button_.t},b1{button_.r,button_.b};
     const float round=(b1.y-b0.y)*.5f;
     d.AddRectFilled(b0,b1,over_ || held_>0 ? IM_COL32(190,50,50,150) : IM_COL32(170,45,45,85),round);
@@ -90,7 +103,7 @@ void FlatNotice::draw(float width,float height,void (*paint)(void*,const ImDrawD
         d.PopClipRect();
     }
     d.AddRect(b0,b1,IM_COL32(240,110,100,150),round);
-    words_at(small,mid-size(small,label).x*.5f,(b0.y+b1.y-small)*.5f,IM_COL32(255,240,236,230),label);
+    words_at(captionSize,mid-size(captionSize,label).x*.5f,(b0.y+b1.y-captionSize)*.5f,IM_COL32(255,240,236,230),label);
     d.PopClipRect();
     d.PopTextureID();
     card_={card_.l-glow-1,card_.t-glow-1,card_.r+glow+1,card_.b+glow+1}; // with its shadow

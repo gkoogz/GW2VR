@@ -8,6 +8,11 @@
 #define GW2VR_FRAME_AUDIT
 #include "MotionAuditRun.h"
 #endif
+#ifdef GW2VR_TEST_MAP_CHECK
+#define GW2VR_SIM
+#include "FrameLens.h"
+#include "MapStudy.h"
+#endif
 #include "FakeXR.h"
 #include "Pacing.h"
 #include "CardWait.h"
@@ -58,7 +63,9 @@ struct XrSwapchain_T {
 
 namespace {
 constexpr XrSystemId systemId = 1;
-#ifdef GW2VR_SIM
+#ifdef GW2VR_TEST_MAP_CHECK
+constexpr XrDuration period=12'500'000;
+#elif defined(GW2VR_SIM)
 constexpr XrDuration period = 11'111'111; // nominal 90 Hz, without busy waiting
 #elif defined(GW2VR_EYE_AUDIT)
 #ifdef GW2VR_MOTION_AUDIT
@@ -76,7 +83,7 @@ constexpr XrDuration period = 3'000'000;
 constexpr int64_t formats[]{DXGI_FORMAT_B8G8R8A8_UNORM_SRGB, DXGI_FORMAT_R8G8B8A8_UNORM_SRGB};
 #ifdef GW2VR_MOTION_AUDIT
 XrFovf fovs[2]{};
-#elif defined(GW2VR_FRAME_AUDIT)
+#elif defined(GW2VR_FRAME_AUDIT) || defined(GW2VR_TEST_MAP_CHECK)
 const XrFovf fovs[2]{vr::audit::frameLenses[0].angles<XrFovf>(), vr::audit::frameLenses[1].angles<XrFovf>()};
 #elif defined(GW2VR_SIM_EYE_PAIRS)
 // Symmetric lens centers for direct alternation, square pixel pitch.
@@ -529,6 +536,9 @@ XrResult XRAPI_CALL xrEnumerateViewConfigurationViews(XrInstance instance, XrSys
         const auto& rig=vr::audit::motion::rig;
         views[i].maxImageRectWidth=views[i].recommendedImageRectWidth=rig.width;
         views[i].maxImageRectHeight=views[i].recommendedImageRectHeight=rig.height;
+#elif defined(GW2VR_TEST_MAP_CHECK)
+        views[i].maxImageRectWidth=views[i].recommendedImageRectWidth=3036;
+        views[i].maxImageRectHeight=views[i].recommendedImageRectHeight=3036;
 #elif defined(GW2VR_FRAME_AUDIT)
         const UINT edge=GetFileAttributesA(GW2VR_AUDIT_DIR "frame-recommended")!=INVALID_FILE_ATTRIBUTES ?
                         3036u:vr::audit::Run::extent;
@@ -720,7 +730,7 @@ XrResult XRAPI_CALL xrLocateViews(XrSession session, const XrViewLocateInfo* inf
 #ifdef GW2VR_MOTION_AUDIT
         views[i].pose=trackedPose(vr::audit::motion::rig.lens[i].x,vr::audit::motion::predict(
             vr::audit::motion::seconds,double(info->displayTime-runtime.predicted)*1.e-9));
-#elif defined(GW2VR_FRAME_AUDIT)
+#elif defined(GW2VR_FRAME_AUDIT) || defined(GW2VR_TEST_MAP_CHECK)
         views[i].pose = trackedPose(vr::audit::frameLenses[i].x);
 #else
         views[i].pose = trackedPose(i ? .032f : -.032f);
@@ -928,7 +938,11 @@ XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* info) {
             const auto b = layer.views[1].subImage.swapchain;
             REQUIRE(a != b);
             observation.layer = fake::Layer::Projection;
-#ifndef GW2VR_FRAME_AUDIT
+#ifdef GW2VR_TEST_MAP_CHECK
+            ++vr::mapstudy::pairs;
+            vr::mapstudy::width=a->width;
+            vr::mapstudy::height=a->height;
+#elif !defined(GW2VR_FRAME_AUDIT)
 #ifdef GW2VR_EYE_AUDIT
             // The small test runtime samples actual pixels periodically.
             if((projected.load()%vr::audit::Run::hz)==0)
@@ -967,7 +981,7 @@ XrResult XRAPI_CALL xrEndFrame(XrSession session, const XrFrameEndInfo* info) {
 #ifdef GW2VR_FRAME_AUDIT
     if(info->layerCount) REQUIRE(displayQueue.released());
 #endif
-#ifndef GW2VR_EYE_AUDIT
+#if !defined(GW2VR_EYE_AUDIT) && !defined(GW2VR_TEST_MAP_CHECK)
     if (chains[0] && !runtime.current.head.turnSeconds) REQUIRE(measure(observation, chains[0], chains[1]));
 #endif
     observation.alphaBlend=info->environmentBlendMode==XR_ENVIRONMENT_BLEND_MODE_ALPHA_BLEND;

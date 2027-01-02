@@ -16,8 +16,12 @@ struct HudDetail {
     enum Kind : unsigned { Globe, Marker, Tab, Item, Kinds };
     struct Pixel {uint8_t desk{},panel{};};
     static_assert(sizeof(Pixel)==2);
-    static constexpr float unit=.0001f;
-    static constexpr unsigned levels[Kinds]{180,85,165,120};
+    // A step is 1/8000 of the local eye-to-page range. Keep the tallest
+    // detail below even the first popup (3%). One encoding for both
+    // stereo paths and the tip of the ray, independent of eye resolution.
+    static constexpr float unit=1.f/8000.f;
+    static constexpr unsigned levels[Kinds]{224,160,200,176}; // 2.8%, 2%, 2.5%, 2.2%
+    static_assert(255*unit<.05f);
     static constexpr unsigned maxColumns=1024,maxRows=640;
     unsigned nx{},ny{},count[Kinds]{};
     std::vector<Pixel> field;
@@ -49,9 +53,11 @@ struct HudDetail {
         const int l=std::max(0,int((x-rx)*sx)),t=std::max(0,int((y-ry)*sy));
         const int r=std::min(int(nx),int((x+rx)*sx)+1),b=std::min(int(ny),int((y+ry)*sy)+1);
         const bool round=kind==Globe || kind==Marker;
-        const float shoulder=kind==Globe?.31f:(kind==Marker?.65f:.47f);
-        // Small markers and dense grids have much less room for a bevel.
-        const float peak=std::min(float(levels[kind]),16000.f*std::min(rx/w,ry/h));
+        const float shoulder=kind==Globe?.36f:(kind==Marker?.68f:.55f);
+        // Small icons have less room to return to the backing surface.
+        // Bound the slope in page space, before any eye or gaze transform.
+        const float limit=(kind==Marker?3.f:2.75f)*std::min(rx/w,ry/h);
+        const float peak=std::min(float(levels[kind]),limit/unit);
         bool touched=false;
         for(int j=t;j<b;++j)for(int i=l;i<r;++i){
             const float u=std::abs((i+.5f)/sx-x)/rx,v=std::abs((j+.5f)/sy-y)/ry;

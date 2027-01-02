@@ -91,6 +91,14 @@ void symbols() {
     check(compass.apply(f,box,base.data(),s.pitch,s.votes.data())==1,"Separated background or missed a pin");
     check(f.contactScale(810.f/960,370.f/540)<.997f,"Pin not above map");
     check(f.contactScale(848.f/960,408.f/540)==1,"Lifted road");
+    f.compass=box;f.window={880,350,956,465};
+    f.detail.clear();
+    check(compass.apply(f,box,base.data(),s.pitch,s.votes.data())==1,"Distant tooltip flattened visible marker");
+    f.detail.clear();f.window.l=823;
+    check(!compass.apply(f,box,base.data(),s.pitch,s.votes.data()),"Window clipped only half of a lifted icon");
+    f.window=box;
+    check(!compass.apply(f,box,base.data(),s.pitch,s.votes.data()),"Raised covered compass");
+    f.compass={};
     f.detail.clear();base[91*s.pitch+201]=0;
     check(!compass.apply(f,box,base.data(),s.pitch,s.votes.data()),"Guessed torn map");
     f.modal=true;base[91*s.pitch+201]=17u<<16;

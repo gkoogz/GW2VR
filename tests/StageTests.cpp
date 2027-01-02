@@ -8,6 +8,7 @@
 #include "PanelCapture.h"
 #include "VrStage.h"
 #include "WorldStereo.h"
+#include "FrameLens.h"
 #include "imgui.h"
 #include <algorithm>
 #include <cmath>
@@ -409,6 +410,244 @@ void testCapture(Gpu& game,Gpu& other) {
 // A narrow green plate sits exactly behind a red one and in front of
 // blue. No centre-camera pixel contains any green. A shifted flat image,
 // including a depth warp, cannot reveal opposite sides of the hidden plate.
+// Exercise a real transfer with a non-trivial UV transform, blending,
+// fractional texels and the client's own viewport. The reference is the
+// game's same shader with and without the pin. Require exact equality.
+namespace scaledMap {
+// Exercise actual scaled rows through the headset compositor. A passing
+// draw count alone could still mean a flat marker or a marker on a menu.
+void measuredPair(Gpu& eyeGpu,unsigned w,unsigned h,const std::vector<uint32_t>& rows) {
+    constexpr auto fmt=DXGI_FORMAT_B8G8R8A8_UNORM;
+    const auto image=eyeGpu.texture(w,h*2,fmt,D3D11_BIND_SHADER_RESOURCE,rows.data());
+    ComPtr<ID3D11ShaderResourceView> view;
+    auto* dev=eyeGpu.device.Get();auto* c=eyeGpu.ctx.Get();
+    expect(SUCCEEDED(dev->CreateShaderResourceView(image.Get(),nullptr,&view)),"Map test transport");
+    PanelImages layers;
+    expect(layers.store(dev,c,view.Get(),PanelLayers::Map,w,h),"Map row storage");
+    std::vector<uint32_t> top(rows.begin()+size_t(w)*h,rows.end());
+    // Place the menu after the captured map. Its position differs from
+    // the original shader's UV transform on the paper and pin.
+    for(unsigned y=h/2-14;y<h/2+14;++y)
+        for(unsigned x=w/2+176;x<w/2+204;++x)top[size_t(y)*w+x]=0xffeeeeeeu;
+    auto ready=eyeGpu.texture(w,h,fmt,D3D11_BIND_SHADER_RESOURCE,top.data());
+    ScreenImage screen;
+    CurvedScreen compositor;
+    expect(screen.store(dev,c,ready.Get()) && compositor.init(dev),"Map display");
+    CurvedScreen::Sheet sheet;
+    sheet.image=screen.view();sheet.width=w;sheet.height=h;
+    sheet.panel=PanelSurface::flat(float(w)/h,2.8f,2.f,0);
+    constexpr unsigned cw=400,ch=120;
+    Target target(eyeGpu,cw,ch);
+    for(auto res:{1821u,3036u}){
+        double extra[3]{},theory[3]{};
+        for(unsigned side=0;side<2;++side){
+            const auto& lens=audit::frameLenses[side];
+            const auto fx=res/(lens.right-lens.left),fy=res/(lens.up-lens.down);
+            // Keep the measured focal length and IPD. Render just the
+            // rectangular region around the three marks in both eyes.
+            Eye e{};e.position[0]=lens.x;
+            e.left=-(e.right=.5f*cw/fx);e.down=-(e.up=.5f*ch/fy);
+            for(unsigned lifted=0;lifted<2;++lifted){
+                target.clear();sheet.images=lifted?&layers:nullptr;sheet.rightEye=side!=0;
+                expect(compositor.sheet(c,target.view.Get(),cw,ch,e,sheet),"Map eye");
+                const auto rgb=target.read();
+                for(unsigned i=0;i<3;++i){
+                    const double u=i==0?(.5-.063-.031)/.947:i==1?(.5-.031)/.947:.5+190./w;
+                    const double distance=i?PanelSurface::hand(sheet.panel,PanelLayers::Map,i==2).metres:2.;
+                    const double px=cw*.5+fx*((u-.5)*1.4-lens.x/(lifted?distance:2.));
+                    double weight=0,sum=0;
+                    const auto mid=int(std::round(px));
+                    for(int y=ch/2-22;y<ch/2+22;++y)for(int x=mid-16;x<mid+16;++x){
+                        const float v=std::max(0.f,float(channel(rgb.at(size_t(y)*cw+x),0))-45.f);
+                        weight+=v;sum+=(x+.5)*v;
+                    }
+                    expect(weight>160,"Missing map dot");
+                    const double sign=(side==lifted?-1.:1.);
+                    extra[i]+=sign*sum/weight;
+                    theory[i]+=sign*px;
+                }
+            }
+        }
+        std::printf("Scaled map %u. Tile %.3f, pin %.3f, menu %.3f px above flat, expected %.3f and %.3f.\n",
+                    res,extra[0],extra[1],extra[2],theory[1],theory[2]);
+        expect(std::abs(extra[0])<.10 && extra[1]>.30 && extra[2]>extra[1]*2 &&
+               std::abs(extra[1]-theory[1])<.15 && std::abs(extra[2]-theory[2])<.15,
+               "Scaled marker is off its ray or assigned to the wrong plane");
+    }
+}
+unsigned calls{};
+void STDMETHODCALLTYPE issue(ID3D11DeviceContext* c,UINT n,UINT first,INT base) {
+    ++calls;
+    c->DrawIndexed(n,first,base);
+}
+void test(Gpu& gpu,Gpu* optics=nullptr) {
+    using L=PanelLayers;
+    auto* dev=gpu.device.Get();auto* c=gpu.ctx.Get();
+    c->ClearState();
+    const auto fmt=DXGI_FORMAT_B8G8R8A8_UNORM;
+    const auto drawFlags=D3D11_BIND_RENDER_TARGET|D3D11_BIND_SHADER_RESOURCE;
+    constexpr char source[]=R"(
+        struct V { float4 pos:SV_Position; float2 uv:TEXCOORD0; };
+        V vs(uint id:SV_VertexID){
+            float2 corner=float2((id-1)&1,(id-1)>>1);
+            V o;o.pos=float4(corner*float2(2,-2)+float2(-1,1),0,1);
+            o.uv=.031+corner*.947;return o;
+        }
+        Texture2D<float4> picture:register(t0);
+        SamplerState sampler0:register(s0);
+        float4 ps(V i):SV_Target {
+            float3 rgb=picture.Sample(sampler0,i.uv).rgb;
+            return float4(rgb*.83+.033,.78);
+        }
+    )";
+    auto compile=[&](const char* name,const char* model) {
+        ComPtr<ID3DBlob> blob;
+        expect(SUCCEEDED(D3DCompile(source,sizeof(source)-1,nullptr,nullptr,nullptr,name,model,0,0,&blob,nullptr)),
+               "Map transfer programs");
+        return blob;
+    };
+    const auto vs=compile("vs","vs_5_0"),ps=compile("ps","ps_5_0");
+    ComPtr<ID3D11VertexShader> vertex;ComPtr<ID3D11PixelShader> pixel;
+    expect(SUCCEEDED(dev->CreateVertexShader(vs->GetBufferPointer(),vs->GetBufferSize(),nullptr,&vertex)) &&
+           SUCCEEDED(dev->CreatePixelShader(ps->GetBufferPointer(),ps->GetBufferSize(),nullptr,&pixel)),"Map programs");
+    c->VSSetShader(vertex.Get(),nullptr,0);c->PSSetShader(pixel.Get(),nullptr,0);
+    c->IASetPrimitiveTopology(D3D11_PRIMITIVE_TOPOLOGY_TRIANGLELIST);
+    const uint16_t indices[]={0,0,0,0,1,2,1,3,2};
+    D3D11_SUBRESOURCE_DATA init{indices};
+    D3D11_BUFFER_DESC bd{};bd.ByteWidth=sizeof(indices);bd.BindFlags=D3D11_BIND_INDEX_BUFFER;
+    ComPtr<ID3D11Buffer> index,vb;
+    expect(SUCCEEDED(dev->CreateBuffer(&bd,&init,&index)),"Map indices");
+    bd.ByteWidth=512;bd.BindFlags=D3D11_BIND_VERTEX_BUFFER;
+    expect(SUCCEEDED(dev->CreateBuffer(&bd,nullptr,&vb)),"Map vertices");
+    c->IASetIndexBuffer(index.Get(),DXGI_FORMAT_R16_UINT,0);
+    D3D11_SAMPLER_DESC sm{};sm.Filter=D3D11_FILTER_MIN_MAG_MIP_LINEAR;
+    sm.AddressU=sm.AddressV=sm.AddressW=D3D11_TEXTURE_ADDRESS_CLAMP;
+    sm.ComparisonFunc=D3D11_COMPARISON_NEVER;sm.MaxLOD=D3D11_FLOAT32_MAX;
+    ComPtr<ID3D11SamplerState> sample;
+    expect(SUCCEEDED(dev->CreateSamplerState(&sm,&sample)),"Map sampler");
+    c->PSSetSamplers(0,1,sample.GetAddressOf());
+    D3D11_BLEND_DESC blend{};
+    blend.RenderTarget[0]={TRUE,D3D11_BLEND_SRC_ALPHA,D3D11_BLEND_INV_SRC_ALPHA,D3D11_BLEND_OP_ADD,
+                            D3D11_BLEND_ONE,D3D11_BLEND_ZERO,D3D11_BLEND_OP_ADD,D3D11_COLOR_WRITE_ENABLE_ALL};
+    ComPtr<ID3D11BlendState> fade;
+    expect(SUCCEEDED(dev->CreateBlendState(&blend,&fade)),"Map opacity");
+    c->OMSetBlendState(fade.Get(),nullptr,~0u);
+    const auto input=[&](const auto& tex){
+        ComPtr<ID3D11ShaderResourceView> view;
+        expect(SUCCEEDED(dev->CreateShaderResourceView(tex.Get(),nullptr,&view)),"Map read view");
+        return view;
+    };
+    const auto output=[&](const auto& tex){
+        ComPtr<ID3D11RenderTargetView> view;
+        expect(SUCCEEDED(dev->CreateRenderTargetView(tex.Get(),nullptr,&view)),"Map write view");
+        return view;
+    };
+    const auto stamp=input(gpu.texture(32,32,fmt,drawFlags));
+    PanelCapture capture;
+    struct Extent {unsigned w,h,sw,sh;};
+    constexpr Extent sizes[]={{2560,1440,2880,1620},{640,360,720,405},{640,360,320,180},{360,360,405,405},
+                              {640,360,1280,720},{853,480,960,540}};
+    for(const Extent a:sizes){
+        if(bool(optics)!=(a.w==2560))continue;
+        const auto w=a.w,h=a.h,sw=a.sw,sh=a.sh;
+        auto paper=chart(sw,sh);
+        if(optics){
+            std::fill(paper.begin(),paper.end(),0xff0e0e0eu);
+            for(unsigned y=sh/2-12;y<sh/2+12;++y)
+                for(unsigned x=sw/2-193;x<sw/2-169;++x)paper[size_t(y)*sw+x]=0xffeeeeeeu;
+        }
+        auto ink=paper;
+        for(unsigned y=sh/2-12;y<sh/2+12;++y)
+            for(unsigned x=sw/2-12;x<sw/2+12;++x)ink[y*sw+x]=0xffdfffffu;
+        const auto map=gpu.texture(sw,sh,fmt,drawFlags,paper.data());
+        const auto client=gpu.texture(w,h,fmt,drawFlags);
+        const auto mapRead=input(map);
+        const auto tiles=output(map),dest=output(client);
+        const float tint[]{.06f,.08f,.11f,1};
+        auto bind=[&](const auto& to,const auto& from,UINT stride){
+            c->OMSetRenderTargets(1,to.GetAddressOf(),nullptr);
+            c->PSSetShaderResources(0,1,from.GetAddressOf());
+            const UINT offset=0;
+            c->IASetVertexBuffers(0,1,vb.GetAddressOf(),&stride,&offset);
+        };
+        const D3D11_VIEWPORT viewport{0,0,float(w),float(h),0,1};
+        c->RSSetViewports(1,&viewport);
+        bind(dest,mapRead,32);
+        c->ClearRenderTargetView(dest.Get(),tint);
+        c->DrawIndexed(6,3,1);
+        const auto reference=gpu.read(client.Get());
+        const auto start=[&](){
+            capture.begin(dev,w,h,true);
+            bind(tiles,stamp,72);PanelCapture::observe(c,6);
+            bind(tiles,stamp,64);PanelCapture::observe(c,6);
+            bind(tiles,stamp,32);PanelCapture::observe(c,6);
+        };
+        const PortraitStereo::Call draw{issue,nullptr,3,1};
+        start();
+        bind(dest,stamp,32);
+        c->UpdateSubresource(map.Get(),0,nullptr,ink.data(),sw*4,0);
+        c->ClearRenderTargetView(dest.Get(),tint);
+        const auto pristine=gpu.read(client.Get());
+        bind(dest,mapRead,32);
+        calls=0;PanelCapture::observe(c,6,draw);
+        ComPtr<ID3D11RenderTargetView> out;
+        ComPtr<ID3D11ShaderResourceView> in;
+        c->OMGetRenderTargets(1,&out,nullptr);c->PSGetShaderResources(0,1,&in);
+        expect(calls==1 && in==mapRead && out==dest && gpu.read(client.Get())==pristine &&
+               gpu.read(map.Get())==ink,"Private map changed the game");
+        c->DrawIndexed(6,3,1);
+        const auto withPin=gpu.read(client.Get());
+        expect(withPin!=reference,"Map pin fixture is empty");
+        bind(dest,stamp,56);PanelCapture::observe(c,6);
+        c->ClearRenderTargetView(dest.Get(),tint);capture.finish();
+        expect(capture.layers()==L::Map && capture.pixels(),"Lost scaled map");
+        const auto strip=gpu.read(capture.pixels());
+        expect(strip.size()==size_t(w)*h*2 && std::equal(reference.begin(),reference.end(),strip.begin()) &&
+               std::equal(withPin.begin(),withPin.end(),strip.begin()+reference.size()),"Scaled map, fade or pin mismatch");
+        if(optics){
+            measuredPair(*optics,w,h,strip);
+            capture.reset();c->ClearState();return;
+        }
+        const auto wrong=[&](const char* message){
+            capture.finish();expect(!capture.pixels() && capture.layers()==L::None && calls==0,message);
+        };
+        calls=0;
+        capture.begin(dev,w,h,true);bind(dest,mapRead,32);PanelCapture::observe(c,6,draw);
+        bind(dest,stamp,56);PanelCapture::observe(c,6);wrong("Scaled map leaked across frames");
+        start();bind(dest,stamp,32);PanelCapture::observe(c,6,draw);wrong("Unrelated source selected");
+        start();bind(dest,mapRead,32);PanelCapture::observe(c,6);wrong("Missing transfer invoked");
+        start();bind(dest,mapRead,32);
+        D3D11_VIEWPORT crop=viewport;crop.Width-=1;
+        c->RSSetViewports(1,&crop);PanelCapture::observe(c,6,draw);wrong("Partial viewport accepted");
+        c->RSSetViewports(1,&viewport);
+        start();bind(dest,mapRead,32);
+        const auto extra=output(gpu.texture(w,h,fmt,drawFlags));
+        ID3D11RenderTargetView* mrt[]{dest.Get(),extra.Get()};
+        c->OMSetRenderTargets(2,mrt,nullptr);
+        PanelCapture::observe(c,6,draw);wrong("Multiple outputs replayed");
+        ID3D11RenderTargetView* check[2]{};
+        c->OMGetRenderTargets(2,check,nullptr);
+        expect(check[0]==dest.Get() && check[1]==extra.Get(),"Rejection changed a client target");
+        for(auto* v:check)v->Release();
+        c->OMSetRenderTargets(0,nullptr,nullptr);
+        capture.reset();
+    }
+    D3D11_TEXTURE2D_DESC scaled{};
+    scaled.ArraySize=scaled.SampleDesc.Count=1;scaled.Format=fmt;
+    scaled.Width=2880;scaled.Height=1620;
+    expect(MapTransfer::fits(2560,1440,scaled),"Rejected live 9/8 painting");
+    scaled.Width=512;scaled.Height=512;
+    expect(!MapTransfer::fits(2560,1440,scaled) && !MapTransfer::fits(1440,1440,scaled),
+           "A compass passed as a scaled world map");
+    scaled.Width=7680;scaled.Height=4320;
+    expect(MapTransfer::fits(3840,2160,scaled) && !MapTransfer::fits(7680,4320,scaled),"Map memory budget");
+    scaled.SampleDesc.Count=2;
+    expect(!MapTransfer::fits(3840,2160,scaled),"Multisampled map accepted");
+    c->ClearState();
+    std::puts("PASS: 5 scaled map transfers, private blended rows byte identical to native draws, unsafe and stale input rejected.");
+}
+} // namespace scaledMap
+
 namespace portrait {
 PortraitStereo::Programs code;
 bool available=true;
@@ -1466,12 +1705,14 @@ void testCard(Gpu& gpu,const char* path) {
 int main(int argc,char** argv) try {
     if(argc==2 && !std::strcmp(argv[1],"--logic")) {testLogic();return 0;}
     Gpu game,headset;
+    if(argc==2 && !std::strcmp(argv[1],"--scaled-map-eyes")){scaledMap::test(game,&headset);return 0;}
     if(argc==2 && !std::strcmp(argv[1],"--menu-owner")) {testMenuOwner(game,headset);return 0;}
     if(argc==3 && !std::strcmp(argv[1],"--picture")) {picture(game,headset,argv[2]);return 0;}
     if(argc==3 && !std::strcmp(argv[1],"--card")) {testCard(game,argv[2]);return 0;}
     testCard(game,nullptr);
     testLogic();
     testCapture(game,headset);
+    scaledMap::test(game);
     testWorldStereo();
     portrait::test(game);
     testLayerDistances();
