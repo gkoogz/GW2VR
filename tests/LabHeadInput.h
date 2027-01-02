@@ -157,7 +157,8 @@ class HeadInputFor {
     PlayerCamera playerCamera{};
     DepthDrive depthDrive_=DepthDrive::Separate;
     HeadPoseSample steeringPose(HeadPoseSample h) const noexcept {
-        return depthDrive_==DepthDrive::Head ? playerCamera.steering(h):playerCamera.look(h);
+        h=playerCamera.look(h);
+        return depthDrive_==DepthDrive::Head ? playerCamera.steering(h):h;
     }
     float screenPitch{};
     bool inTheater{};

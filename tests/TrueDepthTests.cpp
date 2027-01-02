@@ -24,6 +24,56 @@ good_render::Camera camera(float yaw=0,float pitch=0,float x=0,float y=0,float z
     c.aspect=16.f/9;c.fov=.98f;
     return c;
 }
+void verticalDrag() {
+    PitchMailbox counts;
+    MousePitch pitch;
+    for(auto mode:playModes) {
+        const auto unlocked=elevationRoute(mode,false),locked=elevationRoute(mode,true);
+        const auto world=!theaterMode(mode);
+        const auto native=mode==Mode::TrueDepthFixed;
+        require(interceptVertical(locked)==world,"Lock affected Depth theater");
+        require(interceptVertical(unlocked)==(world && !native),"Wrong Y owner");
+        const auto pose=camera(.85f,.36f);
+        const auto post=[&](uint64_t now,bool ok=true,unsigned map=350) {
+            return pitch.update(counts,mode,map,unlocked,ok,now,100,0).at(pose.front);
+        };
+        counts.put(-400,100);
+        const float base=post(100);
+        require(std::abs(base-(native?.36f*57.295779513f:0))<.0001f,"Initial grant used old pitch");
+        counts.put(-40,102);counts.put(-60,103);
+        float up=post(104);
+        if(!world || native) {
+            require(up==base,"Native camera used private counts");
+        } else {
+            require(std::abs(up-15)<.0001f,"Up drag lost counts");
+            require(post(105)==up && post(110,false)==up,"Release or menu reset settled pose");
+            counts.put(150,111);
+            require(post(112)==up,"Replayed menu input");
+            counts.put(100,113);
+            require(std::abs(post(114))<.0001f,"Opposite stroke failed to return");
+            counts.put(4097,115);counts.put(-2,116);
+            require(std::abs(post(206))<.0001f,"Stale input survived");
+            counts.put(-2000,208);
+            require(post(209)==55,"Up limit");
+            counts.put(1,210);
+            require(post(211)<55,"Stored excess motion on reversal");
+            counts.put(2000,212);
+            require(post(213)==-60,"Down limit");
+            counts.put(-100,215);
+            require(post(216,true,51)==0,"Carried tilt to another map");
+            counts.put(10,217);
+            require(post(218,true,51)<0,"Fresh map refused a drag");
+        }
+        counts.put(10,221);
+        require(pitch.update(counts,mode,51,locked,true,222,100,0).at(pose.front)==0,
+                "A locked camera moved");
+        pitch.reset(counts);
+    }
+    counts.enable(true);
+    counts.put(-30,0xfffffffeu);counts.put(15,0x100000001ull);
+    require(counts.take(0x100000002ull)==-15,"Clock wrap changed a stroke");
+    std::puts("Mouse pitch. Six camera choices, both lock states, release, stale input, reverse and map gates passed.");
+}
 void projection() {
     using namespace DirectX;
     float peak=0,maxZ=0;
@@ -442,6 +492,7 @@ struct Check {
 }
 int main(int argc,char** argv) try {
     const auto warp=test::software(argc,argv);
+    verticalDrag();
     projection();
     ComPtr<ID3D11Device> gpu;ComPtr<ID3D11DeviceContext> ctx;
     if(!test::create(warp,nullptr,0,&gpu,&ctx) || (!warp && !test::hardware(gpu.Get())))return 77;

@@ -993,6 +993,45 @@ void playerCamera() {
     require(base.valid && arm.valid,"Player seat fixture");
     const auto invalid=PlayerCamera{NAN,INFINITY,-INFINITY}.bounded();
     require(!invalid.lift && !invalid.degrees && invalid.percent==100,"Invalid preferences were used");
+    // A virtual drag rotates the view, origins and ray as a unit. The
+    // level version still has the identical camera gain and optical trim.
+    for(const float deg:{-60.f,-22.f,0.f,8.f,55.f})
+    for(const float gain:{25.f,100.f,200.f}) {
+        const PlayerCamera tuning{0,0,gain,deg};
+        const float expected=XMConvertToRadians(deg);
+        HeadPoseSample h{};h.valid=true;h.epoch=h.stamp=1;
+        auto tracking=tuning.look(h);
+        auto steer=tuning.steering(tracking);
+        require(tracking.valid && std::abs(tracking.pitch-expected)<.00001f &&
+                std::abs(steer.pitch-expected)<.00001f,"Head gain changed a physical drag");
+        Eye eyes[]{eye(0,0,0,-.032f),eye(0,0,0,.032f)};
+        for(bool orbit:{false,true}) {
+            auto seat=base;
+            require(seat.adjust(c,tuning),"Mouse tilt rejected");
+            same(vec(seat.pos),vec(base.pos),"Tilt moved the Fixed observer");
+            if(orbit) {
+                require(seat.orbit(c,arm,eyes[0],eyes[1]),"Pitch lost the Orbit boom");
+                const float drop=std::min(arm.reach*std::sin(expected),arm.rise);
+                require(std::abs(seat.pos[1]-avatar.position[1]-arm.rise+drop)<.0001f,
+                        "Mouse pitch and camera boom disagree");
+                auto late=base;
+                require(late.adjust(c,tuning) && late.lateOrbit(c,arm,eyes,eyes),"Late pitch rejected");
+                same(vec(late.pos),vec(seat.pos),"Late camera applied a second tilt");
+            }
+            const auto rig=PointerRig::locate(h,eyes[0],eyes[1],0,seat.pos,avatar.position,orbit,3,tuning);
+            require(rig.time && std::abs(rig.deskPitch-expected)<.00001f &&
+                    std::abs(rig.pitch-expected)<.00001f,"Drag missed the targeting ray");
+            auto sum=XMVectorZero();
+            for(auto e:eyes) {
+                require(seat.apply(c,e),"Mouse elevation lost an eye");
+                require(std::abs(e.orientation[0]-std::sin(expected*.5f))<.00001f,
+                        "Mouse elevation was doubled or discarded");
+                sum=XMVectorAdd(sum,XMVectorScale(world(c,vec(e.position)),.5f));
+            }
+            same(XMVectorAdd(vec(c.position),sum),vec(rig.origin),"Tilted hand moved away from the eyes");
+        }
+    }
+    std::puts("Vertical drag. 30 Fixed and Orbit seats matched stereo, native aim, hand and head gain.");
     for(float sign:{-1.f,1.f}) {
         const PlayerCamera change{5*sign,30*sign,sign<0?25.f:200.f};
         auto seat=base;

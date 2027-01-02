@@ -1289,12 +1289,12 @@ public:
         if(followDepth && observer_.valid) {
             float yaw=fresh.deskYaw;
             if(fresh.trueDepth && fresh.cameraOnly && fresh.panel==GamePanel::Ordinary &&
-               observer_.depthPosition(anchor_,fresh.camera,yaw,cameraDriver))
+               observer_.depthPosition(anchor_,fresh.camera,yaw,cameraDriver,fresh.mousePitch))
                 pairDeskYaw_=yaw;
             else {
                 // A missing packet should not switch the player to an
                 // independently fitted boom during map entry or recovery.
-                if(!observer_.depthPosition(anchor_,anchor_,pairDeskYaw_,cameraDriver))
+                if(!observer_.depthPosition(anchor_,anchor_,pairDeskYaw_,cameraDriver,fresh.mousePitch))
                     observer_={};
             }
         }
@@ -1309,7 +1309,10 @@ public:
         // A missed packet or loss of focus cannot change the chosen zoom.
         if(!fixed) seatFit_.reset();
         else if(observer_.valid) seatFit_.apply(anchor_,observer_,zoom,optics_,fullZoom,zoomTime);
-        if(observer_.valid && (fixed || orbit))observer_.adjust(anchor_,camera);
+        if(observer_.valid && (fixed || orbit)) {
+            camera.drag=fresh.mousePitch;
+            observer_.adjust(anchor_,camera);
+        }
         // Measure before any VR boom contact. The guide is for the
         // game camera only. It must not feed a stair bounce back into it.
         stats_.aim=seatFit_.aim(observer_,anchor_);

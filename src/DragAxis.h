@@ -8,6 +8,7 @@
 #include "PopupGuard.h"
 #include "CastSettle.h"
 #include "AimLead.h"
+#include "MouseElevation.h"
 #include <cstdint>
 #include <initializer_list>
 #include <atomic>
@@ -122,6 +123,7 @@ inline DWORD hookThread{};
 // A player can extend a real left drag past its physical release. Only
 // defer an up event on the same game window. Never manufacture a down.
 inline std::atomic<bool> level{true};
+inline PitchMailbox pitchCounts;
 inline std::atomic<HWND> pendingHold{},heldWindow{};
 inline std::atomic<ULONGLONG> holdThrough{};
 inline std::atomic<LPARAM> releasePoint{};
@@ -1262,7 +1264,7 @@ struct RightGrip {
         HANDLE device{};
         ULONGLONG when{};
         unsigned permit{};
-        int x{},distance{};
+        int x{},distance{},y{};
     } leading;
     void precede(HWND w,HANDLE device,const RAWMOUSE& m) noexcept {
         if(m.usButtonFlags&RI_MOUSE_RIGHT_BUTTON_DOWN)
@@ -1275,6 +1277,7 @@ struct RightGrip {
             leading={};return;
         }
         leading.x=std::clamp(leading.x+int(m.lLastX),-4096,4096);
+        leading.y=std::clamp(leading.y+int(m.lLastY),-4096,4096);
         leading.distance=std::min(4096,leading.distance+int(std::abs(m.lLastX)+std::abs(m.lLastY)));
     }
 
@@ -1392,6 +1395,7 @@ struct RightGrip {
         if(relativeDown &&
            initial.distance && (GetAsyncKeyState(VK_RBUTTON)&0x8000)) {
             horizontal=initial.x;travel=initial.distance;drag=initial.distance>(panel?slack():3);
+            if(drag && !aside)pitchCounts.put(initial.y,initial.when);
             if(initial.x) movedAt=strokeAt=initial.when;
             ++rawMoves;
         }
@@ -1427,6 +1431,7 @@ struct RightGrip {
         }
         const int distance=int(std::abs(dx)+std::abs(dy));
         if(travel.fetch_add(distance)+distance>(panel?slack():3)) drag=true;
+        if(dy && drag && !aside)pitchCounts.put(int(dy),GetTickCount64());
     }
     int takeMotion() noexcept {
         const int x=horizontal.exchange(0);
@@ -2474,6 +2479,7 @@ inline bool parkCursor() noexcept {
 inline void focusLost(HWND w) noexcept {
     const HWND game=gameWindow.load();
     if(!w || (game && game!=w))return;
+    pitchCounts.enable(false);
     controllers.physical();controllers.sheetHand=nullptr;controllers.displayed=HandContact{};
     releaseTrigger();
     panelInput.leave();
@@ -2969,8 +2975,14 @@ inline UINT WINAPI readMouse(HRAWINPUT raw,UINT command,LPVOID data,PUINT size,U
                !(m.usFlags&MOUSE_MOVE_ABSOLUTE))
                 leftOrbit.record(window,m.lLastX);
             const bool captured=hidden();
-            if(captured && !orbitWindow && physicalButtons && !(m.usFlags&MOUSE_MOVE_ABSOLUTE))
+            if(captured && !orbitWindow && physicalButtons && !(m.usFlags&MOUSE_MOVE_ABSOLUTE)) {
                 rawMotion(m.lLastX,m.lLastY);
+                // Only a physical drag over the world. Never accept
+                // synthetic recentering, a controller, a release or a chord.
+                if(manualDrag && singleDrag(physicalButtons) && !panelInput.active(window) &&
+                   !(m.usButtonFlags&~(RI_MOUSE_LEFT_BUTTON_DOWN|RI_MOUSE_RIGHT_BUTTON_DOWN)))
+                    pitchCounts.put(m.lLastY,GetTickCount64());
+            }
             if(level && m.lLastY) {
                 if(horizontalDrag(data,bytes,command,headerSize,true,right,left,captured)) ++filtered;
                 else ++missed;
@@ -2991,6 +3003,7 @@ inline void enableFor(HWND window,bool sheet=false,bool theater=false) noexcept 
     const bool turnTheater=window && theater && !sheet;
     const bool routeChanged=theaterInput.exchange(turnTheater)!=turnTheater || changedSheet;
     if(changed || routeChanged) {
+        pitchCounts.enable(false);
         releaseTrigger();
         panelInput.leave();
         tap.abandon();popup.leave();

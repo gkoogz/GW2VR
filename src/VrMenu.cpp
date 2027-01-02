@@ -566,6 +566,9 @@ void VrMenu::picture(Settings& s,const MenuView& v,MenuWish& out) {
     const auto current=validMode(v.running<0?s.mode:unsigned(v.running));
     if(v.trueVr) {
         section("Player camera");
+        out.changed|=check("Lock to horizontal axis",s.horizontal,
+            "Turn off to look up and down with either mouse button in True VR and True Depth. Your headset always moves freely.");
+        if(s.horizontal && !v.mouseFilter)note("The mouse filter could not start. Vertical drags may still reach GW2.",amber);
         if(hybridMode(current)) {
             note("True Depth follows GW2's camera and scroll zoom. Your offsets are saved for True VR.");
         } else {
@@ -798,8 +801,6 @@ void VrMenu::mouse(Settings& s,const MenuView& v,MenuWish& out) {
     out.changed|=check("Look around freely while strafing",s.arrowTurn,
         "Your head looks, and right-drag turns your character. In GW2, set Turn Left and Turn Right to the arrow keys, and A and D to Strafe.");
     if(s.arrowTurn) out.changed|=slide("Turning speed",s.turnSensitivity,25.f,200.f,"%.0f%%","How far a mouse stroke turns your character. Your head is not affected.");
-    out.changed|=check("Keep mouse turns level",s.horizontal,"Right-drag and left-drag only turn sideways. Look up and down with your head.");
-    if(s.horizontal && !v.mouseFilter) note("This cannot work right now, because the mouse filter could not start.",amber);
     section("Clicks and skills");
     out.changed|=check("Hold the camera while a right-click menu is open",s.menuGuard,
         "In True VR Mode, turn on the game HUD and the 3D pointer. You can look around while the game camera waits. Drag to steer again.");

@@ -887,6 +887,7 @@ int main(){
     {
         const auto oldLevel=level.load();
         level=true;worldPointer=true;physicalButtons=0;
+        pitchCounts.enable(true);
         int dropped=0;
         for(unsigned n=0;n<64;++n) {
             physicalLeft=true;physicalRight=hide=false;
@@ -913,14 +914,19 @@ int main(){
                 const auto id=leftOrbit.read(w,stroke);
                 if(!id || stroke!=3*dx)++dropped;
                 REQUIRE(leftOrbit.read(w,stroke)==id && !stroke);
+                const auto up=deliver(0,0,-15);
+                REQUIRE(!up.lLastY && pitchCounts.take(GetTickCount64())==-15);
+                REQUIRE(pitchCounts.take(GetTickCount64())==0);
             }
             physicalLeft=hide=false;
             deliver(0,0,0,RI_MOUSE_LEFT_BUTTON_UP);
             REQUIRE(PostMessageW(w,WM_LBUTTONUP,0,pos));
             drain();
             REQUIRE(!leftOrbit.read(w,stroke) && !leftOrbit.horizontal && !physicalButtons);
+            REQUIRE(!pitchCounts.take(GetTickCount64()));
             manualUntil=turnUntil=0;
         }
+        pitchCounts.enable(false);
         level=oldLevel;
         std::printf("32 fast left drags, %d short first strokes. 32 unclaimed taps.\n",dropped);
         REQUIRE(dropped==0);
@@ -1216,14 +1222,18 @@ int main(){
         REQUIRE(wheelAt.exchange(0)!=0);
         REQUIRE(wheel.message==WM_MOUSEWHEEL && HIWORD(wheel.wParam)==120 && !LOWORD(wheel.wParam));
         REQUIRE(grip.confirmed(w) && orbitWindow==w && !releaseQueued);
+        pitchCounts.enable(true);
         for(int i=0;i<64;++i) {
             REQUIRE(orbit(w,7,-4,false));
             const auto hmd=deliver(ULONG(tag),0,0);
             REQUIRE(hmd.lLastX==7 && hmd.lLastY==-4 && grip.horizontal==0 && keys.empty());
+            REQUIRE(pitchCounts.take(GetTickCount64())==0);
             const auto user=deliver(0,(i%2)?-5:13,11);
             REQUIRE(!user.lLastX && !user.lLastY && grip.horizontal.exchange(0)==((i%2)?-5:13));
+            REQUIRE(pitchCounts.take(GetTickCount64())==11);
             REQUIRE(push(WM_MOUSEMOVE,MK_RBUTTON).message==WM_NULL && !releaseQueued && !turning());
         }
+        pitchCounts.enable(false);
         grip.turn(w,1);grip.turn(w,1);grip.turn(w,-1);
         REQUIRE(keys.size()==3 && keys[0].message==WM_KEYDOWN && keys[0].wParam==VK_LEFT &&
             keys[1].message==WM_KEYUP && keys[2].message==WM_KEYDOWN && keys[2].wParam==VK_RIGHT);

@@ -48,7 +48,7 @@ struct Settings {
     bool lockHeading = false;
     bool desk = true; // Lab only, with lockHeading. Hold yaw during headset-driven free look.
     bool surround = false;
-    bool horizontal = true; // Lab geometry only. Leave head pitch independent.
+    bool horizontal = false; // Lock mouse pitch in True VR and True Depth only.
     unsigned detail = 1;
     // Legacy v3 fields. Fixed Mode ignores both lengths and the wheel
     // preference but round-trips them for users reverting the add-on.

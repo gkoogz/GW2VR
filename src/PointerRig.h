@@ -32,7 +32,7 @@ struct PointerRig {
         if(!r.bounds.valid()) return {};
         r.time=pose.stamp;r.epoch=pose.epoch;r.generation=generation;r.orbit=orbit;
         r.desk=heading;r.yaw=pose.yaw;r.pitch=pose.pitch;
-        r.deskPitch=tuning.degrees*.01745329252f;
+        r.deskPitch=tuning.angle()*.01745329252f;
         std::copy_n(pose.orientation,4,r.q);
         // The eye pair is in recentered XR coordinates before alignment.
         // Convert the centre to GW2 coordinates. Neither eye by itself is

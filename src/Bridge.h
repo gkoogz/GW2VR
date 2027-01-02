@@ -8,6 +8,7 @@
 #include <cstdint>
 #include "View.h"
 #include "DeskTurn.h"
+#include "MouseElevation.h"
 #include "DrawCamera.h"
 #include "TravelScreen.h"
 #include "CameraTrack.h"
@@ -40,6 +41,7 @@ struct ViewMotion {
     PanelLayers layers{};
     ID3D11Texture2D* panelAtlas{}; // borrowed only through publish()
     bool trueDepth{}; // ordinary native gameplay can also use the pre-HUD picture
+    MouseElevation elevation{};
 };
 
 struct FrameInfo {
@@ -70,6 +72,7 @@ struct FrameInfo {
     // These coordinates and the clock are from this native image only.
     // Never borrow an interpolated or later avatar to validate a turn.
     struct Pivot {double clock{};float feet[3]{};NativeSweep::Mark sweep{};} pivot{};
+    float mousePitch{}; // signed degrees, resolved with this image
 };
 
 struct SharedFrames;

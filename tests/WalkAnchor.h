@@ -217,7 +217,7 @@ struct WalkObserver {
     // to avoid applying that turn twice. Physical eye poses remain intact.
     DepthDrive depthCamera=DepthDrive::Separate;
     bool depthPosition(const good_render::Camera& source,const good_render::Camera& packet,
-                       float& desk,DepthDrive driver) noexcept {
+                       float& desk,DepthDrive driver,float mousePitch=0) noexcept {
         if(!valid || driver==DepthDrive::Separate)return false;
         CameraDelta check{};
         if(!relativeCamera(packet,source,check))return false;
@@ -228,6 +228,8 @@ struct WalkObserver {
         if(!std::isfinite(angle))return false;
         auto next=*this;
         next.tuning={};
+        if(!std::isfinite(mousePitch) || std::abs(mousePitch)>90.f)return false;
+        next.tuning.drag=mousePitch;
         next.orbitOffset={};
         next.forward[0]=-std::sin(angle);
         next.forward[1]=0;
@@ -327,6 +329,14 @@ struct WalkObserver {
             cosine+=1.f-2.f*(q[0]*q[0]+q[1]*q[1]);
             upward+=2.f*(q[3]*q[0]-q[1]*q[2]);
         }
+        // Pitch the boom by the mouse contribution, never by the
+        // optical trim. Keep the final optical eyes in physical space.
+        const float manual=tuning.drag*.01745329252f;
+        if(manual) {
+            const float s=std::sin(manual),c=std::cos(manual);
+            const float old=cosine;
+            cosine=old*c-upward*s;upward=upward*c+old*s;
+        }
         const float h=std::hypot(sine,cosine);
         if(!(h>.10f)) return false;
         orbitOffset.steer(sine,cosine);
@@ -337,7 +347,7 @@ struct WalkObserver {
         // anticipate a move below the character's feet. A measured GW2
         // position below that plane is still possible on a ledge.
         constexpr float rad=.01745329252f;
-        const float pitch=std::clamp((std::atan2(upward,h)+orbitOffset.pitch)*(tuning.percent*.01f),-60*rad,55*rad);
+        const float pitch=std::clamp(manual+(std::atan2(upward,h)+orbitOffset.pitch-manual)*(tuning.percent*.01f),-60*rad,55*rad);
         const float bottom=std::min(0.f,pos[1]-avatar[1]-tuning.lift);
         const float drop=std::min(arm.reach*std::sin(pitch),arm.rise-bottom);
         const float back=std::copysign(std::sqrt(std::max(0.f,arm.reach*arm.reach-drop*drop)),arm.reach);

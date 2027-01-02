@@ -18,6 +18,10 @@ void expect(bool ok, const char* message) {
 }
 void persistence() {
     const auto path = std::filesystem::current_path() / ("vr-projection-" + std::to_string(GetCurrentProcessId()) + ".txt");
+    expect(!Settings{}.horizontal,"New players should be able to pan vertically");
+    auto locked=Settings{};
+    locked.horizontal=true;
+    expect(locked.write(path) && Settings::read(path).horizontal,"Explicit level lock was lost");
     { std::ofstream(path) << "1\n2.9 1.8 0.1 1 1 0.7 10\n"; }
     auto s = Settings::read(path);
     expect(s.width == 2.9f && s.stereo && s.wantsDepth() && !s.immersive, "legacy settings");

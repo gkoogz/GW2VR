@@ -9,20 +9,27 @@ namespace vr {
 // Mumble uses metres and +Y up. The angles below are in XR desk space.
 struct PlayerCamera {
     float lift{}, degrees{}, percent{100.f};
+    // Game-thread drag captured with a single world post. Never persisted
+    // as an adjustment or allowed to tilt a UI or physical XR submission.
+    float drag{};
+    float angle() const noexcept {
+        return std::clamp(degrees+drag,-89.f,89.f);
+    }
 
     PlayerCamera bounded() const noexcept {
         const auto safe=[](float x,float low,float high,float fallback) {
             return std::isfinite(x)?std::clamp(x,low,high):fallback;
         };
-        return {safe(lift,-5.f,5.f,0.f),safe(degrees,-30.f,30.f,0.f),safe(percent,25.f,200.f,100.f)};
+        return {safe(lift,-5.f,5.f,0.f),safe(degrees,-30.f,30.f,0.f),safe(percent,25.f,200.f,100.f),
+                safe(drag,-90.f,90.f,0.f)};
     }
 
     // Tilt the entire *neutral* frame around desk right. Post-rotating
     // individual eyes in local space would change the axes during a roll
     // and separate the two views on headsets with canted optical axes.
     void tilt(float* q,float* p) const noexcept {
-        if(!degrees)return;
-        const float half=degrees*.00872664626f,s=std::sin(half),c=std::cos(half);
+        if(!angle())return;
+        const float half=angle()*.00872664626f,s=std::sin(half),c=std::cos(half);
         const float x=q[0],y=q[1],z=q[2],w=q[3];
         q[0]=c*x+s*w;q[1]=c*y-s*z;q[2]=c*z+s*y;q[3]=c*w-s*x;
         if(p) {
@@ -35,7 +42,7 @@ struct PlayerCamera {
     // A private copy for the native view and pointer. The room, panels,
     // controller and the physical OpenXR submission stay in desk space.
     HeadPoseSample look(HeadPoseSample h) const noexcept {
-        if(!degrees || !h.valid)return h;
+        if(!angle() || !h.valid)return h;
         auto& q=h.orientation;
         tilt(q,nullptr);
         const float l=2*(q[0]*q[2]+q[3]*q[1]),u=2*(q[3]*q[0]-q[1]*q[2]);
@@ -46,7 +53,7 @@ struct PlayerCamera {
             const float cy=std::cos(h.yaw),sy=std::sin(h.yaw),cp=std::cos(h.pitch),sp=std::sin(h.pitch);
             const float dl=h.yawRate*cy*cp-h.pitchRate*sy*sp;
             const float du=h.pitchRate*cp,df=-h.yawRate*sy*cp-h.pitchRate*cy*sp;
-            const float a=degrees*.01745329252f,c=std::cos(a),s=std::sin(a);
+            const float a=angle()*.01745329252f,c=std::cos(a),s=std::sin(a);
             h.yawRate=(f*dl-l*(c*df-s*du))/(len*len);
             h.pitchRate=(c*du+s*df)/len;
             if(!(std::abs(h.yawRate)<=10 && std::abs(h.pitchRate)<=8 && len>.2f)) {
@@ -65,7 +72,10 @@ struct PlayerCamera {
         const float gain=bounded().percent*.01f;
         const float a=.5f*h.yaw,x=gain*std::sin(a),y=std::cos(a);
         h.yaw=2*std::atan2(x,y);
-        const float scaled=h.pitch*gain;
+        // The sensitivity is for head motion. Changing it must not
+        // magnify a mouse turn while the headset is facing straight ahead.
+        const float neutral=drag*.01745329252f;
+        const float scaled=neutral+(h.pitch-neutral)*gain;
         h.pitch=std::clamp(scaled,-1.047197551f,.959931089f);
         if(h.rateValid) {
             h.yawRate*=gain/(x*x+y*y);

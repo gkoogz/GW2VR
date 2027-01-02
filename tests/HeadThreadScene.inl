@@ -429,6 +429,7 @@ void fromNativeDepth() {
     expect(detached.valid && detached.pos[2]-source.position[2]>11,"Need the detached control");
     float peak=0,rayError=0;
     unsigned count=0;
+    for(const float pitch:{0.f,-.23f,.38f})
     for(auto drive:{DepthDrive::Mouse,DepthDrive::Head})
     for(const float ipd:{.052f,.064f,.07552f})
     for(const float head:{-3.08f,-1.57f,-.08f,0.f,.04f,1.4f,3.01f})
@@ -443,6 +444,7 @@ void fromNativeDepth() {
         packet.generation=87;
         packet.trueDepth=packet.cameraOnly=true;
         packet.deskYaw=.023f;
+        packet.mousePitch=pitch*57.295779513f;
         auto& cam=packet.camera;
         cam=source;
         cam.position[0]+=.44f;cam.position[1]-=.15f;cam.position[2]+=.63f;
@@ -484,6 +486,15 @@ void fromNativeDepth() {
         expect(relativeCamera(cam,cam,identity.toGame),"Missing identity");
         for(int i=0;i<2;++i) {
             auto ref=fresh[i];
+            // Rotate the reference eye about desk right, independently
+            // of the renderer. Include lean, binocular cant and roll.
+            auto q=ref.orientation;
+            const float cp=std::cos(.5f*pitch),sp=std::sin(.5f*pitch);
+            const float x=q[0],y=q[1],z=q[2],w=q[3];
+            q[0]=cp*x+sp*w;q[1]=cp*y-sp*z;q[2]=cp*z+sp*y;q[3]=cp*w-sp*x;
+            const float py=ref.position[1],pz=ref.position[2];
+            ref.position[1]=std::cos(pitch)*py-std::sin(pitch)*pz;
+            ref.position[2]=std::sin(pitch)*py+std::cos(pitch)*pz;
             expect(Heading::desk(cam,expectedYaw,ref),"Missing direct view");
             EyeWarp::Projection a{},b{};
             expect(EyeWarp::project(out[i],live,a) && EyeWarp::project(ref,identity,b),"Projection failed");
@@ -495,6 +506,7 @@ void fromNativeDepth() {
         HeadPoseSample pose;pose.valid=true;pose.stamp=100;pose.epoch=1;pose.yaw=head;
         const auto rig=PointerRig::locate(pose,fresh[0],fresh[1],yaw,at.pos,at.avatar,orbit,87,at.tuning);
         expect(rig.current(100,orbit,87,1)!=nullptr,"Lost the hand during camera alignment");
+        expect(std::abs(rig.deskPitch-pitch)<.00001f,"Hand used a different pitch from the center");
         // Source above has world-aligned axes. The physical eye midpoint
         // must equal the independently reconstructed world ray origin.
         for(int k=0;k<3;++k) {
@@ -504,16 +516,18 @@ void fromNativeDepth() {
         ++count;
         const auto refuse=[&](FrameInfo bad) {
             HeadView::place(pair,fresh,out,at,preview,&yaw,{},&bad);
-            expect(at.follows(source,drive) && !at.follows(cam,drive) && yaw==0,"Stale packet moved either eye");
+            expect(at.follows(source,drive) && !at.follows(cam,drive) && yaw==0 && !at.tuning.drag,
+                   "Stale packet moved either eye");
         };
         auto bad=packet;bad.camera.position[0]+=7;refuse(bad);
         bad=packet;++bad.generation;refuse(bad);
         bad=packet;bad.trueDepth=false;refuse(bad);
         bad=packet;bad.camera.front[0]=NAN;refuse(bad);
+        bad=packet;bad.mousePitch=NAN;refuse(bad);
         bad=packet;bad.panel=GamePanel::Loading;refuse(bad);
     }
     std::printf("Shared native camera. %u pairs. Peak origin error %.8f m, axis error %.8f.\n",count,peak,rayError);
-    expect(count==252 && peak<.001f && rayError<.00001f,"Eyes do not match native depth camera");
+    expect(count==756 && peak<.001f && rayError<.00001f,"Eyes do not match native depth camera");
 }
 void turnCuts() {
     auto storage=std::make_unique<WorldPair>();

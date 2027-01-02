@@ -285,6 +285,7 @@ Settings Settings::read(const std::filesystem::path& path,LegacyScreen legacy) {
     if (version >= 2 && !(in >> s.immersive >> s.worldScale >> s.renderScale >> s.hud)) return {};
     if (version == 3) {
         if(!(in >> s.lockHeading >> s.surround)) return {};
+        s.horizontal=true; // Preserve the pre-v4 level-only camera when the key is absent.
         // Optional field keeps v3 readable by prior builds.
         bool desk;
         if(in >> desk) s.desk=desk;

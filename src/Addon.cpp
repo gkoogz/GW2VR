@@ -465,6 +465,7 @@ struct Addon {
         bool active{};
     } zoomReport;
     DragPitch pitchCheck{};
+    MousePitch mousePitch{};
     bool dragBoth{},dragShift{};
     float lastDrift{-1.f};
     ULONGLONG lastAxisLog{};
@@ -510,7 +511,7 @@ struct Addon {
         if(m.moment!=good_render::MOMENT_WORLD_FINISHED) return;
         const auto window=axis::gameWindow.load();
         const unsigned raw=axis::filtered.exchange(0),moves=axis::moves.exchange(0),missed=axis::missed.exchange(0);
-        if(!m.camera || m.map || labControl.mapPaused || !axis::active(window) || axis::grip.owns(window)) {
+        if(!settings.horizontal || !m.camera || m.map || labControl.mapPaused || !axis::active(window) || axis::grip.owns(window)) {
             // Headset pitch is intentional during a split hold.
             pitchCheck={};return;
         }
@@ -587,6 +588,7 @@ struct Addon {
     std::string error;
     void recenter() {
 #ifdef GW2VR_LAB
+        mousePitch.reset(axis::pitchCounts);
         releasePointer();
         // Rebuild the input reference as well as the renderer reference.
         // A deliberate recenter can release a stopped steering guard.
@@ -1469,8 +1471,9 @@ struct Addon {
         // restore the mode, never the old drag or its queued motion.
         if(!head.autoAim() && labControl.walking() && !labControl.closed) applyTurning();
         head.depthCamera(settings.depthCamera());
-        head.orbitResponse(settings.depthOrbitSensitivity,settings.playerCamera());
-        head.levelMouse(!head.theater() && settings.horizontal);
+        const auto cameraMode=validMode(settings.mode);
+        const auto elevation=elevationRoute(cameraMode,settings.horizontal);
+        head.levelMouse(!head.theater() && interceptVertical(elevation));
         head.splitSteering(!head.theater() && settings.arrowTurn,settings.turnSensitivity);
         axis::hand.pace.speed=settings.cursorSpeed*.01f;
         axis::choose(settings.menuGuard,settings.aimSettle);
@@ -1515,7 +1518,7 @@ struct Addon {
         axis::menuPointer=axisWindow && (overMenu || sheet);
         axis::worldPointer=theaterHand || (!sheet && axisWindow && projected && labControl.currentPair() &&
             head.autoAim() && settings.worldCursor && !menuMouse);
-        axis::level=!sheet && !route.selected && settings.horizontal;
+        axis::level=!sheet && !route.selected && interceptVertical(elevation);
         axis::enableFor(axisWindow,sheet,theaterHand);
         // Only our own host can route the physical Settings mouse and the
         // virtual free-look drag independently. Keep the game pick off in
@@ -1524,6 +1527,18 @@ struct Addon {
             head.autoAim() && settings.immersive && !settings.demo && !mouseIO.WantTextInput ? axisWindow:nullptr,
             mouseIO.WantCaptureMouse);
         const bool exclusiveMenu=visible && !concurrent;
+        auto cameraTuning=settings.playerCamera();
+        const bool liveCamera=settings.immersive && !settings.demo && !stopping && labControl.walking() &&
+            labControl.wantsGeometry() && !labControl.pendingStart;
+        const bool acceptTilt=liveCamera && !sheet && !route.selected && !menuMouse && axisWindow &&
+            axis::active(axisWindow) && projected && !display.stage && !display.asleep &&
+            phase.phase()==Phase::World && !labControl.mapPaused && labControl.worldId.gameInput &&
+            !axis::surface.away() && !axis::settleDue && !axis::actions.current(axisWindow,GetTickCount64());
+        const auto tilt=mousePitch.update(axis::pitchCounts,cameraMode,labControl.worldId.map,
+            liveCamera?elevation:ElevationRoute::Theater,acceptTilt,GetTickCount64(),
+            settings.turnSensitivity,cameraTuning.degrees);
+        cameraTuning.drag=tilt.degrees;
+        head.orbitResponse(settings.depthOrbitSensitivity,cameraTuning);
         // Menu lifetime belongs to the painted HUD, not to successful
         // terrain picks. Check before the first possible camera press.
         if(settings.menuGuard && !sheet && axisWindow && (theaterHand ||
@@ -2088,6 +2103,7 @@ struct Addon {
         if(!hideWorld && labControl.walking()) {
             motion.nativePair=settings.immersive && !settings.demo && labControl.currentPair() && projected;
             motion.trueDepth=motion.nativePair && settings.isTrueDepth();
+            if(motion.nativePair)motion.elevation=tilt;
             motion.mousePan=head.mousePan();
             if(aimAvatar.valid) motion.feet=aimAvatar.position;
         }

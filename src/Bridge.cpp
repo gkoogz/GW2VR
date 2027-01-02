@@ -490,7 +490,10 @@ bool Bridge::publish(ID3D11Texture2D* game, float x, float y, DeskDrag drag,bool
     out->info = {d.Width, d.Height, stereo ? farPlane : 0.f, x, y, ++copied,
                    stereo ? pendingLens_ : Lens{}, stereo ? pendingCamera_ : good_render::Camera{},
                    generation_.load(),now,stereo ? deskYaw : DeskTurn::unset};
-    if(stereo) out->info.grid=hand;
+    if(stereo) {
+        out->info.grid=hand;
+        out->info.mousePitch=motion.elevation.at(pendingCamera_.front);
+    }
     if(!hand) pointer_.sample(now,generation_.load(),x,y,d.Width,d.Height);
     out->info.edge=pointer_.at(now);
     out->info.mapped=mapped;

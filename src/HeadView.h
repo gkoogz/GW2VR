@@ -192,7 +192,7 @@ public:
                     auto aligned=observer;
                     auto yaw=native->deskYaw;
                     Eye eyes[2]{seats[0],seats[1]};
-                    if(aligned.depthPosition(source,native->camera,yaw,observer.depthCamera) &&
+                    if(aligned.depthPosition(source,native->camera,yaw,observer.depthCamera,native->mousePitch) &&
                        aligned.apply(source,eyes[0]) && aligned.apply(source,eyes[1])) {
                         const bool ordinary=EyeWarp::withinTravel(eyes[0],pair.seat.placed[0],orbit) &&
                                             EyeWarp::withinTravel(eyes[1],pair.seat.placed[1],orbit);
